@@ -6,8 +6,9 @@ target's, from the same reference. affine (the line): h' = h + λ (ref·u + s_re
 only; curve: h' = h + λ ((p - h) B^T) B with B the top-k PCs of the training centroids and p the spline point. The
 headline's bounds and checks use the curve's form too: chord (straight between the two neighbouring training
 centroids) and snap_lo / snap_hi (the lower / upper neighbouring training centroid; analysis keeps the better one).
-The path-shape pair uses MAxBench's replacement form h' = (1 - λ) h + λ·target: line_point (the calibrated line as a
-point on u) and curve_point (the spline point); random (the null) is a replacement toward a seeded random offset.
+random (the null for affine) is affine's edit along a seeded random unit direction v: the same reference and step
+schedule, h' = h + λ (ref·v + s_ref(level) - h·v) v. The path-shape pair uses MAxBench's replacement form
+h' = (1 - λ) h + λ·target: line_point (the calibrated line as a point on u) and curve_point (the spline point).
 Plain additive h + αv is the secondary arm. Edit functions take fp32 hidden states [n, d] as a numpy array or a torch
 tensor and return the same type (hooks.Edit.fn); torch is imported lazily.
 """
@@ -38,6 +39,7 @@ __all__ = [
     "project_fn",
     "random_norm",
     "random_subspace_fns",
+    "ref_step",
     "replace_fn",
     "span_fn",
     "step",
@@ -46,7 +48,8 @@ __all__ = [
 
 # lambda-indexed arms fitted on training levels, as named in params.arms ("snap" runs as snap_lo and snap_hi)
 ARMS = ("random", "line_point", "affine", "curve", "curve_point", "chord", "snap")
-POINTS = ("line_point", "curve", "chord", "snap_lo", "snap_hi", "random")  # target points (target)
+# target points (target); the random point is validate_geometry's null, the random ARM is a projection (arm_fn)
+POINTS = ("line_point", "curve", "chord", "snap_lo", "snap_hi", "random")
 SPAN_ARMS = ("curve", "chord", "snap_lo", "snap_hi")  # projection form on the centroids' PCA span (span_fn)
 
 Edit = Callable[[Any], Any]  # [n, d] numpy array or torch tensor -> same type and shape
@@ -184,17 +187,24 @@ def affine_coord(fit: Fit, level: float) -> float:
     reference (ACE's α·r with r = μ_level - ref along u, SPEC's step'). It equals the line's mean·u + s(level), so
     level ℓ gets the u-coordinate of the real level-ℓ centroid and the reference cancels: only its projection on u
     enters, and the arm differs from line_point only off u, where it changes nothing."""
-    u = fit.direction
-    s_ref = step(fit, level) + float((fit.mean - fit.ref) @ u)
-    return float(fit.ref @ u) + s_ref
+    return float(fit.ref @ fit.direction) + ref_step(fit, level)
+
+
+def ref_step(fit: Fit, level: float) -> float:
+    """The calibrated step measured from the reference along u (SPEC's step'): s(level) + (mean - ref)·u."""
+    return step(fit, level) + float((fit.mean - fit.ref) @ fit.direction)
 
 
 def arm_fn(fit: Fit, arm: str, level: float, lam: float, rng: int | np.random.Generator | None = None) -> Edit:
-    """The edit of a λ-indexed arm steering toward `level`: affine -> project_fn(u, affine_coord(level), lam); the
-    SPAN_ARMS -> span_fn(pca, their point, lam) (only the PCA-span coordinates move); curve_point -> replace_fn(the
-    curve point, lam); line_point and random -> replace_fn(their point, lam)."""
+    """The edit of a λ-indexed arm steering toward `level`: affine -> project_fn(u, affine_coord(level), lam); random
+    -> the same along a seeded random unit v, project_fn(v, ref·v + ref_step(level), lam) (affine's reference and step
+    schedule, another direction); the SPAN_ARMS -> span_fn(pca, their point, lam) (only the PCA-span coordinates
+    move); curve_point -> replace_fn(the curve point, lam); line_point -> replace_fn(its point, lam)."""
     if arm == "affine":
         return project_fn(fit.direction, affine_coord(fit, level), lam)
+    if arm == "random":
+        v = _unit(rng, len(fit.mean))
+        return project_fn(v, float(fit.ref @ v) + ref_step(fit, level), lam)
     if arm in SPAN_ARMS:
         return span_fn(fit.pca, target(fit, arm, level), lam)
     return replace_fn(target(fit, "curve" if arm == "curve_point" else arm, level, rng), lam)

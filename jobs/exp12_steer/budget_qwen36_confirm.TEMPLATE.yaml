@@ -38,13 +38,14 @@ controls:
     (neutral prompts' last token); affine moves only the u-coordinate, curve only the top-3 PCA-span coordinates of
     the training centroids, toward the spline point
   - the curve's bounds and checks in the same projection form; oracle (the true held-out centroid's coordinates; a
-    ceiling, never fitted on), chord (straight between the two neighbouring training centroids), snap (both
-    neighbouring training centroids run, the better kept per target; a best-case bound), curve_shuffled (the curve
-    of a fit on shuffled level labels, its own span; a negative control)
+    ceiling, never fitted on), chord (straight between the two neighbouring training centroids), snap (the
+    neighbouring training centroid the pick chose per target on dev rows, chosen_layer.json snap), curve_shuffled
+    (the curve of a fit on shuffled level labels, its own span; a negative control)
   - line_point and curve_point (the calibrated line and the spline as replacement points) for the path-shape question
-  - random arm = the median over 10 random directions (offset norm the RMS of the training steps at every level), each
-    run once for every target at the lambdas that bracket each KL budget and the anchor on 16 neutral rows (plus one
-    lambda on each side); the directions' spread is reported
+  - random arm = the median over 10 random directions, each affine's edit along a seeded random unit direction (the
+    same reference and step schedule, so random_vs_affine compares like with like), run per target at the lambdas
+    that bracket each KL budget and the anchor on 16 neutral rows (plus one lambda on each side); the directions'
+    spread is reported
   - persistence of the line_point, affine, curve and curve_point edits (u and off-line components left at L+4, L+8)
   - capability damage, top-1 accuracy on 100 held-out QA prompts (tasks/qa.py) under every arm and lambda, read at the
     KL budgets beside the KL
@@ -52,7 +53,7 @@ controls:
     (beyond_random needs both offline-minus-random lower 95% bounds above patch_floor, PROPOSED, half the margin)
   - KL on 100 neutral prompts with the same edit at their last token
 n:
-  test_rows: 300
+  test_rows: "from the pick (chosen_layer.json n_eval): 300 up to every test row at training levels (about 840)"
   heldout_targets: 2
   extrapolation_targets: 1
   lambdas: 10
@@ -79,7 +80,7 @@ params:
   persistence: {rows: 16, lam: 0.5, offsets: [4, 8]}
   lams: [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
   mults: [0.25, 0.5, 1.0, 1.5, 2.0, 3.0]
-  n_eval: 300
+  n_eval: null  # from the pick: rows for 80% power that the dev affine - curve difference exceeds the margin, 300..all
   n_patch: 100
   n_random: 3
   patch_floor: null  # PROPOSED 4 Dec, needs Zach's OK: null = half the margin; beyond_random needs lo > this

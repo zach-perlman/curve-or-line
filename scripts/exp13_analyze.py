@@ -12,12 +12,13 @@ neighbouring training levels on unsteered dev rows, frozen by the pick; {points}
 curve (PRIMARY, one edit form: the line's u-coordinate against the curve's PCA-span coordinates, both projections
 from the same reference) and line_point vs curve_point (secondary: does the path shape matter, both replacement
 points), both behind the steerability gate (unsteered error minus the better arm's must exceed the margin, else
-"not steerable"); random (the median of its directions) / unsteered / prompting / additive vs affine and chord /
+"not steerable"); a secondary "line enough" is descriptive and is not evidence against a curve (it missed the
+planted helix); random (the median of its directions) / unsteered / prompting / additive vs affine and chord /
 snap (the better neighbour, a best-case bound) / curve_shuffled / oracle vs curve as controls (labelled "<y> beats
 <x>" / "equivalent"); prompting minus the best steering arm; each arm's distance to the prompting arm's readout on
 the same row (to_prompting); QA accuracy per arm beside the KL; Holm across params.family (the primary set); share
-of pairs moved the wrong way; the extrapolation level apart; rows needed for a 90% CI of width 2 x margin per gated
-comparison.
+of pairs moved the wrong way; the extrapolation level apart; per gated comparison the rows needed for a 90% CI of
+width 2 x margin (equivalence) and for 80% power to show the observed difference exceeds the margin (superiority).
 Positive control (params.gate_a, an exp01 run): a "line enough" stands only if that run's months comparison
 (tasks.months.positive_control) is "curve better" at its own margin; otherwise it reads "undetermined: positive
 control not passed" (analysis.positive_control).
@@ -42,11 +43,14 @@ FAMILY_ARMS = {k: analysis.COMPARISONS[k] for k in analysis.GATED}
 
 
 def sizing(res: dict[str, Any], m: dict[str, dict[str, Any]], sesoi: float, seed: int) -> dict[str, Any]:
-    """Rows (and (target, row) pairs) needed for a 90% CI of width 2 x SESOI, so that "line enough" is reachable,
-    scaled from this run's paired differences at the budget of `m` (analysis.arms_at; stats.n_for_ci_width: assumes
-    more rows bring more clusters, so with a fixed template count it is optimistic)."""
+    """Two sizings per gated comparison from this run's paired differences at the budget of `m` (analysis.arms_at).
+    Equivalence (rows_for_ci_width): rows (and (target, row) pairs) for a 90% CI of width 2 x SESOI, so that "line
+    enough" is reachable (stats.n_for_ci_width: assumes more rows bring more clusters, so with a fixed template count
+    it is optimistic). Superiority (rows_for_superiority): rows for 80% power to show the observed difference exceeds
+    the SESOI (analysis.superiority_rows; None when it does not exceed it)."""
     T, n = len(set(res["target"].tolist())), len(res["row"])
     out: dict[str, Any] = {"width": 2 * sesoi, "level": 0.90, "pilot_rows": n}
+    sup: dict[str, Any] = {"power": 0.8, "pilot_rows": n}
     for name, (x, y) in FAMILY_ARMS.items():
         if x not in m or y not in m:
             continue
@@ -54,12 +58,13 @@ def sizing(res: dict[str, Any], m: dict[str, dict[str, Any]], sesoi: float, seed
         d = mx["error"] - my["error"]
         ok = np.isfinite(d)
         if ok.sum() < 2:
-            out[name] = {"note": "fewer than two finite pairs at this budget (unreached?)"}
+            out[name] = sup[name] = {"note": "fewer than two finite pairs at this budget (unreached?)"}
             continue
         st = None if mx["stratum"] is None else mx["stratum"][ok]
         pairs = stats.n_for_ci_width(d[ok], 2 * sesoi, mx["cluster"][ok], strata=st, seed=seed)
         out[name] = {"pairs": pairs, "rows": math.ceil(pairs / T), "pilot_pairs": int(ok.sum())}
-    return out
+        sup[name] = analysis.superiority_rows(d.reshape(T, n), sesoi, T)
+    return {"equivalence": out, "superiority": sup}
 
 
 def gate_a_run(pattern: str | None, smoke: bool) -> Path | None:
@@ -84,7 +89,7 @@ def decision_text(a: dict[str, Any], budget: str) -> tuple[str, str]:
     )
     verdict = (
         f"{prim.get('verdict', 'n/a')} (affine vs curve, primary); "
-        f"{sec.get('verdict', 'n/a')} (line_point vs curve_point)"
+        f"{sec.get('verdict', 'n/a')} (line_point vs curve_point, secondary: descriptive, not evidence against a curve)"
     )
     return result, verdict
 
@@ -124,7 +129,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         analysis.positive_control(ext, gate_a)
     result, verdict = decision_text(a, main_budget)
     m = analysis.arms_at(held, budgets[main_budget], p["kl_axis"])
-    need = sizing(held, m, sesoi, seed)
+    sized = sizing(held, m, sesoi, seed)
+    need = sized["equivalence"]
 
     fr = analysis.frontier(held, p["kl_axis"])
     fig = report.frontier_figure(
@@ -196,6 +202,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "frontier": fr,
             "anchor_kl": s12["anchor_kl"],
             "rows_for_ci_width": need,
+            "rows_for_superiority": sized["superiority"],
             "patching": io.read_json(sdir / "patching.json"),
             "persistence": s12.get("persistence"),
             "decision": {
@@ -260,6 +267,12 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         for k, v in need.items()
         if k in FAMILY_ARMS
     ]
+    numbers += [
+        (f"rows for 80% power that {k} exceeds the SESOI (rows_for_superiority.{k}; None: not above it)",
+         str(v.get("rows", v)))
+        for k, v in sized["superiority"].items()
+        if k in FAMILY_ARMS
+    ]  # fmt: skip
     numbers.append(("collateral: prompting arm's KL on neutral prompts (anchor_kl)", report.fmt(s12["anchor_kl"])))
     pat = s12["patching"]["sufficiency"]
     numbers += [(f"patching {k} (patching.sufficiency.{k})", report.fmt(v)) for k, v in pat.items()]

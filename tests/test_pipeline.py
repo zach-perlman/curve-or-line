@@ -646,7 +646,9 @@ def test_random_directions_are_calibrated_to_the_budgets(monkeypatch):
     assert cal([5.0]) == [0.75, 1.0] and cal([1e-6]) == [0.005, 0.01]  # capped / unreached ends
 
 
-def test_random_arm_runs_once_per_direction_for_every_target():
+def test_random_arm_is_calibrated_per_direction_and_target():
+    """Round 4: the random arm is affine's edit along a random direction, so it depends on the target level: each
+    direction runs at each target, only at the lambdas calibrated to the budgets there."""
     model, tok = tiny.model("llama"), tiny.tokenizer("qwen")
     rows = prompts.make_rows(tok, QWEN, _budget_items(4), read="decision")
     ros = [readouts.for_item(tok, QWEN, it, "p_call") for it in _budget_items(4)]
@@ -659,12 +661,12 @@ def test_random_arm_runs_once_per_direction_for_every_target():
                             arms=["random"], lams=lams, table=table, random_dirs=2, budgets=[1e-3], calib_rows=3,
                             bs=4)  # fmt: skip
     for d in ("random_0", "random_1"):
-        at = res["arm"] == d
-        used = sorted({float(x) for x in res["lam"][at]})
-        assert set(used) < set(lams) and at.sum() == 2 * len(used)  # every kept lambda, once per target
-        one, two = (at & (res["target"] == t) for t in (1.0, 2.0))
-        np.testing.assert_allclose(res["value"][one], res["value"][two])  # the same edit for every level
-        assert not np.allclose(res["error"][one], res["error"][two])  # scored against each target
+        for t in (1.0, 2.0):
+            at = (res["arm"] == d) & (res["target"] == t)
+            assert 0 < at.sum() < len(lams)  # only the calibrated lambdas
+        top = [(res["arm"] == d) & (res["target"] == t) & (res["lam"] == 1.0) for t in (1.0, 2.0)]
+        if all(x.any() for x in top):
+            assert not np.allclose(res["value"][top[0]], res["value"][top[1]])  # a different edit per level
 
 
 def test_headline_bounds_take_the_curves_projection_form():
@@ -748,3 +750,52 @@ def test_measure_reads_p_check_with_its_second_pass():
     ros = prompts.readouts_of(tok, QWEN, {it.id: it for it in chk}, rows, "p_check")
     got = passes.measure(model, tok, rows, ros=ros, bs=2)["value"]
     np.testing.assert_allclose(got, readouts.values_of(model, tok, [r.ids for r in rows], ros), rtol=1e-5)
+
+
+def test_superiority_rows_power_the_observed_difference_over_the_margin():
+    """Round 4: rows for 80% power that mean(d) exceeds the margin with the lower 95% bound; per-row SD for a row
+    averaged over the confirm's targets (variance components); None when the difference is not above the margin."""
+    rng = np.random.default_rng(0)
+    row = rng.normal(0, 0.05, 2000)
+    d = 0.10 + row[None, :] + rng.normal(0, 0.10, (6, 2000))  # between-row SD 0.05, within-row SD 0.10
+    out = analysis.superiority_rows(d, 0.08, n_targets=2)
+    sd = math.sqrt(0.05**2 + 0.10**2 / 2)
+    assert out["sd_row"] == pytest.approx(sd, rel=0.05)
+    assert out["rows"] == math.ceil(((1.959964 + 0.841621) * out["sd_row"] / (out["estimate"] - 0.08)) ** 2)
+    assert analysis.superiority_rows(d, 0.2, n_targets=2)["rows"] is None
+    assert analysis.superiority_rows(np.full((2, 3), np.nan), 0.1, 2)["rows"] is None
+
+
+def test_pick_sizes_the_confirm_and_chooses_snap_on_dev_rows(monkeypatch):
+    """Round 4: n_eval in [params.n_eval, every test row at training levels], the cap when the dev difference is
+    not above the margin; snap's neighbour per confirm target from dev rows."""
+    lv = np.repeat(np.arange(7.0), 10)
+    rows = [prompts.Row(f"r{i}", f"r{i}", "t", "decision", float(q), [1]) for i, q in enumerate(lv)]
+    split = {"train_levels": [0.0, 2.0, 3.0, 5.0, 6.0], "heldout_levels": [1.0, 4.0], "extrap_level": None,
+             "train": ~np.isin(lv, [1.0, 4.0]), "test": np.arange(70) % 2 == 0}  # fmt: skip
+    h = pipeline.Harvest(rows, [], [], {}, {}, {}, split)
+    ctx = pipeline.Ctx(None, None, QWEN, {}, {**pipeline.DEFAULTS, "n_eval": 10}, 0)
+    n = 40
+
+    def fake(ctx, h, layer, arms, targets):  # affine 0.3 worse than the curve, row noise 0.1
+        e = {"affine": 0.4, "curve": 0.1, "snap_lo": 0.2, "snap_hi": 0.3}
+        g = np.random.default_rng(1).normal(0, 0.1, (len(targets), n))
+        conds = [(a, lam, t) for t in targets for a in arms for lam in (0.5, 1.0)]
+        err = np.stack([np.full(n, e.get(a, 0.0)) + g[targets.index(t)] for a, _, t in conds])
+        return {"arm": np.array([c[0] for c in conds]), "lam": np.array([c[1] for c in conds]),
+                "target": np.array([c[2] for c in conds]), "error": err, "value": err,
+                "kl_neutral": np.outer([c[1] for c in conds], np.ones(3)), "template": np.arange(n),
+                "cluster": np.arange(n), "row": np.arange(n)}  # fmt: skip
+
+    def dev_eval(ctx: Any, h: Any, layer: int, arms: Any, targets: Any) -> dict:
+        parts = [x for a in arms for x in analysis.PARTS.get(a, (a,))]  # steer_eval runs snap as its parts
+        return fake(ctx, h, layer, parts, list(targets))
+
+    monkeypatch.setattr(pipeline, "dev_eval", dev_eval)
+    size = pipeline.size_confirm(ctx, h, 0, kl=0.75, margin_value=0.1)
+    cap = int((split["test"] & split["train"]).sum())
+    assert size["estimate"] == pytest.approx(0.3, abs=0.02) and size["cap"] == cap and size["floor"] == 10
+    assert size["n_eval"] == max(10, size["rows"])
+    assert pipeline.size_confirm(ctx, h, 0, kl=0.75, margin_value=0.5)["n_eval"] == cap  # not above the margin
+    snap = pipeline.choose_snap(ctx, h, 0, kl=0.75)
+    assert snap == {"1": "snap_lo", "4": "snap_lo"}

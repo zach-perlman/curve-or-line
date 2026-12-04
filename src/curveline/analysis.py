@@ -7,6 +7,7 @@ import itertools
 import json
 import math
 from collections.abc import Callable, Sequence
+from statistics import NormalDist
 from typing import Any
 
 import numpy as np
@@ -615,6 +616,24 @@ def margin(values: np.ndarray, levels: np.ndarray, train_levels: Sequence[float]
     value = factor * float(np.mean(gaps)) if gaps else None
     return {"value": value, "factor": factor, "levels": lv, "behaviour": [b[x] for x in lv], "gaps": gaps,
             "n_rows": int(np.isfinite(np.asarray(values, float)).sum())}  # fmt: skip
+
+
+def superiority_rows(d: np.ndarray, margin: float, n_targets: int, power: float = 0.8) -> dict[str, Any]:
+    """Rows needed for `power` to show that the mean paired difference exceeds the margin with the decision rule's
+    bound (the lower 95% bound, one-sided 2.5%), from differences d [targets, rows] (rows with any nan dropped). The
+    per-row SD is for a row averaged over `n_targets` targets, from variance components: between rows, plus the
+    within-row spread across targets / n_targets. rows None when the mean is not above the margin."""
+    D = np.asarray(d, float)
+    D = D[:, np.isfinite(D).all(0)]
+    T, n = D.shape
+    est = float(D.mean()) if n else math.nan
+    within = float(D.var(0, ddof=1).mean()) if T > 1 and n else 0.0
+    between = max(float(D.mean(0).var(ddof=1)) - within / T, 0.0) if n > 1 else math.nan
+    sd = math.sqrt(between + within / n_targets)
+    z = NormalDist().inv_cdf(0.975) + NormalDist().inv_cdf(power)
+    rows = math.ceil((z * sd / (est - margin)) ** 2) if est > margin and math.isfinite(sd) else None
+    return {"estimate": est, "margin": margin, "sd_row": sd, "n_targets": n_targets, "power": power, "rows": rows,
+            "from_rows": n}  # fmt: skip
 
 
 def positive_control(a: dict[str, Any], gate_a: dict | None) -> dict[str, Any]:

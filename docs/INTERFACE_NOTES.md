@@ -488,8 +488,8 @@ explorer_data (at_budget once per arm per budget); exp03/exp06 use `sesoi_of`.
 - `pipeline.point_targets` -> `pipeline.extra_arms` (target, lam) -> edit: oracle = span_fn(fit.pca, the true
   centroid), curve_shuffled = the curve arm of a shuffled-label fit (its own span and spline). steer_eval takes
   `extra` instead of `point_targets`.
-- random: still replacement toward mean + RMS step x v (not listed for the projection form). Its edit is
-  level-independent, so `steer_eval` runs each direction once and scores it against every target, at the lambdas
+- random (superseded in round 4, below): replacement toward mean + RMS step x v. Its edit was
+  level-independent, so `steer_eval` ran each direction once and scored it against every target, at the lambdas
   `passes.calibrate` keeps: on `params.calib_rows` (16) rows of the KL axis, the two lambdas that bracket each of
   `budgets` (the spec's kl_budgets, passed by confirm) and the anchor (the prompting arm's mean neutral KL at the
   held-out targets), plus one lambda on each side. Directions have different lambdas: the frontier pools their points
@@ -526,3 +526,24 @@ explorer_data (at_budget once per arm per budget); exp03/exp06 use `sesoi_of`.
 - The margin is f x the mean neighbouring-level gap of the unsteered dev rows, with no floor: if behaviour is nearly
   flat in the level, the margin (and the steerability gate's bar) becomes tiny. Left as is on purpose: Gate B
   (exp03 gradedness, exp07/exp08 spreads) stops a rung whose behaviour is flat before any steering spec runs.
+
+## [round 4] Projection random, pre-registered confirm size, snap chosen on dev rows (4 Dec 2026)
+
+- random is affine's edit along a seeded random unit v: `steer.arm_fn(fit, "random", ...)` = project_fn(v, ref·v +
+  `steer.ref_step(level)`, lam) (affine_coord uses the same `ref_step`). It depends on the level, so `steer_eval` runs
+  each direction at each target, calibrated per (direction, target). `steer.target(fit, "random")` (the old offset
+  point) stays only as validate_geometry's null.
+- `pipeline.dev_eval(ctx, h, layer, arms, targets)`: steer_eval on dev training-level rows with the dev fit (pick
+  uses it per layer).
+- `pipeline.size_confirm(..., kl, margin_value)`: affine and curve on dev rows toward training levels at `kl`
+  (params.size_kl, default the spec's largest budget); `analysis.superiority_rows(d [targets, rows], margin,
+  n_targets)`: rows for 80% power that mean(d) exceeds the margin with the lower 95% bound, ((1.96 + 0.84) x SD /
+  (d - margin))^2, SD per row averaged over n_targets (the confirm's held-out targets) from variance components.
+  n_eval = clip(rows, params.n_eval, every test row at training levels); the cap when d <= margin or unreached.
+- `pipeline.choose_snap(..., kl)`: snap_lo vs snap_hi per confirm target on dev rows (`best_part`), the one use of
+  held-out levels in the pick (as snap's targets; no fit or layer choice). exp12 pick writes `n_eval`, `sizing` and
+  `snap` to chosen_layer.json; confirm with params.n_eval null takes n_eval from it (refused if absent) and runs
+  "snap" as the chosen part (`steer_eval(snap={target: part})`). exp01 has no dev choice and still runs both parts
+  (best_part on the scored rows; its arms are reported, not gated).
+- exp13 `rows_for_superiority` beside `rows_for_ci_width`; the secondary comparison is labelled descriptive: a
+  secondary "line enough" is not evidence against a curve (it missed the planted helix).

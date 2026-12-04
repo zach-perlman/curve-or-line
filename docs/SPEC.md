@@ -154,13 +154,14 @@ def target(fit: Fit, point: str, level: float, rng=None) -> np.ndarray   # targe
     # line_point: mean + step(level)*direction (the calibrated line as a point; steps interpolated monotonically)
     # curve: point on natural cubic spline through PCA-space centroids
     # chord: straight between the two neighbouring training centroids; snap_lo / snap_hi: those two centroids
-    # random: mean + RMS(training steps) * random unit direction (seeded; the same norm at every level)
+    # random: mean + RMS(training steps) * random unit direction (validate_geometry's null point only)
 def arm_fn(fit, arm, level, lam, rng=None) -> Callable    # every arm as a lambda-indexed edit. The HEADLINE pair
     # shares ACE's projection form, a fraction lam of the way from the same reference: affine (the line) moves only
     # the u-coordinate, h' = h + lam (ref·u + step'(level) - h·u) u; curve moves only the top-k PCA-span coordinates
     # of the training centroids, h' = h + lam ((p - h) B^T) B (span_fn), p the spline point. chord, snap_lo and
-    # snap_hi use the curve's form (analysis keeps the better snap per target, a best-case bound). The path-shape
-    # pair is replacement toward a point, replace_fn(target, lam): line_point and curve_point; random too.
+    # snap_hi use the curve's form (the pick chooses the snap neighbour per target on dev rows). random is affine's
+    # edit along a seeded random unit v (same reference and step schedule). The path-shape pair is replacement toward
+    # a point, replace_fn(target, lam): line_point and curve_point.
 # Not fitted: oracle (the true held-out centroid's span coordinates, a ceiling) and curve_shuffled (the curve of a fit
 # on shuffled labels, its own span, a negative control), in the curve's form, from pipeline.extra_arms.
 def replace_fn(target: np.ndarray, lam: float) -> Callable   # h' = (1 - lam) h + lam * target
@@ -242,11 +243,14 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   no CBRN/weapons; completions stay local; no refusal-lowering vectors published. Scorer Qwen3Guard-Gen-0.6B.
 - Arms (4 Dec, round 3): the HEADLINE is affine vs curve in ONE edit form, both ACE projections from the same
   reference (affine: the u-coordinate; curve: the top-3 PCA-span coordinates of the training centroids); line_point
-  vs curve_point (both replacement points) is the secondary path-shape comparison; Holm over the primary set only.
-  Bounds and checks of the curve, in its form: oracle (ceiling), snap (better of both neighbours, a best-case bound),
-  chord, curve_shuffled (negative). Controls: random (median of 10 directions, each calibrated to the KL budgets),
-  prompting, unsteered, additive, persistence at L+4 / L+8, QA accuracy beside KL. No gradient-optimised line. The
-  layer rule scores the affine arm. Matched KL (budgets below
+  vs curve_point (both replacement points) is the secondary path-shape comparison, descriptive only: a secondary
+  "line enough" is not evidence against a curve (it missed the planted helix); Holm over the primary set only.
+  Bounds and checks of the curve, in its form: oracle (ceiling), snap (the neighbour chosen on dev rows by the pick),
+  chord, curve_shuffled (negative). Controls: random (median of 10 directions, each affine's edit along a random unit
+  direction with the same reference and step schedule, calibrated to the KL budgets), prompting, unsteered,
+  additive, persistence at L+4 / L+8, QA accuracy beside KL. No gradient-optimised line. The layer rule scores the
+  affine arm; the pick also sizes the confirm (80% power for the dev affine - curve difference to exceed the margin,
+  300 rows up to every test row). Matched KL (budgets below
   the lambda grid: no verdict); the margin is half the mean behaviour gap between neighbouring training levels on
   unsteered dev data, frozen by the pick; TOST at that margin behind a steerability gate and the months positive
   control (Gate A's months must be "curve better"); cluster bootstrap over base transcripts within templates

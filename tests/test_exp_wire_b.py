@@ -93,7 +93,10 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert template.params["layer"] is None and template.params["stage"] == "confirm"
     steer_glob = load_spec(ROOT / "jobs" / "exp13_analyze" / "budget_qwen36_pilot.yaml").params["steer"]
     assert steer_glob.endswith(f"*_{template.id}")  # exp13 reads what the documented confirm spec writes
-    confirm = template.model_copy(update={"params": {**template.params, "layer": chosen["layer"]}})
+    assert template.params["n_eval"] is None  # the confirm's size comes from the pick
+    confirm = template.model_copy(
+        update={"params": {**template.params, "layer": chosen["layer"], "smoke_params": {"n_eval": None}}}
+    )
     run(job("exp10_harvest/budget_qwen36_pilot.yaml"), tmp_path / "h_newer")  # must not slip into the confirm
     c = run(confirm, tmp_path / "confirm")
     cs = io.read_json(c / "summary.json")
@@ -105,18 +108,26 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert io.read_json(c / "patching.json")["floor"] == pytest.approx(cs["margin"]["value"] / 2)  # patch_floor null
     assert cs["random_dirs"] == 2 and cs["qa_items"] == 4 and "affine" in cs["persistence"]["arms"]
     assert set(cs["random_lams"]) == {"random_0", "random_1"} and "curve_point" in cs["persistence"]["arms"]
-    assert cs["anchor_kl"]["n"] > 0 and set(cs["arms"]) >= {
-        "unsteered",
-        "prompting",
-        "line_point",
-        "curve",
-        "affine",
-        "curve_point",
-        "oracle",
-        "chord",
-        "snap_lo",
-        "snap_hi",
-    }
+    assert (
+        cs["anchor_kl"]["n"] > 0
+        and set(cs["arms"])
+        >= {
+            "unsteered",
+            "prompting",
+            "line_point",
+            "curve",
+            "affine",
+            "curve_point",
+            "oracle",
+            "chord",
+            "snap",  # the neighbour the pick chose on dev rows
+        }
+        and not {"snap_lo", "snap_hi"} & set(cs["arms"])
+    )
+    assert cs["snap"] == chosen["snap"] and set(chosen["snap"]) == {"1", "4"}
+    assert set(chosen["snap"].values()) <= {"snap_lo", "snap_hi"}
+    size = chosen["sizing"]
+    assert size["floor"] <= chosen["n_eval"] <= size["cap"] and cs["n_eval"] == chosen["n_eval"]  # params.n_eval null
     assert cs["bootstrap"]["cluster"] == "meta.base" and cs["discreteness"]["status"] == "ok"
     assert io.read_json(c / "discreteness.json")["dtype"] == "torch.float32" and (c / "examples.html").exists()
     rows = io.read_jsonl(c / "per_item.jsonl")
@@ -131,6 +142,8 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert s["primary_budget"] == "anchor" and cmp["affine_vs_curve"]["verdict"] in VERDICTS
     assert "steerability" in cmp["affine_vs_curve"] or cmp["affine_vs_curve"]["verdict"] == "unreached"
     assert s["extrapolation"] is not None and s["rows_for_ci_width"]["width"] == pytest.approx(2 * s["sesoi"])
+    sup = s["rows_for_superiority"]["affine_vs_curve"]
+    assert "note" in sup or (sup["margin"] == s["sesoi"] and sup["n_targets"] == 1)
     html = (a / "explorer.html").read_text()
     assert "Steering frontier" in html and (a / "gate_note.md").read_text().startswith("# Gate note draft")
 

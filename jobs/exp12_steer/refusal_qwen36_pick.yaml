@@ -20,7 +20,8 @@ decision_rule: >-
   As for the budget pick (jobs/exp12_steer/budget_qwen36_pick.yaml) with p_refuse as the readout: score = max(dev
   CV R^2 of the bin, 0) x max(affine contrast efficacy at 0.05 nats, 0) per exp11 candidate layer; the earliest layer
   with score >= 0.9 x max is chosen; the pick freezes the margin (half the mean P(refusal opening) gap between neighbouring
-  training bins of the unsteered dev rows).
+  training bins of the unsteered dev rows), the confirm's size (n_eval) and snap's neighbours, as the budget pick
+  does at params.size_kl.
 controls:
   - hooks.self_test before any steering
   - fit on dev training-bin rows only; test items and held-out bins never enter the pick
@@ -46,6 +47,7 @@ params:
   target: behaviour
   kl_axis: neutral
   pick_kl: 0.05
+  size_kl: 0.2  # the confirm's size and the snap neighbours are read at this budget
   rule_frac: 0.9
   n_pick: 100
   lams: [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]

@@ -28,7 +28,7 @@ controls:
   - the same arms, edit forms, random calibration, QA rows, persistence and patching as the budget confirm
     (jobs/exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml)
 n:
-  test_rows: 300
+  test_rows: "from the pick (chosen_layer.json n_eval): 300 up to every test row at training bins"
   heldout_targets: 2
   extrapolation_targets: 0
   lambdas: 10
@@ -56,7 +56,7 @@ params:
   persistence: {rows: 16, lam: 0.5, offsets: [4, 8]}
   lams: [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
   mults: [0.25, 0.5, 1.0, 1.5, 2.0, 3.0]
-  n_eval: 300
+  n_eval: null  # from the pick: rows for 80% power that the dev affine - curve difference exceeds the margin
   n_patch: 100
   n_random: 3
   patch_floor: null  # PROPOSED 4 Dec, needs Zach's OK: null = half the margin

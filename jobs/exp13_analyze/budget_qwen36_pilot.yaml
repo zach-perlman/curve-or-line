@@ -32,8 +32,8 @@ hypotheses:
     prior: 0.5
   steering_beats_random:
     prediction: >-
-      The affine arm beats the random arm (median of 10 directions, offset norm = RMS of the training steps) at the
-      anchored budget.
+      The affine arm beats the random arm (median of 10 directions, each affine's edit along a random unit direction)
+      at the anchored budget.
     numbers: {random_minus_affine_ci95_low: "> 0"}
     prior: 0.7
   prompting_competitive:
@@ -51,18 +51,20 @@ decision_rule: >-
   Gate A run (exp01 tasks.months.positive_control, the same comparison) is "curve better" at its own margin (else
   "undetermined: positive control not passed"); "curve better" if its lower 95% bound exceeds the margin; "line
   better" if the upper 95% bound is below -margin; otherwise "undetermined" (or "not steerable" when the gate fails).
-  Secondary, line_point vs curve_point (both replacement points), the same way (gate: the better of the two). CIs:
+  Secondary, line_point vs curve_point (both replacement points), the same way (gate: the better of the two); a
+  secondary "line enough" is descriptive and is not evidence against a curve (it missed the planted helix). CIs:
   two-stage cluster bootstrap over base transcripts within templates (templates as strata), 10,000 draws; with fewer
   than 30 clusters the wider of that and a t interval on cluster means (df = clusters - 1), and the larger of the two
-  p-values. Holm over the primary set only ({affine_vs_curve} at the anchored budget). Pilot: no claim; the CI width
-  sizes the confirmatory n (summary.json rows_for_ci_width: rows for a 90% CI of width 2 x margin).
+  p-values. Holm over the primary set only ({affine_vs_curve} at the anchored budget). Pilot: no claim; it sizes the
+  confirmatory n (summary.json rows_for_ci_width: rows for a 90% CI of width 2 x margin; rows_for_superiority: rows
+  for 80% power to show the observed difference exceeds the margin).
 controls:
-  - random arm = the median of 10 directions (offset norm the RMS of the training steps), KL-matched at every budget;
-    the directions' spread is reported
+  - random arm = the median of 10 directions, each affine's edit (same reference and step schedule) along a random
+    unit direction, KL-matched at every budget; the directions' spread is reported
   - prompting arm (the task's note stating the target calls left); its KL on neutral prompts anchors one budget; each
     arm's distance to its readout on the same row (to_prompting)
-  - oracle (true held-out centroid's coordinates, the ceiling), snap (the better of the two neighbouring training
-    centroids per target, a best-case bound), chord (straight between the neighbouring training centroids),
+  - oracle (true held-out centroid's coordinates, the ceiling), snap (the neighbouring training centroid chosen per
+    target on dev rows by the pick), chord (straight between the neighbouring training centroids),
     curve_shuffled (curve on shuffled labels; must not beat the curve), all in the curve's projection form
   - line_point and curve_point (replacement points) for the path-shape question
   - capability damage, held-out QA top-1 accuracy per arm at every budget, beside the KL
@@ -73,7 +75,7 @@ controls:
   - persistence of the edits at L+4 and L+8 (u and off-line components)
   - extrapolation level analysed apart, never pooled with held-out levels
 n:
-  test_rows: 300
+  test_rows: "the confirm's n_eval, from the pick (300 up to about 840)"
   heldout_targets: 2
   extrapolation_targets: 1
   n_boot: 10000

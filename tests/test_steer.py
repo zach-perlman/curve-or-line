@@ -288,3 +288,21 @@ def test_headline_curve_and_its_bounds_move_only_the_pca_span():
     point = steer.arm_fn(f, "curve_point", 2.5, 1.0)(h)
     np.testing.assert_allclose(point, np.broadcast_to(steer.target(f, "curve", 2.5), (4, 10)), atol=1e-10)
     assert set(steer.ARMS) == {"random", "line_point", "affine", "curve", "curve_point", "chord", "snap"}
+
+
+def test_random_arm_is_affines_edit_along_a_random_direction():
+    """Round 4: random sets the coordinate along a seeded random unit v to ref·v + affine's step from the reference,
+    so random_vs_affine compares one-direction projections with the same schedule."""
+    lv = np.repeat(np.arange(6.0), 20)
+    rng = np.random.default_rng(0)
+    X = rng.standard_normal((120, 10)) + np.outer(lv, np.eye(10)[0])
+    f = steer.fit(X, lv, ref_mask=None)
+    h = rng.standard_normal((4, 10))
+    out = steer.arm_fn(f, "random", 2.5, 1.0, rng=7)(h)
+    v = steer._unit(7, 10)
+    d = out - h
+    np.testing.assert_allclose(d - np.outer(d @ v, v), 0, atol=1e-10)  # only the v-coordinate moves
+    np.testing.assert_allclose(out @ v, f.ref @ v + steer.ref_step(f, 2.5), atol=1e-10)
+    assert steer.affine_coord(f, 2.5) - f.ref @ f.direction == pytest.approx(steer.ref_step(f, 2.5))
+    half = steer.arm_fn(f, "random", 2.5, 0.5, rng=7)(h)
+    np.testing.assert_allclose(half, h + 0.5 * (out - h), atol=1e-10)

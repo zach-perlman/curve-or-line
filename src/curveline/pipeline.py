@@ -40,7 +40,19 @@ from typing import Any
 import numpy as np
 
 from curveline import chat, geometry, io, models, readouts, steer
-from curveline.analysis import at_budget, behaviour, contrast_efficacy, dev_r2, fit_arms, layer_rule, margin, mean_ci
+from curveline.analysis import (
+    PARTS,
+    at_budget,
+    behaviour,
+    best_part,
+    contrast_efficacy,
+    dev_r2,
+    fit_arms,
+    layer_rule,
+    margin,
+    mean_ci,
+    superiority_rows,
+)
 from curveline.passes import harvest, patching, persistence, steer_eval
 from curveline.prompts import (
     Row,
@@ -127,6 +139,7 @@ DEFAULTS: dict[str, Any] = {
     "random_dirs": 10,  # the random arm's directions; analysis uses their median
     "calib_rows": 16,  # rows (of the KL axis) on which each random direction's lambdas are calibrated to the budgets
     "prompt_rungs": None,  # natural-variation rungs: {target bin: ladder rung} of the prompting arm (else the target)
+    "size_kl": None,  # pick: KL budget of the dev sizing and the snap choice (None: the spec's largest budget)
     "qa_items": 100,  # held-out QA rows for the capability-damage metric (tasks/qa.py); 0: none
     "persistence": {"rows": 16, "lam": 0.5, "offsets": [4, 8]},  # u / off-line part of an edit left at L+4, L+8
     "lams": [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0],
@@ -469,6 +482,34 @@ def _fit(ctx: Ctx, h: Harvest, layer: int, mask: np.ndarray) -> steer.Fit:
     return fit_arms(h.acts[layer][mask], h.levels[mask], h.off(layer), k_pca=ctx.p["k_pca"], seed=ctx.seed)
 
 
+def dev_eval(ctx: Ctx, h: Harvest, layer: int, arms: Sequence[str], targets: Sequence[float]) -> dict[str, Any]:
+    """steer_eval of `arms` toward `targets` on DEV training-level rows (params.n_pick of them), with the arms fitted
+    on those rows, plus their bootstrap units."""
+    p = ctx.p
+    dev_train = h.split["dev"] & h.split["train"]
+    idx, rows, ros = _eval_rows(ctx, h, dev_train, p["n_pick"], ctx.seed)
+    by = h.by(p["behaviour_by"])
+    res = steer_eval(
+        ctx.model,
+        ctx.tok,
+        layer=layer,
+        fit=_fit(ctx, h, layer, dev_train),
+        rows=rows,
+        ros=ros,
+        neutral=[h.neutral[i] for i in h.decision()],
+        targets=targets,
+        arms=arms,
+        lams=p["lams"],
+        table=table_of(ctx, h),
+        by=None if by is None else by[idx],
+        period=p["period"],
+        seed=ctx.seed,
+        bs=p["bs"],
+    )
+    res.update(units(ctx, rows))
+    return res
+
+
 def pick(
     ctx: Ctx, h: Harvest, r2: dict[int, float], layers: Sequence[int] | None = None, *, margin_factor: float = 0.5
 ) -> dict[str, Any]:
@@ -480,32 +521,12 @@ def pick(
     neighbouring-level gap). Held-out levels and test items are never touched."""
     p = ctx.p
     dev_train = h.split["dev"] & h.split["train"]
-    idx, rows, ros = _eval_rows(ctx, h, dev_train, p["n_pick"], ctx.seed)
     table = table_of(ctx, h)
-    by = h.by(p["behaviour_by"])
-    neutral = [h.neutral[i] for i in h.decision()]
-    u = units(ctx, rows)
     per: dict[int, dict[str, Any]] = {}
+    n_rows = 0
     for layer in h.layers if layers is None else layers:
-        fit = _fit(ctx, h, layer, dev_train)
-        res = steer_eval(
-            ctx.model,
-            ctx.tok,
-            layer=layer,
-            fit=fit,
-            rows=rows,
-            ros=ros,
-            neutral=neutral,
-            targets=h.split["train_levels"],
-            arms=["affine"],
-            lams=p["lams"],
-            table=table,
-            by=None if by is None else by[idx],
-            period=p["period"],
-            seed=ctx.seed,
-            bs=p["bs"],
-        )
-        res.update(u)
+        res = dev_eval(ctx, h, layer, ["affine"], h.split["train_levels"])
+        n_rows = len(res["row"])
         line, zero = at_budget(res, "affine", p["pick_kl"], p["kl_axis"]), at_budget(res, "unsteered", 0.0)
         eff = contrast_efficacy(res, "affine", p["pick_kl"], table, axis=p["kl_axis"], period=p["period"])
         e_line = mean_ci(line["error"], line["cluster"], strata=line["stratum"], n_boot=p["n_boot"], seed=ctx.seed)
@@ -529,10 +550,37 @@ def pick(
         "margin": margin(
             h.values[p["readout"]][dev_train], h.levels[dev_train], h.split["train_levels"], margin_factor, p["target"]
         ),
-        "n_rows": len(rows),
+        "n_rows": n_rows,
         "targets": h.split["train_levels"],
         "pick_kl": p["pick_kl"],
     }
+
+
+def size_confirm(ctx: Ctx, h: Harvest, layer: int, *, kl: float, margin_value: float) -> dict[str, Any]:
+    """The confirm's pre-registered size (round 4): the headline difference (affine - curve error) and its per-row SD
+    on DEV training-level rows toward training levels at KL `kl`; n_eval = rows for 80% power to show that difference
+    exceeds the margin (analysis.superiority_rows, for a row averaged over the confirm's held-out targets), floored at
+    params.n_eval and capped at every test row at training levels; the cap when the dev difference is not above the
+    margin (or a budget is unreached)."""
+    res = dev_eval(ctx, h, layer, ["affine", "curve"], h.split["train_levels"])
+    a, c = (at_budget(res, arm, kl, ctx.p["kl_axis"]) for arm in ("affine", "curve"))
+    d = (a["error"] - c["error"]).reshape(len(h.split["train_levels"]), -1)
+    out = superiority_rows(d, margin_value, len(h.split["heldout_levels"]))
+    cap, floor = int((h.split["test"] & h.split["train"]).sum()), int(ctx.p["n_eval"])
+    n = cap if out["rows"] is None else min(cap, max(floor, out["rows"]))
+    return {**out, "kl": kl, "n_eval": n, "cap": cap, "floor": floor}
+
+
+def choose_snap(ctx: Ctx, h: Harvest, layer: int, *, kl: float) -> dict[str, str]:
+    """Snap's neighbour per confirm target (held-out and extrapolation levels), chosen on DEV rows (round 4): the part
+    (snap_lo / snap_hi) with the lower mean error at KL `kl` (analysis.best_part). The one use of held-out levels in
+    the pick: as snap's targets on dev rows, scored against their real behaviour; no fit and no layer choice sees
+    them, and the test rows the confirm scores never enter."""
+    s = h.split
+    targets = list(s["heldout_levels"]) + ([s["extrap_level"]] if s["extrap_level"] is not None else [])
+    res = dev_eval(ctx, h, layer, ["snap"], targets)
+    part = best_part({x: at_budget(res, x, kl, ctx.p["kl_axis"]) for x in PARTS["snap"]})
+    return {f"{t:g}": a for t, a in part["chosen"].items()}
 
 
 def prompt_arm_rows(
@@ -616,12 +664,20 @@ def extra_arms(ctx: Ctx, h: Harvest, fit: steer.Fit, layer: int, mask: np.ndarra
 
 
 def confirm(
-    ctx: Ctx, h: Harvest, layer: int, task: str, *, floor: float, budgets: Sequence[float] = ()
+    ctx: Ctx,
+    h: Harvest,
+    layer: int,
+    task: str,
+    *,
+    floor: float,
+    budgets: Sequence[float] = (),
+    snap: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Every arm (params.arms) at the frozen layer on TEST rows at training levels, steered to every held-out level
     and the extrapolation level; fit on training-level rows (params.fit_on "all" | "dev"), leakage-checked (the oracle
     arm's true centroids are its only use of held-out rows); the random directions calibrated to `budgets` (the
-    spec's KL budgets) and the anchor; QA accuracy beside the KL (params.qa_items); then off-line patching against
+    spec's KL budgets) and the anchor; snap toward the neighbour `snap` names per target (choose_snap: "level" ->
+    part; None: both parts); QA accuracy beside the KL (params.qa_items); then off-line patching against
     random subspaces at the held-out levels (beyond_random above `floor`) and the persistence of the line_point,
     affine, curve and curve_point edits (params.persistence). anchor_kl: the prompting arm's KL on neutral prompts at
     the held-out targets only (None without neutral rows for it)."""
@@ -657,6 +713,7 @@ def confirm(
         prompt_rows=arm,
         neutral_prompt_rows=arm_n,
         extra=extra_arms(ctx, h, fit, layer, fit_mask, targets),
+        snap=None if snap is None else {float(k): v for k, v in snap.items()},
         random_dirs=p["random_dirs"],
         budgets=budgets,
         anchor_targets=held,

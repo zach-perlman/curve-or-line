@@ -27,7 +27,7 @@ controls:
   - the same controls as the budget pilot; to_prompting (each arm's distance to the prompting arm's readout on the
     same question) is the within-question reference from the ladder
 n:
-  test_rows: 300
+  test_rows: "the confirm's n_eval, from the pick"
   heldout_targets: 2
   extrapolation_targets: 0
   n_boot: 10000

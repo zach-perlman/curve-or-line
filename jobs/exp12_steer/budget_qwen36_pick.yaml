@@ -31,7 +31,13 @@ decision_rule: >-
   candidate has positive efficacy, the max-R^2 layer is written with how = "no positive efficacy" and the pilot
   reports that the affine arm does not steer at small KL. The pick also freezes the comparison margin
   (chosen_layer.json margin, half the mean behaviour gap between neighbouring training levels of the unsteered dev
-  rows) before any confirm run. The human copies chosen_layer.json's layer into
+  rows) before any confirm run. At the chosen layer and 0.2 nats (params.size_kl) it also freezes the confirm's size:
+  affine and curve on the dev rows toward training levels give the mean affine - curve error difference d and its
+  per-row SD (for a row averaged over the 2 held-out targets); n_eval = rows for 80% power that d exceeds the margin
+  with the lower 95% bound, i.e. ((1.96 + 0.84) x SD / (d - margin))^2, floored at 300 and capped at every test row at
+  training levels, and the cap when d <= margin. And snap's neighbour per confirm target (held-out and extrapolation
+  levels): snap_lo or snap_hi, whichever has the lower mean error on the dev rows at 0.2 nats (the only use of
+  held-out levels in the pick, as snap's targets). The human copies chosen_layer.json's layer into
   jobs/exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml (params.layer).
 controls:
   - hooks.self_test (identity edit bit-identical, injection read back) before any steering
@@ -59,6 +65,7 @@ params:
   target: behaviour
   kl_axis: neutral
   pick_kl: 0.05
+  size_kl: 0.2  # the confirm's size and the snap neighbours are read at this budget
   rule_frac: 0.9
   n_pick: 100
   lams: [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]

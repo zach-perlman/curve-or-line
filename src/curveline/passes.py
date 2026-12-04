@@ -180,6 +180,7 @@ def steer_eval(
     prompt_rows: dict[float, list[Row]] | None = None,
     neutral_prompt_rows: dict[float, list[Row]] | None = None,
     extra: dict[str, Callable[[float, float], EditFn]] | None = None,
+    snap: dict[float, str] | None = None,
     random_dirs: int = 1,
     budgets: Sequence[float] = (),
     anchor_targets: Sequence[float] = (),
@@ -194,13 +195,13 @@ def steer_eval(
     over conditions C (arm, lam, target) and rows n: value [C, n], error [C, n], kl_task [C, n], kl_neutral [C, m]
     (m neutral rows), acc_qa [C, k] (top-1 correct on k held-out QA rows, edited at their last token like the neutral
     rows; nan for prompting), plus the rows' own level, template and id. "unsteered" is lam 0 at each target; the
-    LAMBDA_ARMS are steer.arm_fn ("snap" runs as its PARTS snap_lo and snap_hi); `extra` arms are (target, lam) ->
-    edit (pipeline.extra_arms: oracle, curve_shuffled); additive uses mults: alpha = mult x (s(target) - s(row level))
-    along the line direction (neutral and QA rows: the rms of that). "random" runs as random_0 .. random_{random_dirs
-    - 1} (seeds seed + k; analysis takes the median). Its edit is the same at every level, so each direction runs
-    once and is scored against every target, and only at the lambdas `calibrate` keeps for `budgets` plus the anchor
-    (the prompting arm's mean KL on neutral prompts at `anchor_targets`) on `calib_rows` rows of the `axis` (every
-    lambda when no budget is given)."""
+    LAMBDA_ARMS are steer.arm_fn ("snap" runs as the neighbour `snap` names per target, chosen on dev rows by the
+    pick, else as both PARTS snap_lo and snap_hi); `extra` arms are (target, lam) -> edit (pipeline.extra_arms:
+    oracle, curve_shuffled); additive uses mults: alpha = mult x (s(target) - s(row level)) along the line direction
+    (neutral and QA rows: the rms of that). "random" runs as random_0 .. random_{random_dirs - 1} (seeds seed + k;
+    analysis takes the median), each direction at each target only at the lambdas `calibrate` keeps for `budgets`
+    plus the anchor (the prompting arm's mean KL on neutral prompts at `anchor_targets`) on `calib_rows` rows of the
+    `axis` (every lambda when no budget is given)."""
     n = len(rows)
     clean = measure(model, tok, rows, ros=ros, keep=True, bs=bs)
     clean_n = measure(model, tok, neutral, keep=True, bs=bs)["lp"]
@@ -241,8 +242,9 @@ def steer_eval(
             if arm in extra:
                 lam_arm(arm, lambda lam, f=extra[arm], h=h: f(h, lam), h)
             elif arm in LAMBDA_ARMS and arm != "random":
-                for part in PARTS.get(arm, (arm,)):
-                    lam_arm(part, lambda lam, a=part, h=h: steer.arm_fn(fit, a, h, lam, rng=seed), h)
+                chosen = (snap or {}).get(h) if arm == "snap" else None  # the dev rows' neighbour, run as "snap"
+                for part in [chosen] if chosen else PARTS.get(arm, (arm,)):
+                    lam_arm(arm if chosen else part, lambda lam, a=part, h=h: steer.arm_fn(fit, a, h, lam, rng=seed), h)
             elif arm == "additive":
                 shift = {q: steer.step(fit, h) - steer.step(fit, q) for q in set(src.tolist())}
                 rms = math.sqrt(float(np.mean([shift[q] ** 2 for q in src.tolist()])))
@@ -262,17 +264,18 @@ def steer_eval(
         cal = np.unique(np.linspace(0, (len(neutral) if axis == "neutral" else n) - 1, calib_rows).astype(int))
         cal_rows = [(neutral if axis == "neutral" else rows)[i] for i in cal]
         cal_clean = (clean_n if axis == "neutral" else clean["lp"])[torch.as_tensor(cal)]
-        for k in range(random_dirs):
+        for h in targets:
+            for k in range(random_dirs):
 
-            def fn_at(lam: float, k: int = k) -> EditFn:
-                return steer.arm_fn(fit, "random", targets[0], lam, rng=seed + k)  # the same edit at every level
+                def fn_at(lam: float, k: int = k, h: float = h) -> EditFn:
+                    return steer.arm_fn(fit, "random", h, lam, rng=seed + k)
 
-            use = calibrate(model, tok, cal_rows, cal_clean, fn_at, lams, goal, layer=layer, bs=bs) if goal else lams
-            for lam in use:
-                fn = fn_at(lam)
-                got = run(lambda i, fn=fn: fn, fn)
-                for h in targets:
-                    add(f"random_{k}", lam, h, *got)
+                use = (
+                    calibrate(model, tok, cal_rows, cal_clean, fn_at, lams, goal, layer=layer, bs=bs) if goal else lams
+                )
+                for lam in use:
+                    fn = fn_at(lam)
+                    add(f"random_{k}", lam, h, *run(lambda i, fn=fn: fn, fn))
     res: dict[str, Any] = {k: np.array(v) for k, v in out.items()}
     res.update(
         level=src,

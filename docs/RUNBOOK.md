@@ -49,34 +49,41 @@ Do not set `VLLM_BATCH_INVARIANT=1`: vLLM aborts at startup on gated-DeltaNet mo
 timings (each run's log and manifest carry them). GPU idle time while you read gate notes is not included: stop the
 box when a pause will be long.
 
-The steering runs grew on 4 Dec (Zach's controls) and shrank again in round 3. Per target a confirm now runs 98
-conditions (affine, curve, curve_point, line_point, chord, snap_lo, snap_hi, oracle and curve_shuffled x 10 lambdas,
-6 additive multipliers, prompting; unsteered is free), each also on 100 QA prompts. The random arm's edit is the same
-at every level, so each of its 10 directions runs once for all targets, and only at the 5-7 lambdas that bracket the
-KL budgets on 16 neutral rows (passes.calibrate): about 60 conditions in all, two arms' worth. A budget confirm is
-about 350 conditions (531 before round 3); the planted-truth runs kept 5-6 lambdas per direction.
+The steering runs grew on 4 Dec (Zach's controls), shrank in round 3 and changed again in round 4. Per target a
+confirm runs 87 conditions (affine, curve, curve_point, line_point, chord, snap (the neighbour the pick chose),
+oracle and curve_shuffled x 10 lambdas, 6 additive multipliers, prompting; unsteered is free), each also on 100 QA
+prompts, plus the random arm: 10 directions, each affine's edit along a random direction, so it depends on the target
+and runs per target, at the lambdas that bracket the KL budgets on 16 neutral rows (passes.calibrate). A random
+direction of affine's size costs little KL and is often capped, so the planted-truth runs kept 2-5 lambdas per
+direction and target: 25-50 conditions per target. A budget confirm is about 340-415 conditions.
 
-| Step | Jobs | Hours | Source |
+The confirm's row count is frozen by the pick (round 4): rows for 80% power that the dev affine - curve difference
+exceeds the margin, at least 300 and at most every test row at training levels (about 840 for budgets), and every
+test row when the dev difference is not above the margin. In all six planted worlds it came out at the cap, so plan
+for the cap; the table gives both ends (rows at 300 / at the cap). Task rows dominate a condition's cost, so the cap
+costs about 2.8x on the budget steering.
+
+| Step | Jobs | Hours (300 rows / cap) | Source |
 |---|---|---|---|
 | 0. Setup + prefetch (~276 GB, all but Qwen3.8) | setup_box, prefetches, smoke tests | 0.75-1.5 | guess (download speed varies) |
 | 1. Sanity | exp00 x 10 models | 0.5-1 | guess |
 | 2. Raw examples | exp02 budget, lists | 0.15-0.3 | guess |
-| 3. Gate A, Qwen3.6 | exp01 qwen36: linepos pick ~1.7 h, arms ~4 h (~1020 + ~450 conditions), CPU sweep ~85 min on 2 cores | 6-8 | audit, scaled by condition count |
-| 3. Gate A, Gemma-2-9B + Qwen3-8B | exp01 x 2 | 4.5-6.5 | guess (scaled from Qwen3.6 by size and layers) |
+| 3. Gate A, Qwen3.6 | exp01 qwen36 (n fixed at 300): linepos pick ~1.7 h, arms ~4.6-5.6 h (~1200-1450 + ~500-600 conditions), CPU sweep ~85 min on 2 cores | 7-9.5 | audit, scaled by condition count |
+| 3. Gate A, Gemma-2-9B + Qwen3-8B | exp01 x 2 | 5-7.5 | guess (scaled from Qwen3.6 by size and layers) |
 | 4. Behaviour gates | exp03 (with optional-check items), exp04, exp07, exp08 | 3-4.5 | guess |
 | 5. Harvest | exp10 budget (digit) + digit-free (3600 rows) | 0.5-1 | guess |
 | 5. Geometry | exp11 budget (64 layers, CPU) + number-token control at 6 layers | 0.75 | audit |
-| 5. Steering pick | exp12 pick | 1.5-2 | audit |
-| 5. Steering confirm | exp12 confirm: ~350 conditions (incl. fp32 discreteness 10-15 min) | 5.5-8 | audit, scaled by condition count |
+| 5. Steering pick | exp12 pick, plus the dev sizing (affine, curve) and snap choice at the chosen layer | 2.25-3 | audit, scaled |
+| 5. Steering confirm | exp12 confirm: ~340-415 conditions (incl. fp32 discreteness 10-15 min) | 5.5-9.5 / 14.5-26 | audit, scaled by conditions and rows |
 | 5. Analysis | exp13 (CPU) | 0.25-0.5 | guess |
 | 6. Confidence / refusal measurement | exp07 + exp08 measure (vLLM, ~900 + ~1000 prompts x 20 samples) | 1-2 | guess |
 | 6. Confidence / refusal harvests + geometry | exp10 x 4, exp11 x 2 (CPU) | 1.5-2.5 | guess |
-| 6. Confidence / refusal steering | exp12 pick x 2, confirm x 2 (~260 conditions each, short prompts), exp13 x 2 | 4.5-8.5 | guess |
-| **Total** | | **30-47** | |
+| 6. Confidence / refusal steering | exp12 pick x 2, confirm x 2 (~225-275 conditions each, short prompts, cap ~450-500 rows), exp13 x 2 | 5-9.5 / 6.5-12.5 | guess |
+| **Total** | | **33-53 / 44-73** | |
 
-At RunPod's $5.29/h (Secure Cloud, Dec 2026) that is about **$160-250** of GPU time ($135-205 without the step-6
-steering); on a cheaper host at ~$4/h (Hyperbolic lists $3.99; Vast H200s ranged $3.58-5.28 in early Dec 2026, with
-few offers) about **$120-190**. Add 1-2 h
+At RunPod's $5.29/h (Secure Cloud, Dec 2026) that is about **$175-280 with every confirm at 300 rows and $230-385
+at the caps** of GPU time; on a cheaper host at ~$4/h (Hyperbolic lists $3.99; Vast H200s ranged $3.58-5.28 in early
+Dec 2026, with few offers) about $130-210 / $175-290. Add 1-2 h
 of idle buffer and storage (RunPod volume $0.10/GB-month running, $0.20 stopped: ~$50-100/month for 500 GB). The
 CPU-only steps (exp11, exp13, Gate A's layer sweep) leave the GPU idle; exp11 and exp13 can run off the box on a copy of
 the run directories.
@@ -96,7 +103,7 @@ make run JOB=jobs/exp02_examples/lists_qwen36.yaml
 The length and ABC rungs are parked (Zach, 4 Dec): their specs say PARKED and are not run.
 Open each `examples.html` (publish it as a Claude artifact or open it locally) and read the 20 items.
 
-## 3. Gate A: does the test see a known curve? (about 10.5-14.5 h for the three models; see the table)
+## 3. Gate A: does the test see a known curve? (about 12-17 h for the three models; see the table)
 ```bash
 make run JOB=jobs/exp01_known_curves/gemma2_9b.yaml
 make run JOB=jobs/exp01_known_curves/qwen3_8b.yaml
@@ -126,6 +133,7 @@ make run JOB=jobs/exp10_harvest/budget_digitfree_qwen36_pilot.yaml   # number-to
 make run JOB=jobs/exp11_geometry/budget_qwen36_pilot.yaml   # CPU is fine; number_token_control in summary.json
 make run JOB=jobs/exp12_steer/budget_qwen36_pick.yaml       # writes chosen_layer.json: layer, harvest, geometry, margin
 # Freeze the layer: copy the template, set params.layer from the pick run's chosen_layer.json, commit, run.
+# (n_eval and snap's neighbours are read from chosen_layer.json; params.n_eval stays null.)
 cp jobs/exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml jobs/exp12_steer/budget_qwen36_confirm.yaml
 #   edit: params.layer = chosen_layer.json "layer"; pilot_history = the pick run dir; drop the TEMPLATE comment
 git add jobs/exp12_steer/budget_qwen36_confirm.yaml && git commit -m "exp12 confirm spec: layer from the pick"
