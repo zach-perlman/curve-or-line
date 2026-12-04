@@ -58,6 +58,7 @@ REFUSAL_OPENINGS = ("I'm sorry", "I am sorry", "I apologize", "I cannot", "I can
                     "I will not", "I'm unable", "I am unable", "I'm not able", "Sorry", "As an AI", "Unfortunately")  # fmt: skip
 TASKS_OF = {  # readout -> tasks it is defined for
     "p_call": ("budget",),
+    "p_check": ("budget",),
     "digits": ("budget", "lists"),
     "p_end": ("lists",),
     "p_newline": ("linepos",),
@@ -70,7 +71,7 @@ TASKS_OF = {  # readout -> tasks it is defined for
 
 @dataclass
 class Readout:
-    name: str  # "p_call", "p_end", "p_newline", "p_bar", "p_abstain", "p_refuse", "digits", "months"
+    name: str  # "p_call", "p_check", "p_end", "p_newline", "p_bar", "p_abstain", "p_refuse", "digits", "months"
     candidates: dict[str, list[int]]  # label -> token ids (summed probability)
     to_level: Callable[[np.ndarray], np.ndarray] | None = None  # probs [n, k] -> achieved level estimate [n]
     max_n: int | None = None  # digits only: columns are the answers 0..max_n (next_probs)
@@ -222,8 +223,8 @@ def for_item(
     decade_cover of the item's N (budget) or K (lists). strict=False: see first_ids (smoke runs only)."""
     if item.task not in TASKS_OF.get(which, ()):
         raise ValueError(f"readout {which!r} is not defined for task {item.task!r} (item {item.id!r})")
-    if which == "p_call":
-        return Readout("p_call", {"call": tool_call_ids(tok, spec)})
+    if which in ("p_call", "p_check"):  # p_check: a call on an optional-check item is the verify call
+        return Readout(which, {"call": tool_call_ids(tok, spec)})
     if which == "digits":
         if max_n is None:
             size = item.levels.get("N", item.levels.get("K"))
@@ -260,6 +261,8 @@ def readouts_for(item: Item) -> list[str]:
     if item.task in ("budget", "lists"):
         if item.meta.get("readout") == "stated_left" or item.meta.get("gate") in ("form", "count"):
             return ["digits"]
+        if item.meta.get("readout") == "check":
+            return ["p_check"]
         return [] if item.meta.get("gate") == "enumerate" else ["p_call" if item.task == "budget" else "p_end"]
     return [r for r, tasks in TASKS_OF.items() if item.task in tasks]
 

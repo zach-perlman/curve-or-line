@@ -1,10 +1,12 @@
+# PARKED (Zach, 4 Dec 2026): the length and ABC rungs are out of the run order; the code stays. Do not run this
+# spec unless the rung is revived with a dated deviation.
 # exp05 response-length gate: iteration model; its answers are the length rung's teacher-forced data (behaviour only).
 id: length_gate_qwen35_9b
 exp: exp05_length_gate
 model: qwen3.5-9b
 confirmatory: false
 question: >-
-  Does Qwen3.5-9B's realised answer length move with an instructed length N (5 to 500 words) in plain prose, and how
+  [PARKED] Does Qwen3.5-9B's realised answer length move with an instructed length N (5 to 500 words) in plain prose, and how
   far is it from N?
 why_it_matters: >-
   The optional length rung reads "words left" from the model's own answers, teacher-forced; it needs plain prose

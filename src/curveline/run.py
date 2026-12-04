@@ -114,8 +114,11 @@ class JobSpec(BaseModel):
     @field_validator("sesoi")
     @classmethod
     def _sesoi(cls, v: dict[str, float]) -> dict[str, float]:
-        if len(v) > 1 or not set(v) <= {"points", "levels"}:
-            raise ValueError(f"sesoi must be {{points: X}} (rates; X / 100) or {{levels: x}} (counts), got {v!r}")
+        if len(v) > 1 or not set(v) <= {"points", "levels", "half_gap"}:
+            raise ValueError(
+                f"sesoi must be {{points: X}} (rates; X / 100), {{levels: x}} (counts) or {{half_gap: f}} (f x the "
+                f"mean behaviour gap between neighbouring training levels, frozen by the pick), got {v!r}"
+            )
         return v
 
     @field_validator("seeds")

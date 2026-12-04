@@ -1,0 +1,38 @@
+# Measurement run for the confidence geometry (decision 4 Dec, Zach): one fixed prompt, natural variation.
+id: confidence_measure_qwen36
+exp: exp07_confidence_gate
+model: qwen3.6-27b
+confirmatory: false
+question: >-
+  Under one fixed prompt, the "no context" rung in the abstain format ("say I don't know if unsure"), what is each item's 20-sample answer agreement? The values bin the items into
+  confidence levels for the harvest (jobs/exp10_harvest/confidence_qwen36_pilot.yaml, params.levels_from).
+why_it_matters: >-
+  The confidence geometry is fitted on natural variation under one prompt, not on the prompt ladder (the ladder only
+  defines steering targets), so a curve cannot come from the prompts themselves; this run measures that variation.
+decision_rule: >-
+  Measurement only: per_item.jsonl gives agreement per item; the harvest bins it into 7 levels with edges [0.0, 0.15, 0.3, 0.45, 0.6, 0.75, 0.9, 1.0]. The
+  ladder verdicts this script also writes do not apply (one rung).
+n:
+  items: 900 (300 per source)
+  samples_per_item: 20
+seeds: [0]
+sesoi: {points: 10}
+kl_budgets: []
+layer_rule: none (unsteered vLLM sampling only)
+pilot_history: []
+deviations: []
+params:
+  task_params:
+    n_per_source: 300
+    rungs: [none]
+    paths: {triviaqa: null, popqa: null, nqswap: null}
+    cache_dir: data/raw
+  n_samples: 20
+  temperature: 1.0
+  max_tokens: 32
+  max_model_len: 8192
+  confident: 0.8
+  tol: 0.02
+  min_rungs: 5
+  min_spread: 0.3
+  n_boot: 10000

@@ -10,8 +10,11 @@ months: month arithmetic, a circle), with the same library functions exp10-13 us
 Gate A, per task (gate_a): the known curve's verdict is "curved" (kappa beats the line-null and the linear-score null)
 and not a line plus a hinge at an end level (geometry line_plus_hinge False: the verdict without either end level is not
 "line"), AND its off-line sufficiency patch beats random subspaces inside and outside the top PCs (lower 95% bounds
-above params.patch_floor, default half the task's SESOI); on each planted line, neither. Books for linepos: params.books (Project Gutenberg URLs or local files), cached in
-params.cache_dir with linepos.strip_gutenberg applied.
+above params.patch_floor, default half the task's margin); on each planted line, neither. The margin per task is
+frozen by its pick (spec sesoi {half_gap: f}: f x the mean behaviour gap between neighbouring training levels on
+unsteered dev rows). tasks.<t>.positive_control is the primary comparison (affine vs curve) at the primary budget and
+that margin: exp13 lets a budget "line enough" stand only if months reads "curve better" here. Books for linepos:
+params.books (Project Gutenberg URLs or local files), cached in params.cache_dir with linepos.strip_gutenberg applied.
 
 Linepos reads whose token runs past the read character (a punctuation token glued to the newline) are dropped and
 counted (tasks.<t>.dropped_reads). Bootstrap units per task: params.tasks.<t>.cluster / strata (linepos: template =
@@ -40,7 +43,6 @@ DEFAULTS: dict[str, Any] = {
     "books": [],
     "cache_dir": "data/raw",
     "planted": ["even", "log"],
-    "sesoi": None,
 }
 
 
@@ -137,10 +139,10 @@ def run_task(name: str, ctx: pipeline.Ctx, items: list, tdir: Path, spec: JobSpe
     cl = prompts.cluster_ids(ctx.items, h.rows, p["cluster_by"])
     geo, r2 = pipeline.sweep(h, h.layers, p, ctx.seed, clusters=cl, n_null=p["n_null_sweep"], n_boot=p["n_boot_sweep"])
     cands = analysis.candidates(r2, p["n_candidates"])
-    chosen = pipeline.pick(ctx, h, r2, layers=cands)
+    chosen = pipeline.pick(ctx, h, r2, layers=cands, margin_factor=spec.sesoi.get("half_gap", 0.5))
     layer = chosen["rule"]["layer"]
     full, _ = pipeline.sweep(h, [layer], p, ctx.seed, clusters=cl, n_null=p["n_null"], n_boot=p["n_boot_geometry"])
-    sesoi = p["sesoi"] if p["sesoi"] is not None else analysis.sesoi_of(spec)  # per task: months err in months
+    sesoi = analysis.sesoi_of(spec, chosen["margin"])  # per task: the margin frozen by its pick (readout units)
     floor = pipeline.patch_floor(p, sesoi)
     out = pipeline.confirm(ctx, h, layer, name, floor=floor)
     budgets = analysis.budgets_of(spec.kl_budgets, out["anchor_kl"])
@@ -155,6 +157,14 @@ def run_task(name: str, ctx: pipeline.Ctx, items: list, tdir: Path, spec: JobSpe
         n_boot=p["n_boot"],
         seed=ctx.seed,
     )
+    bname = analysis.primary(budgets, p["primary_budget"])
+    primary_cmp = ana["by_budget"][bname]["comparisons"].get("affine_vs_curve", {})
+    positive = {
+        "comparison": "affine_vs_curve",
+        "budget": bname,
+        "margin": sesoi,
+        "verdict": primary_cmp.get("verdict"),
+    }
     plant = {s: planted(ctx, h, layer, out, s, floor) for s in p["planted"]}
     gate = gate_a(full[layer], out["patching"]["beyond_random"], plant)
     io.write_json(tdir / "geometry.json", {"sweep": geo, "chosen": full, "r2": r2, "candidates": cands})
@@ -222,6 +232,9 @@ def run_task(name: str, ctx: pipeline.Ctx, items: list, tdir: Path, spec: JobSpe
                 for s, d in plant.items()
             },
             "anchor_kl": out["anchor_kl"],
+            "margin": chosen["margin"],
+            "positive_control": positive,  # exp13 lets a "line enough" stand only if months reads "curve better" here
+            "persistence": out["persistence"],
             "bootstrap": {"cluster": p["cluster"], "strata": p["strata"]},
             "dropped_reads": h.dropped_reads(),
             "gate_A": gate,
@@ -301,6 +314,8 @@ def gate_note_text(spec: JobSpec, summary: dict[str, Any], outcome: str) -> str:
             ],
             (f"{name}: reads dropped, token past the read character (tasks.{name}.dropped_reads)",
              str(s["dropped_reads"]["total"])),
+            (f"{name}: positive control, affine vs curve at {s['positive_control']['budget']} and the margin "
+             f"{s['positive_control']['margin']:.4g} (tasks.{name}.positive_control)", str(s["positive_control"]["verdict"])),
         ]  # fmt: skip
     return report.gate_note(
         spec,

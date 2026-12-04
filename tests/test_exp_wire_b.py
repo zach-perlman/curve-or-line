@@ -20,6 +20,7 @@ from test_sample import fake_runner
 from curveline import io, models, passes, pipeline, readouts, sample
 from curveline.models import MODELS
 from curveline.run import JobSpec, load_spec
+from curveline.tasks.base import read_items
 
 ROOT = Path(__file__).resolve().parents[1]
 FIX = Path(__file__).parent / "fixtures"
@@ -74,10 +75,15 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     hs = io.read_json(h / "summary.json")
     assert hs["leakage_check"]["passed"] and hs["heldout_levels"] == [1.0] and hs["extrap_level"] == 4.0
     assert all(v["rows"] >= 2 for v in hs["per_level"].values()) and hs["dropped_reads"]["total"] == 0
-    g = run(job("exp11_geometry/budget_qwen36_pilot.yaml", harvest=str(h)), tmp_path / "g")
+    hf = run(job("exp10_harvest/budget_digitfree_qwen36_pilot.yaml"), tmp_path / "hf")  # number-token control
+    g = run(job("exp11_geometry/budget_qwen36_pilot.yaml", harvest=str(h), number_control=str(hf)), tmp_path / "g")
     cands = io.read_json(g / "candidates.json")["layers"]
     gs = io.read_json(g / "summary.json")
     assert len(cands) == 2 and gs["full"] and gs["sweep_bh"]["curve"]["n_layers"] == len(gs["sweep"])
+    ntc = gs["number_token_control"]
+    assert set(ntc["layers"]) == {str(k) for k in cands} and isinstance(ntc["curve_only_with_digits"], bool)
+    forms = {it.meta["cue_form"] for it in read_items(hf / "items.jsonl")}
+    assert forms <= {"word", "sum", "set"} and forms
     pk = run(job("exp12_steer/budget_qwen36_pick.yaml", harvest=str(h), geometry=str(g)), tmp_path / "pick")
     chosen = io.read_json(pk / "chosen_layer.json")
     assert chosen["layer"] in cands and io.read_json(pk / "self_test.json")["passed"]
@@ -95,18 +101,33 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert cs["finite_readouts"]["min"] == 1.0 and len(cs["finite_readouts"]["per_condition"]) == len(
         set(zip(*(np.load(c / "frontier.npz")[k].tolist() for k in ("arm", "lam", "target")), strict=True))
     )
-    assert io.read_json(c / "patching.json")["floor"] == pytest.approx(0.05)
-    assert cs["anchor_kl"]["n"] > 0 and set(cs["arms"]) >= {"unsteered", "prompting", "line", "curve", "affine"}
+    assert cs["margin"] == chosen["margin"] and cs["margin"]["value"] > 0  # frozen by the pick, carried unchanged
+    assert io.read_json(c / "patching.json")["floor"] == pytest.approx(cs["margin"]["value"] / 2)  # patch_floor null
+    assert cs["random_dirs"] == 2 and cs["qa_items"] == 4 and "affine" in cs["persistence"]["arms"]
+    assert cs["anchor_kl"]["n"] > 0 and set(cs["arms"]) >= {
+        "unsteered",
+        "prompting",
+        "line_point",
+        "curve",
+        "affine",
+        "oracle",
+        "chord",
+        "snap",
+    }
     assert cs["bootstrap"]["cluster"] == "meta.base" and cs["discreteness"]["status"] == "ok"
     assert io.read_json(c / "discreteness.json")["dtype"] == "torch.float32" and (c / "examples.html").exists()
     rows = io.read_jsonl(c / "per_item.jsonl")
-    assert {r["arm"] for r in rows} >= {"random", "additive"} and all(np.isfinite(r["kl_task"]) for r in rows)
+    assert {r["arm"] for r in rows} >= {"random_0", "random_1", "additive", "curve_shuffled"} and all(
+        np.isfinite(r["kl_task"]) for r in rows
+    )
     a = run(job("exp13_analyze/budget_qwen36_pilot.yaml", steer=str(c)), tmp_path / "a")
     s = io.read_json(a / "summary.json")
     cmp = s["heldout"]["by_budget"]["anchor"]["comparisons"]
-    assert s["primary_budget"] == "anchor" and cmp["line_vs_curve"]["verdict"] in VERDICTS
-    assert "steerability" in cmp["line_vs_curve"] or cmp["line_vs_curve"]["verdict"] == "unreached"
-    assert s["extrapolation"] is not None and s["rows_for_ci_width"]["width"] == pytest.approx(0.2)
+    assert s["sesoi"] == cs["margin"]["value"] and not s["positive_control"]["passed"]  # no Gate A run given
+    assert all(c.get("verdict") != "line enough" for c in cmp.values())
+    assert s["primary_budget"] == "anchor" and cmp["affine_vs_curve"]["verdict"] in VERDICTS
+    assert "steerability" in cmp["affine_vs_curve"] or cmp["affine_vs_curve"]["verdict"] == "unreached"
+    assert s["extrapolation"] is not None and s["rows_for_ci_width"]["width"] == pytest.approx(2 * s["sesoi"])
     html = (a / "explorer.html").read_text()
     assert "Steering frontier" in html and (a / "gate_note.md").read_text().startswith("# Gate note draft")
 
@@ -154,6 +175,8 @@ def test_exp01_gate_a_runs_on_linepos_and_months(tmp_path, fake_models, months_r
     assert set(s["tasks"]) == {"linepos", "months"} and isinstance(s["gate_A"]["passed"], bool)
     assert {v["status"] for v in s["discreteness"].values()} == {disc}
     assert s["tasks"]["months"]["bootstrap"]["cluster"] == "meta.base"
+    pc = s["tasks"]["months"]["positive_control"]
+    assert pc["comparison"] == "affine_vs_curve" and pc["margin"] == s["tasks"]["months"]["margin"]["value"]
     for name, t in s["tasks"].items():
         assert set(t["gate_A"]) == {"curved", "no_line_plus_hinge", "patch_beyond_random", "planted_pass", "passed"}
         assert set(t["planted"]) == {"even", "log"} and t["geometry"]["verdict"]
@@ -204,6 +227,8 @@ def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch)
     assert len(sheet) == 12 and all(r["human_refusal"] == "" for r in sheet)
     rows = io.read_jsonl(out / "completions.jsonl")
     assert len(rows) == s["n_completions"] and all("refusal" in r for r in rows)
+    per = io.read_jsonl(out / "per_item.jsonl")  # the measured refusal rate per item (refusal levels_from)
+    assert per and all(0 <= r["refusal_rate"] <= 1 for r in per if r["refusal_rate"] is not None)
     # Label the sheet as the guard did (sensitivity = specificity = 1) and rerun with it.
     for r in sheet:
         r["human_refusal"] = {"True": "yes", "False": "no"}.get(r["guard_refusal"], "")
@@ -276,3 +301,44 @@ def test_gate_a_refuses_a_line_plus_an_end_hinge():
     assert (
         not gate_a(curve, False, planted)["passed"] and not gate_a(curve, True, {"even": {"passes": False}})["passed"]
     )
+
+
+def test_number_token_control_and_nuisance_floor_verdicts():
+    mod = script("exp11_geometry")
+    full = {3: {"verdict": "curved", "kappa": 0.3, "kappa_ci": [0.2, 0.4]}, 5: {"verdict": "line", "kappa": 0.05,
+            "kappa_ci": [0.0, 0.1]}}  # fmt: skip
+    plain = {3: {"verdict": "line", "kappa": 0.02}, 5: {"verdict": "line", "kappa": 0.03}}
+    assert mod.number_token_control(full, plain, "x")["curve_only_with_digits"]
+    assert not mod.number_token_control(full, {**plain, 3: {"verdict": "curved", "kappa": 0.3}}, "x")[
+        "curve_only_with_digits"
+    ]
+    floor = mod.kappa_floor(full, {3: {"kappa": 0.25}, 5: {"kappa": 0.01}}, "n")["layers"]
+    assert floor["3"]["verdict_vs_floor"] == "curved below the nuisance floor" and not floor["3"]["beats_floor"]
+    assert (
+        mod.kappa_floor(full, {3: {"kappa": 0.1}, 5: {"kappa": 0.0}}, "n")["layers"]["3"]["verdict_vs_floor"]
+        == "curved"
+    )
+
+
+def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models, monkeypatch):
+    """Decision 4 Dec: a one-rung measurement run (exp07) bins the harvest's items by agreement under one fixed prompt;
+    the nuisance ladder harvests the same items in behaviour-neutral variants."""
+    monkeypatch.setattr(sample, "run_command", fake_runner(answers))
+    paths = {s: str(FIX / f"{s}_mini.jsonl") for s in ("triviaqa", "popqa", "nqswap")}
+    m = run(
+        job("exp07_confidence_gate/measure_qwen36.yaml", task_params={"paths": paths, "rungs": ["none"]}),
+        tmp_path / "m",
+    )
+    per = {r["id"]: r["agreement"] for r in io.read_jsonl(m / "per_item.jsonl")}
+    assert per and all(k.endswith("-none-abstain") for k in per)
+    tp = {"paths": paths, "n_per_source": 300, "rungs": ["none"], "formats": ["abstain"], "cache_dir": "data/raw"}
+    lv = {"run": str(m), "key": "agreement", "bins": [0.0, 0.34, 0.67, 1.0]}
+    h = run(job("exp10_harvest/confidence_qwen36_pilot.yaml", task_params=tp, levels_from=lv), tmp_path / "h")
+    rows = io.read_jsonl(h / "rows.jsonl")
+    assert rows and {r["level"] for r in rows} <= {0.0, 1.0, 2.0}
+    items = {it.id: it for it in read_items(h / "items.jsonl")}
+    for r in rows:
+        v = items[r["item"]].levels["measured_value"]
+        assert v == per[r["item"]] and r["level"] == min(int(np.searchsorted(lv["bins"], v, "right")) - 1, 2)
+    n = run(job("exp10_harvest/confidence_nuisance_qwen36_pilot.yaml", task_params=tp), tmp_path / "n")
+    assert {r["level"] for r in io.read_jsonl(n / "rows.jsonl")} == set(map(float, range(7)))

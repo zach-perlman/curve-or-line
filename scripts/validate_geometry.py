@@ -616,14 +616,14 @@ def exp_steer(cfg: dict[str, Any], log: Log) -> list[dict[str, Any]]:
         "Error = sum_h ||target(h) - mu(h)||^2 / sum_h mean_q ||mu(h) - c_q||^2 against the TRUE centroids "
         "(lambda = 1; lower is better).\n"
     )
-    log("| case | SNR | " + " | ".join(ARMS) + " | P(curve < line) |")
+    log("| case | SNR | " + " | ".join(ARMS) + " | P(curve < line_point) |")
     log("|---|---|" + "---|" * (len(ARMS) + 1))
     out = []
     cases = [("line", 16.0), ("log", 16.0), ("hinge", 16.0), ("ring2", 16.0), ("ringmix", 16.0), ("ring2", 4.0)]
     for ci, (case, snr) in enumerate(cases):
         res = pmap(_steer_run, [(case, snr, 300, 700_000 + 1000 * ci + s) for s in range(reps)], cfg["jobs"])
         m = {a: float(np.mean([x[a] for x in res])) for a in ARMS}
-        win = float(np.mean([x["curve"] < x["line"] for x in res]))
+        win = float(np.mean([x["curve"] < x["line_point"] for x in res]))
         out.append({"case": case, "snr": snr, **m, "p_curve_wins": win})
         best = min(ARMS, key=lambda a: m[a])
         cells = " | ".join(f"**{m[a]:.3f}**" if a == best else f"{m[a]:.3f}" for a in ARMS)

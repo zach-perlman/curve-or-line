@@ -47,7 +47,7 @@ def _fit_heldout(case: str, seed: int) -> tuple[steer.Fit, np.ndarray]:
 def test_curve_beats_calibrated_line_on_ringing_at_heldout_levels(seed: int) -> None:
     f, mu = _fit_heldout("ring2", seed)
     curve = steer.geometric_error(f, "curve", HELD_OUT, mu)
-    line = steer.geometric_error(f, "line", HELD_OUT, mu)
+    line = steer.geometric_error(f, "line_point", HELD_OUT, mu)
     assert curve < 0.5 * line
     assert steer.geometric_error(f, "random", HELD_OUT, mu, rng=seed) > line
 
@@ -55,7 +55,7 @@ def test_curve_beats_calibrated_line_on_ringing_at_heldout_levels(seed: int) -> 
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_calibrated_line_beats_curve_on_log_line_at_heldout_levels(seed: int) -> None:
     f, mu = _fit_heldout("log", seed)
-    assert steer.geometric_error(f, "line", HELD_OUT, mu) < steer.geometric_error(f, "curve", HELD_OUT, mu)
+    assert steer.geometric_error(f, "line_point", HELD_OUT, mu) < steer.geometric_error(f, "curve", HELD_OUT, mu)
 
 
 def test_fit_on_exact_line() -> None:
@@ -69,7 +69,7 @@ def test_fit_on_exact_line() -> None:
     assert np.allclose(f.ref, f.centroids[0])  # default ACE reference: lowest training level
     h = np.random.default_rng(1).normal(size=(3, 8))
     for level in (0.0, 4.0, 7.0):  # training, interpolated (held out), extrapolated
-        for arm in ("line", "curve"):
+        for arm in ("line_point", "curve"):
             assert steer.target(f, arm, level)[0] == pytest.approx(level, abs=1e-5)
         assert steer.arm_fn(f, "affine", level, 1.0)(h)[:, 0] == pytest.approx([level] * 3, abs=1e-5)
 
@@ -78,7 +78,7 @@ def test_line_steps_interpolate_monotonically() -> None:
     X, q = _line_data(np.array([0, 1, 2, 8, 9, 10]))
     f = steer.fit(X, q)
     grid = np.linspace(0, 10, 101)
-    pos = [steer.target(f, "line", g) @ f.direction for g in grid]
+    pos = [steer.target(f, "line_point", g) @ f.direction for g in grid]
     assert np.all(np.diff(pos) >= -1e-9)  # PCHIP keeps the monotone steps monotone across the gap
 
 
@@ -93,7 +93,7 @@ def test_arm_geometry() -> None:
     f = steer.fit(X, q, ref_mask=ref)
     assert np.allclose(f.ref, X[:20].mean(0))
     assert len(f.centroids) == 6
-    line = steer.target(f, "line", 2.5)
+    line = steer.target(f, "line_point", 2.5)
     assert steer.affine_coord(f, 2.5) == pytest.approx(line @ f.direction)  # the line's u-position, ACE-calibrated
     with pytest.raises(ValueError, match="no target point"):
         steer.target(f, "affine", 2.5)
@@ -114,7 +114,7 @@ def test_random_arm_offset_is_the_rms_step_at_every_level() -> None:
     f = steer.fit(X, q)
     rms = float(np.sqrt(np.mean(np.square(list(f.steps.values())))))
     assert steer.random_norm(f) == pytest.approx(rms) and rms > 1
-    assert abs(steer.target(f, "line", 4.0) @ f.direction - f.mean @ f.direction) < 1e-6  # the mid level: s = 0
+    assert abs(steer.target(f, "line_point", 4.0) @ f.direction - f.mean @ f.direction) < 1e-6  # the mid level: s = 0
     for level in (0.0, 4.0, 5.5, 8.0, 10.0):
         assert np.linalg.norm(steer.target(f, "random", level, rng=3) - f.mean) == pytest.approx(rms)
 
@@ -132,7 +132,7 @@ def test_affine_arm_moves_only_the_u_coordinate_and_costs_neutral_rows_what_the_
     train = np.isin(lv, [0, 2, 3, 5, 6])
     ref = np.r_[np.zeros(train.sum(), bool), np.ones(100, bool)]
     f = steer.fit(np.vstack([task[train], neut]), np.r_[lv[train], np.full(100, np.nan)], ref_mask=ref)
-    affine, line = steer.arm_fn(f, "affine", 4.0, 1.0), steer.arm_fn(f, "line", 4.0, 1.0)
+    affine, line = steer.arm_fn(f, "affine", 4.0, 1.0), steer.arm_fn(f, "line_point", 4.0, 1.0)
     u = f.direction
     for rows in (neut, task[lv == 2]):
         da, dl = affine(rows) - rows, line(rows) - rows
@@ -252,3 +252,30 @@ def test_leakage_check() -> None:
     steer.leakage_check(["a"], ["c"], fit_levels=[0.0, 2.0], train_levels=[0, 2, 3])
     with pytest.raises(ValueError, match="non-training levels"):
         steer.leakage_check(["a"], ["c"], fit_levels=[0.0, 1.0], train_levels=[0, 2, 3])
+
+
+def test_chord_and_snap_targets():
+    """Decision 4 Dec: chord = straight between the two neighbouring training centroids; snap = the nearest training
+    centroid (a tie goes to the lower level)."""
+    lv = np.repeat([0.0, 2.0, 3.0, 6.0], 10)
+    X = np.random.default_rng(0).standard_normal((40, 8)) + np.outer(lv**2, np.eye(8)[0])
+    f = steer.fit(X, lv)
+    c = dict(zip(f.levels.tolist(), f.centroids, strict=True))
+    np.testing.assert_allclose(steer.target(f, "chord", 1.0), 0.5 * c[0.0] + 0.5 * c[2.0])
+    np.testing.assert_allclose(steer.target(f, "chord", 4.5), 0.5 * c[3.0] + 0.5 * c[6.0])
+    np.testing.assert_allclose(steer.target(f, "chord", 7.0), c[6.0] + (c[6.0] - c[3.0]) / 3)  # the end chord extended
+    np.testing.assert_allclose(steer.target(f, "snap", 1.0), c[0.0])  # tie between 0 and 2: the lower level
+    np.testing.assert_allclose(steer.target(f, "snap", 5.0), c[6.0])
+    assert set(steer.POINT_ARMS) == {"line_point", "curve", "random", "chord", "snap"}
+
+
+def test_curve_proj_moves_only_the_pca_span():
+    lv = np.repeat(np.arange(6.0), 20)
+    rng = np.random.default_rng(0)
+    X = rng.standard_normal((120, 10)) + np.outer(np.cos(lv), np.eye(10)[0]) + np.outer(np.sin(lv), np.eye(10)[1])
+    f = steer.fit(X, lv, k_pca=2)
+    h = rng.standard_normal((4, 10))
+    out = steer.arm_fn(f, "curve_proj", 2.5, 1.0)(h)
+    P = f.pca.T @ f.pca
+    np.testing.assert_allclose((out - h) @ (np.eye(10) - P), 0, atol=1e-10)  # nothing outside the span moves
+    np.testing.assert_allclose(out @ P, np.broadcast_to(steer.target(f, "curve", 2.5) @ P, (4, 10)), atol=1e-10)

@@ -250,3 +250,20 @@ def test_anchor_resolves_in_a_real_chat_render():
     assert rendered[offs["digit"]] == "4" and rendered[offs["counter"]] == "2"
     pos = chat.locate(tok, spec, rendered, offs)
     assert set(pos) == {"digit", "counter"} and pos["digit"] < pos["counter"]
+
+
+def test_optional_check_items_offer_verify_once_the_answer_is_found():
+    """Decision 4 Dec: the check state is a task-regime transcript cut right after the answer (S = k), stated cue,
+    with a verify tool and one more system sentence; its readout is p_check."""
+    from curveline import agent, readouts
+
+    items = B.build({"N_main": [3, 4], "N_long": [], "per_cell": 1, "per_cell_task": 2, "multihop_per_cell": 0,
+                          "cues": ["stated", "live"], "readouts": ["decision", "check"], "paraphrase_reps": 0,
+                          "form_reps": 0, "conflict_frac": 0.0, "pad": False}, 0)  # fmt: skip
+    chk = [it for it in items if it.meta["readout"] == "check"]
+    assert chk and all(it.meta["regime"] == "task" and it.levels["S"] == it.levels["k"] for it in chk)
+    assert all(it.meta["cue"] == "stated" and B.CHECK_NOTE in it.msgs[0]["content"] for it in chk)
+    assert all(it.tools and it.tools[-1]["function"]["name"] == "verify" for it in chk)
+    assert {it.levels["r"] for it in chk} >= {0.0, 1.0} and readouts.readouts_for(chk[0]) == ["p_check"]
+    assert agent.tool_env(chk[0])("verify", {"answer": "x"}).startswith("Verified")
+    assert not any(B.CHECK_NOTE in it.msgs[0]["content"] for it in items if it.meta["readout"] == "decision")

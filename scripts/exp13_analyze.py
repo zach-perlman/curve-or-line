@@ -7,12 +7,17 @@ kl_budgets plus "anchor" (the prompting arm's mean KL on neutral prompts, from t
 interpolated between the two lambdas that bracket the budget; a budget below an arm's smallest lambda's KL is
 "unreached" (no verdict, nothing read toward the unsteered point). Paired per-(target, row) differences with the
 cluster bootstrap (the steer run's clusters within strata; fewer than 30 clusters: the wider of that and a t interval
-on cluster means) -> stats.decide with the spec's SESOI (points / 100 for rates, levels for counts): line vs curve
-(primary), affine vs curve (the rival that matters), both behind the steerability gate (unsteered error minus the
-better arm's must exceed the SESOI, else "not steerable"), random / unsteered / prompting / additive vs line as
-controls (labelled "<y> beats <x>" / "equivalent"); prompting minus the best steering arm; Holm across
-params.family; share of pairs moved the wrong way; the extrapolation level apart; rows needed
-for a 90% CI of width 2 x SESOI (stats.n_for_ci_width) per family comparison.
+on cluster means) -> stats.decide with the margin (spec sesoi {half_gap: f}: f x the mean behaviour gap between
+neighbouring training levels on unsteered dev rows, frozen by the pick; {points}/{levels}: a fixed SESOI): affine vs
+curve (PRIMARY: the one-direction ACE line against the curve) and line_point vs curve (secondary: does the path
+shape matter), both behind the steerability gate (unsteered error minus the better arm's must exceed the margin, else
+"not steerable"); random (the median of its directions) / unsteered / prompting / additive vs affine and chord /
+snap / curve_shuffled / oracle vs curve as controls (labelled "<y> beats <x>" / "equivalent"); prompting minus the
+best steering arm; QA accuracy per arm beside the KL; Holm across params.family (the primary set); share of pairs
+moved the wrong way; the extrapolation level apart; rows needed for a 90% CI of width 2 x margin per gated comparison.
+Positive control (params.gate_a, an exp01 run): a "line enough" stands only if that run's months comparison
+(tasks.months.positive_control) is "curve better" at its own margin; otherwise it reads "undetermined: positive
+control not passed" (analysis.positive_control).
 
 Writes summary.json, frontier.html/.json, explorer.html (pages.explorer: examples, geometry, frontier, per item,
 patching, discreteness, decision card), gate_note.md.
@@ -29,7 +34,7 @@ import numpy as np
 from curveline import analysis, io, pages, pipeline, plotting, report, stats
 from curveline.run import JobSpec, get_logger
 
-DEFAULTS: dict[str, Any] = {"steer": None}
+DEFAULTS: dict[str, Any] = {"steer": None, "gate_a": None}
 FAMILY_ARMS = {k: analysis.COMPARISONS[k] for k in analysis.GATED}
 
 
@@ -54,15 +59,30 @@ def sizing(res: dict[str, Any], m: dict[str, dict[str, Any]], sesoi: float, seed
     return out
 
 
+def gate_a_run(pattern: str | None, smoke: bool) -> Path | None:
+    """The Gate A run (exp01) whose months positive control gates "line enough"; None (logged, so "line enough" cannot
+    stand) when params.gate_a is unset or no finished run matches it yet."""
+    try:
+        return pipeline.resolve_run(pattern, smoke=smoke) if pattern else None
+    except FileNotFoundError as e:
+        get_logger("exp13_analyze").warning(f"no Gate A run ({e}): no positive control, so no 'line enough'")
+        return None
+
+
 def decision_text(a: dict[str, Any], budget: str) -> tuple[str, str]:
-    """(result, verdict) lines for the decision card and the gate note."""
+    """(result, verdict) lines for the decision card and the gate note: the primary comparison first."""
     cmp = a["by_budget"][budget]["comparisons"]
-    lvc, avc = cmp.get("line_vs_curve", {}), cmp.get("affine_vs_curve", {})
+    prim, sec = cmp.get("affine_vs_curve", {}), cmp.get("line_point_vs_curve", {})
     holm = {h["comparison"]: h for h in a.get("holm", [])}
-    result = f"line - curve at {budget}: {report.fmt(lvc)}; affine - curve: {report.fmt(avc)}; Holm: " + ", ".join(
-        f"{k} line_enough={v['line_enough']} curve_better={v['curve_better']}" for k, v in holm.items()
+    result = (
+        f"affine - curve (primary) at {budget}: {report.fmt(prim)}; line_point - curve (secondary): "
+        f"{report.fmt(sec)}; Holm (primary set): "
+        + ", ".join(f"{k} line_enough={v['line_enough']} curve_better={v['curve_better']}" for k, v in holm.items())
     )
-    return result, f"{lvc.get('verdict', 'n/a')} (line vs curve); {avc.get('verdict', 'n/a')} (affine vs curve)"
+    verdict = (
+        f"{prim.get('verdict', 'n/a')} (affine vs curve, primary); {sec.get('verdict', 'n/a')} (line_point vs curve)"
+    )
+    return result, verdict
 
 
 def main(spec: JobSpec, run_dir: Path) -> None:
@@ -73,7 +93,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     res = pipeline.load_eval(sdir / "frontier.npz")
     s12 = io.read_json(sdir / "summary.json")
     table = io.read_json(sdir / "table.json")
-    sesoi = analysis.sesoi_of(spec)
+    sesoi = analysis.sesoi_of(spec, s12.get("margin"))
+    gdir_a = gate_a_run(p["gate_a"], bool(p.get("smoke")))
+    gate_a = io.read_json(gdir_a / "summary.json") if gdir_a else None
     budgets = analysis.budgets_of(spec.kl_budgets, s12["anchor_kl"])
     main_budget = analysis.primary(budgets, p["primary_budget"])
     family = [(c, b) for c, b in p["family"] if b in budgets]
@@ -88,11 +110,14 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     }
     held = analysis.subset(res, s12["heldout_levels"])
     a = analysis.analyse_arms(held, family=family, **kw)
+    control = {**analysis.positive_control(a, gate_a), "run": str(gdir_a) if gdir_a else None}
     ext = (
         analysis.analyse_arms(analysis.subset(res, [s12["extrap_level"]]), **kw)
         if s12["extrap_level"] is not None
         else None
     )
+    if ext is not None:
+        analysis.positive_control(ext, gate_a)
     result, verdict = decision_text(a, main_budget)
     m = analysis.arms_at(held, budgets[main_budget], p["kl_axis"])
     need = sizing(held, m, sesoi, seed)
@@ -158,6 +183,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "steer_run": str(sdir),
             "layer": int(res["layer"]),
             "sesoi": sesoi,
+            "margin": s12.get("margin"),
+            "positive_control": control,
             "budgets": budgets,
             "primary_budget": main_budget,
             "heldout": a,
@@ -166,6 +193,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "anchor_kl": s12["anchor_kl"],
             "rows_for_ci_width": need,
             "patching": io.read_json(sdir / "patching.json"),
+            "persistence": s12.get("persistence"),
             "decision": {
                 "rule": spec.decision_rule,
                 "result": result,
@@ -175,8 +203,18 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         },
     )
     numbers = [
+        (f"margin (sesoi; margin from the pick: {s12.get('margin')})", f"{sesoi:.4g}"),
+        (f"positive control, months at its own margin (positive_control; {control['run']})",
+         f"{control['verdict']} -> {'passed' if control['passed'] else 'NOT passed: line enough cannot stand'}"),
+    ]  # fmt: skip
+    numbers += [
         (f"error at {main_budget}, {arm} (heldout.by_budget.{main_budget}.arms.{arm}.error)", report.fmt(v["error"]))
         for arm, v in at_main.items()
+    ]
+    numbers += [
+        (f"QA accuracy at {main_budget}, {arm} (....{arm}.qa_accuracy)", report.fmt(v["qa_accuracy"]))
+        for arm, v in at_main.items()
+        if v.get("qa_accuracy")
     ]
     numbers += [
         (f"moved the wrong way, {arm} (....{arm}.moved_wrong_way)", report.fmt(v["moved_wrong_way"]))

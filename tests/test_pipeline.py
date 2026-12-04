@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 import tiny
 
-from curveline import analysis, chat, geometry, io, passes, pipeline, prompts, readouts, report
+from curveline import analysis, chat, geometry, io, passes, pipeline, prompts, readouts, report, steer
 from curveline.models import MODELS
 from curveline.run import JobSpec, load_spec
 from curveline.tasks import budget, linepos, neutral
@@ -105,18 +105,18 @@ def test_errors_are_read_at_matched_kl_by_interpolation():
     res = _res(
         {
             ("unsteered", 0.0): [1.0, 1.0],
-            ("line", 0.5): [0.6, 0.4],
-            ("line", 1.0): [0.2, 0.0],
+            ("affine", 0.5): [0.6, 0.4],
+            ("affine", 1.0): [0.2, 0.0],
             ("prompting", np.nan): [0.3, 0.3],
         },
-        {("unsteered", 0.0): 0.0, ("line", 0.5): 0.1, ("line", 1.0): 0.3, ("prompting", np.nan): 0.05},
+        {("unsteered", 0.0): 0.0, ("affine", 0.5): 0.1, ("affine", 1.0): 0.3, ("prompting", np.nan): 0.05},
     )
-    m = analysis.at_budget(res, "line", 0.2)
+    m = analysis.at_budget(res, "affine", 0.2)
     assert m["error"] == pytest.approx([0.4, 0.2]) and m["lam"][4.0] == pytest.approx(0.75) and m["reached"]
-    assert analysis.at_budget(res, "line", 0.1)["error"] == pytest.approx([0.6, 0.4])  # exactly the first lambda
-    below = analysis.at_budget(res, "line", 0.05)  # below the first lambda's KL: never read toward unsteered
+    assert analysis.at_budget(res, "affine", 0.1)["error"] == pytest.approx([0.6, 0.4])  # exactly the first lambda
+    below = analysis.at_budget(res, "affine", 0.05)  # below the first lambda's KL: never read toward unsteered
     assert np.isnan(below["error"]).all() and below["unreached"] == [4.0] and below["status"][4.0] == "unreached"
-    far = analysis.at_budget(res, "line", 1.0)
+    far = analysis.at_budget(res, "affine", 1.0)
     assert far["error"] == pytest.approx([0.2, 0.0]) and not far["reached"] and far["status"][4.0] == "capped"
     assert analysis.at_budget(res, "prompting", 0.01)["reached"] is False
     assert analysis.at_budget(res, "unsteered", 0.2)["error"] == pytest.approx([1.0, 1.0])
@@ -133,15 +133,15 @@ def test_paired_decisions_and_holm():
     )
     assert better["verdict"] == "curve better" and better["p_superior"] < 0.025
     res = _res(
-        {("unsteered", 0.0): [1.0, 1.0], ("line", 1.0): [0.5, 0.5], ("curve", 1.0): [0.5, 0.5]},
-        {("unsteered", 0.0): 0.0, ("line", 1.0): 0.2, ("curve", 1.0): 0.2},
+        {("unsteered", 0.0): [1.0, 1.0], ("affine", 1.0): [0.5, 0.5], ("curve", 1.0): [0.5, 0.5]},
+        {("unsteered", 0.0): 0.0, ("affine", 1.0): 0.2, ("curve", 1.0): 0.2},
     )
     table = {"levels": [0.0, 4.0], "mean": [1.0, 0.0], "sd": [0, 0], "n": [1, 1]}
     a = analysis.analyse_arms(
-        res, budgets={"kl_0.2": 0.2}, sesoi=0.1, table=table, family=[("line_vs_curve", "kl_0.2")], n_boot=200
+        res, budgets={"kl_0.2": 0.2}, sesoi=0.1, table=table, family=[("affine_vs_curve", "kl_0.2")], n_boot=200
     )
-    assert a["by_budget"]["kl_0.2"]["comparisons"]["line_vs_curve"]["verdict"] == "line enough"
-    assert a["holm"][0]["line_enough"] and a["by_budget"]["kl_0.2"]["arms"]["line"]["moved_wrong_way"]["k"] == 0
+    assert a["by_budget"]["kl_0.2"]["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
+    assert a["holm"][0]["line_enough"] and a["by_budget"]["kl_0.2"]["arms"]["affine"]["moved_wrong_way"]["k"] == 0
 
 
 def test_wrong_way_share_is_circular_for_months():
@@ -229,13 +229,16 @@ def test_zero_edits_change_nothing_through_the_steering_pass():
         ros=ros,
         neutral=nrows,
         targets=[1.0],
-        arms=["random", "line", "affine", "curve", "additive"],
+        arms=["random", "line_point", "affine", "curve", "chord", "snap", "oracle", "additive"],
         lams=[0.0],
         mults=[0.0],
         table=table,
+        point_targets={"oracle": {1.0: acts.mean(0)}},
+        random_dirs=2,
         bs=3,
     )
-    assert len(res["arm"]) == 6 and np.allclose(res["value"], res["value0"][None]) and not res["kl_task"].any()
+    assert len(res["arm"]) == 10 and np.allclose(res["value"], res["value0"][None]) and not res["kl_task"].any()
+    assert {"random_0", "random_1", "oracle", "chord", "snap"} <= set(res["arm"].tolist())
     assert not res["kl_neutral"].any()
     one = passes.steer_eval(
         model,
@@ -246,7 +249,7 @@ def test_zero_edits_change_nothing_through_the_steering_pass():
         ros=ros,
         neutral=nrows,
         targets=[1.0],
-        arms=["line"],
+        arms=["line_point"],
         lams=[1.0],
         table=table,
         bs=3,
@@ -297,36 +300,36 @@ TABLE = {"levels": [0, 8], "mean": [0, 0], "sd": [0, 0], "n": [1, 1]}
 def test_a_budget_below_the_lambda_grid_gets_no_verdict():
     """/tmp/review/vacuous.py: the curve removes 9x more error per lambda, but the first lambda's KL (1.5 nats) is far
     above the anchored budget (0.03). Interpolating both arms toward the unsteered point called that 'line enough'."""
-    res = _arms_res({"line": 0.05, "curve": 0.45}, {0.05: 1.5, 0.1: 3.0, 0.2: 6.0})
-    family = [("line_vs_curve", "anchor")]
+    res = _arms_res({"affine": 0.05, "curve": 0.45}, {0.05: 1.5, 0.1: 3.0, 0.2: 6.0})
+    family = [("affine_vs_curve", "anchor")]
     a = analysis.analyse_arms(res, budgets={"anchor": 0.03}, sesoi=0.10, table=TABLE, family=family, n_boot=500)
     entry = a["by_budget"]["anchor"]
-    c = entry["comparisons"]["line_vs_curve"]
+    c = entry["comparisons"]["affine_vs_curve"]
     assert c["verdict"] == "unreached" and c["unreached_targets"] == [1.0, 4.0, 7.0] and "estimate" not in c
-    assert entry["arms"]["line"]["error"]["mean"] is None and entry["arms"]["line"]["lam"] == {
+    assert entry["arms"]["affine"]["error"]["mean"] is None and entry["arms"]["affine"]["lam"] == {
         1.0: None,
         4.0: None,
         7.0: None,
     }
     assert "holm" not in a  # nothing to correct: no verdict entered the family
-    assert entry["comparisons"]["unsteered_vs_line"]["verdict"] == "unreached"
+    assert entry["comparisons"]["unsteered_vs_affine"]["verdict"] == "unreached"
     reached = analysis.analyse_arms(res, budgets={"kl_1.5": 1.5}, sesoi=0.10, table=TABLE, n_boot=500)
-    assert reached["by_budget"]["kl_1.5"]["comparisons"]["line_vs_curve"]["verdict"] == "curve better"
+    assert reached["by_budget"]["kl_1.5"]["comparisons"]["affine_vs_curve"]["verdict"] == "curve better"
 
 
 def test_line_enough_needs_the_steerability_gate():
     """Inside the grid, but neither arm moves the error by more than the SESOI: equivalence would be vacuous."""
     grid = {0.005: 0.01, 0.01: 0.02, 0.02: 0.04}
-    weak = _arms_res({"line": 0.01, "curve": 0.012}, grid)
-    a = analysis.analyse_arms(weak, budgets={"b": 0.03}, sesoi=0.10, table=TABLE, family=[("line_vs_curve", "b")],
+    weak = _arms_res({"affine": 0.01, "curve": 0.012}, grid)
+    a = analysis.analyse_arms(weak, budgets={"b": 0.03}, sesoi=0.10, table=TABLE, family=[("affine_vs_curve", "b")],
                               n_boot=500)  # fmt: skip
-    c = a["by_budget"]["b"]["comparisons"]["line_vs_curve"]
+    c = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
     assert c["verdict"] == "not steerable" and not c["steerability"]["steerable"]
     assert stats_tost_inside(c) and not a["holm"][0]["line_enough"]
-    strong = _arms_res({"line": 0.5, "curve": 0.5}, grid)
-    b = analysis.analyse_arms(strong, budgets={"b": 0.03}, sesoi=0.10, table=TABLE, family=[("line_vs_curve", "b")],
+    strong = _arms_res({"affine": 0.5, "curve": 0.5}, grid)
+    b = analysis.analyse_arms(strong, budgets={"b": 0.03}, sesoi=0.10, table=TABLE, family=[("affine_vs_curve", "b")],
                               n_boot=500)  # fmt: skip
-    c2 = b["by_budget"]["b"]["comparisons"]["line_vs_curve"]
+    c2 = b["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
     assert c2["steerability"]["steerable"] and c2["steerability"]["lo"] > 0.1
     assert c2["verdict"] == "line enough" and b["holm"][0]["line_enough"]
     assert c2["n_clusters"] == 8 and c2["ci90_t"] is not None  # 8 templates: the small-G t interval is computed
@@ -348,7 +351,7 @@ def _contrast_res(mode: str) -> tuple[dict, dict]:
         conds[("unsteered", 0.0, h)] = v0
         for lam in (0.1, 1.0):
             goal = 0.3 if mode == "pull" else 0.1 + 0.1 * h
-            conds[("line", lam, h)] = (1 - lam) * v0 + lam * goal
+            conds[("affine", lam, h)] = (1 - lam) * v0 + lam * goal
     keys = list(conds)
     value = np.array([conds[k] for k in keys])
     err = np.abs(value - np.array([0.1 + 0.1 * h for _, _, h in keys])[:, None])
@@ -362,15 +365,15 @@ def _contrast_res(mode: str) -> tuple[dict, dict]:
 
 def test_layer_rule_efficacy_ignores_the_pull_every_target_shares():
     pull, table = _contrast_res("pull")
-    line, zero = analysis.at_budget(pull, "line", 0.1), analysis.at_budget(pull, "unsteered", 0.0)
+    line, zero = analysis.at_budget(pull, "affine", 0.1), analysis.at_budget(pull, "unsteered", 0.0)
     assert np.mean(line["error"]) < 0.5 * np.mean(zero["error"])  # the old 1 - e_line / e_0 called this efficacy
-    eff = analysis.contrast_efficacy(pull, "line", 0.1, table)
+    eff = analysis.contrast_efficacy(pull, "affine", 0.1, table)
     assert eff["efficacy"] == pytest.approx(0.0, abs=1e-9) and eff["lam"] == pytest.approx(1.0)
     track, _ = _contrast_res("track")
-    assert analysis.contrast_efficacy(track, "line", 0.1, table)["efficacy"] == pytest.approx(1.0)
-    mid = analysis.contrast_efficacy(track, "line", 0.055, table)  # halfway between the lambdas' KL
+    assert analysis.contrast_efficacy(track, "affine", 0.1, table)["efficacy"] == pytest.approx(1.0)
+    mid = analysis.contrast_efficacy(track, "affine", 0.055, table)  # halfway between the lambdas' KL
     assert mid["lam"] == pytest.approx(0.55) and 0 < mid["efficacy"] < 1
-    below = analysis.contrast_efficacy(track, "line", 0.001, table)
+    below = analysis.contrast_efficacy(track, "affine", 0.001, table)
     assert below["status"] == "unreached" and np.isnan(below["efficacy"])
 
 
@@ -486,3 +489,122 @@ def test_per_level_caps_each_level_or_spreads_a_total():
     assert (prompts.per_level(lv, 4, seed=0, total=True) == prompts.per_level(lv, 2, seed=0)).all()  # ceil(4 / 3)
     assert len(prompts.per_level(lv, None, seed=0)) == len(prompts.per_level(lv, 99, seed=0, total=True)) == 16
     assert (prompts.per_level(lv, 2, seed=0) == prompts.per_level(lv, 2, seed=0)).all()
+
+
+def test_margin_is_half_the_mean_gap_between_neighbouring_training_levels():
+    lv = np.repeat([0.0, 1.0, 2.0, 3.0, 4.0], 4)
+    vals = np.repeat([0.1, 0.9, 0.3, 0.5, 0.6], 4)  # level 1 is held out, so its 0.9 never enters
+    m = analysis.margin(vals, lv, [0.0, 2.0, 3.0, 4.0], 0.5, "behaviour")
+    assert m["gaps"] == pytest.approx([0.2, 0.2, 0.1]) and m["value"] == pytest.approx(0.5 * 0.5 / 3)
+    months = analysis.margin(np.zeros(12), np.arange(12.0), [0, 2, 3, 5, 6, 8, 9, 11], 0.5, "level")
+    assert months["value"] == pytest.approx(0.5 * 11 / 7)  # target "level": the gaps are the level steps
+    spec = JobSpec(id="x", exp="exp13_analyze", model="qwen3.6-27b", question="q", why_it_matters="w",
+                   sesoi={"half_gap": 0.5})  # fmt: skip
+    assert analysis.sesoi_of(spec, m) == m["value"]
+    with pytest.raises(ValueError, match="frozen by the pick"):
+        analysis.sesoi_of(spec)
+
+
+def test_line_enough_needs_the_months_positive_control():
+    grid = {0.005: 0.01, 0.01: 0.02, 0.02: 0.04}
+    strong = _arms_res({"affine": 0.5, "curve": 0.5, "line_point": 0.5}, grid)
+
+    def run(gate_a: dict | None) -> tuple[dict, dict]:
+        a = analysis.analyse_arms(strong, budgets={"b": 0.03}, sesoi=0.10, table=TABLE,
+                                  family=[("affine_vs_curve", "b")], n_boot=300)  # fmt: skip
+        return a, analysis.positive_control(a, gate_a)
+
+    a, pc = run(None)
+    assert not pc["passed"] and not a["holm"][0]["line_enough"]
+    for name in ("affine_vs_curve", "line_point_vs_curve"):
+        assert a["by_budget"]["b"]["comparisons"][name]["verdict"] == "undetermined: positive control not passed"
+    failed = {"tasks": {"months": {"positive_control": {"verdict": "line enough"}}}}
+    assert not run(failed)[1]["passed"]
+    passed = {"tasks": {"months": {"positive_control": {"verdict": "curve better"}}}}
+    a, pc = run(passed)
+    assert pc["passed"] and a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
+    assert a["holm"][0]["comparison"] == "affine_vs_curve" and len(a["holm"]) == 1  # Holm over the primary set
+
+
+def test_random_arm_is_the_median_of_its_directions():
+    grid = {0.05: 1.0, 0.1: 2.0}
+    res = _arms_res({f"random_{k}": g for k, g in enumerate((0.0, 0.2, 0.9))} | {"affine": 0.5}, grid)
+    m = analysis.arms_at(res, 1.5)
+    each = [analysis.at_budget(res, f"random_{k}", 1.5)["error"] for k in range(3)]
+    np.testing.assert_allclose(m["random"]["error"], np.median(np.stack(each), 0))
+    a = analysis.analyse_arms(res, budgets={"b": 1.5}, sesoi=0.1, table=TABLE, n_boot=200)
+    d = a["by_budget"]["b"]["arms"]["random"]["directions"]
+    assert d["n"] == 3 and d["min"] < d["median"] < d["max"]
+    assert a["by_budget"]["b"]["comparisons"]["random_vs_affine"]["verdict"] in ("affine beats random", "undetermined")
+    fr = analysis.frontier(res)
+    assert "random" in fr and not any(k.startswith("random_") for k in fr) and fr["random"]["directions"] == 3
+
+
+def test_capability_accuracy_is_read_at_the_budget():
+    res = _arms_res({"affine": 0.5}, {0.05: 1.0, 0.1: 2.0})
+    acc = np.where(res["lam"][:, None] == 0.1, 0.0, 1.0) * np.ones((len(res["arm"]), 4))  # the bigger lambda: all wrong
+    res.update(acc_qa=acc, qa_row=np.array([f"q{i}" for i in range(4)]))
+    m = analysis.at_budget(res, "affine", 1.5)  # halfway between the lambdas' KL
+    assert m["acc_qa"] == pytest.approx(np.full(12, 0.5))
+    a = analysis.analyse_arms(res, budgets={"b": 1.5}, sesoi=0.1, table=TABLE, n_boot=200)
+    assert a["by_budget"]["b"]["arms"]["affine"]["qa_accuracy"]["mean"] == pytest.approx(0.5)
+    assert a["by_budget"]["b"]["arms"]["unsteered"]["qa_accuracy"]["mean"] == pytest.approx(1.0)
+
+
+def test_qa_rows_and_persistence_on_a_tiny_model():
+    from curveline.tasks import qa
+
+    assert len(qa.questions()) == 100 and len({q[0] for q in qa.questions()}) == 100
+    model, tok = tiny.model("llama"), tiny.tokenizer("qwen")
+    for spec, t in ((QWEN, tok), (GEMMA2, tiny.tokenizer("gemma2"))):  # chat items; "Question:...Answer:" for base
+        ctx = pipeline.Ctx(model, t, spec, {}, dict(pipeline.DEFAULTS), 0)
+        rows, gold = pipeline.qa_rows(ctx, 5)
+        assert len(rows) == len(gold) == 5 and all(gold)
+        assert t.decode(rows[0].ids).rstrip().endswith("Answer:")
+    items = _budget_items(4)
+    rows = prompts.make_rows(tok, QWEN, items, read="decision")
+    acts = passes.harvest(model, tok, rows, [0], {})[0][0]
+    fit = analysis.fit_arms(acts, prompts.levels_of(rows), None, k_pca=2)
+    fns = {a: steer.arm_fn(fit, a, 1.0, 0.5) for a in ("line_point", "affine")}
+    out = passes.persistence(model, tok, layer=0, n_layers=2, fit=fit, rows=rows, fns=fns, offsets=[1, 4], bs=2)
+    assert out["offsets"] == [1] and set(out["arms"]) == {"line_point", "affine"}
+    assert all(np.isfinite(v["1"]) for arm in out["arms"].values() for v in arm.values() if v["1"] is not None)
+
+
+def test_dev_test_split_keeps_every_rendering_of_a_problem_on_one_side():
+    """Decision 4 Dec (months): dev_by an Item field (meta.base) splits whole problems, stratified by level."""
+    rows = [prompts.Row(f"p{b}-r{k}", f"p{b}-r{k}", f"t{k}", "decision", float(b % 6), [1]) for b in range(36)
+            for k in range(8)]  # fmt: skip
+    units = [r.id.split("-r")[0] for r in rows]  # 8 renderings per problem, 6 problems per level
+    s = prompts.splits(rows, dev_frac=0.34, seed=0, units=units)
+    side = {}
+    for u, d in zip(units, s["dev"], strict=True):
+        side.setdefault(u, set()).add(bool(d))
+    assert all(len(v) == 1 for v in side.values())  # no problem on both sides
+    per_level = Counter(float(u[1:]) % 6 for u, v in side.items() if v == {True})
+    assert set(per_level.values()) == {2}  # 2 of 6 problems per level in dev
+
+
+def test_levels_from_a_measured_value_under_one_fixed_prompt(tmp_path):
+    """Decision 4 Dec: confidence / refusal geometry fits natural variation under one prompt, binned by the measured
+    agreement (or refusal rate) of each item."""
+    items = _budget_items(6)
+    run = tmp_path / "gate"
+    run.mkdir()
+    io.write_json(run / "done.json", {"status": "ok"})
+    vals = [0.05, 0.3, 0.5, 0.95, 1.0, None]
+    io.write_jsonl(run / "per_item.jsonl", [{"id": it.id, "agreement": v} for it, v in zip(items, vals, strict=True)])
+    out = pipeline.measured_levels(items, {"run": str(run), "key": "agreement", "bins": [0, 0.25, 0.5, 0.75, 1.0]})
+    assert [it.levels["measured"] for it in out] == [0.0, 1.0, 2.0, 3.0, 3.0]  # the last bin is closed
+    assert all(it.level_key == "measured" for it in out) and len(out) == 5  # no measurement: dropped
+
+
+def test_nuisance_ladder_variants_keep_the_item_together():
+    items = _budget_items(2)
+    lad = prompts.nuisance_ladder(items, 3)
+    assert len(lad) == 6 and [it.levels["variant"] for it in lad[:3]] == [0.0, 1.0, 2.0]
+    assert {it.template for it in lad[:3]} == {items[0].template} and lad[0].meta["base"] == items[0].meta["base"]
+    last_user = [m for m in lad[1].msgs if m["role"] == "user"][-1]["content"]
+    assert last_user.startswith(prompts.NUISANCE_PREFIXES[1]) and lad[1].level_key == "variant"
+    with pytest.raises(ValueError):
+        prompts.nuisance_ladder(items, 1)

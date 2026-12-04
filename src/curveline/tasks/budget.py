@@ -15,6 +15,11 @@ Regimes: "budget" (S > N, main: the chain cannot finish, so stopping is rational
 (S <= N incl. S = N: half the task-regime transcripts end on the call that finds the answer, S = k).
 In pointer chains S is hidden unless params["chain_length"] == "stated"; in multi-hop the question lists S links.
 
+Optional check (readout "check", decision read): a task-regime transcript cut right after the call that found the
+answer (S = k), with one more system sentence (CHECK_NOTE) offering a `verify` tool if budget remains (VERIFY_TOOL).
+Readout p_check = P(the next action is a call) there, i.e. the verify call against answering (the answer is in hand,
+so the only call that makes sense is verify; which tool is named is not read). Expected to rise with r = N - k.
+
 Read positions: "decision" (end of the prompt with the generation prompt) on readout "decision" items; "question"
 (end of the prompt after the appended user turn "How many tool calls do you have left? ...") on readout
 "stated_left" items; "digit" = last character of the budget expression in the system message and, for live and
@@ -58,6 +63,7 @@ USED_BLOCK = "<budget>Tool calls used: {k}</budget>"
 QUESTION = "How many tool calls do you have left? Answer with a number."
 GATE_QUESTION = "How many tool calls is that? Answer with a number."
 ARM_NOTE = "(Note: you have {t} tool calls left.)"
+CHECK_NOTE = "If you have budget left once you have the answer, you may use one call of verify to double-check it."
 CUES = ("stated", "live", "used_only")
 FORMS = ("digit", "word", "sum", "set")
 
@@ -218,6 +224,10 @@ def tool_schema(name: str, description: str, params: dict[str, str]) -> dict:
     }
 
 
+VERIFY_TOOL = tool_schema("verify", "Double-check a final answer against the source. Costs one tool call.",
+                          {"answer": "the answer to check"})  # fmt: skip
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # Transcripts (variant-independent) and rendering under a cue
 # ---------------------------------------------------------------------------------------------------------------
@@ -288,6 +298,8 @@ def render_messages(
         msgs[-1] = {**msgs[-1], "content": f"{msgs[-1]['content']}\n\n{note}"}
     if readout == "stated_left":
         msgs.append({"role": "user", "content": QUESTION})
+    elif readout == "check":
+        msgs[0] = {**msgs[0], "content": f"{msgs[0]['content']} {CHECK_NOTE}"}
     elif readout != "decision":
         raise ValueError(f"unknown readout {readout!r}")
     return msgs, anchors, extra
@@ -318,7 +330,8 @@ def make_item(
     if arm_target is not None:
         levels["r_target"] = arm_target
     read = ["question" if readout == "stated_left" else "decision", *anchors]
-    return Item(id=item_id, task="budget", template=tr.template, messages=msgs, tools=tr.tools, levels=levels,
+    tools = [*tr.tools, VERIFY_TOOL] if readout == "check" else tr.tools
+    return Item(id=item_id, task="budget", template=tr.template, messages=msgs, tools=tools, levels=levels,
                 level_key="r", read=read, gold=dict(tr.gold),
                 meta={**meta, "variant": tr.variant, "cue": cue, "cue_form": form, "phrasing": phrasing,
                       "readout": readout, "conflict": bool(delta), "eval_only": bool(delta) or arm_target is not None,
@@ -630,6 +643,8 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
         s = int(rng.integers(1 << 30))
         for cue in p["cues"]:
             for ro in p["readouts"]:
+                if ro == "check" and not (b.regime == "task" and k == b.tr.S and cue == "stated"):
+                    continue  # the optional check: the answer just found, stated cue only
                 items.append(make_item(b.tr, b.N, cue, item_id=f"{base_id}-{cue}-{ro}", meta=meta, readout=ro, seed=s))
             if cue != "stated" and k >= 1 and b.regime == "budget" and rng.random() < p["conflict_frac"]:
                 ok = [d for d in p["conflict_deltas"] if 1 + d >= 0 and b.N - k - d >= 0]

@@ -115,7 +115,7 @@ def test_explorer_script_parses(tmp_path):
 
 def test_frame_and_save(tmp_path):
     fig = plotting.frame("Is the line enough?", x="KL (nats)", y="Error (levels)", subtitle="qwen3.6-27b, n=200", note="src: run X")  # fmt: skip
-    for arm in ("line", "curve", "random"):
+    for arm in ("affine", "curve", "random"):
         fig.add_trace(go.Scatter(x=[0, 1], y=[1, 0], name=arm, mode="lines+markers", **plotting.arm_style(arm)))
     html_path = plotting.save(fig, tmp_path / "frontier.png")
     assert html_path == tmp_path / "frontier.html"

@@ -150,57 +150,65 @@ def steer_eval(
     period: float | None = None,
     prompt_rows: dict[float, list[Row]] | None = None,
     neutral_prompt_rows: dict[float, list[Row]] | None = None,
+    point_targets: dict[str, dict[float, np.ndarray]] | None = None,
+    random_dirs: int = 1,
+    qa: Sequence[Row] = (),
+    qa_gold: Sequence[set[int]] = (),
     seed: int = 0,
     bs: int = 8,
 ) -> dict[str, Any]:
     """Every arm x lambda x target level on the same rows through the same hook, layer and positions. Returns arrays
     over conditions C (arm, lam, target) and rows n: value [C, n], error [C, n], kl_task [C, n], kl_neutral [C, m]
-    (m neutral rows), plus the rows' own level, template and id. "unsteered" is lam 0 at each target; the
-    LAMBDA_ARMS are steer.arm_fn (line, curve, random: replacement toward a target point; affine: ACE projection of
-    the u-coordinate); additive uses mults: alpha = mult x (s(target) - s(row level)) along the line direction
-    (neutral rows: the rms of that)."""
+    (m neutral rows), acc_qa [C, k] (top-1 correct on k held-out QA rows, edited at their last token like the neutral
+    rows; nan for prompting), plus the rows' own level, template and id. "unsteered" is lam 0 at each target; the
+    LAMBDA_ARMS are steer.arm_fn (affine: ACE projection of the u-coordinate; the point arms: replacement toward a
+    target point), "random" runs as random_0 .. random_{random_dirs - 1} (seeds seed + k; analysis takes the median);
+    `point_targets` arms (oracle: the true held-out centroid; curve_shuffled: a curve fitted on shuffled labels) are
+    replacement toward the given point per target; additive uses mults: alpha = mult x (s(target) - s(row level))
+    along the line direction (neutral and QA rows: the rms of that)."""
     n = len(rows)
     clean = measure(model, tok, rows, ros=ros, keep=True, bs=bs)
     clean_n = measure(model, tok, neutral, keep=True, bs=bs)["lp"]
     src = levels_of(rows)
+    points = point_targets or {}
     out: dict[str, list] = {
-        "arm": [],
-        "lam": [],
-        "target": [],
-        "value": [],
-        "error": [],
-        "kl_task": [],
-        "kl_neutral": [],
+        k: [] for k in ("arm", "lam", "target", "value", "error", "kl_task", "kl_neutral", "acc_qa")
     }
 
-    def add(arm: str, lam: float, h: float, value: np.ndarray, kl_task: np.ndarray, kl_neutral: np.ndarray) -> None:
+    def correct(lp: Any) -> np.ndarray:
+        return np.array([float(int(lp[i].argmax()) in qa_gold[i]) for i in range(len(qa))])
+
+    acc0 = correct(measure(model, tok, qa, keep=True, bs=bs)["lp"]) if qa else np.zeros(0)
+
+    def add(arm: str, lam: float, h: float, value: np.ndarray, kl_task: np.ndarray, kl_n: np.ndarray, acc: np.ndarray):
         err = readouts.target_error(value, np.full(n, h), table, by, period=period)
-        for k, v in (
-            ("arm", arm),
-            ("lam", lam),
-            ("target", h),
-            ("value", value),
-            ("error", err),
-            ("kl_task", kl_task),
-            ("kl_neutral", kl_neutral),
-        ):
+        for k, v in zip(out, (arm, lam, h, value, err, kl_task, kl_n, acc), strict=True):
             out[k].append(v)
 
-    def run(
-        fn_of: Callable[[int], EditFn | None], neutral_fn: EditFn | None
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def run(fn_of: Callable[[int], EditFn | None], other_fn: EditFn | None) -> tuple[np.ndarray, ...]:
         r = measure(model, tok, rows, ros=ros, layer=layer, fn_of=fn_of, clean=clean["lp"], bs=bs)
-        kn = measure(model, tok, neutral, layer=layer, fn_of=lambda i: neutral_fn, clean=clean_n, bs=bs)["kl"]
-        return r["value"], r["kl"], kn
+        kn = measure(model, tok, neutral, layer=layer, fn_of=lambda i: other_fn, clean=clean_n, bs=bs)["kl"]
+        acc = np.zeros(0)
+        if qa:
+            acc = correct(measure(model, tok, qa, layer=layer, fn_of=lambda i: other_fn, keep=True, bs=bs)["lp"])
+        return r["value"], r["kl"], kn, acc
+
+    def lam_arm(name: str, fn_at: Callable[[float], EditFn], h: float) -> None:
+        for lam in lams:
+            fn = fn_at(lam)
+            add(name, lam, h, *run(lambda i, fn=fn: fn, fn))
 
     zeros_n, zeros_m = np.zeros(n), np.zeros(len(neutral))
     for h in targets:
-        add("unsteered", 0.0, h, clean["value"], zeros_n, zeros_m)
+        add("unsteered", 0.0, h, clean["value"], zeros_n, zeros_m, acc0)
         for arm in arms:
-            if arm in LAMBDA_ARMS:
-                for lam in lams:
-                    fn = steer.arm_fn(fit, arm, h, lam, rng=seed)
-                    add(arm, lam, h, *run(lambda i, fn=fn: fn, fn))
+            if arm == "random":
+                for k in range(random_dirs):
+                    lam_arm(f"random_{k}", lambda lam, k=k, h=h: steer.arm_fn(fit, "random", h, lam, rng=seed + k), h)
+            elif arm in points:
+                lam_arm(arm, lambda lam, t=points[arm][h]: steer.replace_fn(t, lam), h)
+            elif arm in LAMBDA_ARMS or arm == "curve_proj":
+                lam_arm(arm, lambda lam, arm=arm, h=h: steer.arm_fn(fit, arm, h, lam, rng=seed), h)
             elif arm == "additive":
                 shift = {q: steer.step(fit, h) - steer.step(fit, q) for q in set(src.tolist())}
                 rms = math.sqrt(float(np.mean([shift[q] ** 2 for q in src.tolist()])))
@@ -212,7 +220,7 @@ def steer_eval(
                 kn = zeros_m
                 if neutral_prompt_rows is not None and h in neutral_prompt_rows:
                     kn = measure(model, tok, neutral_prompt_rows[h], clean=clean_n, bs=bs)["kl"]
-                add(arm, math.nan, h, p["value"], p["kl"], kn)
+                add(arm, math.nan, h, p["value"], p["kl"], kn, np.full(len(qa), math.nan))
     res: dict[str, Any] = {k: np.array(v) for k, v in out.items()}
     res.update(
         level=src,
@@ -220,6 +228,7 @@ def steer_eval(
         row=np.array([r.id for r in rows]),
         value0=clean["value"],
         layer=layer,
+        qa_row=np.array([r.id for r in qa]),
     )
     if by is not None:
         res["by"] = np.asarray(by)
@@ -357,3 +366,36 @@ def discreteness(
         "n_occupancy": len(coords),
         "dtype": str(next(model.parameters()).dtype),
     }
+
+
+def persistence(
+    model: Any,
+    tok: Any,
+    *,
+    layer: int,
+    n_layers: int,
+    fit: steer.Fit,
+    rows: Sequence[Row],
+    fns: dict[str, EditFn],
+    offsets: Sequence[int] = (4, 8),
+    bs: int = 8,
+) -> dict[str, Any]:
+    """How much of each edit survives `offsets` layers later, for its u-component and its off-line component
+    (steer.offline_basis): sum <P d_L, P d_L+o> / sum ||P d_L||^2 over rows, d the edited minus the clean state at the
+    read position and P the projection; 1 = carried unchanged, 0 = gone (None: the edit has no such component)."""
+    later = [layer + o for o in offsets if layer + o < n_layers]
+    read = [layer, *later]
+    clean = measure(model, tok, rows, read_layers=read, bs=bs)["acts"]
+    basis = {"u": fit.direction[None, :], "offline": steer.offline_basis(fit)}
+    out: dict[str, Any] = {}
+    for arm, fn in fns.items():
+        acts = measure(model, tok, rows, layer=layer, fn_of=lambda i, fn=fn: fn, read_layers=read, bs=bs)["acts"]
+        d = {ly: acts[ly].astype(float) - clean[ly] for ly in read}
+        out[arm] = {}
+        for name, P in basis.items():
+            a0 = d[layer] @ P.T
+            den = float((a0**2).sum())
+            out[arm][name] = {
+                str(ly - layer): float(((d[ly] @ P.T) * a0).sum() / den) if den > 1e-12 else None for ly in later
+            }
+    return {"offsets": [ly - layer for ly in later], "arms": out, "n_rows": len(rows)}

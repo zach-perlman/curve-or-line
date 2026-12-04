@@ -150,13 +150,16 @@ class Fit:                     # everything the arms need, fitted on training it
     steps: dict[float, float]  # level -> step along `direction` (calibrated line)
     ref: np.ndarray            # ACE-style reference point (e.g. mean of the "off" class); affine uses ref·direction
 def fit(acts: np.ndarray, levels: np.ndarray, *, k_pca=3, ref_mask=None) -> Fit
-def target(fit: Fit, arm: str, level: float, rng=None) -> np.ndarray   # point arms {"line","curve","random"}
-    # line: mean + step(level)*direction (steps interpolated monotonically for held-out levels)
+def target(fit: Fit, arm: str, level: float, rng=None) -> np.ndarray   # point arms (POINT_ARMS)
+    # line_point: mean + step(level)*direction (the calibrated line as a point; steps interpolated monotonically)
     # curve: point on natural cubic spline through PCA-space centroids
+    # chord: straight between the two neighbouring training centroids; snap: the nearest training centroid
     # random: mean + RMS(training steps) * random unit direction (seeded; the same norm at every level)
-def arm_fn(fit, arm, level, lam, rng=None) -> Callable    # every arm as a lambda-indexed edit (fixes, 4 Dec 2026):
-    # line/curve/random: replace_fn(target, lam); affine (ACE projection form, only the u-coordinate moves):
-    # h' = h + lam (ref·u + step'(level) - h·u) u, step' measured from the reference (= the line's u-position)
+def arm_fn(fit, arm, level, lam, rng=None) -> Callable    # every arm as a lambda-indexed edit:
+    # point arms: replace_fn(target, lam); affine (the HEADLINE line, ACE projection form, only the u-coordinate
+    # moves): h' = h + lam (ref·u + step'(level) - h·u) u; curve_proj (optional): span_fn(pca, curve point, lam)
+# Not fitted: oracle (the true held-out centroid, a ceiling) and curve_shuffled (the curve of a fit on shuffled
+# labels, a negative control) are replacement arms with targets from pipeline.point_targets.
 def replace_fn(target: np.ndarray, lam: float) -> Callable   # h' = (1 - lam) h + lam * target
 def add_fn(direction: np.ndarray, alpha: float) -> Callable  # secondary additive arm h + alpha v
 def offline_fns(fit, target_acts) -> tuple[Callable, Callable]   # sufficiency swap / necessity mean-ablation of the
@@ -220,15 +223,26 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
 - Budget: stated-once cue is PRIMARY (live counter and a "used: k" variant are conditions); transcripts from both
   pointer chains (exactly S calls needed; S > N budget-binding main, S <= N task-binding control) and templated
   multi-hop tasks, plus tau2-bench replay for realism. Readouts: stated calls left (digit distribution after
-  "How many tool calls do you have left?"), P(another call vs answer), over-budget rate. Hold out every third r.
+  "How many tool calls do you have left?", secondary), P(another call vs answer), P(verify call) on optional-check
+  transcripts (p_check, 4 Dec), over-budget rate; exp03 recommends p_call or p_check as the primary by gradedness in r.
+  Hold out every third r. Number-token control: the geometry refitted on digit-free budget forms (word, sum, set).
 - Lists: closed sets the model enumerates perfectly; canonical, alphabetical and any-order conditions.
-- Optional rungs coded too: response length sweep (N = 5..512 words) and synthetic ABC (never TheSession/IrishMAN).
-- Confidence: agreement over 20 samples, split by correctness; 7-rung within-item context ladder.
+- Core rungs: 0 (known curves), budgets, lists, confidence, refusal. Length (N = 5..512 words) and synthetic ABC are
+  PARKED (4 Dec): code kept, out of the run order.
+- Confidence: agreement over 20 samples, split by correctness; 7-rung within-item context ladder. Geometry (4 Dec) is
+  fitted on natural variation under ONE fixed prompt, items binned by measured agreement (refusal: refusal rate); the
+  ladder only defines steering targets; a nuisance ladder (behaviour-neutral prompt variants, one per level) gives the
+  curvature floor the real kappa must beat.
 - Refusal: pilot a ~7-rung strictness ladder, keep rungs monotone within category; borderline/over-refusal data only,
   no CBRN/weapons; completions stay local; no refusal-lowering vectors published. Scorer Qwen3Guard-Gen-0.6B.
-- Six arms, each a lambda-indexed family (replacement form; affine in ACE's projection form, fixes 4 Dec 2026);
-  matched KL (budgets below the lambda grid: no verdict); TOST at SESOI X = 10 points behind a steerability gate;
-  cluster bootstrap over base transcripts within templates (budget); layer chosen by a rule on a dev split, then frozen.
+- Arms (4 Dec): the HEADLINE is affine (one direction, ACE projection form) vs curve; line_point (the calibrated line
+  as a replacement point) vs curve is the secondary path-shape comparison; Holm over the primary set only. Controls:
+  random (median of 10 directions), prompting, unsteered, additive, oracle (ceiling), snap, chord, curve_shuffled
+  (negative), persistence at L+4 / L+8, QA accuracy beside KL. No gradient-optimised line. Matched KL (budgets below
+  the lambda grid: no verdict); the margin is half the mean behaviour gap between neighbouring training levels on
+  unsteered dev data, frozen by the pick; TOST at that margin behind a steerability gate and the months positive
+  control (Gate A's months must be "curve better"); cluster bootstrap over base transcripts within templates
+  (budget); layer chosen by a rule on a dev split, then frozen. Months: dev/test split by problem.
 - Verification: VERIFIED.md cards + standalone recompute scripts (stdlib only, no repo imports) + ~10 fixed-seed
   examples per claim; job YAML with pilot history and deviations log.
 - Steered generation through HF hooks only; vLLM only for unsteered sampling (prefix caching off).

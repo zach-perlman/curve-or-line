@@ -34,8 +34,8 @@ decision_rule: >-
   Gate A passes for a task iff (1) geometry.analyse at the rule-chosen layer gives verdict "curved" (p_curve < 0.05 and
   p_linear < 0.05, 1000 null draws) and is not a line plus an end-level hinge (line_plus_hinge false: neither verdict
   without one end level is "line"; added 4 Dec, a line with an end detector otherwise passes (1) and (2)), (2) the off-line sufficiency patch's improvement minus random subspaces has a
-  lower 95% bound > params.patch_floor (PROPOSED 4 Dec, needs Zach's OK: half the task's SESOI, 0.05 in P(newline),
-  0.25 months; "> 0" let rounding noise pass) for random subspaces inside AND outside the top PCs (cluster bootstrap over source chunks for
+  lower 95% bound > params.patch_floor (PROPOSED 4 Dec, needs Zach's OK: unset = half the task's margin, the margin
+  being half the mean behaviour gap between neighbouring training levels; "> 0" let rounding noise pass) for random subspaces inside AND outside the top PCs (cluster bootstrap over source chunks for
   linepos and over (start month, offset) problems for months; with fewer than 30 clusters the wider of that and a t
   interval on cluster means), and (3) for both planted lines (even, log; real activations with permuted rows plus a line code carrying
   the real between-level variance) the verdict is not "curved" and the same patch test does not pass. Gate A passes iff
@@ -57,11 +57,11 @@ n:
   n_null: 1000
   books: 5
 seeds: [0]
-sesoi: {points: 10}
+sesoi: {half_gap: 0.5}  # margin: half the mean behaviour gap between neighbouring training levels (pick)
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
-  earliest layer within 90% of the max of dev-split CV R2 x line efficacy at a fixed small KL (0.05 nats on neutral
-  prompts), among the 6 layers with the highest dev CV R2
+  earliest layer within 90% of the max of dev-split CV R2 x line_point efficacy at a fixed small KL (0.05 nats on
+  neutral prompts), among the 6 layers with the highest dev CV R2
 pilot_history: []
 deviations: []
 params:
@@ -92,9 +92,8 @@ params:
       readouts: [p_newline]
       readout: p_newline
       behaviour_by: next_len
-      patch_floor: 0.05  # PROPOSED 4 Dec (audit), needs Zach's OK: half the SESOI (P(newline))
       split: {every: 3, offset: 1, extrap: null, dev_frac: 0.3, dev_by: template}
-      arms: [random, line, affine, curve, additive]
+      arms: [random, line_point, affine, curve, chord, snap, oracle, curve_shuffled, additive]
     months:
       task_params: {kinds: [raw]}
       read: decision
@@ -103,11 +102,9 @@ params:
       readout: months
       target: level
       period: 12
-      sesoi: 0.5
-      patch_floor: 0.25  # PROPOSED 4 Dec (audit), needs Zach's OK: half the SESOI (months)
       cluster_by: meta.base  # geometry units: the (start, offset) problem; its 8 renderings are not independent
       cluster: meta.base  # the (start month, offset) problem, shared by its templates and offset forms
-      split: {every: 3, offset: 1, extrap: null, dev_frac: 0.3, dev_by: item}
+      split: {every: 3, offset: 1, extrap: null, dev_frac: 0.3, dev_by: meta.base}  # whole problems on one side
   smoke_params:
     tasks:
       linepos:
@@ -121,4 +118,4 @@ params:
         readout: p_newline
         behaviour_by: null
         split: {every: 3, offset: 1, extrap: null, dev_frac: 0.3, dev_by: template}
-        arms: [random, line, affine, curve, additive]
+        arms: [random, line_point, affine, curve, chord, snap, oracle, curve_shuffled, additive]

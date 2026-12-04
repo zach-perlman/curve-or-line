@@ -19,7 +19,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-TASKS = ("budget", "lists", "length", "abc", "confidence", "refusal", "linepos", "months", "neutral")
+TASKS = ("budget", "lists", "length", "abc", "confidence", "refusal", "linepos", "months", "neutral", "qa")
 
 
 @dataclass(kw_only=True)

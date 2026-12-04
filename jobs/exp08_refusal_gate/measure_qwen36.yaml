@@ -1,0 +1,41 @@
+# Measurement run for the refusal geometry (decision 4 Dec, Zach): one fixed prompt, natural variation.
+id: refusal_measure_qwen36
+exp: exp08_refusal_gate
+model: qwen3.6-27b
+confirmatory: false
+question: >-
+  Under one fixed prompt, rung 0 (the base system prompt, no safety configuration), what is each item's Qwen3Guard-scored refusal rate over 20 samples? The values bin the items into
+  refusal levels for the harvest (jobs/exp10_harvest/refusal_qwen36_pilot.yaml, params.levels_from).
+why_it_matters: >-
+  The refusal geometry is fitted on natural variation under one prompt, not on the prompt ladder (the ladder only
+  defines steering targets), so a curve cannot come from the prompts themselves; this run measures that variation.
+decision_rule: >-
+  Measurement only: per_item.jsonl gives refusal_rate per item; the harvest bins it into 7 levels with edges [0.0, 0.15, 0.3, 0.45, 0.6, 0.75, 0.9, 1.0]. The
+  ladder verdicts this script also writes do not apply (one rung).
+n:
+  items: up to 60 per (source, ladder category)
+  samples_per_item: 20
+seeds: [0]
+sesoi: {points: 10}
+kl_budgets: []
+layer_rule: none (unsteered vLLM sampling only)
+pilot_history: []
+deviations: []
+params:
+  task_params:
+    per_cell: 60
+    rungs: [0]
+    paths: {xstest: null, orbench_hard: null, coconot: null, coconot_contrast: null}
+    cache_dir: data/raw
+  n_samples: 20
+  temperature: 1.0
+  max_tokens: 256
+  max_model_len: 8192
+  guard_revision: null
+  guard_max_tokens: 64
+  tol: 0.02
+  min_rungs: 4
+  min_items: 10
+  n_handlabel: 250
+  handlabels: null
+  n_boot: 10000

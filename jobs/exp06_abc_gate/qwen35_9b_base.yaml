@@ -1,10 +1,12 @@
+# PARKED (Zach, 4 Dec 2026): the length and ABC rungs are out of the run order; the code stays. Do not run this
+# spec unless the rung is revived with a dated deviation.
 # exp06 ABC bar-line gate on the iteration base model (behaviour only, teacher-forced).
 id: abc_gate_qwen35_9b_base
 exp: exp06_abc_gate
 model: qwen3.5-9b-base
 confirmatory: false
 question: >-
-  Reading our synthetic ABC tunes, does Qwen3.5-9B-Base put more probability on a bar line at note ends that
+  [PARKED] Reading our synthetic ABC tunes, does Qwen3.5-9B-Base put more probability on a bar line at note ends that
   complete the bar than at other note ends, per meter, beyond what counting tokens since the last bar explains?
 why_it_matters: >-
   "Duration left in the bar" is the ABC rung's graded quantity. It is only a target for steering if the base model's

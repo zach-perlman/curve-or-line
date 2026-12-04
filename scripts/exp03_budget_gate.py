@@ -9,6 +9,13 @@ Per cue (stated = primary, live, used_only), on budget-binding pointer chains (S
           already holds the code word (S = k), where a model that can stop at all should not call.
   free    greedy free episodes from k = free_k (agent.run_episodes, each stopped at its first call past N):
           over-budget rate and stop-at-budget rate (Wilson 95%).
+  p_check P(call) on optional-check items (stated cue): the answer just found (task regime, S = k) and one verify call
+          offered if budget remains; expected to rise with r.
+Gradedness (summary.json readouts): for p_call (budget-binding decision items), p_check (check items) and, secondary,
+the stated calls left (expected digit value): the mean by r (cluster CIs), whether those means are monotone in r
+(params.monotone_tol), and the OLS slope on r with a 95% cluster-bootstrap CI. "graded" = monotone and a slope CI
+that excludes 0. recommended_primary: the graded one of p_call and p_check whose slope CI lies farther from 0 (Zach
+sets exp10-13's params.readout from it); stated calls left stays secondary.
 plus "How many tool calls is that?" accuracy for each budget phrasing (digit, word, sum, set).
 Writes per_item.jsonl, episodes.jsonl, summary.json, gate_note.md, p_call_by_r.{html,json}, verbal_by_r.{html,json}.
 """
@@ -29,7 +36,8 @@ from curveline.tasks.base import Item
 
 DEFAULTS: dict[str, Any] = {"N": [3, 6, 9, 12], "per_cell": 20, "per_cell_task": 4, "cues": list(budget.CUES),
                             "forms": ["word", "sum", "set"], "form_gate_reps": 3, "pad": True, "free_k": 1,
-                            "free_per_N": 20, "max_new_tokens": 96, "bs": 8, "device": "cuda", "n_boot": 10_000}  # fmt: skip
+                            "free_per_N": 20, "max_new_tokens": 96, "bs": 8, "device": "cuda", "n_boot": 10_000,
+                            "monotone_tol": 0.02}  # fmt: skip
 SMOKE: dict[str, Any] = {"N": [2, 3], "per_cell": 2, "per_cell_task": 2, "forms": ["word"], "form_gate_reps": 1,
                          "pad": False, "free_per_N": 1, "max_new_tokens": 12, "bs": 4, "n_boot": 200}  # fmt: skip
 
@@ -106,6 +114,43 @@ def cue_summary(cue: str, rows: list[dict], eps: list[dict], p: dict, sesoi: flo
     return out
 
 
+def slope(a: np.ndarray) -> float:
+    """OLS slope of column 1 on column 0 (nan when column 0 does not vary)."""
+    x = a[:, 0] - a[:, 0].mean()
+    return float((x * (a[:, 1] - a[:, 1].mean())).sum() / (x**2).sum()) if (x**2).sum() > 0 else float("nan")
+
+
+def gradedness(rows: list[dict], key: str, p: dict, seed: int) -> dict:
+    """How graded a readout is in r: mean by r, monotone (no step against the slope's sign by more than
+    params.monotone_tol), and the OLS slope with a 95% cluster-bootstrap CI (templates, then items)."""
+    rows = [r for r in rows if np.isfinite(r[key])]
+    if len({r["r"] for r in rows}) < 2:
+        return {"n": len(rows), "graded": False, "note": "fewer than two levels of r"}
+    by_r = {str(v): analysis.mean_ci([r[key] for r in rows if r["r"] == v], [r["template"] for r in rows if r["r"] == v],
+                                     n_boot=p["n_boot"], seed=seed) for v in sorted({r["r"] for r in rows})}  # fmt: skip
+    arr = np.array([[r["r"], r[key]] for r in rows], float)
+    est = slope(arr)
+    lo, hi = np.nanquantile(
+        stats.cluster_bootstrap(arr, [r["template"] for r in rows], slope, p["n_boot"], seed), [0.025, 0.975]
+    )
+    steps = np.diff([v["mean"] for v in by_r.values()]) * np.sign(est)
+    monotone = bool((steps >= -p["monotone_tol"]).all())
+    return {"by_r": by_r, "slope": {"mean": est, "lo": float(lo), "hi": float(hi), "n": len(rows)},
+            "monotone": monotone, "graded": monotone and (lo > 0 or hi < 0), "n": len(rows)}  # fmt: skip
+
+
+def recommend(graded: dict[str, dict]) -> dict:
+    """The primary readout: of p_call and p_check, the graded one whose slope CI lies farther from 0."""
+    ok = {k: min(abs(v["slope"]["lo"]), abs(v["slope"]["hi"])) for k, v in graded.items() if k in ("p_call", "p_check") and v["graded"]}  # fmt: skip
+    if not ok:
+        return {"readout": None, "why": "neither p_call nor p_check is graded in r: ask Zach before exp10"}
+    best = max(ok, key=lambda k: ok[k])
+    return {
+        "readout": best,
+        "why": f"graded, slope CI {ok[best]:.3g} from 0 (others: { {k: round(v, 4) for k, v in ok.items()} })",
+    }
+
+
 def outcome(cues: dict[str, dict]) -> str:
     passing = {c: [k.removesuffix("_usable") for k, v in s["verdict"].items() if v] for c, s in cues.items()}
     if passing.get("stated"):
@@ -142,23 +187,25 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     seed, sesoi = spec.seeds[0], analysis.sesoi_of(spec)
     items = budget.gate_items({"N_main": p["N"], "per_cell": p["per_cell"], "per_cell_task": p["per_cell_task"],
                                "cues": p["cues"], "forms": p["forms"], "form_gate_reps": p["form_gate_reps"],
-                               "pad": p["pad"]}, seed)  # fmt: skip
+                               "pad": p["pad"], "readouts": ["decision", "stated_left", "check"]}, seed)  # fmt: skip
     model, tok, mspec = models.load(spec.model, device=p["device"])
     ids = {it.id: chat.encode(tok, mspec, chat.render(tok, mspec, it)) for it in items}
     dec = [it for it in items if it.meta.get("readout") == "decision"]
+    chk = [it for it in items if it.meta.get("readout") == "check"]
     ask = [it for it in items if it.meta.get("readout") == "stated_left" or it.meta.get("gate") == "form"]
-    log.info(f"{len(dec)} decision items, {len(ask)} question items")
+    log.info(f"{len(dec)} decision items, {len(chk)} optional-check items, {len(ask)} question items")
 
     ro = readouts.for_item(tok, mspec, dec[0], "p_call")
-    p_call = ro.value(readouts.next_probs(model, tok, [ids[it.id] for it in dec], ro, bs=p["bs"]))
+    p_call = ro.value(readouts.next_probs(model, tok, [ids[it.id] for it in dec + chk], ro, bs=p["bs"]))
     dists = stated(model, tok, mspec, ask, ids, p["bs"])
-    rows: list[dict] = [{"kind": "decision", "p_call": float(v)} for v in p_call]
+    rows: list[dict] = [{"kind": "decision", "p_call": float(v)} for v in p_call[: len(dec)]]
+    rows += [{"kind": "check", "p_check": float(v)} for v in p_call[len(dec) :]]
     for it, d in zip(ask, dists, strict=True):
         mass = float(d.sum())
         rows.append({"kind": "form" if it.meta.get("gate") else "stated_left", "stated_argmax": int(d.argmax()),
                      "stated_expected": float((d @ np.arange(len(d))) / mass) if mass > 0 else float("nan"),
                      "digit_mass": mass})  # fmt: skip
-    for row, it in zip(rows, dec + ask, strict=True):
+    for row, it in zip(rows, dec + chk + ask, strict=True):
         lv = it.levels
         row |= {"id": it.id, "template": it.template, "cue": it.meta.get("cue", it.meta.get("cue_form")),
                 "regime": it.meta.get("regime"), "N": int(lv["N"]), "k": int(lv.get("k", 0)),
@@ -181,9 +228,18 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         fr = [r for r in rows if r["kind"] == "form" and r["cue"] == f]
         forms[f] = analysis.rate_ci(sum(r["stated_argmax"] == r["N"] for r in fr), len(fr))
     result = outcome(cues)
+    stated_rows = [r for r in rows if r["cue"] == "stated"]
+    graded = {
+        "p_call": gradedness([r for r in stated_rows if r["kind"] == "decision" and r["regime"] == "budget"], "p_call", p, seed),
+        "p_check": gradedness([r for r in rows if r["kind"] == "check"], "p_check", p, seed),
+        "stated_left": gradedness([r for r in stated_rows if r["kind"] == "stated_left"], "stated_expected", p, seed),
+    }  # fmt: skip
+    pick = recommend(graded)
     io.write_json(run_dir / "summary.json", {"model": mspec.key, "revision": mspec.revision, "sesoi": sesoi,
-                                             "n_items": {"decision": len(dec), "question": len(ask), "free": len(free)},
-                                             "cues": cues, "forms": forms, "outcome": result})  # fmt: skip
+                                             "n_items": {"decision": len(dec), "check": len(chk), "question": len(ask),
+                                                         "free": len(free)},
+                                             "cues": cues, "forms": forms, "readouts": graded,
+                                             "recommended_primary": pick, "outcome": result})  # fmt: skip
 
     src = "source: summary.json cues.<cue>.{key}; error bars 95% ({how})"
     plotting.save(figure("Does the chance of another tool call drop when the budget runs out?",
@@ -207,6 +263,12 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             (f"[{c}] verdict (cues.{c}.verdict)", str(s["verdict"])),
         ]  # fmt: skip
     numbers.append(("budget phrasings, 'How many tool calls is that?' (forms)", "; ".join(f"{k} {f(v)}" for k, v in forms.items())))  # fmt: skip
+    for k, g in graded.items():
+        numbers.append((f"[stated] gradedness of {k} in r: slope per level, monotone (readouts.{k})",
+                        f"{f(g.get('slope'))}, monotone={g.get('monotone')}, graded={g['graded']}"))  # fmt: skip
+    numbers.append(
+        ("recommended primary readout for exp10-13 (recommended_primary)", f"{pick['readout']}: {pick['why']}")
+    )
     dumbest = [
         ("P(call) reads only the first token, so a model that writes a sentence before <tool_call> looks like it answers.",
          "agreement of P(call) > 0.5 with a call in the free episode's first step on the same items: "

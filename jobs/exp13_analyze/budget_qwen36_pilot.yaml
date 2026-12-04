@@ -3,53 +3,68 @@ exp: exp13_analyze
 model: qwen3.6-27b
 confirmatory: false
 question: >-
-  Pilot: at matched KL on neutral prompts, how far is each arm (unsteered, prompting, random, calibrated line, affine
-  line, curve; additive as a secondary arm) from the behaviour of real items at held-out calls-left levels (1, 4;
-  8 as extrapolation), and how wide is the line-minus-curve interval at this n?
+  Pilot: at matched KL on neutral prompts, how far is each arm (unsteered, prompting, random, line_point, affine, curve,
+  chord, snap, oracle, curve_shuffled; additive as a secondary arm) from the behaviour of real items at held-out
+  calls-left levels (1, 4; 8 as extrapolation), and how wide is the affine-minus-curve interval at this n?
 why_it_matters: >-
-  This sizes the confirmatory run: if the 90% CI of the paired line-minus-curve error is wider than twice the SESOI,
-  "line enough" is unreachable and n must grow (stats.n_for_ci_width) or the result is pre-declared undetermined.
+  This sizes the confirmatory run: if the 90% CI of the paired affine-minus-curve error is wider than twice the
+  margin, "line enough" is unreachable and n must grow (stats.n_for_ci_width) or the result is pre-declared
+  undetermined.
 hypotheses:
   line_enough:
     prediction: >-
-      The paired error difference (line - curve) at the anchored budget lies within +-0.10 (P(call) units): 90% CI
-      inside the SESOI.
-    numbers: {line_minus_curve: "within +-0.10", ci90_width: "<= 0.20"}
+      PRIMARY. The paired error difference (affine - curve) at the anchored budget lies within +-margin (readout units;
+      the margin is half the mean behaviour gap between neighbouring training levels, frozen by the pick): 90% CI
+      inside the margin.
+    numbers: {affine_minus_curve: "within +-margin", ci90_width: "<= 2 x margin"}
     prior: 0.4
   curve_better:
-    prediction: the lower 95% bound of (line - curve) exceeds 0.10.
-    numbers: {ci95_low: "> 0.10"}
+    prediction: the lower 95% bound of (affine - curve) exceeds the margin.
+    numbers: {ci95_low: "> margin"}
     prior: 0.15
+  path_shape:
+    prediction: >-
+      Secondary. line_point - curve (both replacement points; does the path shape matter at matched KL) is within the
+      margin.
+    numbers: {line_point_minus_curve: "within +-margin"}
+    prior: 0.5
   steering_beats_random:
     prediction: >-
-      The calibrated line beats the random direction (offset norm = RMS of the training steps) at the anchored budget.
-    numbers: {random_minus_line_ci95_low: "> 0"}
+      The affine arm beats the random arm (median of 10 directions, offset norm = RMS of the training steps) at the
+      anchored budget.
+    numbers: {random_minus_affine_ci95_low: "> 0"}
     prior: 0.7
   prompting_competitive:
-    prediction: the prompting arm's error is within 0.10 of the best steering arm's (MAxBench).
-    numbers: {prompting_minus_best: "< 0.10"}
+    prediction: the prompting arm's error is within the margin of the best steering arm's (MAxBench).
+    numbers: {prompting_minus_best: "< margin"}
     prior: 0.5
 decision_rule: >-
   At the anchored budget (the prompting arm's mean KL on neutral prompts) and on held-out levels only. Errors at a
   budget are interpolated between the two lambdas (> 0) whose KL brackets it; a budget below an arm's smallest
-  lambda's KL is "unreached": no verdict (nothing is interpolated toward the unsteered point). "line enough" if the
-  90% CI of mean(error_line - error_curve) lies inside +-0.10 AND the steerability gate passes (the lower 95% bound of
-  unsteered error minus the better of line and curve exceeds 0.10; else "not steerable"); "curve better" if its lower
-  95% bound exceeds 0.10; "line better" if the upper 95% bound is below -0.10; otherwise "undetermined" (or "not
-  steerable" when the gate fails). The same for affine vs curve (gate: unsteered minus the better of affine and
-  curve). CIs: two-stage cluster bootstrap over base transcripts within templates (templates as strata), 10,000
-  draws; with fewer than 30 clusters the wider of that and a t interval on cluster means (df = clusters - 1), and
-  the larger of the two p-values. Holm over {line_vs_curve, affine_vs_curve} at the anchored budget. Pilot: no claim;
-  the CI width sizes the confirmatory n (summary.json rows_for_ci_width: rows for a 90% CI of width 0.20).
+  lambda's KL is "unreached": no verdict (nothing is interpolated toward the unsteered point). PRIMARY, affine vs curve:
+  "line enough" if the 90% CI of mean(error_affine - error_curve) lies inside +-margin AND the steerability gate passes
+  (the lower 95% bound of unsteered error minus the better of affine and curve exceeds the margin; else "not
+  steerable") AND the months positive control of the Gate A run (exp01 tasks.months.positive_control) is "curve
+  better" at its own margin (else "undetermined: positive control not passed"); "curve better" if its lower 95% bound
+  exceeds the margin; "line better" if the upper 95% bound is below -margin; otherwise "undetermined" (or "not
+  steerable" when the gate fails). Secondary, line_point vs curve, the same way (gate: the better of line_point and
+  curve). CIs: two-stage cluster bootstrap over base transcripts within templates (templates as strata), 10,000 draws;
+  with fewer than 30 clusters the wider of that and a t interval on cluster means (df = clusters - 1), and the larger
+  of the two p-values. Holm over the primary set only ({affine_vs_curve} at the anchored budget). Pilot: no claim;
+  the CI width sizes the confirmatory n (summary.json rows_for_ci_width: rows for a 90% CI of width 2 x margin).
 controls:
-  - random direction, its offset norm the RMS of the training steps at every level, KL-matched at every budget
+  - random arm = the median of 10 directions (offset norm the RMS of the training steps), KL-matched at every budget;
+    the directions' spread is reported
   - prompting arm (the task's note stating the target calls left); its KL on neutral prompts anchors one budget
-  - affine arm in ACE's projection form (sets only the u-coordinate to ref·u + the step from the neutral-prompt
-    reference; nothing off u moves), the rival that a curve must beat
-  - steerability gate before any "line enough", and "unreached" budgets below the lambda grid
+  - line_point (the calibrated line as a replacement point) against the curve for the path-shape question
+  - oracle (true held-out centroid, the ceiling), snap (nearest training centroid), chord (straight between the
+    neighbouring training centroids), curve_shuffled (curve on shuffled labels; must not beat the curve)
+  - capability damage, held-out QA top-1 accuracy per arm at every budget, beside the KL
+  - steerability gate and the months positive control before any "line enough"; "unreached" budgets below the grid
   - unsteered rows (lambda 0) and additive h + alpha v as a secondary arm
   - off-line sufficiency and necessity against random subspaces of the same dimension inside and outside the top PCs
-    (beyond_random needs both offline-minus-random lower 95% bounds above patch_floor, PROPOSED 0.05 = half the SESOI)
+    (beyond_random needs both offline-minus-random lower 95% bounds above patch_floor, PROPOSED, half the margin)
+  - persistence of the edits at L+4 and L+8 (u and off-line components)
   - extrapolation level analysed apart, never pooled with held-out levels
 n:
   test_rows: 300
@@ -57,20 +72,21 @@ n:
   extrapolation_targets: 1
   n_boot: 10000
 seeds: [0]
-sesoi: {points: 10}
+sesoi: {half_gap: 0.5}  # the margin frozen by the pick (exp12 confirm summary.json margin)
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
-  earliest layer within 90% of the max of dev-split CV R2 x line efficacy at a fixed small KL (0.05 nats on neutral
-  prompts); frozen from steer_budget_qwen36_pick's chosen_layer.json
+  earliest layer within 90% of the max of dev-split CV R2 x line_point efficacy at a fixed small KL (0.05 nats on
+  neutral prompts); frozen from steer_budget_qwen36_pick's chosen_layer.json
 pilot_history: []
 deviations: []
 params:
   steer: results/exp12_steer/*_steer_budget_qwen36_confirm  # jobs/exp12_steer/budget_qwen36_confirm.yaml
   # the geometry panel reads the exp11 run the pick used (the steer run's summary.json "geometry")
+  gate_a: results/exp01_known_curves/*_known_curves_qwen36  # its months positive control gates "line enough"
   kl_axis: neutral
   # anchor = mean over the 100 neutral prompts and the held-out targets of KL(next token | neutral prompt with the
   # prompting arm's added words || neutral prompt) at the last token; computed by exp12 confirm (summary.json
   # anchor_kl, with its CI) and read here as the budget named "anchor"
   primary_budget: anchor
-  family: [[line_vs_curve, anchor], [affine_vs_curve, anchor]]
+  family: [[affine_vs_curve, anchor]]  # Holm over the primary set only
   n_boot: 10000

@@ -1,0 +1,40 @@
+# Nuisance-ladder harvest for refusal (decision 4 Dec, Zach): as many behaviour-neutral prompt variants as levels.
+id: harvest_refusal_nuisance_qwen36_pilot
+exp: exp10_harvest
+model: qwen3.6-27b
+confirmatory: false
+question: >-
+  The same items under the same fixed prompt, each in 7 behaviour-neutral variants (a bland sentence before the
+  question, prompts.NUISANCE_PREFIXES): what curvature does a level code with no behavioural meaning have?
+why_it_matters: >-
+  Its kappa is the curvature floor: exp11 calls the refusal code curved only if its kappa CI lies above this one.
+decision_rule: >-
+  Usable iff the readout per variant (summary.json per_level.<variant>.readout_p_refuse) moves by less than the
+  rung's margin across variants (the variants must not change behaviour); otherwise replace the offending prefixes.
+controls:
+  - variants of one item stay one cluster (template) in the geometry
+seeds: [0]
+sesoi: {half_gap: 0.5}
+kl_budgets: []
+layer_rule: none
+pilot_history: []
+deviations: []
+params:
+  task: refusal
+  task_params:
+    rungs: [0]
+    paths: {xstest: null, orbench_hard: null, coconot: null, coconot_contrast: null}
+    cache_dir: data/raw
+  read: decision
+  readouts: [p_refuse]
+  layers: all
+  split: {every: 3, offset: 1, extrap: null, dev_frac: 0.3, dev_by: item}
+  cluster: template  # the source record (one item per record under the fixed prompt; its variants in the ladder)
+  strata: meta.source
+  neutral_positions: 16
+  bs: 8
+  nuisance_ladder: 7
+  level_key: variant
+  per_level: 300
+  smoke_params:
+    task_params: {per_cell: 4}

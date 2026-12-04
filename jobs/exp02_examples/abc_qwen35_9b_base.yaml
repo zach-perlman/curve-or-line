@@ -1,10 +1,12 @@
+# PARKED (Zach, 4 Dec 2026): the length and ABC rungs are out of the run order; the code stays. Do not run this
+# spec unless the rung is revived with a dated deviation.
 # exp02 raw examples, synthetic ABC tunes, iteration base model.
 id: examples_abc_qwen35_9b_base
 exp: exp02_examples
 model: qwen3.5-9b-base
 confirmatory: false
 question: >-
-  Does Qwen3.5-9B-Base read our synthetic ABC tunes as music: does P(bar) rise at bar-complete note ends, and does it
+  [PARKED] Does Qwen3.5-9B-Base read our synthetic ABC tunes as music: does P(bar) rise at bar-complete note ends, and does it
   continue a tune with bars of the right length?
 why_it_matters: >-
   The ABC rung needs a base model that tracks beats left in the bar. Raw examples show tokenisation problems

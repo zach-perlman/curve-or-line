@@ -108,6 +108,8 @@ def test_exp03_budget_gate(tmp_path, fake_load):
         assert c["verbal"]["n"] > 0 and c["p_call_k_eq_N"]["n"] > 0 and c["p_call_drop"]["n_a"] > 0
         assert c["free_over_budget"]["n"] == 2 and set(c["verdict"]) == {"p_call_usable", "verbal_usable"}
     assert s["forms"]["word"]["n"] == 2 and s["outcome"]
+    assert s["n_items"]["check"] > 0 and set(s["readouts"]) == {"p_call", "p_check", "stated_left"}
+    assert "readout" in s["recommended_primary"] and "why" in s["recommended_primary"]
     eps = io.read_jsonl(run_dir / "episodes.jsonl")
     assert len(eps) == 6 and all(e["messages"] for e in eps)
     note = (run_dir / "gate_note.md").read_text()
@@ -146,3 +148,33 @@ def test_exp06_abc_gate(tmp_path, fake_load):
     reads = io.read_jsonl(run_dir / "reads.jsonl")
     assert reads and all(0 <= r["p_bar"] <= 1 for r in reads)
     assert "Three dumbest ways" in (run_dir / "gate_note.md").read_text()
+
+
+PARKED = ("exp05_length_gate/", "exp06_abc_gate/", "exp02_examples/length_", "exp02_examples/abc_")
+
+
+def test_parked_rungs_are_marked_and_out_of_the_run_order():
+    """Decision 4 Dec: length (exp05) and ABC (exp06) are parked; their code stays."""
+    runbook = (ROOT / "docs" / "RUNBOOK.md").read_text()
+    for path in sorted((ROOT / "jobs").rglob("*.yaml")):
+        rel = str(path.relative_to(ROOT / "jobs"))
+        parked = rel.startswith(PARKED)
+        assert ("[PARKED]" in load_spec(path).question) == parked, rel
+        assert (f"JOB=jobs/{rel}" in runbook) != parked or "TEMPLATE" in rel or rel.startswith("exp00_sanity"), rel
+
+
+def test_gradedness_and_the_recommended_readout():
+    """Decision 4 Dec: exp03 reports how graded each readout is in r and recommends the primary."""
+    spec = importlib.util.spec_from_file_location("exp03", ROOT / "scripts" / "exp03_budget_gate.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    p = {"n_boot": 300, "monotone_tol": 0.02}
+    rows = [{"r": r, "template": f"t{j % 4}", "rise": 0.1 * r + 0.01 * (j % 3), "step": float(r > 0), "flat": 0.5}
+            for r in range(6) for j in range(12)]  # fmt: skip
+    rise, step, flat = (mod.gradedness(rows, k, p, 0) for k in ("rise", "step", "flat"))
+    assert rise["graded"] and rise["slope"]["lo"] > 0.09 and rise["monotone"]
+    assert step["monotone"] and not flat["graded"]
+    pick = mod.recommend({"p_call": step, "p_check": rise})
+    assert pick["readout"] == "p_check"  # its slope CI lies farther from 0
+    assert mod.recommend({"p_call": flat, "p_check": flat})["readout"] is None

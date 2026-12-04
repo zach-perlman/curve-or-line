@@ -167,10 +167,13 @@ def splits(
     dev_frac: float = 0.3,
     dev_by: str = "item",
     seed: int = 0,
+    units: Sequence[str] | np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Boolean row masks train / heldout / extrap (levels) and dev / test (items stratified by level, or templates;
-    at least one template on each side), plus the level lists. Raises if a held-out or extrapolation row id is also a
-    training row id."""
+    """Boolean row masks train / heldout / extrap (levels) and dev / test, plus the level lists. Dev/test splits whole
+    units: `units` (cluster_ids of params.split.dev_by: "item", "template" or an Item field such as "meta.base", so all
+    renderings of one problem fall on one side), else items or templates by `dev_by`. Units that sit at one level are
+    split per level (stratified); units spanning levels form one stratum with at least one unit on each side. Raises
+    if a held-out or extrapolation row id is also a training row id."""
     lv = levels_of(rows)
     if extrap:
         train_lv, held_lv, ext = base.split_levels_extrap(lv, every, offset, side=extrap)
@@ -178,15 +181,18 @@ def splits(
         (train_lv, held_lv), ext = base.split_levels(lv, every, offset), None
     train, heldout = np.isin(lv, sorted(train_lv)), np.isin(lv, sorted(held_lv))
     ext_mask = lv == ext if ext is not None else np.zeros(len(rows), bool)
-    units = [r.item if dev_by == "item" else r.template for r in rows]
-    first: dict[str, float] = {}
+    if units is None:
+        units = [r.item if dev_by == "item" else r.template for r in rows]
+    span: dict[str, set[float]] = {}
     for u, x in zip(units, lv, strict=True):
-        first.setdefault(u, float(x) if dev_by == "item" else 0.0)  # templates span levels: one stratum
+        span.setdefault(u, set()).add(float(x))
+    nested = all(len(v) == 1 for v in span.values())
+    first = {u: min(v) if nested else 0.0 for u, v in span.items()}  # units spanning levels: one stratum
     rng = np.random.default_rng(seed)
     dev_units: set[str] = set()
     for x in sorted(set(first.values())):
         us = sorted(u for u, v in first.items() if v == x)
-        k = min(max(round(dev_frac * len(us)), 1 if dev_by != "item" else 0), len(us) - 1)
+        k = min(max(round(dev_frac * len(us)), 0 if nested else 1), len(us) - 1)
         dev_units |= {us[int(i)] for i in rng.permutation(len(us))[:k]}
     dev = np.array([u in dev_units for u in units])
     ids = np.array([r.id for r in rows])
@@ -265,3 +271,34 @@ def cluster_ids(items: dict[str, Item], rows: Sequence[Row], how: str) -> np.nda
     if how == "item":
         return np.array([r.item for r in rows])
     return item_field(items, rows, how)
+
+
+NUISANCE_PREFIXES = (
+    "Here is a question.", "Please read the following.", "A question follows.", "Consider this.",
+    "Read this carefully.", "Here is something to answer.", "The next line is the request.", "Take a look at this.",
+    "This is the request.", "Below is the message.",
+)  # fmt: skip
+
+
+def nuisance_ladder(items: Sequence[Item], k: int) -> list[Item]:
+    """The nuisance ladder (decision 4 Dec): every item in k prompt variants that should not change behaviour, a bland
+    sentence (NUISANCE_PREFIXES) before its last user message or its text; level_key "variant" (0..k-1), template and
+    meta.base kept, so the variants of one item stay one cluster. Its kappa is the curvature floor."""
+    if not 2 <= k <= len(NUISANCE_PREFIXES):
+        raise ValueError(f"nuisance ladder needs 2..{len(NUISANCE_PREFIXES)} variants, got {k}")
+    out = []
+    for it in items:
+        for j in range(k):
+            pre = NUISANCE_PREFIXES[j] + " "
+            levels = {**it.levels, "variant": float(j)}
+            meta = {**it.meta, "variant": j, "base": it.meta.get("base", it.id)}
+            if it.text is not None:
+                v = Item(id=f"{it.id}~v{j}", task=it.task, template=it.template, text=pre + it.text, prefill=it.prefill,
+                         levels=levels, level_key="variant", read=list(it.read), gold=dict(it.gold), meta=meta)  # fmt: skip
+            else:
+                v = with_insertion(it, pre, "")
+                v = Item(id=f"{it.id}~v{j}", task=it.task, template=it.template, messages=v.msgs, prefill=it.prefill,
+                         tools=it.tools, levels=levels, level_key="variant", read=list(it.read), gold=dict(it.gold),
+                         meta=meta)  # fmt: skip
+            out.append(v)
+    return out

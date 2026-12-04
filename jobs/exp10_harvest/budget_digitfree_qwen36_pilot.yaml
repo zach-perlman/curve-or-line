@@ -1,0 +1,81 @@
+id: harvest_budget_digitfree_qwen36_pilot
+exp: exp10_harvest
+model: qwen3.6-27b
+confirmatory: false
+question: >-
+  Number-token control for the budget harvest: the same stated-once budget-binding transcripts, with the budget
+  written without digits (word "nine", sum "4 + 5", set "one call per planet"): what do Qwen3.6-27B's activations at
+  the decision point look like for r = 0..8, so that exp11 can fit the geometry on digit-free forms beside the digit
+  form?
+why_it_matters: >-
+  A curve that exists only when the budget is written with digits could be the model's number-token geometry rather
+  than a calls-left code (decision 4 Dec, Zach). exp11 (params.number_control) fits it at the digit run's candidate
+  layers and says so if the curve is there only with digits.
+hypotheses:
+  same_geometry_without_digits:
+    prediction: >-
+      The digit-free forms give the same verdict as the digit form at the digit run's candidate layers (the code is
+      about calls left, not the number token).
+    numbers: {verdict_agreement: ">= 5 of 6 candidate layers"}
+    prior: 0.6
+decision_rule: >-
+  Usable for the number-token control iff every level 0..8 has >= 150 rows (summary.json per_level.<r>.rows) and the
+  leakage check passed. exp11's digit run (params.number_control) reads it at its own candidate layers and reports
+  number_token_control: the verdict per layer for the digit and the digit-free forms, and curve_only_with_digits.
+controls:
+  - neutral prompts (tasks/neutral.py, 100 prompts x 16 positions) read at every layer as the whitener reference, and
+    at their last token as the ACE "off" class; never analysed as task rows
+  - budget-binding regime only (S > N) so stopping is rational only at r = 0; task-binding transcripts excluded
+  - transcripts padded to a random approximate length independent of (N, k); len_approx kept as a covariate
+  - the top level (8) set aside as extrapolation first, then every third interior level of 0..7 (1, 4) held out of
+    all fitting, so every held-out level lies strictly inside the training range {0, 2, 3, 5, 6, 7} (audit 4 Dec;
+    holding out 1, 4, 7 before removing 8 made 7 an extrapolation pooled with the interpolation targets)
+  - budget N uniform over 9..12 at every r (50 items per N per r), so r is not confounded with N (with N 3..12 the mean
+    N rose from about 7.5 at r = 0 to 10.5 at r = 8; budgets below 9 drop out of the harvest, the price of keeping
+    nine r levels with one N mix; r = 8 needs N >= 9 because k >= 1 at a decision point)
+  - dev (30% of items, per level) and test items split before any fit; leakage check on row ids
+n:
+  items_per_level: 400
+  levels: 9
+  rows: 3600
+  neutral_prompts: 100
+  neutral_positions: 16
+  layers: 64
+seeds: [0]
+sesoi: {half_gap: 0.5}  # margin: half the mean behaviour gap between neighbouring training levels (pick)
+kl_budgets: [0.05, 0.2]
+layer_rule: >-
+  earliest layer within 90% of the max of dev-split CV R2 x line_point efficacy at a fixed small KL (0.05 nats on
+  neutral prompts); applied by exp12 stage pick on these rows
+pilot_history: []
+deviations: []
+params:
+  task: budget
+  task_params:
+    N_main: [9, 10, 11, 12]  # every r in 0..8 is reachable from every N (k >= 1): the same N mix at every r
+    N_long: []
+    per_cell: 40
+    per_cell_task: 0
+    multihop_per_cell: 10
+    cues: [stated]
+    readouts: [decision]
+    paraphrase_reps: 0
+    form_reps: 40  # every chain base transcript rendered word / sum / set (forms exist for chains only)
+    forms: [word, sum, set]
+    conflict_frac: 0.0
+    arm_targets: []
+  where: {meta.regime: budget, meta.cue: stated, meta.readout: decision, meta.grid: main, meta.cue_form: [word, sum, set]}
+  read: decision
+  level_key: r
+  level_range: [0, 8]
+  per_level: null  # 400 rows per r (160 word, 160 sum, 80 set), the same N mix at every r
+  layers: all
+  readouts: [p_call]
+  split: {every: 3, offset: 1, extrap: max, dev_frac: 0.3, dev_by: item}
+  cluster: meta.base  # base transcript (every cue / readout rendering of one chain or KB trail)
+  strata: template  # 8 templates (5 chain + 3 multi-hop) held fixed in the bootstrap
+  neutral_positions: 16
+  bs: 8
+  smoke_params:
+    task_params: {N_main: [5, 6], per_cell: 4, multihop_per_cell: 0, pad: false}
+    level_range: [0, 4]

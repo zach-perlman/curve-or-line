@@ -47,13 +47,18 @@ DARK = {
 ARMS = {
     "unsteered": GREY,
     "random": GREY,
+    "curve_shuffled": GREY,
     "prompting": ORANGE,
-    "line": BLUE,
-    "affine": SKY,
+    "affine": BLUE,  # the headline line
+    "line_point": SKY,
     "curve": VERMILLION,
+    "curve_proj": VERMILLION,
+    "chord": GREEN,
+    "snap": GREEN,
+    "oracle": INK,
     "additive": GREEN,
 }
-DASH = {"random": "dot"}  # the two grey controls differ by dash
+DASH = {"random": "dot", "curve_shuffled": "dash", "curve_proj": "dash", "snap": "dot", "additive": "dashdot"}
 FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif'
 
 # JS: swap a figure's light colours for their dark steps when the viewer prefers dark (used by pages.py too).

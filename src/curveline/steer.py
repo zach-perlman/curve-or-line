@@ -1,10 +1,11 @@
 """Steering arms fitted on TRAINING levels only, and the edit functions that apply them.
 
-Every arm is a λ-indexed family whose λ traces its damage frontier (arm_fn). The line, curve and random arms share
-MAxBench's replacement form h' = (1 - λ) h + λ·target and differ only in the target point (target). The affine arm is
-ACE's projection form (Marshall et al.): h' = h + λ (ref·u + s_ref(level) - h·u) u sets only the u-coordinate and
-leaves everything off u alone, so it does not drag states toward the reference's cloud. The random arm is the null;
-plain additive h + αv is the secondary arm. Edit functions take fp32 hidden states [n, d] as a numpy array or a torch
+Every arm is a λ-indexed family whose λ traces its damage frontier (arm_fn). The affine arm is the headline line:
+ACE's projection form (Marshall et al.), h' = h + λ (ref·u + s_ref(level) - h·u) u, sets only the u-coordinate and
+leaves everything off u alone. The point arms share MAxBench's replacement form h' = (1 - λ) h + λ·target and differ
+only in the target point (target): line_point (the calibrated line, a point on u), curve (spline through the
+centroids), chord (straight between the two neighbouring training centroids), snap (the nearest training centroid) and
+random (the null). Plain additive h + αv is the secondary arm. Edit functions take fp32 hidden states [n, d] as a numpy array or a torch
 tensor and return the same type (hooks.Edit.fn); torch is imported lazily.
 """
 
@@ -34,12 +35,13 @@ __all__ = [
     "random_norm",
     "random_subspace_fns",
     "replace_fn",
+    "span_fn",
     "step",
     "target",
 ]
 
-ARMS = ("random", "line", "affine", "curve")  # lambda-indexed arms (arm_fn)
-POINT_ARMS = ("line", "curve", "random")  # replacement form toward a target point; affine is a projection edit
+ARMS = ("random", "line_point", "affine", "curve", "chord", "snap")  # lambda-indexed arms fitted on training levels
+POINT_ARMS = ("line_point", "curve", "random", "chord", "snap")  # replacement toward a point; affine is a projection
 
 Edit = Callable[[Any], Any]  # [n, d] numpy array or torch tensor -> same type and shape
 
@@ -148,13 +150,22 @@ def random_norm(fit: Fit) -> float:
 def target(fit: Fit, arm: str, level: float, rng: int | np.random.Generator | None = None) -> np.ndarray:
     """Target point (d,) of a point arm (POINT_ARMS) for a (possibly held-out) level.
 
-    line: mean + s(level) u. curve: mean + spline(level) @ pca. random: mean + random_norm(fit) v, v a seeded random
-    unit vector (pass the same int seed at every level to keep one direction). The affine arm has no target point:
-    it sets only the u-coordinate (affine_coord, arm_fn)."""
-    if arm == "line":
+    line_point: mean + s(level) u. curve: mean + spline(level) @ pca. chord: the straight interpolation between the
+    two neighbouring training centroids (beyond the range, the end chord extended). snap: the training centroid of the
+    nearest training level (a tie goes to the lower level). random: mean + random_norm(fit) v, v a seeded random unit
+    vector (pass the same int seed at every level to keep one direction). The affine arm has no target point: it sets
+    only the u-coordinate (affine_coord, arm_fn)."""
+    if arm == "line_point":
         return fit.mean + step(fit, level) * fit.direction
     if arm == "curve":
         return fit.mean + _curve(fit, level) @ fit.pca
+    if arm == "chord":
+        j = int(np.clip(np.searchsorted(fit.levels, level), 1, len(fit.levels) - 1))
+        lo, hi = fit.levels[j - 1], fit.levels[j]
+        w = (float(level) - lo) / (hi - lo)
+        return (1 - w) * fit.centroids[j - 1] + w * fit.centroids[j]
+    if arm == "snap":
+        return fit.centroids[int(np.argmin(np.abs(fit.levels - float(level))))]
     if arm == "random":
         return fit.mean + random_norm(fit) * _unit(rng, len(fit.mean))
     if arm == "affine":
@@ -166,7 +177,7 @@ def affine_coord(fit: Fit, level: float) -> float:
     """u-coordinate the affine arm sets: ref·u + s_ref(level), with s_ref the calibrated step measured from the
     reference (ACE's α·r with r = μ_level - ref along u, SPEC's step'). It equals the line's mean·u + s(level), so
     level ℓ gets the u-coordinate of the real level-ℓ centroid and the reference cancels: only its projection on u
-    enters, and the arm differs from the line only off u, where it changes nothing."""
+    enters, and the arm differs from line_point only off u, where it changes nothing."""
     u = fit.direction
     s_ref = step(fit, level) + float((fit.mean - fit.ref) @ u)
     return float(fit.ref @ u) + s_ref
@@ -174,9 +185,12 @@ def affine_coord(fit: Fit, level: float) -> float:
 
 def arm_fn(fit: Fit, arm: str, level: float, lam: float, rng: int | np.random.Generator | None = None) -> Edit:
     """The edit of a λ-indexed arm (ARMS) steering toward `level`: affine -> project_fn(u, affine_coord(level), lam);
-    line, curve, random -> replace_fn(target(...), lam)."""
+    curve_proj (optional, not in ARMS) -> span_fn: the curve in the affine arm's edit form, moving only the
+    coordinates in the centroids' top-k PCA span toward the curve point; the point arms -> replace_fn(target, lam)."""
     if arm == "affine":
         return project_fn(fit.direction, affine_coord(fit, level), lam)
+    if arm == "curve_proj":
+        return span_fn(fit.pca, target(fit, "curve", level), lam)
     return replace_fn(target(fit, arm, level, rng), lam)
 
 
@@ -231,6 +245,22 @@ def project_fn(direction: ArrayLike, coord: float, lam: float) -> Edit:
             return h
         uu = _like(u, h, cache)
         return h + lam * (coord - h @ uu)[..., None] * uu
+
+    return fn
+
+
+def span_fn(basis: ArrayLike, point: ArrayLike, lam: float) -> Edit:
+    """Edit h -> h + lam ((point - h) B^T) B (B orthonormal rows): only the coordinates in span(B) move, a fraction lam
+    of the way to the point's; lam = 0 returns h."""
+    B = np.asarray(basis, float)
+    c = np.asarray(point, float)
+    cache: dict[Any, Any] = {}
+
+    def fn(h: Any) -> Any:
+        if lam == 0:
+            return h
+        Bt, ct = _like(B, h, cache, "B"), _like(c, h, cache, "c")
+        return h + lam * ((ct - h) @ Bt.T) @ Bt
 
     return fn
 

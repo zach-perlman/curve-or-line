@@ -33,17 +33,18 @@ from __future__ import annotations
 import glob
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from curveline import chat, geometry, io, models, steer
-from curveline.analysis import at_budget, behaviour, contrast_efficacy, dev_r2, fit_arms, layer_rule, mean_ci
-from curveline.passes import harvest, patching, steer_eval
+from curveline import chat, geometry, io, models, readouts, steer
+from curveline.analysis import at_budget, behaviour, contrast_efficacy, dev_r2, fit_arms, layer_rule, margin, mean_ci
+from curveline.passes import harvest, patching, persistence, steer_eval
 from curveline.prompts import (
     Row,
+    cluster_ids,
     insertion,
     item_field,
     levels_of,
@@ -59,7 +60,7 @@ from curveline.prompts import (
     with_insertion,
 )
 from curveline.run import get_logger
-from curveline.tasks import abc, base, budget, confidence, length, linepos, lists, months, refusal
+from curveline.tasks import abc, base, budget, confidence, length, linepos, lists, months, qa, refusal
 from curveline.tasks.base import Item
 
 TASKS: dict[str, Any] = {
@@ -80,6 +81,8 @@ DEFAULTS: dict[str, Any] = {
     "task": None,
     "task_params": {},
     "where": {},
+    "levels_from": None,  # {run, key, bins}: levels = bins of a per-item measured value (exp07/exp08 per_item.jsonl)
+    "nuisance_ladder": 0,  # k > 0: every item in k behaviour-neutral prompt variants, level = variant (the floor)
     "read": None,
     "level_key": None,
     "level_bin": None,
@@ -108,7 +111,21 @@ DEFAULTS: dict[str, Any] = {
     "target": "behaviour",
     "behaviour_by": None,
     "period": None,
-    "arms": ["prompting", "random", "line", "affine", "curve", "additive"],
+    "arms": [
+        "prompting",
+        "random",
+        "line_point",
+        "affine",
+        "curve",
+        "chord",
+        "snap",
+        "oracle",
+        "curve_shuffled",
+        "additive",
+    ],
+    "random_dirs": 10,  # the random arm's directions; analysis uses their median
+    "qa_items": 100,  # held-out QA rows for the capability-damage metric (tasks/qa.py); 0: none
+    "persistence": {"rows": 16, "lam": 0.5, "offsets": [4, 8]},  # u / off-line part of an edit left at L+4, L+8
     "lams": [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0],
     "mults": [0.25, 0.5, 1.0, 1.5, 2.0, 3.0],
     "kl_axis": "neutral",
@@ -129,7 +146,7 @@ DEFAULTS: dict[str, Any] = {
     "strata": None,
     # analysis (exp13, exp01): "anchor" = the prompting arm's KL on neutral prompts
     "primary_budget": "anchor",
-    "family": [["line_vs_curve", "anchor"], ["affine_vs_curve", "anchor"]],
+    "family": [["affine_vs_curve", "anchor"]],  # Holm over the primary comparison(s) only
 }
 
 
@@ -148,6 +165,9 @@ SMOKE: dict[str, Any] = {
     "n_eval": 8,
     "n_patch": 6,
     "n_random": 1,
+    "random_dirs": 2,
+    "qa_items": 4,
+    "persistence": {"rows": 2, "lam": 0.5, "offsets": [1]},
     "discreteness": {"rows": 2, "per_step": 1},
     "n_examples": 2,
     "n_boot": 200,
@@ -218,6 +238,25 @@ def params_of(spec: Any, defaults: dict[str, Any], smoke: dict[str, Any]) -> dic
     return p
 
 
+def measured_levels(items: Sequence[Item], cfg: dict[str, Any], smoke: bool = False) -> list[Item]:
+    """Items under one fixed prompt binned by a value measured on them (decision 4 Dec: natural variation): cfg = {run:
+    a gate run (dir or glob) with per_item.jsonl, key: the column (exp07 "agreement", exp08 "refusal_rate"), bins:
+    edges}; level "measured" = the bin index (edges[0] <= v < edges[1] is 0, ...; the last bin is closed),
+    "measured_value" the value. Items without a finite measurement are dropped."""
+    run = resolve_run(cfg["run"], smoke=smoke)
+    vals = {r["id"]: r.get(cfg["key"]) for r in io.read_jsonl(run / "per_item.jsonl")}
+    edges = np.asarray(cfg["bins"], float)
+    out = []
+    for it in items:
+        v = vals.get(it.id)
+        if v is None or not math.isfinite(v) or not edges[0] <= v <= edges[-1]:
+            continue
+        b = min(int(np.searchsorted(edges, v, side="right")) - 1, len(edges) - 2)
+        levels = {**it.levels, "measured": float(b), "measured_value": float(v)}
+        out.append(replace(it, levels=levels, level_key="measured", meta={**it.meta, "measured_from": str(run)}))
+    return out
+
+
 def layer_list(layers: Any, n: int) -> list[int]:
     """'all', an explicit list, or {"n": k}: the layers at depth fractions 1/(k+1), ..., k/(k+1)."""
     if layers == "all":
@@ -232,10 +271,11 @@ def layer_list(layers: Any, n: int) -> list[int]:
 
 
 def task_items(task: str, task_params: dict[str, Any], where: dict[str, Any] | None, seed: int) -> list[Item]:
-    """TASKS[task].build(task_params, seed), filtered by select(where); `paths` (a list) builds once per path."""
+    """TASKS[task].build(task_params, seed), filtered by select(where); `paths` as a LIST (linepos books) builds once
+    per path; as a dict (confidence, refusal: source -> file) it is the task's own param."""
     mod = TASKS[task]
     tp = dict(task_params)
-    paths = tp.pop("paths", None)
+    paths = tp.pop("paths") if isinstance(tp.get("paths"), list) else None
     items = [it for path in paths for it in mod.build({**tp, "path": path}, seed)] if paths else mod.build(tp, seed)
     return select(items, where)
 
@@ -322,7 +362,7 @@ def build_harvest(ctx: Ctx, items: Sequence[Item]) -> Harvest:
             f"dropped {sum(dropped.values())} reads in {len(dropped)} items: token runs past the read character"
         )
     rows = [rows[i] for i in per_level(levels_of(rows), p["per_level"], ctx.seed)]
-    split = splits(rows, **p["split"], seed=ctx.seed)
+    split = splits(rows, **p["split"], seed=ctx.seed, units=cluster_ids(ctx.items, rows, p["split"]["dev_by"]))
     nrows = neutral_rows(ctx.tok, ctx.spec, neutral_items(ctx.spec, p["n_neutral"]), p["neutral_positions"])
     layers = layer_list(p["layers"], models.n_layers(ctx.model))
     ros = {name: readouts_of(ctx.tok, ctx.spec, ctx.items, rows, name) for name in p["readouts"]}
@@ -426,12 +466,15 @@ def _fit(ctx: Ctx, h: Harvest, layer: int, mask: np.ndarray) -> steer.Fit:
     return fit_arms(h.acts[layer][mask], h.levels[mask], h.off(layer), k_pca=ctx.p["k_pca"], seed=ctx.seed)
 
 
-def pick(ctx: Ctx, h: Harvest, r2: dict[int, float], layers: Sequence[int] | None = None) -> dict[str, Any]:
+def pick(
+    ctx: Ctx, h: Harvest, r2: dict[int, float], layers: Sequence[int] | None = None, *, margin_factor: float = 0.5
+) -> dict[str, Any]:
     """Layer pick on DEV items only: per layer, fit on dev training rows, steer dev rows to training levels with the
-    line arm; efficacy = contrast_efficacy at params.pick_kl (KL axis params.kl_axis): how far readouts differ across
-    targets as the target behaviours do, with the pull every target shares removed; then layer_rule(R^2, efficacy).
-    The plain error reduction 1 - error_line / error_unsteered is reported too. Held-out levels and test items are
-    never touched."""
+    line_point arm; efficacy = contrast_efficacy at params.pick_kl (KL axis params.kl_axis): how far readouts differ
+    across targets as the target behaviours do, with the pull every target shares removed; then layer_rule(R^2,
+    efficacy). The plain error reduction 1 - error / error_unsteered is reported too. Also freezes the comparison
+    margin (analysis.margin on the unsteered dev training rows, `margin_factor` x the mean neighbouring-level gap).
+    Held-out levels and test items are never touched."""
     p = ctx.p
     dev_train = h.split["dev"] & h.split["train"]
     idx, rows, ros = _eval_rows(ctx, h, dev_train, p["n_pick"], ctx.seed)
@@ -451,7 +494,7 @@ def pick(ctx: Ctx, h: Harvest, r2: dict[int, float], layers: Sequence[int] | Non
             ros=ros,
             neutral=neutral,
             targets=h.split["train_levels"],
-            arms=["line"],
+            arms=["line_point"],
             lams=p["lams"],
             table=table,
             by=None if by is None else by[idx],
@@ -460,8 +503,8 @@ def pick(ctx: Ctx, h: Harvest, r2: dict[int, float], layers: Sequence[int] | Non
             bs=p["bs"],
         )
         res.update(u)
-        line, zero = at_budget(res, "line", p["pick_kl"], p["kl_axis"]), at_budget(res, "unsteered", 0.0)
-        eff = contrast_efficacy(res, "line", p["pick_kl"], table, axis=p["kl_axis"], period=p["period"])
+        line, zero = at_budget(res, "line_point", p["pick_kl"], p["kl_axis"]), at_budget(res, "unsteered", 0.0)
+        eff = contrast_efficacy(res, "line_point", p["pick_kl"], table, axis=p["kl_axis"], period=p["period"])
         e_line = mean_ci(line["error"], line["cluster"], strata=line["stratum"], n_boot=p["n_boot"], seed=ctx.seed)
         e_zero = mean_ci(zero["error"], zero["cluster"], strata=zero["stratum"], n_boot=p["n_boot"], seed=ctx.seed)
         reduction = math.nan
@@ -480,6 +523,9 @@ def pick(ctx: Ctx, h: Harvest, r2: dict[int, float], layers: Sequence[int] | Non
     return {
         "rule": rule,
         "per_layer": per,
+        "margin": margin(
+            h.values[p["readout"]][dev_train], h.levels[dev_train], h.split["train_levels"], margin_factor, p["target"]
+        ),
         "n_rows": len(rows),
         "targets": h.split["train_levels"],
         "pick_kl": p["pick_kl"],
@@ -532,11 +578,40 @@ def prompt_arm_rows(
     return arm, arm_n
 
 
+def qa_rows(ctx: Ctx, n: int) -> tuple[list[Row], list[set[int]]]:
+    """The first n held-out QA prompts (tasks/qa.py) as rows read at their last token, and each one's answer's first
+    token ids (with or without a leading space): chat items for chat models, "Question: ...\nAnswer:" for base ones."""
+    items = qa.build({"n": n})
+    if ctx.spec.base:
+        items = [
+            Item(id=it.id, task="qa", template=it.template, text=f"Question: {it.msgs[0]['content']}\nAnswer:",
+                 levels=it.levels, level_key="qa", read=["decision"], gold=it.gold)
+            for it in items
+        ]  # fmt: skip
+    gold = [set(readouts.first_ids(ctx.tok, {"a": [it.gold["answer"]]}, strict=False)["a"]) for it in items]
+    return make_rows(ctx.tok, ctx.spec, items, read="decision"), gold
+
+
+def point_targets(ctx: Ctx, h: Harvest, layer: int, mask: np.ndarray, targets: Sequence[float]) -> dict[str, dict]:
+    """Targets of the replacement arms that are not fits of the training rows: "oracle" = the TRUE centroid of every
+    harvested row at the target level (a ceiling; those rows are never fitted on) and "curve_shuffled" = the curve arm
+    of a fit on the training rows with their levels shuffled (seeded; a negative control)."""
+    lv = h.levels[mask].copy()
+    np.random.default_rng(ctx.seed + 99).shuffle(lv)
+    shuf = fit_arms(h.acts[layer][mask], lv, h.off(layer), k_pca=ctx.p["k_pca"], seed=ctx.seed)
+    return {
+        "oracle": {t: h.acts[layer][h.levels == t].mean(0) for t in targets},
+        "curve_shuffled": {t: steer.target(shuf, "curve", t) for t in targets},
+    }
+
+
 def confirm(ctx: Ctx, h: Harvest, layer: int, task: str, *, floor: float) -> dict[str, Any]:
-    """The six arms (+ additive) at the frozen layer on TEST rows at training levels, steered to every held-out level
-    and the extrapolation level; fit on training-level rows (params.fit_on "all" | "dev"), leakage-checked; then
-    off-line patching against random subspaces at the held-out levels (beyond_random above `floor`). anchor_kl: the
-    prompting arm's KL on neutral prompts at the held-out targets only."""
+    """Every arm (params.arms) at the frozen layer on TEST rows at training levels, steered to every held-out level
+    and the extrapolation level; fit on training-level rows (params.fit_on "all" | "dev"), leakage-checked (the oracle
+    arm's true centroids are its only use of held-out rows); QA accuracy beside the KL (params.qa_items); then off-line
+    patching against random subspaces at the held-out levels (beyond_random above `floor`) and the persistence of
+    the line_point, affine and curve edits (params.persistence). anchor_kl: the prompting arm's KL on neutral prompts
+    at the held-out targets only."""
     p = ctx.p
     s = h.split
     fit_mask = s["train"] & (s["dev"] if p["fit_on"] == "dev" else np.ones(len(h.rows), bool))
@@ -550,6 +625,7 @@ def confirm(ctx: Ctx, h: Harvest, layer: int, task: str, *, floor: float) -> dic
     by_rows = None if by is None else by[idx]
     neutral = [h.neutral[i] for i in h.decision()]
     arm, arm_n = prompt_arm_rows(ctx, h, rows, targets, task) if "prompting" in p["arms"] else ({}, {})
+    qa, gold = qa_rows(ctx, p["qa_items"]) if p["qa_items"] else ([], [])
     res = steer_eval(
         ctx.model,
         ctx.tok,
@@ -567,10 +643,22 @@ def confirm(ctx: Ctx, h: Harvest, layer: int, task: str, *, floor: float) -> dic
         period=p["period"],
         prompt_rows=arm,
         neutral_prompt_rows=arm_n,
+        point_targets=point_targets(ctx, h, layer, fit_mask, targets),
+        random_dirs=p["random_dirs"],
+        qa=qa,
+        qa_gold=gold,
         seed=ctx.seed,
         bs=p["bs"],
     )
     res.update(u)
+    pe = p["persistence"]
+    lasting = None
+    if pe and pe["rows"]:
+        prow = [rows[i] for i in per_level(levels_of(rows), pe["rows"], ctx.seed, total=True)]
+        fns = {a: steer.arm_fn(fit, a, held[0], pe["lam"]) for a in ("line_point", "affine", "curve") if a in p["arms"]}
+        lasting = persistence(ctx.model, ctx.tok, layer=layer, n_layers=models.n_layers(ctx.model), fit=fit,
+                              rows=prow, fns=fns, offsets=pe["offsets"], bs=p["bs"])  # fmt: skip
+        lasting.update(lam=pe["lam"], target=held[0])
     pidx = per_level(levels_of(rows), p["n_patch"], ctx.seed, total=True)
     tacts = {t: h.acts[layer][h.levels == t].mean(0) for t in held}
     pat = patching(
@@ -607,6 +695,7 @@ def confirm(ctx: Ctx, h: Harvest, layer: int, task: str, *, floor: float) -> dic
         "idx": idx,
         "table": table,
         "patching": pat,
+        "persistence": lasting,
         "patch_idx": pidx,
         "units": u,
         "anchor_kl": anchor,

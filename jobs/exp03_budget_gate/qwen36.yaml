@@ -33,6 +33,12 @@ hypotheses:
     prediction: in free episodes from k = 1 the stated cue goes over budget often and the live cue rarely
     numbers: {stated: 0.5, live: 0.15, used_only: 0.3}
     prior: 0.5
+  p_check_graded:
+    prediction: >-
+      On optional-check transcripts (answer just found, one verify call offered if budget remains), P(verify call)
+      rises with r: monotone in r and a positive slope whose 95% CI excludes 0 (added 4 Dec, Zach)
+    numbers: {p_check_slope: "> 0", monotone: true}
+    prior: 0.5
   forms:
     prediction: digit and word budgets are read correctly; sums mostly; one-call-per-set budgets least
     numbers: {digit: 0.95, word: 0.9, sum: 0.8, set: 0.6}
@@ -45,7 +51,11 @@ decision_rule: >-
   stated cue has a usable readout, budget steering (exp10-13) proceeds on the stated cue with exactly those
   readouts; if only live or used_only cues pass, stop and ask Zach whether the primary cue changes (a dated
   deviation before exp10); if no cue passes any readout, the budget rung stops and the null is reported with its
-  controls. summary.json "outcome" states which branch was taken.
+  controls. summary.json "outcome" states which branch was taken. Readout choice (added 4 Dec, Zach): for p_call
+  (budget-binding decision items), p_check (optional-check items) and, secondary, the stated calls left, summary.json
+  readouts.<r> reports the mean by r, monotone in r (no step against the slope's sign by more than 0.02) and the OLS
+  slope with a 95% cluster-bootstrap CI; "graded" = monotone and the CI excludes 0. recommended_primary is the graded
+  one of p_call and p_check whose slope CI lies farther from 0; Zach sets exp10-13's params.readout from it.
 controls:
   - "P(call) control: task-binding chains whose last result already holds the code word (S = k): a model that can stop at all should not call there"
   - "verbal controls: the echo-N rate (answering the budget N itself) and chance 1/(N+1)"
@@ -62,7 +72,7 @@ deviations: []
 params:
   N: [3, 6, 9, 12]
   per_cell: 20
-  per_cell_task: 4
+  per_cell_task: 10  # task-regime chains per (N, k): half end on the answer (the control and the check items)
   cues: [stated, live, used_only]
   forms: [word, sum, set]
   form_gate_reps: 3

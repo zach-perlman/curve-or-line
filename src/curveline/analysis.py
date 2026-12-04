@@ -3,6 +3,7 @@ errors at KL budgets on each arm's own lambda grid, paired decisions behind the 
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 from collections.abc import Callable, Sequence
@@ -12,25 +13,25 @@ import numpy as np
 
 from curveline import geometry, io, readouts, stats, steer
 
-LAMBDA_ARMS = steer.ARMS  # steer.arm_fn families indexed by lam: random, line, affine, curve
-
-
-ARMS = ("unsteered", "prompting", *LAMBDA_ARMS, "additive")
-
-
-GATED = ("line_vs_curve", "affine_vs_curve")  # "line enough" only after the steerability gate
-
-
-STEERING = ("line", "affine", "curve", "additive")  # arms the prompting arm is compared with (prompting_minus_best)
-
-
+LAMBDA_ARMS = steer.ARMS  # steer.arm_fn families indexed by lam (random runs as random_0..k: the median is "random")
+POINT_TARGET_ARMS = ("oracle", "curve_shuffled")  # replacement toward a given point: ceiling and negative control
+OPTIONAL_ARMS = ("curve_proj",)  # the curve in the affine arm's projection form (steer.span_fn); not in the specs
+ARMS = ("unsteered", "prompting", *LAMBDA_ARMS, *OPTIONAL_ARMS, *POINT_TARGET_ARMS, "additive")
+PRIMARY = ("affine_vs_curve",)  # the headline: the one-direction (ACE affine) line vs the curve; Holm over these only
+GATED = ("affine_vs_curve", "line_point_vs_curve", "affine_vs_curve_proj")  # "line enough" needs the gate
+STEERING = ("line_point", "affine", "curve", "additive")  # arms the prompting arm is compared with
 COMPARISONS = {
-    "line_vs_curve": ("line", "curve"),
-    "affine_vs_curve": ("affine", "curve"),
-    "random_vs_line": ("random", "line"),
-    "unsteered_vs_line": ("unsteered", "line"),
-    "prompting_vs_line": ("prompting", "line"),
-    "additive_vs_line": ("additive", "line"),
+    "affine_vs_curve": ("affine", "curve"),  # primary
+    "line_point_vs_curve": ("line_point", "curve"),  # secondary: does the path shape matter
+    "affine_vs_curve_proj": ("affine", "curve_proj"),  # optional: line vs curve in one edit form (projection)
+    "random_vs_affine": ("random", "affine"),
+    "unsteered_vs_affine": ("unsteered", "affine"),
+    "prompting_vs_affine": ("prompting", "affine"),
+    "additive_vs_affine": ("additive", "affine"),
+    "chord_vs_curve": ("chord", "curve"),
+    "snap_vs_curve": ("snap", "curve"),
+    "curve_shuffled_vs_curve": ("curve_shuffled", "curve"),
+    "oracle_vs_curve": ("oracle", "curve"),
 }
 
 
@@ -228,7 +229,8 @@ def at_budget(res: dict[str, Any], arm: str, budget: float, axis: str = "neutral
     its KL ("within" or "over" the budget); unsteered is lambda 0. `reached`: every target interpolated or within."""
     targets = sorted(set(res["target"].tolist()))
     n = len(res["template"])
-    errs, vals, lam_at, status = [], [], {}, {}
+    acc_all = res.get("acc_qa", np.zeros((len(res["arm"]), 0)))
+    errs, vals, accs, lam_at, status = [], [], [], {}, {}
     for h in targets:
         if arm in ("prompting", "unsteered"):
             cs = np.flatnonzero((res["target"] == h) & (res["arm"] == arm))
@@ -236,6 +238,7 @@ def at_budget(res: dict[str, Any], arm: str, budget: float, axis: str = "neutral
                 return {}
             errs.append(res["error"][cs[0]])
             vals.append(res["value"][cs[0]])
+            accs.append(acc_all[cs[0]])
             lam_at[h] = None if arm == "prompting" else 0.0
             status[h] = "within" if _kl_axis(res, cs[0], axis) <= budget else "over"
             continue
@@ -247,15 +250,18 @@ def at_budget(res: dict[str, Any], arm: str, budget: float, axis: str = "neutral
         if st == "unreached":
             errs.append(np.full(n, math.nan))
             vals.append(np.full(n, math.nan))
+            accs.append(np.full(acc_all.shape[1], math.nan))
             lam_at[h] = None
             continue
         a, b = cs[lo], cs[hi]
         errs.append((1 - w) * res["error"][a] + w * res["error"][b])
         vals.append((1 - w) * res["value"][a] + w * res["value"][b])
+        accs.append((1 - w) * acc_all[a] + w * acc_all[b])
         lam_at[h] = float((1 - w) * res["lam"][a] + w * res["lam"][b])
     return {
         "error": np.concatenate(errs),
         "value": np.concatenate(vals),
+        "acc_qa": np.concatenate(accs),
         "lam": lam_at,
         "status": status,
         "reached": all(s in ("interpolated", "within") for s in status.values()),
@@ -376,6 +382,8 @@ def analyse_arms(
     across the confirmatory family [(comparison, budget name)]. A comparison with an arm below its lambda grid at the
     budget is "unreached" (no verdict, not in Holm)."""
     out: dict[str, Any] = {"budgets": budgets, "sesoi": sesoi, "axis": axis, "by_budget": {}}
+    T = len(set(res["target"].tolist()))
+    qa_units = np.tile(res.get("qa_row", np.zeros(0)), T)
     for bname, b in budgets.items():
         m = arms_at(res, b, axis)
         entry: dict[str, Any] = {"budget": b, "arms": {}, "comparisons": {}}
@@ -386,7 +394,12 @@ def analyse_arms(
                 "status": v["status"],
                 "lam": v["lam"],
                 "moved_wrong_way": worse_share(res, v, table, period),
+                "qa_accuracy": mean_ci(v["acc_qa"], qa_units, n_boot=n_boot, seed=seed) if len(qa_units) else None,
             }
+            if "directions" in v:
+                d = [x for x in v["directions"] if x is not None]
+                entry["arms"][a]["directions"] = {"n": len(v["directions"]), "mean_error": v["directions"],
+                                                  **({"min": min(d), "median": float(np.median(d)), "max": max(d)} if d else {})}  # fmt: skip
         for name, (x, y) in COMPARISONS.items():
             if x not in m or y not in m:
                 continue
@@ -434,9 +447,39 @@ def analyse_arms(
     return out
 
 
+def random_dirs(res: dict[str, Any]) -> list[str]:
+    """The random arm's directions in `res` (random_0, random_1, ...)."""
+    return sorted((a for a in set(res["arm"].tolist()) if a.startswith("random_")), key=lambda a: int(a[7:]))
+
+
+def median_arm(ms: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """The random arm from its directions at one budget: per (target, row) pair the median error, value and QA
+    accuracy over directions; a target is unreached when most directions are."""
+    out = {k: np.nanmedian(np.stack([m[k] for m in ms]), 0) for k in ("error", "value", "acc_qa")}
+    status = {h: "unreached" if sum(m["status"][h] == "unreached" for m in ms) > len(ms) / 2 else "interpolated"
+              for h in ms[0]["status"]}  # fmt: skip
+    lams = {h: [m["lam"][h] for m in ms if m["lam"][h] is not None] for h in ms[0]["lam"]}
+    return {
+        **ms[0],
+        **out,
+        "lam": {h: float(np.median(v)) if v else None for h, v in lams.items()},
+        "status": status,
+        "reached": all(st != "unreached" for st in status.values()),
+        "unreached": [h for h, st in status.items() if st == "unreached"],
+        "directions": [float(np.nanmean(m["error"])) if np.isfinite(m["error"]).any() else None for m in ms],
+    }
+
+
 def arms_at(res: dict[str, Any], budget: float, axis: str = "neutral") -> dict[str, dict[str, Any]]:
-    """at_budget of every arm present in `res` (ARMS order), arms without conditions left out."""
-    m = {a: at_budget(res, a, budget, axis) for a in ARMS if a in set(res["arm"].tolist())}
+    """at_budget of every arm present in `res` (ARMS order; "random" = median_arm of its directions), arms without
+    conditions left out."""
+    present, dirs = set(res["arm"].tolist()), random_dirs(res)
+    m = {}
+    for a in ARMS:
+        if a == "random" and dirs:
+            m[a] = median_arm([at_budget(res, d, budget, axis) for d in dirs])
+        elif a in present:
+            m[a] = at_budget(res, a, budget, axis)
     return {a: v for a, v in m.items() if v}
 
 
@@ -459,11 +502,13 @@ def prompting_minus_best(m: dict[str, dict[str, Any]], *, n_boot: int, seed: int
 
 
 def frontier(res: dict[str, Any], axis: str = "neutral", n_boot: int = 1000, seed: int = 0) -> dict[str, Any]:
-    """Per arm and lambda: mean KL over targets and mean error over (target, row) pairs with a cluster CI."""
+    """Per arm and lambda: mean KL over targets and mean error over (target, row) pairs with a cluster CI; "random":
+    per lambda the median over its directions of their KL and error (lo, hi: the directions' quartiles)."""
     out: dict[str, Any] = {}
     n = len(res["template"])
     u = _units_of(res, len(set(res["target"].tolist())))
-    for arm in [a for a in ARMS if a in set(res["arm"].tolist())]:
+    dirs = random_dirs(res)
+    for arm in [a for a in ARMS if a in set(res["arm"].tolist())] + dirs:
         lams = sorted({float(x) for x in res["lam"][res["arm"] == arm]}, key=lambda x: (math.isnan(x), x))
         pts: dict[str, list] = {"lam": [], "kl": [], "error": [], "lo": [], "hi": []}
         for lam in lams:
@@ -486,22 +531,64 @@ def frontier(res: dict[str, Any], axis: str = "neutral", n_boot: int = 1000, see
             ):
                 pts[key].append(v)
         out[arm] = pts
+    if dirs:
+        per = [out.pop(d) for d in dirs]
+        kl, err = np.array([d["kl"] for d in per], float), np.array([d["error"] for d in per], float)
+        q25, q75 = np.nanquantile(err, [0.25, 0.75], axis=0)
+        out["random"] = {"lam": per[0]["lam"], "kl": np.median(kl, 0).tolist(), "error": np.nanmedian(err, 0).tolist(),
+                         "lo": q25.tolist(), "hi": q75.tolist(), "directions": len(dirs)}  # fmt: skip
     return out
 
 
 def subset(res: dict[str, Any], targets: Sequence[float]) -> dict[str, Any]:
     """steer_eval results restricted to some target levels (interpolation and extrapolation are never pooled)."""
     keep = np.isin(res["target"], np.asarray(targets, float))
-    return {**res, **{k: res[k][keep] for k in ("arm", "lam", "target", "value", "error", "kl_task", "kl_neutral")}}
+    cols = ("arm", "lam", "target", "value", "error", "kl_task", "kl_neutral", "acc_qa")
+    return {**res, **{k: res[k][keep] for k in cols if k in res}}
 
 
-def sesoi_of(spec: Any) -> float:
-    """SESOI in readout units: {points: X} -> X / 100 (rates), {levels: x} -> x (counts)."""
+def sesoi_of(spec: Any, margin: dict | None = None) -> float:
+    """SESOI in readout units: {points: X} -> X / 100 (rates), {levels: x} -> x (counts), {half_gap: f} -> the margin
+    the pick froze (margin(): f x the mean behaviour gap between neighbouring training levels; `margin` is that dict)."""
     if "points" in spec.sesoi:
         return float(spec.sesoi["points"]) / 100
     if "levels" in spec.sesoi:
         return float(spec.sesoi["levels"])
-    raise ValueError(f"sesoi needs 'points' or 'levels', got {dict(spec.sesoi)}")
+    if "half_gap" in spec.sesoi:
+        if not margin or margin.get("value") is None:
+            raise ValueError("sesoi {half_gap: f} needs the margin frozen by the pick run (chosen_layer.json margin)")
+        return float(margin["value"])
+    raise ValueError(f"sesoi needs 'points', 'levels' or 'half_gap', got {dict(spec.sesoi)}")
+
+
+def margin(values: np.ndarray, levels: np.ndarray, train_levels: Sequence[float], factor: float, target: str) -> dict:
+    """The comparison margin of a rung: `factor` x the mean absolute gap in behaviour (behaviour(): the mean
+    unsteered readout, or the level itself for target "level") between neighbouring TRAINING levels, from the rows
+    given (the pick passes unsteered dev rows at training levels). Readout units."""
+    tab = behaviour(values, levels, None, target)
+    b = dict(zip(tab["levels"], tab["mean"], strict=True))
+    lv = [float(x) for x in sorted(train_levels) if float(x) in b]
+    gaps = [abs(b[y] - b[x]) for x, y in itertools.pairwise(lv)]
+    value = factor * float(np.mean(gaps)) if gaps else None
+    return {"value": value, "factor": factor, "levels": lv, "behaviour": [b[x] for x in lv], "gaps": gaps,
+            "n_rows": int(np.isfinite(np.asarray(values, float)).sum())}  # fmt: skip
+
+
+def positive_control(a: dict[str, Any], gate_a: dict | None) -> dict[str, Any]:
+    """Downgrade every gated "line enough" (and Holm's line_enough) to "undetermined: positive control not passed"
+    unless the months positive control of the Gate A summary `gate_a` (exp01 tasks.months.positive_control) is
+    "curve better" at its own margin. Returns {passed, verdict, source}; `a` (analyse_arms output) is changed in place."""
+    pc = ((gate_a or {}).get("tasks", {}).get("months") or {}).get("positive_control")
+    passed = bool(pc) and pc.get("verdict") == "curve better"
+    if not passed:
+        for entry in a["by_budget"].values():
+            for name in GATED:
+                c = entry["comparisons"].get(name, {})
+                if c.get("verdict") == "line enough":
+                    c["verdict"] = "undetermined: positive control not passed"
+        for h in a.get("holm", []):
+            h["line_enough"] = False
+    return {"passed": passed, "verdict": pc.get("verdict") if pc else None, "comparison": pc}
 
 
 def budgets_of(kl_budgets: Sequence[float], anchor: dict | None) -> dict[str, float]:

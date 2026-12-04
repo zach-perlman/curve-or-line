@@ -51,16 +51,16 @@ prompts already rendered by chat.render so templates are identical to the hooked
 | exp00_sanity | A | yes (CPU on 0.8B) | load; describe(); hooks.self_test (zero edit = identical logits, injected vector recovered); known-fact top-1; digit tokenisation 0–30; one rendered item per task (thinking off visible); Gemma 4 layer_scalar values | sanity.json, rendered.txt |
 | exp01_known_curves | B | yes | rung 0 / Gate A: linepos (Gemma-2-9B base, Qwen3-8B, then Qwen3.6-27B) and months: harvest all layers -> geometry.analyse per layer -> layer rule -> arms at held-out levels with readout p_newline / months -> off-line sufficiency/necessity vs random subspaces; planted line (even + log) injected into the same real activations -> analyse | summary.json (gate_A verdict), figures, explorer.html |
 | exp02_examples | A | yes | fixed-seed raw-example page per task: render 20 items, greedy outputs (agent loop for budget), readouts | examples.html (artifact-ready), examples.jsonl |
-| exp03_budget_gate | A | yes | per cue (stated, live, used_only): verbal calls-left accuracy, P(call) at k = N vs k < N, over-budget rate in free episodes (budget-binding), probe-free | summary.json, gate figures |
+| exp03_budget_gate | A | yes | per cue (stated, live, used_only): verbal calls-left accuracy, P(call) at k = N vs k < N, over-budget rate in free episodes (budget-binding), probe-free; p_check on optional-check items; gradedness in r (monotone, slope CI) of p_call, p_check and stated calls left; recommended_primary | summary.json, gate figures |
 | exp04_lists_gate | A | yes | exact greedy enumeration + correct "how many?" per set x condition; keep list | kept_sets.json, summary.json |
-| exp05_length_gate | A | yes | 20 prompts x N in {5,10,20,50,100,200,500}: length deviation | summary.json |
-| exp06_abc_gate | A | yes | teacher-forced P("\|") at bar-complete vs other note boundaries, per meter | summary.json |
-| exp07_confidence_gate | B | yes (vLLM) | 20 samples per item per ladder rung (subset): agreement x correctness; where each rung lands; monotonicity | ladder.json, summary.json |
-| exp08_refusal_gate | B | yes (vLLM) | 20 samples per item per strictness rung, Qwen3Guard scoring; monotone rungs per category; hand-label sheet (CSV) for 200–300 completions | kept_rungs.json, handlabel.csv, summary.json |
-| exp10_harvest | B | yes | generic: task + model + item filter -> activations at read positions for a layer list (fp32 sums per item; npz), levels, clusters, splits (train / held-out levels; dev / test items), unsteered readouts | acts_L*.npz, items.jsonl, readouts.npz |
-| exp11_geometry | B | no | generic: geometry.analyse per layer; organisation tests; dev-split CV R2 per layer; top candidate layers | summary.json, figures, explorer data |
-| exp12_steer | B | yes | generic: (a) layer pick on dev items: line arm efficacy at a fixed small KL for candidate layers -> rule -> frozen layer (written to the run, then copied into the confirmatory job spec by the human); (b) confirmatory on test items at the frozen layer: six arms x lambda grid x held-out target levels; readouts + KL on task and neutral prompts; off-line patches + random subspaces | per_item.jsonl, frontier.npz, summary.json |
-| exp13_analyze | B | no | generic: frontier per arm, errors at the KL budgets, paired cluster bootstrap, stats.decide with SESOI, per-item distributions, discreteness summaries; explorer page; gate-note markdown draft | summary.json, explorer.html, gate_note.md |
+| exp05_length_gate | A | PARKED | 20 prompts x N in {5,10,20,50,100,200,500}: length deviation | summary.json |
+| exp06_abc_gate | A | PARKED | teacher-forced P("\|") at bar-complete vs other note boundaries, per meter | summary.json |
+| exp07_confidence_gate | B | yes (vLLM) | 20 samples per item per ladder rung (subset): agreement x correctness; where each rung lands; monotonicity. The measure spec runs one fixed rung on the harvest's items | ladder.json, per_item.jsonl, summary.json |
+| exp08_refusal_gate | B | yes (vLLM) | 20 samples per item per strictness rung, Qwen3Guard scoring; monotone rungs per category; hand-label sheet (CSV) for 200–300 completions. The measure spec runs the base prompt only | kept_rungs.json, handlabel.csv, per_item.jsonl, summary.json |
+| exp10_harvest | B | yes | generic: task + model + item filter -> activations at read positions for a layer list (fp32 sums per item; npz), levels, clusters, splits (train / held-out levels; dev / test units), unsteered readouts; levels_from (bins of a measured per-item value under one prompt) and nuisance_ladder (behaviour-neutral prompt variants as levels) | acts_L*.npz, items.jsonl, readouts.npz |
+| exp11_geometry | B | no | generic: geometry.analyse per layer; organisation tests; dev-split CV R2 per layer; top candidate layers; number_control (digit-free harvest at the same layers) and nuisance_floor (the nuisance ladder's kappa) | summary.json, figures, explorer data |
+| exp12_steer | B | yes | generic: (a) layer pick on dev items: line_point efficacy at a fixed small KL for candidate layers -> rule -> frozen layer, and the frozen margin (chosen_layer.json; the layer copied into the confirm spec by the human); (b) confirm on test items at the frozen layer: every arm (random x 10 directions, line_point, affine, curve, chord, snap, oracle, curve_shuffled, additive, prompting) x lambda grid x held-out target levels; readouts + KL on task and neutral prompts + QA accuracy; off-line patches + random subspaces; persistence at L+4 / L+8 | per_item.jsonl, frontier.npz, persistence.json, summary.json |
+| exp13_analyze | B | no | generic: frontier per arm, errors at the KL budgets, paired cluster bootstrap, stats.decide at the frozen margin: affine vs curve (primary, Holm), line_point vs curve (secondary), controls; the months positive control from Gate A; per-item distributions, QA accuracy, discreteness summaries; explorer page; gate-note markdown draft | summary.json, explorer.html, gate_note.md |
 
 Every gate script ends with a gate-note draft (`gate_note.md`): the numbers with n and CI, the null/control next to
 each, one figure path, the decision rule applied mechanically, and "Three dumbest ways this could be wrong" with what
@@ -69,11 +69,12 @@ was checked. The human copies it into the doc tab and docs/gates/.
 ## Job specs to commit (jobs/<exp>/<id>.yaml)
 - exp00_sanity: one per model in MODELS (smoke spec for qwen3.5-0.8b runs on CPU).
 - exp01_known_curves: gemma-2-9b (linepos + months), qwen3-8b (linepos), qwen3.6-27b (linepos + months).
-- exp02_examples: budget, lists, confidence, refusal on qwen3.6-27b; abc on qwen3.5-9b-base; length on qwen3.5-9b.
-- exp03_budget_gate: qwen3.6-27b; exp04_lists_gate: qwen3.6-27b; exp05_length_gate: qwen3.5-9b and qwen3.6-27b;
-  exp06_abc_gate: qwen3.5-9b-base; exp07_confidence_gate and exp08_refusal_gate: qwen3.6-27b.
-- exp10–13 for budget on qwen3.6-27b (pilot, confirmatory: false). Confirmatory specs are written after the gates,
-  from the pilot history.
+- exp02_examples: budget, lists on qwen3.6-27b (abc on qwen3.5-9b-base and length on qwen3.5-9b: PARKED).
+- exp03_budget_gate: qwen3.6-27b; exp04_lists_gate: qwen3.6-27b; exp07_confidence_gate and exp08_refusal_gate:
+  qwen3.6-27b, each with a one-rung measure spec for the natural-variation geometry; exp05 / exp06: PARKED.
+- exp10-13 for budget on qwen3.6-27b (pilot, confirmatory: false; a digit-free harvest for the number-token control).
+  exp10 (natural + nuisance ladder) and exp11 for confidence and refusal. Confirmatory specs are written after the
+  gates, from the pilot history.
 Each spec fills question, why_it_matters, hypotheses with predicted numbers, decision_rule, controls, n, seeds,
 sesoi, kl_budgets, layer_rule, pilot_history (empty or the smoke run), deviations: [].
 

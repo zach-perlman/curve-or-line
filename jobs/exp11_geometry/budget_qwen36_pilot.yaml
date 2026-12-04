@@ -38,6 +38,8 @@ controls:
   - spike whitener estimated on neutral-prompt activations only (never the analysed rows)
   - kappa without each end level (line + hinge rival)
   - organisation test additive f(N) + g(k) vs one-hot(r) at candidate layers
+  - number-token control (added 4 Dec, Zach) - the digit-free budget forms (word, sum, set; their own harvest) analysed
+    at these candidate layers beside the digit form; summary.json number_token_control says if a curve needs digits
 n:
   rows: 1800
   levels: 9
@@ -45,16 +47,17 @@ n:
   n_null: 1000
   candidates: 6
 seeds: [0]
-sesoi: {points: 10}
+sesoi: {half_gap: 0.5}  # margin: half the mean behaviour gap between neighbouring training levels (pick)
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
-  earliest layer within 90% of the max of dev-split CV R2 x line efficacy at a fixed small KL (0.05 nats on neutral
-  prompts); this job supplies the R2 and the candidates, exp12 pick the efficacy
+  earliest layer within 90% of the max of dev-split CV R2 x line_point efficacy at a fixed small KL (0.05 nats on
+  neutral prompts); this job supplies the R2 and the candidates, exp12 pick the efficacy
 pilot_history: []
 deviations: []
 params:
   harvest: results/exp10_harvest/*_harvest_budget_qwen36_pilot
-  cluster_by: item
+  cluster_by: meta.base  # the base transcript (one item per base here; word/sum/set forms share it in the control)
+  number_control: results/exp10_harvest/*_harvest_budget_digitfree_qwen36_pilot
   whiten: true
   n_null_sweep: 200
   n_boot_sweep: 200

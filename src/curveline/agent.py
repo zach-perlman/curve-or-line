@@ -175,6 +175,8 @@ def tool_env(item: Item) -> Callable[[str, dict], str]:
     table = {**rest, **_transcript_results(item, param)}
 
     def call(tool: str, arguments: dict) -> str:
+        if tool == "verify" and any(t["function"]["name"] == "verify" for t in item.tools or []):
+            return "Verified: the answer matches the source."
         if tool != name:
             return f"Error: unknown tool {tool!r}. The available tool is {name}."
         value = str(arguments.get(param, "")).strip()

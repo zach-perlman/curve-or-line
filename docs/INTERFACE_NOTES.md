@@ -423,3 +423,52 @@ differences: same draws, same small-G rule). One sampler `prompts.per_level(leve
 per_level / subsample / spread; `steer.step` is public (pipeline.step gone); `steer.target_error` (synthetic only) is
 `steer.geometric_error`; `analysis.LAMBDA_ARMS = steer.ARMS`; `analysis.arms_at` serves analyse_arms, exp13 and
 explorer_data (at_budget once per arm per budget); exp03/exp06 use `sesoi_of`.
+
+## [decisions] Zach's design decisions, implemented (4 Dec 2026)
+
+### Margin and the positive control
+- spec `sesoi: {half_gap: f}` (JobSpec accepts it): the margin is f x the mean |behaviour gap| between neighbouring
+  TRAINING levels of the unsteered dev rows (`analysis.margin`; target "level" uses the level steps). `pipeline.pick`
+  computes it and exp12 writes it to chosen_layer.json `margin` before any confirm; confirm copies it to its summary;
+  exp13 and exp01 use it as the SESOI (`analysis.sesoi_of(spec, margin)`). Gates (exp03-08) keep {points}.
+- `patch_floor` null = half the margin (still PROPOSED for Zach's OK).
+- exp01 writes `tasks.<t>.positive_control` (affine_vs_curve verdict at the primary budget and the task's margin).
+  exp13 `params.gate_a` (an exp01 run glob): `analysis.positive_control` turns every gated "line enough" (and Holm's
+  line_enough) into "undetermined: positive control not passed" unless months reads "curve better"; a missing run
+  counts as not passed (logged).
+
+### Arms and comparisons
+- Renamed: the calibrated line as a replacement point is `line_point` everywhere. Headline `affine_vs_curve`
+  (`analysis.PRIMARY`, the default Holm family), secondary `line_point_vs_curve`; both gated. Controls are labelled
+  against affine (random/unsteered/prompting/additive) or the curve (chord/snap/curve_shuffled/oracle).
+- steer: `chord` and `snap` target points (snap: nearest training level, ties to the lower one); optional
+  `curve_proj` (`span_fn`: the curve in the affine arm's projection form, comparison `affine_vs_curve_proj`; not in
+  the specs). pipeline.point_targets: `oracle` (true centroid of every harvested row at the target level) and
+  `curve_shuffled` (curve of a fit on shuffled training labels). `random` runs as random_0..random_{k-1}
+  (`params.random_dirs`, default 10); analysis uses the per-pair median (`analysis.median_arm`) and reports the
+  directions' mean errors; the frontier shows per-lambda medians.
+- Capability: `params.qa_items` held-out QA rows (tasks/qa.py, 100 one-word questions; prefill "Answer:" for chat,
+  "Question: ...\nAnswer:" for base) edited like the neutral rows; `acc_qa` [C, k] in frontier.npz; at_budget
+  interpolates it; analyse_arms reports `qa_accuracy` per arm.
+- `passes.persistence`: per arm (line_point, affine, curve at params.persistence.lam toward the first held-out level),
+  sum <P d_L, P d_L+o> / sum ||P d_L||^2 for P = u and the off-line basis, o in params.persistence.offsets.
+
+### Budget readouts and the number-token control
+- budget readout "check": task-regime transcripts with S = k (answer just found), stated cue, CHECK_NOTE in the system
+  prompt and VERIFY_TOOL; readout `p_check` (tool-call start token; agent.tool_env answers verify). exp03 builds them,
+  reports `readouts.<r>` gradedness (by_r, monotone, slope CI) and `recommended_primary`.
+- jobs/exp10_harvest/budget_digitfree_qwen36_pilot.yaml (word / sum / set budgets, 400 rows per r); exp11
+  `params.number_control` analyses it at the digit run's candidates: `number_token_control` {layers, curve_only_with_digits}.
+
+### Confidence and refusal on natural variation
+- exp10 `params.levels_from` {run, key, bins}: `pipeline.measured_levels` bins each item's measured value (exp07
+  per_item.jsonl agreement; exp08 now writes per_item.jsonl refusal_rate) into level "measured"; unmeasured items drop.
+- exp10 `params.nuisance_ladder: k`: `prompts.nuisance_ladder` (k bland prefixes, level "variant"). exp11
+  `params.nuisance_floor`: `kappa_floor` {layers: kappa, kappa_floor, beats_floor, verdict_vs_floor}.
+- Fixed bug: `pipeline.task_items` popped a dict `task_params.paths` (confidence/refusal source files) as linepos's
+  list of books; only a list is split now.
+
+### Splits, scope
+- `prompts.splits(..., units=)`: dev/test splits whole units of params.split.dev_by (any Item field); units nested in
+  one level are stratified by level. Months: dev_by meta.base.
+- Length (exp05) and ABC (exp06) parked: specs marked [PARKED], out of the RUNBOOK; code kept.

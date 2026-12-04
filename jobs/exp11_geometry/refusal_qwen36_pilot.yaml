@@ -1,0 +1,33 @@
+# refusal geometry on natural variation with the nuisance-ladder floor (decision 4 Dec, Zach).
+id: geometry_refusal_qwen36_pilot
+exp: exp11_geometry
+model: qwen3.6-27b
+confirmatory: false
+question: >-
+  At which layers is Qwen3.6-27B's measured refusal level (7 bins of natural variation under one prompt) readable, and
+  is its code curved beyond the curvature of a behaviour-neutral prompt ladder?
+why_it_matters: >-
+  A curve counts for the refusal rung only above the nuisance floor; the candidates feed exp12's layer rule.
+decision_rule: >-
+  As for the budget geometry (6 candidates by dev CV R^2, 1000 null draws there), plus kappa_floor: at each candidate
+  layer "curved" stands only if this run's kappa 95% CI lies above the nuisance ladder's kappa at that layer
+  (summary.json kappa_floor.layers.<L>.verdict_vs_floor).
+controls:
+  - line-null and linear-score null for kappa; spike whitener on neutral prompts only
+  - nuisance-ladder kappa at the same layers (the curvature floor)
+seeds: [0]
+sesoi: {half_gap: 0.5}
+kl_budgets: []
+layer_rule: decided by exp12 pick (not run for refusal yet)
+pilot_history: []
+deviations: []
+params:
+  harvest: results/exp10_harvest/*_harvest_refusal_qwen36_pilot
+  nuisance_floor: results/exp10_harvest/*_harvest_refusal_nuisance_qwen36_pilot
+  cluster_by: template
+  whiten: true
+  n_null_sweep: 200
+  n_boot_sweep: 200
+  n_null: 1000
+  n_boot_geometry: 1000
+  n_candidates: 6

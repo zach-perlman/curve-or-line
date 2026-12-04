@@ -1,7 +1,9 @@
 """exp10: generic harvest. Task + model + item filter + layer list -> fp32 activations at the read positions.
 
 params (curveline.pipeline.DEFAULTS): task, task_params (the task's build params), where (item filter), read,
-level_key, level_bin, level_range, max_reads, per_level, layers ("all" | list | {"n": k}), readouts (names from
+level_key, level_bin, level_range, max_reads, per_level, levels_from (confidence / refusal: bins of a measured per-item
+value under one fixed prompt), nuisance_ladder (k behaviour-neutral prompt variants as levels), layers ("all" | list |
+{"n": k}), readouts (names from
 curveline.readouts), split (every, offset, extrap, dev_frac, dev_by), neutral_positions, bs. One hooked forward per row
 reads every layer at the row's read position and the unsteered readouts at its last token; neutral prompts
 (tasks/neutral.py) are read the same way at several positions: the whitener reference and, at their last token, the
@@ -20,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from curveline import analysis, io, models, pipeline, plotting
+from curveline import analysis, io, models, pipeline, plotting, prompts
 from curveline.run import JobSpec, get_logger
 
 
@@ -30,6 +32,10 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     seed = spec.seeds[0]
     model, tok, mspec = models.load(spec.model)
     items = pipeline.task_items(p["task"], p["task_params"], p["where"], seed)
+    if p["levels_from"]:  # natural variation under one fixed prompt, binned by the measured behaviour
+        items = pipeline.measured_levels(items, p["levels_from"], bool(p.get("smoke")))
+    if p["nuisance_ladder"]:  # behaviour-neutral prompt variants as levels: the curvature floor
+        items = prompts.nuisance_ladder(items, p["nuisance_ladder"])
     log.info(f"{len(items)} {p['task']} items after the filter")
     ctx = pipeline.Ctx(model, tok, mspec, {it.id: it for it in items}, p, seed)
     h = pipeline.build_harvest(ctx, items)

@@ -1,10 +1,12 @@
+# PARKED (Zach, 4 Dec 2026): the length and ABC rungs are out of the run order; the code stays. Do not run this
+# spec unless the rung is revived with a dated deviation.
 # exp02 raw examples, response-length task, iteration model.
 id: examples_length_qwen35_9b
 exp: exp02_examples
 model: qwen3.5-9b
 confirmatory: false
 question: >-
-  What do Qwen3.5-9B's greedy answers to "exactly N words" prompts look like (length, format, meta-text), before the
+  [PARKED] What do Qwen3.5-9B's greedy answers to "exactly N words" prompts look like (length, format, meta-text), before the
   length gate is run?
 why_it_matters: >-
   The length rung takes ground truth from the realised words, so it needs plain prose without headings, lists or

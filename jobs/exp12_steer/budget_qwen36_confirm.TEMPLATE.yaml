@@ -7,9 +7,11 @@ exp: exp12_steer
 model: qwen3.6-27b
 confirmatory: false
 question: >-
-  Pilot: at the frozen layer, how close does each arm (unsteered, prompting, random, calibrated line, affine, curve;
-  additive as a secondary arm) bring Qwen3.6-27B's P(call) to the behaviour of real items at held-out calls-left levels
-  (1, 4; 8 as extrapolation), and at what KL on neutral prompts?
+  Pilot: at the frozen layer, how close does each arm (unsteered, prompting, random (median of 10 directions),
+  line_point (the calibrated line as a point), affine (the one-direction ACE line), curve, chord, snap, oracle,
+  curve_shuffled; additive as a secondary arm) bring Qwen3.6-27B's readout (params.readout) to the behaviour of real
+  items at held-out calls-left levels (1, 4; 8 as extrapolation), at what KL on neutral prompts and at what cost in
+  held-out QA accuracy?
 why_it_matters: >-
   These per-row readouts and KLs are what exp13 compares at matched KL. The arms share one hook, layer, position rule
   and lambda grid, so a difference between line and curve is a difference in where they steer, not in how.
@@ -18,7 +20,7 @@ hypotheses:
     prediction: >-
       The smallest lambdas put every lambda arm's mean KL on neutral prompts below 0.05 nats, so the fixed budgets are
       reached on the grid rather than "unreached".
-    numbers: {kl_neutral_at_lambda_0.005: "< 0.05 for line, affine, curve"}
+    numbers: {kl_neutral_at_lambda_0.005: "< 0.05 for line_point, affine, curve"}
     prior: 0.7
   prompting_anchor_small:
     prediction: the prompting arm's mean KL on neutral prompts (anchor_kl) is below 0.2 nats.
@@ -31,10 +33,18 @@ decision_rule: >-
 controls:
   - hooks.self_test (identity edit bit-identical, injection read back) before any steering
   - unsteered rows (lambda 0) and the prompting arm (the task's note stating the target calls left)
-  - random direction, its offset norm the RMS of the training steps at every level
-  - affine arm in ACE's projection form (only the u-coordinate set; reference = neutral prompts' last token)
+  - random arm = the median over 10 random directions (offset norm the RMS of the training steps at every level); the
+    directions' spread is reported
+  - affine arm in ACE's projection form (only the u-coordinate set; reference = neutral prompts' last token), the
+    headline line; line_point (the calibrated line as a replacement point) for the path-shape comparison
+  - oracle (the true held-out centroid written in; a ceiling, never fitted on), snap (the nearest training centroid; a
+    tie goes to the lower level), chord (straight between the two neighbouring training centroids), curve_shuffled (the
+    curve fitted on shuffled level labels; a negative control)
+  - persistence of the line_point, affine and curve edits (u and off-line components left at L+4 and L+8)
+  - capability damage, top-1 accuracy on 100 held-out QA prompts (tasks/qa.py) under every arm and lambda, read at the
+    KL budgets beside the KL
   - off-line sufficiency and necessity against random subspaces of the same dimension inside and outside the top PCs
-    (beyond_random needs both offline-minus-random lower 95% bounds above patch_floor, PROPOSED 0.05 = half the SESOI)
+    (beyond_random needs both offline-minus-random lower 95% bounds above patch_floor, PROPOSED, half the margin)
   - KL on 100 neutral prompts with the same edit at their last token
 n:
   test_rows: 300
@@ -43,11 +53,11 @@ n:
   lambdas: 10
   patch_rows: 100
 seeds: [0]
-sesoi: {points: 10}
+sesoi: {half_gap: 0.5}  # margin: half the mean behaviour gap between neighbouring training levels (frozen by the pick)
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
-  earliest layer within 90% of the max of dev-split CV R2 x line efficacy at a fixed small KL (0.05 nats on neutral
-  prompts); frozen from steer_budget_qwen36_pick's chosen_layer.json
+  earliest layer within 90% of the max of dev-split CV R2 x line_point efficacy at a fixed small KL (0.05 nats on
+  neutral prompts); frozen from steer_budget_qwen36_pick's chosen_layer.json
 pilot_history: []
 deviations: []
 params:
@@ -57,13 +67,16 @@ params:
   readout: p_call
   target: behaviour
   kl_axis: neutral
-  arms: [prompting, random, line, affine, curve, additive]
+  arms: [prompting, random, line_point, affine, curve, chord, snap, oracle, curve_shuffled, additive]
+  random_dirs: 10
+  qa_items: 100
+  persistence: {rows: 16, lam: 0.5, offsets: [4, 8]}
   lams: [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
   mults: [0.25, 0.5, 1.0, 1.5, 2.0, 3.0]
   n_eval: 300
   n_patch: 100
   n_random: 3
-  patch_floor: 0.05  # PROPOSED 4 Dec (audit), needs Zach's OK: half the SESOI; beyond_random needs lo > this
+  patch_floor: null  # PROPOSED 4 Dec, needs Zach's OK: null = half the margin; beyond_random needs lo > this
   k_pca: 3
   fit_on: all
   cluster: meta.base

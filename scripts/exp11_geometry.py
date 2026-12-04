@@ -8,6 +8,14 @@ plus the organisation tests in params.organisation ({"additive": [N, k]} for bud
 lists). The sweep is exploratory: Benjamini-Hochberg at FDR params.bh_q over its layers' p_curve (and p_structure)
 names the discoveries (the smallest attainable p is 1 / (n_null_sweep + 1)); the steering layer comes from exp12's rule.
 
+Controls on other harvests, analysed at THIS run's candidate layers with full nulls (summary.json):
+- params.number_control (a digit-free budget harvest, jobs/exp10_harvest/budget_digitfree_*): number_token_control
+  {layers: {L: verdict and kappa with digits / without}, curve_only_with_digits} (decision 4 Dec, Zach).
+- params.nuisance_floor (a nuisance-ladder harvest: prompt variants that do not change behaviour, as many as the
+  levels; its level is the variant): kappa_floor {layers: {L: kappa, kappa_floor, beats_floor}}; beats_floor = this
+  run's kappa CI lies above the nuisance kappa, and verdict_vs_floor is "curved" only then (clusters: the source
+  item, params.cluster_by of the ladder = "template").
+
 Writes geometry.json, candidates.json (layers + R^2, read by exp12 pick), geometry_panel.json (explorer panel),
 kappa_by_layer.html/.json, summary.json.
 """
@@ -28,6 +36,43 @@ def discoveries(geo: dict[int, dict[str, Any]], key: str, q: float) -> dict[str,
     pv = [1.0 if geo[k]["p"].get(key) is None else float(geo[k]["p"][key]) for k in layers]
     hit = stats.bh(pv, q) if layers else []
     return {"q": q, "p": key, "n_layers": len(layers), "layers": [k for k, h in zip(layers, hit, strict=True) if h]}
+
+
+def at_layers(pattern: str, layers: list[int], p: dict, seed: int, cluster_by: str) -> tuple[str, dict[int, dict]]:
+    """geometry.analyse (full nulls) of another harvest at `layers`: (its run dir, results per layer)."""
+    d = pipeline.resolve_run(pattern, smoke=bool(p.get("smoke")))
+    h = pipeline.load_harvest(d, layers=layers)
+    items = {it.id: it for it in read_items(d / "items.jsonl")}
+    cl = prompts.cluster_ids(items, h.rows, cluster_by)
+    geo, _ = pipeline.sweep(h, layers, p, seed, clusters=cl, n_null=p["n_null"], n_boot=p["n_boot_geometry"])
+    return str(d), geo
+
+
+def number_token_control(full: dict[int, dict], ctrl: dict[int, dict], run: str) -> dict[str, Any]:
+    """Digit form (this run) beside the digit-free forms at the same layers; says so if a curve needs the digits."""
+    layers = {
+        str(k): {"digit": full[k]["verdict"], "digit_free": ctrl[k]["verdict"], "kappa_digit": full[k]["kappa"],
+                 "kappa_digit_free": ctrl[k]["kappa"]}
+        for k in full
+    }  # fmt: skip
+    only = any(v["digit"] == "curved" for v in layers.values()) and not any(
+        v["digit_free"] == "curved" for v in layers.values()
+    )
+    note = "a curve only with digits: likely the number token, not calls left" if only else ""
+    return {"harvest": run, "layers": layers, "curve_only_with_digits": only, "note": note}
+
+
+def kappa_floor(full: dict[int, dict], floor: dict[int, dict], run: str) -> dict[str, Any]:
+    """The nuisance ladder's kappa at each layer is the floor this run's kappa must beat (its CI above it)."""
+    layers = {}
+    for k in full:
+        lo, f = full[k]["kappa_ci"][0], floor[k]["kappa"]
+        beats = lo is not None and f is not None and lo > f
+        layers[str(k)] = {"kappa": full[k]["kappa"], "kappa_ci": full[k]["kappa_ci"], "kappa_floor": f,
+                          "beats_floor": beats,
+                          "verdict_vs_floor": "curved" if full[k]["verdict"] == "curved" and beats else
+                          ("curved below the nuisance floor" if full[k]["verdict"] == "curved" else full[k]["verdict"])}  # fmt: skip
+    return {"harvest": run, "layers": layers}
 
 
 def short(r: dict[str, Any], r2: float, n_null: int) -> dict[str, Any]:
@@ -51,7 +96,9 @@ def short(r: dict[str, Any], r2: float, n_null: int) -> dict[str, Any]:
 
 def main(spec: JobSpec, run_dir: Path) -> None:
     log = get_logger(spec.exp)
-    p = pipeline.params_of(spec, {**pipeline.DEFAULTS, "harvest": None}, pipeline.SMOKE)
+    p = pipeline.params_of(
+        spec, {**pipeline.DEFAULTS, "harvest": None, "number_control": None, "nuisance_floor": None}, pipeline.SMOKE
+    )
     seed = spec.seeds[0]
     hdir = pipeline.resolve_run(p["harvest"], smoke=bool(p.get("smoke")))
     h = pipeline.load_harvest(hdir)
@@ -72,6 +119,13 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         if p["organisation"]
         else {}
     )
+    controls: dict[str, Any] = {}
+    if p["number_control"]:
+        run, ctrl = at_layers(p["number_control"], cands, p, seed, p["cluster_by"])
+        controls["number_token_control"] = number_token_control(full, ctrl, run)
+    if p["nuisance_floor"]:
+        run, floor = at_layers(p["nuisance_floor"], cands, p, seed, "template")
+        controls["kappa_floor"] = kappa_floor(full, floor, run)
     io.write_json(run_dir / "geometry.json", {"sweep": geo, "candidates": full, "organisation": org})
     io.write_json(run_dir / "candidates.json", {"layers": cands, "r2": r2, "harvest": str(hdir)})
     io.write_json(
@@ -98,6 +152,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             },
             "full": {str(k): short(full[k], r2[k], p["n_null"]) for k in cands},
             "organisation": {str(k): v for k, v in org.items()},
+            **controls,
         },
     )
     log.info(f"candidates {cands}: " + ", ".join(f"L{k} {full[k]['verdict']}" for k in cands))

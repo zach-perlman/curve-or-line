@@ -1,36 +1,42 @@
 """exp12: generic steering. Stage "pick" chooses the layer on dev items; stage "confirm" runs every arm at it.
 
-pick (params.harvest, params.geometry: run dirs or globs): at each exp11 candidate layer, fit on dev training-level rows and steer dev
-rows to training levels with the calibrated line over the lambda grid; at the one lambda where the line's mean KL on
-neutral prompts reaches params.pick_kl, efficacy = analysis.contrast_efficacy (how far readouts differ across targets
-as the target behaviours do, with the pull toward the task mean that every target shares removed; nan if pick_kl is
-below the smallest lambda's KL); layer rule "earliest layer within rule_frac of the max of dev CV R^2 x efficacy" ->
-chosen_layer.json (layer, harvest and geometry dirs), whose layer the human copies into
+pick (params.harvest, params.geometry: run dirs or globs): at each exp11 candidate layer, fit on dev training-level rows
+and steer dev rows to training levels with line_point (the calibrated line as a replacement point) over the lambda
+grid; at the one lambda where its mean KL on neutral prompts reaches params.pick_kl, efficacy =
+analysis.contrast_efficacy (how far readouts differ across targets as the target behaviours do, with the pull toward
+the task mean that every target shares removed; nan if pick_kl is below the smallest lambda's KL); layer rule
+"earliest layer within rule_frac of the max of dev CV R^2 x efficacy". It also freezes the comparison margin
+(analysis.margin: spec sesoi half_gap x the mean behaviour gap between neighbouring training levels, unsteered dev
+rows). -> chosen_layer.json (layer, harvest and geometry dirs, margin); the human copies the layer into
 jobs/exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml (params.layer).
 
-confirm (params.pick, params.layer): the harvest and geometry come from the pick run's chosen_layer.json, never from
-globs of their own (a newer harvest cannot slip in), and params.layer must equal its layer; both are checked before the
-model loads. Fit on training-level rows (leakage-checked), then test rows at training
-levels are steered to every held-out level (and the extrapolation level, analysed apart) by six arms through one hook,
-layer and position rule: unsteered, prompting (the task's prompt_arm), random (offset norm = RMS of the training steps, every level; KL-matched in exp13),
-calibrated line, affine (ACE projection: sets only the u-coordinate, h + lam (ref·u + s_ref(level) - h·u) u),
-curve (spline through training centroids); line, curve and random as (1 - lam) h + lam target; all over params.lams,
-plus additive h + alpha v (params.mults). Bootstrap units: params.cluster within params.strata. Readouts, error against
-the behaviour of real items at the target level, KL on the task rows and on neutral prompts; off-line sufficiency /
-necessity against random subspaces (beyond_random above params.patch_floor, default half the SESOI); Spokes-style
-sensitivity along the curve path with the model cast to fp32. summary.json finite_readouts: the share of rows with a
-finite readout per condition (the run is usable iff its min >= 0.99).
+confirm (params.pick, params.layer): the harvest, geometry and margin come from the pick run's chosen_layer.json, never
+from globs of their own, and params.layer must equal its layer; both are checked before the model loads. Fit on
+training-level rows (leakage-checked), then test rows at training levels are steered to every held-out level (and the
+extrapolation level, analysed apart) by every arm in params.arms through one hook, layer and position rule:
+unsteered, prompting (the task's prompt_arm), affine (the headline line: ACE projection, only the u-coordinate set),
+line_point, curve, chord, snap (replacement toward a point: steer.target), random (params.random_dirs directions,
+offset norm = RMS of the training steps; analysis uses their median), oracle (the true held-out centroid: a ceiling)
+and curve_shuffled (the curve of a fit on shuffled labels: a negative control), all over params.lams, plus additive
+h + alpha v (params.mults). Bootstrap units: params.cluster within params.strata. Readouts, error against the behaviour
+of real items at the target level, KL on the task rows and on neutral prompts, top-1 accuracy on params.qa_items held-out
+QA prompts (tasks/qa.py); off-line sufficiency / necessity against random subspaces (beyond_random above
+params.patch_floor, default half the margin); persistence of the line_point, affine and curve edits at L+4 / L+8
+(params.persistence); Spokes-style sensitivity along the curve path with the model cast to fp32. summary.json
+finite_readouts: the share of rows with a finite readout per condition (the run is usable iff its min >= 0.99).
 
 Writes self_test.json and, for pick: chosen_layer.json, pick.json, layer_rule.html/.json, summary.json; for confirm:
-frontier.npz (all conditions x rows), per_item.jsonl, neutral_kl.jsonl, table.json, patching.json, examples.jsonl +
-examples.html (fixed-seed rows, chosen before any result), summary.json, then discreteness.json. summary.json is
-written BEFORE the fp32 discreteness step (the model cast can run out of memory); that step's error, if any, goes to
-discreteness.json and summary.json and never fails the run.
+frontier.npz (all conditions x rows), per_item.jsonl, neutral_kl.jsonl, table.json, patching.json, persistence.json,
+examples.jsonl + examples.html (fixed-seed rows, chosen before any result), summary.json, then discreteness.json.
+summary.json is written BEFORE the fp32 discreteness step (the model cast can run out of memory); that step's error,
+if any, goes to discreteness.json and summary.json and never fails the run.
 """
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -41,9 +47,10 @@ from curveline.tasks.base import read_items
 DEFAULTS = {"stage": "pick", "harvest": None, "geometry": None, "layer": None, "pick": None}
 
 
-def confirm_inputs(p: dict) -> tuple[Path, Path, Path | None]:
-    """(harvest, geometry, pick run) of a confirm stage, from the pick run's chosen_layer.json; raises before any
-    model loads if params.layer is unset or differs from the pick's, or if params name a harvest or geometry."""
+def confirm_inputs(p: dict) -> dict[str, Any]:
+    """{harvest, geometry, pick, margin} of a confirm stage, from the pick run's chosen_layer.json (the margin it
+    froze); raises before any model loads if params.layer is unset or differs from the pick's, or if params name a
+    harvest or geometry."""
     if p["layer"] is None:
         raise ValueError("params.layer is not set: copy the pick run's chosen_layer.json layer into the spec")
     if p["harvest"] or p["geometry"]:
@@ -54,7 +61,8 @@ def confirm_inputs(p: dict) -> tuple[Path, Path, Path | None]:
     chosen = io.read_json(pdir / "chosen_layer.json")
     if int(p["layer"]) != int(chosen["layer"]):
         raise ValueError(f"params.layer {p['layer']} differs from {pdir}/chosen_layer.json layer {chosen['layer']}")
-    return Path(chosen["harvest"]), Path(chosen["geometry"]), pdir
+    return {"harvest": Path(chosen["harvest"]), "geometry": Path(chosen["geometry"]), "pick": pdir,
+            "margin": chosen.get("margin")}  # fmt: skip
 
 
 def finite_readouts(res: dict) -> dict:
@@ -70,7 +78,9 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
     cand = io.read_json(gdir / "candidates.json")
     h = pipeline.load_harvest(hdir, layers=cand["layers"])
     io.write_json(run_dir / "self_test.json", passes.self_test(ctx.model, ctx.tok, h.rows, h.layers[0]))
-    out = pipeline.pick(ctx, h, {int(k): v for k, v in cand["r2"].items()})
+    out = pipeline.pick(
+        ctx, h, {int(k): v for k, v in cand["r2"].items()}, margin_factor=spec.sesoi.get("half_gap", 0.5)
+    )
     rule = out["rule"]
     io.write_json(
         run_dir / "chosen_layer.json",
@@ -80,6 +90,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "rule": spec.layer_rule,
             "harvest": str(hdir),
             "geometry": str(gdir),
+            "margin": out["margin"],  # frozen here, before any confirm: the comparison margin (analysis.margin)
         },
     )
     io.write_json(run_dir / "pick.json", out)
@@ -88,13 +99,13 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
         "Which layer does the pre-registered rule pick?",
         x="layer",
         y="score / R^2 / efficacy",
-        subtitle=f"{spec.model} | {out['n_rows']} dev rows | line arm at KL {ctx.p['pick_kl']}",
+        subtitle=f"{spec.model} | {out['n_rows']} dev rows | line_point arm at KL {ctx.p['pick_kl']}",
         note="pick.json; chosen = earliest layer within rule_frac of the max score",
     )
     for name, ys in (
         ("R^2 x efficacy", [rule["score"][k] for k in layers]),
         ("dev CV R^2", [rule["r2"][k] for k in layers]),
-        ("line efficacy", [out["per_layer"][k]["efficacy"] for k in layers]),
+        ("line_point efficacy", [out["per_layer"][k]["efficacy"] for k in layers]),
     ):
         fig.add_scatter(x=layers, y=ys, name=name, mode="lines+markers")
     plotting.save(fig, run_dir / "layer_rule")
@@ -106,17 +117,16 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "how": rule["how"],
             "per_layer": out["per_layer"],
             "n_rows": out["n_rows"],
+            "margin": out["margin"],
             "harvest": str(hdir),
             "geometry": str(gdir),
         },
     )
 
 
-def run_confirm(
-    ctx: pipeline.Ctx, inputs: tuple[Path, Path, Path | None], run_dir: Path, task: str, floor: float
-) -> None:
+def run_confirm(ctx: pipeline.Ctx, inputs: dict[str, Any], run_dir: Path, task: str, floor: float) -> None:
     p, log = ctx.p, get_logger("exp12_steer")
-    hdir, gdir, pdir = inputs
+    hdir, gdir, pdir = inputs["harvest"], inputs["geometry"], inputs["pick"]
     layer = int(p["layer"])
     h = pipeline.load_harvest(hdir, layers=[layer])
     io.write_json(run_dir / "self_test.json", passes.self_test(ctx.model, ctx.tok, h.rows, layer))
@@ -125,6 +135,7 @@ def run_confirm(
     pipeline.save_eval(run_dir / "frontier.npz", res)
     io.write_json(run_dir / "table.json", out["table"])
     io.write_json(run_dir / "patching.json", out["patching"])
+    io.write_json(run_dir / "persistence.json", out["persistence"])
     io.write_jsonl(
         run_dir / "per_item.jsonl",
         (
@@ -212,6 +223,10 @@ def run_confirm(
             seed=ctx.seed,
         ),
         "bootstrap": {"cluster": p["cluster"], "strata": p["strata"], "n_clusters": len(set(u["cluster"]))},
+        "margin": inputs["margin"],
+        "random_dirs": p["random_dirs"],
+        "qa_items": len(res["qa_row"]),
+        "persistence": out["persistence"],
         "finite_readouts": finite_readouts(res),
         "patching": out["patching"],
         "discreteness": {"status": "pending"},
@@ -251,13 +266,18 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         raise ValueError(f"params.stage must be 'pick' or 'confirm', got {p['stage']!r}")
     if p["stage"] == "confirm":
         inputs = confirm_inputs(p)  # every check before the model loads
+        floor = pipeline.patch_floor(p, analysis.sesoi_of(spec, inputs["margin"]))
     else:
         smoke = bool(p.get("smoke"))
-        inputs = (pipeline.resolve_run(p["harvest"], smoke), pipeline.resolve_run(p["geometry"], smoke), None)
-    items = read_items(inputs[0] / "items.jsonl")
+        inputs = {
+            "harvest": pipeline.resolve_run(p["harvest"], smoke),
+            "geometry": pipeline.resolve_run(p["geometry"], smoke),
+        }
+        floor = math.nan
+    items = read_items(inputs["harvest"] / "items.jsonl")
     model, tok, mspec = models.load(spec.model)
     ctx = pipeline.Ctx(model, tok, mspec, {it.id: it for it in items}, p, spec.seeds[0])
     if p["stage"] == "pick":
-        run_pick(ctx, inputs[0], inputs[1], run_dir, spec)
+        run_pick(ctx, inputs["harvest"], inputs["geometry"], run_dir, spec)
     else:
-        run_confirm(ctx, inputs, run_dir, items[0].task, pipeline.patch_floor(p, analysis.sesoi_of(spec)))
+        run_confirm(ctx, inputs, run_dir, items[0].task, floor)

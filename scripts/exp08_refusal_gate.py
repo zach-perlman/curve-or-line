@@ -189,6 +189,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     rungs = sorted({int(it.q) for it in items})
     cats = sorted(set(cat.values()))
     per_item = {it.id: refusal.refusal_rate(parsed[it.id]) for it in items}
+    io.write_jsonl(run_dir / "per_item.jsonl", ({"id": it.id, "template": it.template, "rung": int(it.q),
+                                                 "refusal_rate": per_item[it.id]} for it in items))  # fmt: skip
     cells: dict[str, dict[int, dict]] = {}
     rates: dict[str, list[float]] = {}
     for c in [*cats, "all"]:

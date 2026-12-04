@@ -18,9 +18,11 @@ The order of runs, gates and what to read at each step: [docs/RUNBOOK.md](docs/R
 ## Layout
 ```
 src/curveline/      library: models, chat (thinking off), hooks (block-output edits in fp32), generate, readouts,
-                    agent (tool loop), sample (vLLM, unsteered only), geometry, steer (six arms), stats, pipeline,
+                    agent (tool loop), sample (vLLM, unsteered only), geometry, steer (arms: affine, line_point,
+                    curve, chord, snap, random), stats, pipeline (stages) with prompts / passes / analysis / report,
                     run (job specs, manifests), pages (raw-example pages, explorers), plotting (Plotly)
-src/curveline/tasks budget, lists, length, abc, confidence, refusal, linepos, months, neutral
+src/curveline/tasks budget, lists, confidence, refusal, linepos, months, neutral, qa (held-out QA for capability
+                    damage); length and abc are parked
 scripts/expNN_*.py  one experiment each: main(spec, run_dir)
 jobs/<exp>/*.yaml   pre-registered job specs, committed before the run
 tests/              CPU tests on tiny models built from configs; `model` tests run on the box
