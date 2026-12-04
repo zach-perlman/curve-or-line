@@ -1,0 +1,160 @@
+"""curveline.sample + scripts/sample_vllm.py with a fake vLLM engine (no vllm, no GPU, no network)."""
+
+from __future__ import annotations
+
+import importlib.util
+import random
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from typing import Any
+
+import pytest
+import tiny
+
+from curveline import chat, io, sample
+from curveline.models import MODELS
+from curveline.tasks.base import Item
+
+
+def _load_script() -> ModuleType:
+    path = Path(__file__).resolve().parents[1] / "scripts" / "sample_vllm.py"
+    spec = importlib.util.spec_from_file_location("sample_vllm", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+SV = _load_script()
+Respond = Callable[[str, list[int], int, int], str]  # (repo, prompt ids, request seed, sample index) -> text
+
+
+class FakeParams:
+    def __init__(self, *, n: int, seed: int, **kw: Any) -> None:
+        self.n, self.seed, self.kw = n, seed, kw
+
+
+class FakeLLM:
+    """vllm.LLM stand-in: sample j of a request is respond(repo, prompt ids, request seed, j)."""
+
+    def __init__(self, repo: str, respond: Respond) -> None:
+        self.repo, self.respond = repo, respond
+
+    def generate(self, prompts: list[dict], params: list[FakeParams]) -> list[SimpleNamespace]:
+        out = []
+        for p, sp in zip(prompts, params, strict=True):
+            texts = [self.respond(self.repo, p["prompt_token_ids"], sp.seed, j) for j in range(sp.n)]
+            out.append(
+                SimpleNamespace(
+                    outputs=[SimpleNamespace(text=t, finish_reason="stop", token_ids=list(t)) for t in texts]
+                )
+            )
+        return out
+
+
+def fake_runner(respond: Respond) -> Callable[[list[str]], None]:
+    """A sample.run_command stand-in: runs scripts/sample_vllm.py's main with FakeLLM instead of vLLM."""
+
+    def run(cmd: list[str]) -> None:
+        assert cmd[0].endswith(".venv-vllm/bin/python") and cmd[1].endswith("sample_vllm.py")
+        SV.main(cmd[2:], engine_fn=lambda args: (FakeLLM(args.model, respond), FakeParams))
+
+    return run
+
+
+def seeded_choice(options: list[str]) -> Respond:
+    return lambda repo, ids, seed, j: random.Random(seed * 100 + j).choice(options)
+
+
+QWEN = replace(MODELS["qwen3.6-27b"], revision="abc123")
+
+
+def _items() -> list[Item]:
+    return [
+        Item(
+            id=f"q{i}",
+            task="confidence",
+            template=f"t{i}",
+            messages=[{"role": "user", "content": f"Q {i}?"}],
+            levels={"rung": 1},
+            level_key="rung",
+            read=["decision"],
+        )
+        for i in range(3)
+    ]
+
+
+def test_requests_are_rendered_and_encoded_like_hooked_runs():
+    tok = tiny.tokenizer("qwen")
+    rows = sample.requests_for(tok, QWEN, _items())
+    assert [r["id"] for r in rows] == ["q0", "q1", "q2"]
+    for r, it in zip(rows, _items(), strict=True):
+        assert r["prompt"] == chat.render(tok, QWEN, it) and "<think>" in r["prompt"]
+        assert r["prompt_ids"] == chat.encode(tok, QWEN, r["prompt"])
+    with pytest.raises(ValueError, match="duplicate"):
+        sample.write_requests("unused.jsonl", [rows[0], rows[0]])
+
+
+def test_run_vllm_round_trip_with_fake_engine(tmp_path, monkeypatch):
+    monkeypatch.setattr(sample, "run_command", fake_runner(seeded_choice(["a", "b", "c", "d"])))
+    rows = sample.requests_for(tiny.tokenizer("qwen"), QWEN, _items())
+    got = sample.sample_rows(QWEN, rows, tmp_path, "main", n=5, temperature=1.0, max_tokens=8, seed=0)
+    assert set(got) == {"q0", "q1", "q2"} and all(len(s) == 5 for s in got.values())
+    again = sample.sample_rows(QWEN, rows, tmp_path / "again", "main", n=5, temperature=1.0, max_tokens=8, seed=0)
+    assert again == got  # per-request seeds: repeatable
+    other = sample.sample_rows(QWEN, rows, tmp_path / "other", "main", n=5, temperature=1.0, max_tokens=8, seed=1)
+    assert other != got
+    out = io.read_jsonl(tmp_path / "main_samples.jsonl")
+    assert out[0]["finish_reasons"] == ["stop"] * 5 and (tmp_path / "main_requests.jsonl").exists()
+
+
+def test_request_seeds_differ_by_id_and_seed():
+    assert SV.request_seed(0, "a") != SV.request_seed(0, "b") != SV.request_seed(1, "b")
+    assert 0 <= SV.request_seed(123, "x") < 2**31 - 1
+
+
+def test_engine_turns_prefix_caching_off_and_pins_the_revision():
+    args = SV.parse_args(
+        [
+            "--model",
+            "m",
+            "--revision",
+            "r",
+            "--requests",
+            "a",
+            "--out",
+            "b",
+            "--n",
+            "2",
+            "--temperature",
+            "1",
+            "--max-tokens",
+            "4",
+            "--seed",
+            "3",
+        ]
+    )
+    kw = SV.engine_kwargs(args)
+    assert kw["enable_prefix_caching"] is False and kw["revision"] == kw["tokenizer_revision"] == "r"
+    assert kw["generation_config"] == "vllm"
+
+
+def test_unpinned_models_and_missing_samples_are_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(sample.models, "revisions", lambda path=None: {})
+    with pytest.raises(ValueError, match="not pinned"):
+        sample.tokenizer_for("qwen3.6-27b")
+    with pytest.raises(ValueError, match="no pinned"):
+        sample.run_vllm(
+            "qwen3.6-27b", tmp_path / "r.jsonl", tmp_path / "o.jsonl", n=1, temperature=0, max_tokens=1, seed=0
+        )
+    io.write_jsonl(tmp_path / "o.jsonl", [{"id": "a", "samples": ["x"]}])
+    with pytest.raises(ValueError, match="no samples"):
+        sample.read_samples(tmp_path / "o.jsonl", ["a", "b"])
+
+
+def test_pin_prefers_own_then_revisions_file(monkeypatch):
+    assert sample.pin(replace(sample.GUARD, revision="own")).revision == "own"
+    monkeypatch.setattr(sample.models, "revisions", lambda path=None: {sample.GUARD.key: "filed"})
+    assert sample.pin(sample.GUARD).revision == "filed"

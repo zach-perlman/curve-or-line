@@ -1,0 +1,140 @@
+"""Unsteered sampling through vLLM in its own venv (.venv-vllm): JSONL requests in, JSONL samples out.
+
+Conventions
+- Prompts are rendered by chat.render and encoded by chat.encode in the main env, and vLLM gets the token ids: the
+  template, thinking-off block, prefill and BOS are exactly those of the hooked runs (vLLM applies no template and adds
+  no special tokens).
+- scripts/sample_vllm.py (vllm + stdlib only) runs in .venv-vllm with prefix caching OFF, plain temperature sampling
+  (top_p 1, top_k off, the checkpoint's generation_config ignored) and one seed per request, so a request's samples do
+  not depend on how vLLM batches it.
+- Request rows: {"id", "prompt" (the rendered text, for reading), "prompt_ids"}. Sample rows: {"id", "samples",
+  "finish_reasons", "n_tokens"}. Both files stay in the run dir (completions are never committed).
+- Qwen3Guard-Gen-0.6B (refusal scorer) is not in models.MODELS: GUARD describes it; pin() gives it a revision.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from collections.abc import Sequence
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+from curveline import chat, io, models
+from curveline.models import ModelSpec
+from curveline.tasks.base import Item
+
+ROOT = Path(__file__).resolve().parents[2]
+VLLM_PYTHON = ROOT / ".venv-vllm" / "bin" / "python"
+SCRIPT = ROOT / "scripts" / "sample_vllm.py"
+GUARD = ModelSpec(
+    key="qwen3guard-gen-0.6b", repo="Qwen/Qwen3Guard-Gen-0.6B", revision=None, family="qwen3", base=False, bos=False
+)
+
+
+def pin(spec: ModelSpec) -> ModelSpec:
+    """spec with a revision: its own, else configs/revisions.json (by key), else the Hub's current commit (network on
+    the box; the caller records it in the run dir)."""
+    if spec.revision is not None:
+        return spec
+    revision = models.revisions().get(spec.key)
+    if revision is None:
+        from huggingface_hub import HfApi
+
+        revision = HfApi().model_info(spec.repo).sha
+    if not revision:
+        raise ValueError(f"no revision for {spec.repo}")
+    return replace(spec, revision=revision)
+
+
+def tokenizer_for(key: str) -> tuple[Any, ModelSpec]:
+    """(tokenizer, pinned spec) of a registry model without loading its weights (vLLM needs the GPU memory)."""
+    spec = models.pinned(key)
+    if spec.revision is None:
+        raise ValueError(f"{key} is not pinned: run `make prefetch MODEL={key}` first")
+    return models.tokenizer(spec), spec
+
+
+def request(tok: Any, spec: ModelSpec, rid: str, text: str) -> dict:
+    """One request row: the rendered text and its token ids as the model reads them."""
+    return {"id": rid, "prompt": text, "prompt_ids": chat.encode(tok, spec, text)}
+
+
+def requests_for(tok: Any, spec: ModelSpec, items: Sequence[Item]) -> list[dict]:
+    """Request rows for items, rendered by chat.render (thinking off, prefill) and encoded by chat.encode."""
+    return [request(tok, spec, it.id, chat.render(tok, spec, it)) for it in items]
+
+
+def write_requests(path: str | Path, rows: Sequence[dict]) -> Path:
+    ids = [r["id"] for r in rows]
+    if len(ids) != len(set(ids)):
+        raise ValueError("duplicate request ids")
+    return io.write_jsonl(path, rows)
+
+
+def read_samples(path: str | Path, ids: Sequence[str] | None = None) -> dict[str, list[str]]:
+    """{request id: samples}; with ids, every request must be answered."""
+    out = {r["id"]: list(r["samples"]) for r in io.read_jsonl(path)}
+    missing = [i for i in ids or () if i not in out]
+    if missing:
+        raise ValueError(f"{len(missing)} requests have no samples in {path}, e.g. {missing[:3]}")
+    return out
+
+
+def run_command(cmd: list[str]) -> None:
+    """The one place a subprocess starts (tests replace it with a fake vLLM)."""
+    subprocess.run(cmd, check=True)
+
+
+def run_vllm(
+    model: str | ModelSpec,
+    requests_path: str | Path,
+    out_path: str | Path,
+    *,
+    n: int,
+    temperature: float,
+    max_tokens: int,
+    seed: int,
+    max_model_len: int = 8192,
+    gpu_memory_utilization: float = 0.85,
+) -> dict[str, list[str]]:
+    """Sample n continuations per request with vLLM (.venv-vllm) and read them back: {request id: samples}."""
+    spec = models.pinned(model) if isinstance(model, str) else model
+    if spec.revision is None:
+        raise ValueError(f"{spec.key} has no pinned revision")
+    cmd = [
+        str(VLLM_PYTHON),
+        str(SCRIPT),
+        "--model",
+        spec.repo,
+        "--revision",
+        spec.revision,
+        "--requests",
+        str(requests_path),
+        "--out",
+        str(out_path),
+        "--n",
+        str(n),
+        "--temperature",
+        str(temperature),
+        "--max-tokens",
+        str(max_tokens),
+        "--seed",
+        str(seed),
+        "--dtype",
+        spec.dtype,
+        "--max-model-len",
+        str(max_model_len),
+        "--gpu-memory-utilization",
+        str(gpu_memory_utilization),
+    ]
+    run_command(cmd)
+    return read_samples(out_path, [r["id"] for r in io.read_jsonl(requests_path)])
+
+
+def sample_rows(
+    model: str | ModelSpec, rows: Sequence[dict], run_dir: Path, name: str, **kwargs: Any
+) -> dict[str, list[str]]:
+    """write_requests + run_vllm into run_dir/<name>_requests.jsonl and run_dir/<name>_samples.jsonl."""
+    req = write_requests(run_dir / f"{name}_requests.jsonl", rows)
+    return run_vllm(model, req, run_dir / f"{name}_samples.jsonl", **kwargs)

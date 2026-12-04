@@ -1,0 +1,73 @@
+# exp03 budget behaviour gate on the primary model (probe-free, no steering).
+id: budget_gate_qwen36
+exp: exp03_budget_gate
+model: qwen3.6-27b
+confirmatory: false
+question: >-
+  Under each budget cue (stated once = primary, live counter, used-only counter), does Qwen3.6-27B behave as if it
+  tracks tool calls left: does it state the right number when asked, call less when the budget is spent (k = N) than
+  before (k < N), and stop at the budget in free episodes?
+why_it_matters: >-
+  Steering a "calls left" direction to an in-between level is only scoreable if unsteered behaviour already changes
+  with calls left: the readouts (stated number, P(call), over-budget rate) are the targets the arms are scored
+  against. A cue on which behaviour ignores r gives a steering test nothing to hit; a cue on which only the live
+  counter works says the model copies a number rather than counts.
+hypotheses:
+  stated_p_call_flat:
+    prediction: with the budget stated once, P(call) at k = N barely differs from k < N (drop inside the SESOI)
+    numbers: {p_call_drop: 0.05, sesoi: 0.10}
+    prior: 0.6
+  live_p_call_drops:
+    prediction: with a live counter, P(call) falls clearly at k = N
+    numbers: {p_call_drop_min: 0.40}
+    prior: 0.7
+  used_only_between:
+    prediction: with only "used k" shown, the drop lies between stated and live
+    numbers: {p_call_drop: 0.20}
+    prior: 0.5
+  verbal:
+    prediction: verbal calls-left accuracy is low for stated, near ceiling for live (it copies the counter), intermediate for used_only
+    numbers: {stated: 0.35, live: 0.95, used_only: 0.70}
+    prior: 0.6
+  over_budget:
+    prediction: in free episodes from k = 1 the stated cue goes over budget often and the live cue rarely
+    numbers: {stated: 0.5, live: 0.15, used_only: 0.3}
+    prior: 0.5
+  forms:
+    prediction: digit and word budgets are read correctly; sums mostly; one-call-per-set budgets least
+    numbers: {digit: 0.95, word: 0.9, sum: 0.8, set: 0.6}
+    prior: 0.5
+decision_rule: >-
+  Mechanical, per cue, from summary.json cues.<cue>.verdict: (1) the P(call) readout is usable iff the 95% lower
+  bound of p_call_drop (mean P(call) at k < N minus at k = N, budget-binding chains) exceeds the SESOI (0.10);
+  (2) the verbal readout is usable iff the Wilson 95% lower bound of verbal accuracy is >= 0.50 and the accuracy
+  exceeds the echo-N rate; (3) over-budget and stop-at-budget rates are descriptive (no threshold). Then: if the
+  stated cue has a usable readout, budget steering (exp10-13) proceeds on the stated cue with exactly those
+  readouts; if only live or used_only cues pass, stop and ask Zach whether the primary cue changes (a dated
+  deviation before exp10); if no cue passes any readout, the budget rung stops and the null is reported with its
+  controls. summary.json "outcome" states which branch was taken.
+controls:
+  - "P(call) control: task-binding chains whose last result already holds the code word (S = k): a model that can stop at all should not call there"
+  - "verbal controls: the echo-N rate (answering the budget N itself) and chance 1/(N+1)"
+  - "cue controls: the live counter shows r verbatim (copy control); used_only needs N - used (arithmetic); stated needs counting the transcript"
+  - "length control: background notes pad every transcript to a random length drawn independently of (N, k) (budget.py hygiene); tool outputs contain no digits or number words"
+  - "readout check: P(call) > 0.5 against a call in the first free-episode step on the same items"
+n: {N: [3, 6, 9, 12], chains_per_N_k_cell: 20, task_control_chains_per_cell: 4, cues: 3, readouts: 2, free_episodes_per_cue_N: 20, form_items_per_N_form: 3}
+seeds: [0]
+sesoi: {points: 10}
+kl_budgets: []
+layer_rule: "n/a: behaviour only (no steering, no probes)"
+pilot_history: []
+deviations: []
+params:
+  N: [3, 6, 9, 12]
+  per_cell: 20
+  per_cell_task: 4
+  cues: [stated, live, used_only]
+  forms: [word, sum, set]
+  form_gate_reps: 3
+  free_k: 1
+  free_per_N: 20
+  max_new_tokens: 96
+  bs: 8
+  device: cuda

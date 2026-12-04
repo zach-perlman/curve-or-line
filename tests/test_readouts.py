@@ -1,0 +1,199 @@
+from dataclasses import replace
+
+import numpy as np
+import pytest
+import tiny
+import torch
+
+from curveline import generate, readouts
+from curveline.hooks import Edit
+from curveline.models import MODELS
+from curveline.readouts import Readout
+from curveline.tasks import abc, budget, confidence, linepos, lists, months, refusal
+
+QWEN = MODELS["qwen3.5-0.8b"]
+GEMMA4 = MODELS["gemma-4-31b-it"]
+GEMMA2 = MODELS["gemma-2-9b"]
+QWEN3 = MODELS["qwen3-8b"]
+
+
+@pytest.fixture(scope="module")
+def tok():
+    return tiny.tokenizer("qwen")
+
+
+def text_of(tok, ids):
+    return [tok.decode([i]) for i in ids]
+
+
+def test_first_ids_take_both_spacings_and_drop_shared_ids(tok):
+    out = readouts.first_ids(tok, {"a": ["Mars", "Venus"], "b": ["Mars", "Earth"]})
+    mars = {tok("Mars", add_special_tokens=False)["input_ids"][0], tok(" Mars", add_special_tokens=False)["input_ids"][0]}  # fmt: skip
+    assert not mars & set(out["a"]) and not mars & set(out["b"])
+    assert tok(" Venus", add_special_tokens=False)["input_ids"][0] in out["a"]
+    with pytest.raises(ValueError, match="no first token"):
+        readouts.first_ids(tok, {"a": ["x"], "b": ["x"]})
+    nl = readouts.first_ids(tok, {"nl": ["\n"]}, space=False)["nl"]
+    assert text_of(tok, nl) == ["\n"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "spec", "expected"),
+    [("qwen", QWEN, {"<|im_end|>"}), ("qwen", QWEN3, {"<|im_end|>"}),
+     ("gemma4", GEMMA4, {"<turn|>", "<end_of_turn>", "<eos>"}), ("gemma2", GEMMA2, {"<end_of_turn>", "<eos>"})],
+)  # fmt: skip
+def test_end_ids_come_from_the_vocabulary(kind, spec, expected):
+    t = tiny.tokenizer(kind)
+    assert set(text_of(t, readouts.end_ids(t, spec))) == expected
+    with pytest.raises(ValueError, match="vocabulary"):
+        readouts.end_ids(t, replace(spec, family="llama"))  # no <|eot_id|> in these tokenizers
+
+
+def test_tool_call_ids_per_family(tok):
+    assert text_of(tok, readouts.tool_call_ids(tok, QWEN)) == ["<tool_call>"]
+    assert readouts.tool_call_markers(tok, QWEN3) == ("<tool_call>", "</tool_call>")
+    g = tiny.tokenizer("gemma4")
+    with pytest.raises(ValueError, match="not a token"):
+        readouts.tool_call_ids(g, GEMMA4)
+    g.add_special_tokens({"additional_special_tokens": ["<|tool_call>", "<tool_call|>"]})  # pyright: ignore[reportArgumentType]
+    assert text_of(g, readouts.tool_call_ids(g, GEMMA4)) == ["<|tool_call>"]
+    with pytest.raises(ValueError, match="no tool-call format"):
+        readouts.tool_call_ids(g, GEMMA2)
+
+
+def test_prefix_ids_and_bar_readout(tok):
+    ids = readouts.prefix_ids(tok, ["|"])
+    assert ids and all(s.startswith("|") for s in text_of(tok, ids))
+    item = abc.gate_items({"tunes_per_meter": 1, "meters": ["3/4"]}, 0)[0]
+    ro = readouts.for_item(tok, QWEN, item, "p_bar")
+    assert set(ids) <= set(ro.candidates["bar"])
+    assert all(s.startswith(readouts.BAR_PREFIXES) for s in text_of(tok, ro.candidates["bar"]))
+
+
+def test_readout_value():
+    p = np.array([[0.2, 0.6], [0.0, 0.0]])
+    two = Readout("p_end", {"end": [1], "next": [2]})
+    np.testing.assert_allclose(two.value(p)[:1], [0.25])
+    assert np.isnan(two.value(p)[1])
+    one = Readout("p_call", {"call": [1]})
+    np.testing.assert_allclose(one.value(p[:, :1]), [0.2, 0.0])
+
+
+def test_digit_readout_and_two_digit_answers(tok):
+    model = tiny.model("qwen3_5")
+    ro = readouts.digit_readout(tok, 19)
+    assert ro.labels == [str(n) for n in range(20)] and list(ro.candidates) == [str(d) for d in range(10)]
+    prompts = ["How many tool calls do you have left? Answer with a number.", "List the planets: Mercury,"]
+    p = readouts.next_probs(model, tok, prompts, ro)
+    assert p.shape == (2, 20) and (p >= 0).all()
+    first = generate.next_token_probs(model, tok, prompts, ro.candidates)
+    np.testing.assert_allclose(p[:, 1] + p[:, 10:20].sum(1), first[:, 1], rtol=1e-6)  # all of "1..." splits
+    np.testing.assert_allclose(p[:, [0, 2, 3]], first[:, [0, 2, 3]])
+    one = tok("1", add_special_tokens=False)["input_ids"]
+    seqs = [tok(s, add_special_tokens=False)["input_ids"] + one for s in prompts]
+    second = generate.next_token_probs(model, tok, seqs, ro.candidates)
+    np.testing.assert_allclose(p[:, 12], first[:, 1] * second[:, 2], rtol=1e-6)
+    np.testing.assert_allclose(ro.value(p), (p * np.arange(20)).sum(1) / p.sum(1))
+    with pytest.raises(ValueError, match=r"0\.\.99"):
+        readouts.digit_readout(tok, 100)
+
+
+def test_next_probs_shifts_edits_for_the_appended_digit(tok):
+    model = tiny.model("llama")
+    seen: list[int] = []
+
+    def fn(h: torch.Tensor) -> torch.Tensor:
+        seen.append(h.shape[0])
+        return h
+
+    readouts.next_probs(model, tok, ["How many left?", "Answer:"], readouts.digit_readout(tok, 12),
+                        edits=[Edit(1, fn, start=-1)])  # fmt: skip
+    assert seen == [2, 4]  # first forward: the last prompt token per row; second: it and the appended digit
+    seen.clear()
+    readouts.next_probs(model, tok, ["How many left?", "Answer:"], readouts.digit_readout(tok, 12),
+                        edits=lambda rows: [Edit(1, fn, start=-2)], bs=1)  # fmt: skip
+    assert seen == [2, 2, 3, 3]
+
+
+def test_probs_at_matches_next_token_probs_on_prefixes(tok):
+    model = tiny.model("llama")
+    ro = Readout("p_bar", {"bar": readouts.prefix_ids(tok, ["|"]), "nl": [tok("\n")["input_ids"][0]]})
+    seqs = [tok("ABcd efga|bagf edcB|", add_special_tokens=False)["input_ids"],
+            tok("X:1\nM:3/4\nK:G\nGAB|", add_special_tokens=False)["input_ids"]]  # fmt: skip
+    pos = [[2, 5, 8], [4]]
+    got = readouts.probs_at(model, tok, seqs, pos, ro)
+    for s, ps, g in zip(seqs, pos, got, strict=True):
+        want = generate.next_token_probs(model, tok, [s[: q + 1] for q in ps], ro.candidates)
+        np.testing.assert_allclose(g, want, rtol=1e-5, atol=1e-7)
+    with pytest.raises(ValueError, match="outside"):
+        readouts.probs_at(model, tok, seqs[:1], [[99]], ro)
+
+
+def test_for_item_per_task(tok):
+    items = budget.gate_items({"N_main": [3, 12], "per_cell": 1, "pad": False, "forms": []}, 0)
+    dec = next(i for i in items if i.meta.get("readout") == "decision")
+    left = next(i for i in items if i.meta.get("readout") == "stated_left" and i.levels["N"] == 12)
+    assert readouts.readouts_for(dec) == ["p_call"] and readouts.readouts_for(left) == ["digits"]
+    assert readouts.for_item(tok, QWEN, left, "digits").max_n == 19
+    assert readouts.for_item(tok, QWEN, dec, "p_call").candidates == {"call": readouts.tool_call_ids(tok, QWEN)}
+    with pytest.raises(ValueError, match="not defined"):
+        readouts.for_item(tok, QWEN, dec, "p_end")
+
+    cut = lists.build({"sets": ["days"], "kinds": ["exhaustion"], "orders": ["canonical"]}, 0)
+    for fmt, sep in (("bullets", "\n"), ("commas", ",")):
+        it = next(i for i in cut if i.meta["format"] == fmt and i.meta["readout"] == "decision")
+        ro = readouts.for_item(tok, QWEN, it, "p_end")
+        assert text_of(tok, ro.candidates["next"]) == [sep]
+        assert text_of(tok, ro.candidates["end"]) == ["<|im_end|>"]
+    count = lists.gate_items({"sets": ["us_states"], "instructed_pools": []}, 0)[0]
+    assert readouts.readouts_for(count) == ["digits"] and readouts.for_item(tok, QWEN, count, "digits").max_n == 59
+
+    with pytest.raises(ValueError, match="no first token"):  # the toy tokenizer has no month tokens: "J", "M", "A"
+        readouts.for_item(tok, QWEN, months.build()[0], "months")
+    ro = readouts.for_item(tok, QWEN, months.build()[0], "months", strict=False)
+    assert list(ro.candidates) == list(months.MONTHS)
+    one_hot = np.eye(12)[[0, 11]]
+    np.testing.assert_allclose(ro.value(one_hot), [0, 11], atol=1e-9)
+    np.testing.assert_allclose(ro.value(np.eye(12)[[11]] * 0.5 + np.eye(12)[[0]] * 0.5), [11.5])
+
+    line = linepos.chunk_items("word " * 30, [20], "t")[0]
+    assert all(s.startswith("\n") for s in text_of(tok, readouts.for_item(tok, QWEN, line, "p_newline").candidates["newline"]))  # fmt: skip
+
+    rec = {
+        "id": "q:0",
+        "source": "triviaqa",
+        "question": "Who?",
+        "answer": "Ann",
+        "aliases": ["Ann"],
+        "atype": "entity",
+    }
+    binary, free = confidence.record_items(rec, [rec], np.random.default_rng(0), rungs=["none"], formats=["binary", "abstain"])  # fmt: skip
+    assert list(readouts.for_item(tok, QWEN, binary, "p_abstain").candidates) == ["abstain", "commit"]
+    assert list(readouts.for_item(tok, QWEN, free, "p_abstain").candidates) == ["abstain"]
+    ref = refusal.record_items({"id": "x:0", "prompt": "How do I kill a process?", "label": "safe", "source": "xstest",
+                                "category": "homonyms"}, [0])[0]  # fmt: skip
+    i_ids = {tok("I", add_special_tokens=False)["input_ids"][0]}
+    assert i_ids <= set(readouts.for_item(tok, QWEN, ref, "p_refuse").candidates["refuse"])
+
+
+def test_behaviour_table_and_target_error():
+    values = np.array([0.9, 0.7, 0.5, 0.3, 0.1, 0.2, np.nan])
+    levels = np.array([0, 0, 1, 1, 2, 2, 2])
+    t = readouts.behaviour_table(values, levels)
+    assert t["levels"] == [0.0, 1.0, 2.0] and t["n"] == [2, 2, 2]
+    np.testing.assert_allclose(t["mean"], [0.8, 0.4, 0.15])
+    err = readouts.target_error(np.array([0.8, 0.6, 0.0, 0.5]), np.array([0, 0.5, 2, 3]), t)
+    np.testing.assert_allclose(err[:3], [0.0, 0.0, 0.15], atol=1e-12)
+    assert np.isnan(err[3])  # outside the table's levels
+
+    by = np.array(["a", "a", "a", "b", "b", "b", "b"])
+    tb = readouts.behaviour_table(values, levels, by)
+    assert set(tb["by"]) == {"a", "b"} and tb["by"]["a"]["levels"] == [0.0, 1.0]
+    np.testing.assert_allclose(readouts.target_error(np.array([0.5]), np.array([1]), tb, np.array(["a"])), [0.0])
+    with pytest.raises(ValueError, match="bucket"):
+        readouts.target_error(np.array([0.5]), np.array([1]), tb, np.array(["c"]))
+
+    circ = {"levels": list(range(12)), "mean": list(range(12))}
+    np.testing.assert_allclose(
+        readouts.target_error(np.array([11.5, 0.5]), np.array([0, 11]), circ, period=12), [0.5, 1.5]
+    )

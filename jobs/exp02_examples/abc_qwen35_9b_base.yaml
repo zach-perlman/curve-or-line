@@ -1,0 +1,43 @@
+# exp02 raw examples, synthetic ABC tunes, iteration base model.
+id: examples_abc_qwen35_9b_base
+exp: exp02_examples
+model: qwen3.5-9b-base
+confirmatory: false
+question: >-
+  Does Qwen3.5-9B-Base read our synthetic ABC tunes as music: does P(bar) rise at bar-complete note ends, and does it
+  continue a tune with bars of the right length?
+why_it_matters: >-
+  The ABC rung needs a base model that tracks beats left in the bar. Raw examples show tokenisation problems
+  (tokens straddling a note end and a bar line), header handling and whether continuations stay in the meter.
+hypotheses:
+  p_bar:
+    prediction: P(bar) at bar-complete note ends is visibly higher than at other note ends in most tunes
+    numbers: {tunes_with_higher_mean_at_complete_min: 15, of: 20}
+    prior: 0.6
+  continuation:
+    prediction: most greedy continuations parse and most of their bars have the meter's length
+    numbers: {parseable_min: 15, of: 20}
+    prior: 0.5
+  alignment:
+    prediction: most note ends are clean token boundaries
+    numbers: {aligned_share_min: 0.8}
+    prior: 0.6
+decision_rule: >-
+  No inferential decision is made from an examples page. Mechanical: if fewer than half of the note ends are aligned
+  token boundaries in most tunes (readouts "reads (aligned)"), exp06 is redesigned (written as a dated deviation)
+  before it runs; otherwise Zach signs the page off.
+controls:
+  - the 20 tunes are a fixed-seed random draw (numpy seed = seeds[0]) from the exp06 gate pool (20 synthetic tunes per meter), chosen before any result
+  - other note ends of the same tune are the within-tune control for P(bar) at bar-complete note ends
+n: {examples: 20}
+seeds: [0]
+sesoi: {points: 10}  # project SESOI, listed for completeness: no inferential decision is made from an examples page
+kl_budgets: []
+layer_rule: "n/a: behaviour only (no steering)"
+pilot_history: []
+deviations: []
+params:
+  task: abc
+  n_examples: 20
+  task_params: {tunes_per_meter: 20}
+  device: cuda

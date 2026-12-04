@@ -1,0 +1,76 @@
+id: harvest_budget_qwen36_pilot
+exp: exp10_harvest
+model: qwen3.6-27b
+confirmatory: false
+question: >-
+  Under the stated-once budget cue (budget-binding pointer chains and multi-hop search, reasoning off), what do
+  Qwen3.6-27B's residual activations at the decision point (right after a tool result, no question asked) look like
+  for calls left r = N - k = 0..8, at every layer, and how does unsteered P(call) depend on r?
+why_it_matters: >-
+  Every later budget step (geometry by layer, the layer rule, the six arms) reads these activations. If r is not in
+  the residual stream at the decision point, the rung becomes "represented but ignored" or "computed only when asked"
+  before any steering is attempted (research report, Tool budgets: read positions a/b).
+hypotheses:
+  r_decodable:
+    prediction: r is linearly decodable at the decision point in some layer (exp11 reads this harvest).
+    numbers: {max_dev_cv_r2: ">= 0.5"}
+    prior: 0.6
+  behaviour_flat:
+    prediction: >-
+      Stated-once barely moves behaviour (CARE-PO: 8.50 vs 8.26 calls): unsteered P(call) at r = 0 stays within 0.10
+      of its mean over r = 3..8.
+    numbers: {abs_diff_p_call_r0_vs_r3to8: "< 0.10"}
+    prior: 0.6
+decision_rule: >-
+  The harvest is usable for exp11-13 iff every level 0..8 has >= 150 rows (summary.json per_level.<r>.rows), the
+  leakage check passed, and p_call is finite for >= 99% of rows (nan_readouts); otherwise narrow level_range in a new
+  spec. The behaviour_flat hypothesis is read off per_level.<r>.readout_p_call (95% cluster CIs over templates).
+controls:
+  - neutral prompts (tasks/neutral.py, 100 prompts x 16 positions) read at every layer as the whitener reference, and
+    at their last token as the ACE "off" class; never analysed as task rows
+  - budget-binding regime only (S > N) so stopping is rational only at r = 0; task-binding transcripts excluded
+  - transcripts padded to a random approximate length independent of (N, k); len_approx kept as a covariate
+  - every third interior level (1, 4, 7) held out of all fitting; the top level (8) held out as extrapolation
+  - dev (30% of items, per level) and test items split before any fit; leakage check on row ids
+n:
+  items_per_level: 200
+  levels: 9
+  rows: 1800
+  neutral_prompts: 100
+  neutral_positions: 16
+  layers: 64
+seeds: [0]
+sesoi: {points: 10}
+kl_budgets: [0.05, 0.2]
+layer_rule: >-
+  earliest layer within 90% of the max of dev-split CV R2 x line efficacy at a fixed small KL (0.05 nats on neutral
+  prompts); applied by exp12 stage pick on these rows
+pilot_history: []
+deviations: []
+params:
+  task: budget
+  task_params:
+    N_main: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    N_long: []
+    per_cell: 50
+    per_cell_task: 0
+    multihop_per_cell: 10
+    cues: [stated]
+    readouts: [decision]
+    paraphrase_reps: 0
+    form_reps: 0
+    conflict_frac: 0.0
+    arm_targets: []
+  where: {meta.regime: budget, meta.cue: stated, meta.readout: decision, meta.grid: main}
+  read: decision
+  level_key: r
+  level_range: [0, 8]
+  per_level: 200
+  layers: all
+  readouts: [p_call]
+  split: {every: 3, offset: 1, extrap: max, dev_frac: 0.3, dev_by: item}
+  neutral_positions: 16
+  bs: 8
+  smoke_params:
+    task_params: {N_main: [3, 4, 5], per_cell: 4, multihop_per_cell: 0, pad: false}
+    level_range: [0, 4]

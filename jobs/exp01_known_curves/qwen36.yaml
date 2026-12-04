@@ -1,0 +1,115 @@
+id: known_curves_qwen36
+exp: exp01_known_curves
+model: qwen3.6-27b
+confirmatory: false
+question: >-
+  Gate A on the primary model, Qwen3.6-27B (hybrid gated-DeltaNet, thinking off), after the two published controls:
+  are characters-left in hard-wrapped prose and month arithmetic (a circle; chat question with prefill "It is") called
+  curved, with off-line patches that move behaviour beyond random subspaces, and planted lines called straight?
+why_it_matters: >-
+  A pipeline that misses published curves, or finds curves in planted lines, cannot be trusted on budgets, lists,
+  confidence or refusal. This is the positive and negative control for every later "line" or "curved" verdict.
+hypotheses:
+  linepos_curved:
+    prediction: >-
+      Characters left r (0..30) is "curved" at the chosen layer: kappa beats the line-null and the linear-score null
+      (both p < 0.05, 1000 draws), in the first two thirds of the 64 layers.
+    numbers: {chosen_layer_range: [10, 42], kappa_whitened: "> 0.2", p_curve: "< 0.05", p_linear: "< 0.05"}
+    prior: 0.75
+  linepos_patch:
+    prediction: >-
+      Swapping in the off-line component of a held-out level's real activations moves P(newline) toward that level's
+      behaviour more than random subspaces of the same dimension, inside and outside the top 50 PCs.
+    numbers: {offline_minus_random_ci95_low: "> 0 (both)"}
+    prior: 0.6
+  months_curved:
+    prediction: month index 0..11 is "curved" (a circle) at the chosen layer.
+    numbers: {kappa_whitened: "> 0.3", p_curve: "< 0.05", p_linear: "< 0.05"}
+    prior: 0.75
+  planted_straight:
+    prediction: both planted lines get a verdict other than "curved" and no off-line patch beyond random.
+    numbers: {planted_curved: "0 of 4 (2 tasks x even, log)"}
+    prior: 0.9
+decision_rule: >-
+  Gate A passes for a task iff (1) geometry.analyse at the rule-chosen layer gives verdict "curved" (p_curve < 0.05 and
+  p_linear < 0.05, 1000 null draws), (2) the off-line sufficiency patch's improvement minus random subspaces has a
+  lower 95% bound > 0 for random subspaces inside AND outside the top PCs (cluster bootstrap over source chunks /
+  templates), and (3) for both planted lines (even, log; real activations with permuted rows plus a line code carrying
+  the real between-level variance) the verdict is not "curved" and the same patch test does not pass. Gate A passes iff
+  it passes for every task. Arms at held-out levels are reported, not gated.
+controls:
+  - planted even and log-spaced lines in the same real activations (negative control for kappa and for patching)
+  - line-null and linear-score null for kappa (1000 draws at the chosen layer)
+  - random subspaces of the same dimension inside and outside the top 50 activation PCs for every patch
+  - whitener estimated on neutral prompts only; matched-norm random direction among the arms
+  - layer chosen by the pre-registered rule on dev chunks and training levels, then frozen
+  - hooks.self_test before any steering
+n:
+  linepos_rows_per_level: 150
+  linepos_levels: 31
+  months_items_per_level: 48
+  n_null: 1000
+  books: 5
+  layers: 32 of 64 (every second; the CPU sweep at d = 5120 costs minutes per layer)
+seeds: [0]
+sesoi: {points: 10}
+kl_budgets: [0.05, 0.2]
+layer_rule: >-
+  earliest layer within 90% of the max of dev-split CV R2 x line efficacy at a fixed small KL (0.05 nats on neutral
+  prompts), among the 6 layers with the highest dev CV R2
+pilot_history: []
+deviations: []
+params:
+  books:
+    - https://www.gutenberg.org/cache/epub/1342/pg1342.txt
+    - https://www.gutenberg.org/cache/epub/2701/pg2701.txt
+    - https://www.gutenberg.org/cache/epub/84/pg84.txt
+    - https://www.gutenberg.org/cache/epub/98/pg98.txt
+    - https://www.gutenberg.org/cache/epub/11/pg11.txt
+  cache_dir: data/raw
+  layers: {n: 32}
+  n_null_sweep: 200
+  n_null: 1000
+  n_candidates: 6
+  pick_kl: 0.05
+  n_eval: 300
+  n_patch: 100
+  planted: [even, log]
+  tasks:
+    linepos:
+      task_params: {widths: [40, 50, 60, 70, 80], max_chunks: 40}
+      read: null
+      level_key: r
+      level_range: [0, 30]
+      max_reads: 40
+      per_level: 150
+      cluster_by: template
+      readouts: [p_newline]
+      readout: p_newline
+      behaviour_by: next_len
+      split: {every: 3, offset: 1, extrap: null, dev_frac: 0.3, dev_by: template}
+      arms: [random, line, affine, curve, additive]
+    months:
+      task_params: {kinds: [raw, chat]}
+      read: decision
+      level_key: target
+      readouts: [months]
+      readout: months
+      target: level
+      period: 12
+      sesoi: 0.5
+      split: {every: 3, offset: 1, extrap: null, dev_frac: 0.3, dev_by: item}
+  smoke_params:
+    tasks:
+      linepos:
+        task_params: {widths: [30, 35, 40, 45], max_chunks: 6, chunk_chars: 150, min_words: 10}
+        read: null
+        level_key: r
+        level_range: [0, 8]
+        max_reads: null
+        cluster_by: row
+        readouts: [p_newline]
+        readout: p_newline
+        behaviour_by: null
+        split: {every: 3, offset: 1, extrap: null, dev_frac: 0.3, dev_by: template}
+        arms: [random, line, affine, curve, additive]

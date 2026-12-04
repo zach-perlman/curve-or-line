@@ -1,0 +1,118 @@
+"""Unsteered sampling with vLLM: JSONL requests in, JSONL samples out. Runs in .venv-vllm (vllm + stdlib only).
+
+    .venv-vllm/bin/python scripts/sample_vllm.py --model Qwen/Qwen3.6-27B --revision <sha> --requests in.jsonl \
+        --out out.jsonl --n 20 --temperature 1.0 --max-tokens 64 --seed 0
+
+Called by curveline.sample.run_vllm. Requests carry token ids rendered and encoded in the main env, so vLLM applies no
+chat template and adds no special tokens. Prefix caching is OFF (hybrid models cache state only on a block grid); the
+checkpoint's generation_config is ignored (plain temperature sampling: top_p 1, top_k off); every request has its own
+seed (from the run seed and its id), so its samples do not depend on batching.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import zlib
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+
+def request_seed(seed: int, rid: str) -> int:
+    """Per-request sampling seed from the run seed and the request id."""
+    return (seed * 1_000_003 + zlib.crc32(rid.encode("utf-8"))) % (2**31 - 1)
+
+
+def read_jsonl(path: str | Path) -> list[dict]:
+    with Path(path).open(encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def write_jsonl(path: str | Path, rows: Sequence[dict]) -> None:
+    """Atomic: a temporary file next to `path`, renamed into place."""
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.tmp")
+    with tmp.open("w", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+    os.replace(tmp, path)
+
+
+def sample(
+    llm: Any, params_cls: Any, rows: Sequence[dict], *, n: int, temperature: float, max_tokens: int, seed: int
+) -> list[dict]:
+    """One output row per request: its n samples, finish reasons and token counts."""
+    prompts = [{"prompt_token_ids": list(r["prompt_ids"])} for r in rows]
+    params = [
+        params_cls(
+            n=n, temperature=temperature, top_p=1.0, top_k=-1, max_tokens=max_tokens, seed=request_seed(seed, r["id"])
+        )
+        for r in rows
+    ]
+    outs = llm.generate(prompts, params)
+    return [
+        {
+            "id": r["id"],
+            "samples": [c.text for c in o.outputs],
+            "finish_reasons": [c.finish_reason for c in o.outputs],
+            "n_tokens": [len(c.token_ids) for c in o.outputs],
+        }
+        for r, o in zip(rows, outs, strict=True)
+    ]
+
+
+def engine_kwargs(args: argparse.Namespace) -> dict[str, Any]:
+    """vllm.LLM arguments: pinned revision, no prefix caching, vLLM's own sampling defaults."""
+    return {
+        "model": args.model,
+        "revision": args.revision,
+        "tokenizer_revision": args.revision,
+        "dtype": args.dtype,
+        "seed": args.seed,
+        "enable_prefix_caching": False,
+        "max_model_len": args.max_model_len,
+        "gpu_memory_utilization": args.gpu_memory_utilization,
+        "generation_config": "vllm",
+    }
+
+
+def engine(args: argparse.Namespace) -> tuple[Any, Any]:
+    from vllm import LLM, SamplingParams  # pyright: ignore[reportMissingImports]
+
+    return LLM(**engine_kwargs(args)), SamplingParams
+
+
+def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(description="Sample n continuations per request with vLLM (prefix caching off).")
+    ap.add_argument("--model", required=True, help="Hugging Face repo")
+    ap.add_argument("--revision", required=True, help="pinned commit")
+    ap.add_argument("--requests", required=True, help="JSONL rows {id, prompt_ids, ...}")
+    ap.add_argument("--out", required=True, help="JSONL rows {id, samples, finish_reasons, n_tokens}")
+    ap.add_argument("--n", type=int, required=True)
+    ap.add_argument("--temperature", type=float, required=True)
+    ap.add_argument("--max-tokens", type=int, required=True)
+    ap.add_argument("--seed", type=int, required=True)
+    ap.add_argument("--dtype", default="bfloat16")
+    ap.add_argument("--max-model-len", type=int, default=8192)
+    ap.add_argument("--gpu-memory-utilization", type=float, default=0.85)
+    return ap.parse_args(argv)
+
+
+def main(
+    argv: Sequence[str] | None = None, engine_fn: Callable[[argparse.Namespace], tuple[Any, Any]] = engine
+) -> None:
+    args = parse_args(argv)
+    rows = read_jsonl(args.requests)
+    llm, params_cls = engine_fn(args)
+    out = sample(
+        llm, params_cls, rows, n=args.n, temperature=args.temperature, max_tokens=args.max_tokens, seed=args.seed
+    )
+    write_jsonl(args.out, out)
+    print(f"{len(out)} requests x {args.n} samples -> {args.out}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

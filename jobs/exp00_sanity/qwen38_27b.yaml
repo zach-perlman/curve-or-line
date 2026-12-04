@@ -1,0 +1,43 @@
+# exp00 sanity for qwen3.8-27b: headline rerun model (template also takes preserve_thinking).
+id: sanity_qwen38_27b
+exp: exp00_sanity
+model: qwen3.8-27b
+confirmatory: false
+question: >-
+  Does qwen3.8-27b load at its pinned revision with hooks that edit and read exactly where intended, the thinking-off
+  template, and readout tokens that exist in its own vocabulary?
+why_it_matters: >-
+  Every later number on this model goes through these hooks, templates and token-id sets. A silent failure here (a
+  hook before Gemma 4's layer_scalar, a visible think block, a tool-call or end-of-turn string that is not one
+  token, numbers that do not split into digits) would corrupt every readout and steer downstream without an error.
+hypotheses:
+  hooks:
+    prediction: identity edit leaves the logits bit-identical and the injected vector is read back exactly, at the first, middle and last layer
+    numbers: {self_test_passed: 3, of: 3}
+    prior: 0.95
+  known_facts:
+    prediction: at least 7 of 8 raw-text known-fact prompts have the answer's first token as top-1
+    numbers: {min_correct: 7, n: 8}
+    prior: 0.9
+  tokens_and_templates:
+    prediction: numbers 0-30 split into single digits; the tool-call start and end-of-turn tokens are single vocabulary tokens; every chat item renders with the thinking-off marker
+    numbers: {digits_split: true, items: 11}
+    prior: 0.85
+decision_rule: >-
+  Mechanical, from summary.json: the model is cleared for experiments iff self_test.passed == self_test.n (3) AND
+  known_fact_top1.k >= 6 AND digits_split_0_to_max.value is true AND rendered_ok.k == rendered_ok.n and thinking_off_marker.k == thinking_off_marker.n. Any failure: the run raises or
+  is reported as failed, and no experiment uses this model until Zach has read sanity.json and rendered.txt.
+controls:
+  - identity edit (fn = identity at every position) must leave logits bit-identical (the null for the hook)
+  - injected target vector must be read back exactly at the edited layer and move the logits (positive control)
+  - known-fact prompts are the positive control for the weights / tokenizer pairing and the revision pin
+  - digit tokenisation 0-30 checks the digits readout's second-forward rule on this tokenizer
+n: {known_facts: 8, self_test_layers: 3, task_items: 11, digits: 31}
+seeds: [0]
+sesoi: {known_fact_min_correct: 6}
+kl_budgets: []
+layer_rule: "n/a: no steering; hook self-tests at layers 0, n_layers // 2 and n_layers - 1"
+pilot_history: []
+deviations: []
+params:
+  device: cuda

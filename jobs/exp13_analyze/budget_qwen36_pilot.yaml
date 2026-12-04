@@ -1,0 +1,67 @@
+id: analyze_budget_qwen36_pilot
+exp: exp13_analyze
+model: qwen3.6-27b
+confirmatory: false
+question: >-
+  Pilot: at matched KL on neutral prompts, how far is each arm (unsteered, prompting, random, calibrated line, affine
+  line, curve; additive as a secondary arm) from the behaviour of real items at held-out calls-left levels (1, 4, 7;
+  8 as extrapolation), and how wide is the line-minus-curve interval at this n?
+why_it_matters: >-
+  This sizes the confirmatory run: if the 90% CI of the paired line-minus-curve error is wider than twice the SESOI,
+  "line enough" is unreachable and n must grow (stats.n_for_ci_width) or the result is pre-declared undetermined.
+hypotheses:
+  line_enough:
+    prediction: >-
+      The paired error difference (line - curve) at the anchored budget lies within +-0.10 (P(call) units): 90% CI
+      inside the SESOI.
+    numbers: {line_minus_curve: "within +-0.10", ci90_width: "<= 0.20"}
+    prior: 0.4
+  curve_better:
+    prediction: the lower 95% bound of (line - curve) exceeds 0.10.
+    numbers: {ci95_low: "> 0.10"}
+    prior: 0.15
+  steering_beats_random:
+    prediction: the calibrated line beats the norm-matched random direction at the anchored budget.
+    numbers: {random_minus_line_ci95_low: "> 0"}
+    prior: 0.7
+  prompting_competitive:
+    prediction: the prompting arm's error is within 0.10 of the best steering arm's (MAxBench).
+    numbers: {prompting_minus_best: "< 0.10"}
+    prior: 0.5
+decision_rule: >-
+  At the anchored budget (the prompting arm's mean KL on neutral prompts) and on held-out levels only: "line enough" if
+  the 90% CI of mean(error_line - error_curve) lies inside +-0.10; "curve better" if its lower 95% bound exceeds 0.10;
+  "line better" if the upper 95% bound is below -0.10; otherwise "undetermined" (stats.decide; CIs from the two-stage
+  cluster bootstrap over templates, 10,000 draws). Holm over {line_vs_curve, affine_vs_curve} at the anchored budget.
+  Pilot: no claim; the CI width sizes the confirmatory n.
+controls:
+  - random direction, norm-matched in the target map and KL-matched at every budget
+  - prompting arm (the task's note stating the target calls left); its KL on neutral prompts anchors one budget
+  - affine line from the ACE origin (neutral prompts), the rival that a curve must beat
+  - unsteered rows (lambda 0) and additive h + alpha v as a secondary arm
+  - off-line sufficiency and necessity against random subspaces of the same dimension inside and outside the top PCs
+  - extrapolation level analysed apart, never pooled with held-out levels
+n:
+  test_rows: 300
+  heldout_targets: 3
+  extrapolation_targets: 1
+  n_boot: 10000
+seeds: [0]
+sesoi: {points: 10}
+kl_budgets: [0.05, 0.2]
+layer_rule: >-
+  earliest layer within 90% of the max of dev-split CV R2 x line efficacy at a fixed small KL (0.05 nats on neutral
+  prompts); frozen from steer_budget_qwen36_pick's chosen_layer.json
+pilot_history: []
+deviations: []
+params:
+  steer: results/exp12_steer/*_steer_budget_qwen36_pilot_confirm
+  geometry: results/exp11_geometry/*_geometry_budget_qwen36_pilot
+  kl_axis: neutral
+  primary_budget: anchor
+  kl_anchor: >-
+    anchor = mean over the 100 neutral prompts and the held-out targets of KL(next token | neutral prompt with the
+    prompting arm's added words || neutral prompt) at the last token; computed by exp12 confirm (summary.json
+    anchor_kl, with its CI) and read here as the budget named "anchor"
+  family: [[line_vs_curve, anchor], [affine_vs_curve, anchor]]
+  n_boot: 10000

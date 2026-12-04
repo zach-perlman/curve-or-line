@@ -1,0 +1,39 @@
+# exp02 raw examples, response-length task, iteration model.
+id: examples_length_qwen35_9b
+exp: exp02_examples
+model: qwen3.5-9b
+confirmatory: false
+question: >-
+  What do Qwen3.5-9B's greedy answers to "exactly N words" prompts look like (length, format, meta-text), before the
+  length gate is run?
+why_it_matters: >-
+  The length rung takes ground truth from the realised words, so it needs plain prose without headings, lists or
+  "Here is a 50-word answer:" preambles. Raw examples show which of these the counts would silently include.
+hypotheses:
+  prose:
+    prediction: most answers are plain prose without markup or meta-text
+    numbers: {plain_min: 16, of: 20}
+    prior: 0.7
+  length:
+    prediction: most answers land within 25% of N for N <= 100; long N undershoot
+    numbers: {within_25pct_min: 12, of: 20}
+    prior: 0.6
+decision_rule: >-
+  No inferential decision is made from an examples page. Mechanical: if more than 4 of 20 answers carry markup or
+  meta-text (summary.json flags "plain prose" k < 16), exp05 adds a format instruction as a dated deviation before
+  it runs; otherwise Zach signs the page off.
+controls:
+  - the 20 items are a fixed-seed random draw (numpy seed = seeds[0]) from the exp05 gate pool (20 topics x 7 N), chosen before any result
+  - greedy decoding only; words are whitespace-separated tokens (LIFEBench counting)
+n: {examples: 20}
+seeds: [0]
+sesoi: {points: 10}  # project SESOI, listed for completeness: no inferential decision is made from an examples page
+kl_budgets: []
+layer_rule: "n/a: behaviour only (no steering)"
+pilot_history: []
+deviations: []
+params:
+  task: length
+  n_examples: 20
+  task_params: {n_topics: 20}
+  device: cuda

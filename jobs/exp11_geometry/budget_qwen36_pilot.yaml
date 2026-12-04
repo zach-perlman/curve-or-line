@@ -1,0 +1,61 @@
+id: geometry_budget_qwen36_pilot
+exp: exp11_geometry
+model: qwen3.6-27b
+confirmatory: false
+question: >-
+  At which layers of Qwen3.6-27B is calls-left r (0..8, stated-once cue, decision point) readable, and is its level
+  code a line or curved there, against the line-null and the linear-score null?
+why_it_matters: >-
+  The candidate layers feed the pre-registered layer rule (exp12 pick), and a curved code is the precondition for the
+  curve arm to beat a calibrated line at held-out levels. A code that is decodable but straight predicts "line enough".
+hypotheses:
+  readable_mid_depth:
+    prediction: dev CV R^2 of r peaks in the middle third of the stack (layers 21-42 of 64).
+    numbers: {argmax_layer_range: [21, 42], max_dev_cv_r2: ">= 0.5"}
+    prior: 0.5
+  mostly_line:
+    prediction: >-
+      At the candidate layers the verdict is "line" or "unresolved" rather than "curved" (with reasoning off, counts
+      are retrieved at the answer token, not kept on a curve: 2609.38958).
+    numbers: {candidate_layers_curved: "<= 2 of 6", kappa_whitened: "< 0.2"}
+    prior: 0.55
+  remaining_not_additive:
+    prediction: >-
+      The (N, k) cell centroids need no one-hot(r) term beyond f(N) + g(k) (additive_vs_remaining p > 0.05): a code
+      for r, if any, is linear in N and k.
+    numbers: {additive_vs_remaining_p: "> 0.05"}
+    prior: 0.5
+decision_rule: >-
+  Candidate layers = the 6 layers with the highest dev-split CV R^2 (dev items, training levels). At each candidate,
+  with 1000 null draws: "curved" iff geometry.analyse's verdict is "curved" (kappa beats the line-null and the
+  linear-score null at alpha 0.05), "line" iff its verdict is "line", else "unresolved"/"no structure". The 64-layer
+  sweep (200 draws) is exploratory and never promoted to a claim.
+controls:
+  - line-null (rank-1 fit plus fresh split-half noise) and linear-score null for kappa, 1000 draws at candidates
+  - spike whitener estimated on neutral-prompt activations only (never the analysed rows)
+  - kappa without each end level (line + hinge rival)
+  - organisation test additive f(N) + g(k) vs one-hot(r) at candidate layers
+n:
+  rows: 1800
+  levels: 9
+  n_null_sweep: 200
+  n_null: 1000
+  candidates: 6
+seeds: [0]
+sesoi: {points: 10}
+kl_budgets: [0.05, 0.2]
+layer_rule: >-
+  earliest layer within 90% of the max of dev-split CV R2 x line efficacy at a fixed small KL (0.05 nats on neutral
+  prompts); this job supplies the R2 and the candidates, exp12 pick the efficacy
+pilot_history: []
+deviations: []
+params:
+  harvest: results/exp10_harvest/*_harvest_budget_qwen36_pilot
+  cluster_by: item
+  whiten: true
+  n_null_sweep: 200
+  n_boot_sweep: 200
+  n_null: 1000
+  n_boot_geometry: 1000
+  n_candidates: 6
+  organisation: {additive: [N, k]}

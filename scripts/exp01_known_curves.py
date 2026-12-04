@@ -1,0 +1,320 @@
+"""exp01: rung 0 / Gate A. Does the pipeline find the curves already published, and call a planted line straight?
+
+Per task in params.tasks (linepos: characters left in a hard-wrapped line, the Simplex / Gurnee character-count control;
+months: month arithmetic, a circle), with the same library functions exp10-13 use (curveline.pipeline):
+  harvest every layer -> geometry.analyse per layer (reduced nulls) -> dev CV R^2 -> candidates -> layer rule on dev
+  items (line efficacy at params.pick_kl) -> full nulls at the chosen layer -> arms at held-out levels (readouts
+  p_newline / months) -> off-line sufficiency / necessity against random subspaces -> planted lines (even and log
+  spacing) injected into the same real activations (rows permuted) -> geometry.analyse and the same patch test.
+Gate A, per task: the known curve's verdict is "curved" (kappa beats the line-null and the linear-score null) AND its
+off-line sufficiency patch beats random subspaces inside and outside the top PCs (lower 95% bounds > 0); on each
+planted line, neither. Books for linepos: params.books (Project Gutenberg URLs or local files), cached in
+params.cache_dir with linepos.strip_gutenberg applied.
+
+Writes self_test.json, per task <task>/ (items.jsonl, rows.jsonl, geometry.json, frontier.npz, patching.json,
+planted.json, discreteness.json, kappa_by_layer.html, frontier.html, explorer.html), summary.json (gate_A) and
+gate_note.md.
+"""
+
+from __future__ import annotations
+
+import re
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from curveline import geometry, io, models, pages, pipeline, plotting
+from curveline.run import JobSpec, get_logger
+from curveline.tasks.base import write_items
+from curveline.tasks.linepos import strip_gutenberg
+
+DEFAULTS: dict[str, Any] = {
+    "tasks": {},
+    "books": [],
+    "cache_dir": "data/raw",
+    "planted": ["even", "log"],
+    "sesoi": None,
+}
+
+
+def fetch_books(urls: list[str], cache_dir: str | Path) -> list[Path]:
+    """Local copies of public-domain books with Gutenberg's header and licence stripped (a local path is used as is)."""
+    out = []
+    for u in urls:
+        if Path(u).exists():
+            out.append(Path(u))
+            continue
+        path = Path(cache_dir) / f"gutenberg_{'_'.join(re.findall(r'\d+', u)) or 'book'}.txt"
+        if not path.exists():
+            with urllib.request.urlopen(u, timeout=60) as r:  # fixed public https URLs from the job spec
+                text = r.read().decode("utf-8", errors="replace")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            io.atomic_write_text(path, strip_gutenberg(text) + "\n")
+        out.append(path)
+    return out
+
+
+def planted(ctx: pipeline.Ctx, h: pipeline.Harvest, layer: int, out: dict[str, Any], spacing: str) -> dict[str, Any]:
+    """A planted line in the same real activations: its geometry verdict and the same off-line patch test."""
+    p, lv = ctx.p, h.levels
+    X = pipeline.planted_line(h.acts[layer], lv, spacing=spacing, seed=ctx.seed)
+    geo = geometry.analyse(
+        X,
+        lv,
+        h.clusters(p["cluster_by"]),
+        reference=h.ref[layer],
+        seed=ctx.seed,
+        n_null=p["n_null"],
+        n_boot=p["n_boot_geometry"],
+    )
+    train = h.split["train"]
+    fit = pipeline.fit_arms(X[train], lv[train], h.off(layer), k_pca=p["k_pca"], seed=ctx.seed)
+    idx = out["patch_idx"]  # the rows the real patch test used
+    by = out["res"].get("by")
+    pat = pipeline.patching(
+        ctx.model,
+        ctx.tok,
+        layer=layer,
+        fit=fit,
+        rows=[out["rows"][i] for i in idx],
+        ros=[out["ros"][i] for i in idx],
+        targets=out["heldout_levels"],
+        target_acts={t: X[lv == t].mean(0) for t in out["heldout_levels"]},
+        table=out["table"],
+        by=None if by is None else by[idx],
+        period=p["period"],
+        n_random=p["n_random"],
+        seed=ctx.seed,
+        n_boot=p["n_boot"],
+        bs=p["bs"],
+    )
+    return {
+        "verdict": geo["verdict"],
+        "kappa": geo["kappa"],
+        "kappa_ci": geo["kappa_ci"],
+        "p": geo["p"],
+        "n_null": p["n_null"],
+        "n_rows": geo["n_rows"],
+        "patching": pat,
+        "passes": geo["verdict"] != "curved" and not pat["beyond_random"],
+    }
+
+
+def run_task(name: str, ctx: pipeline.Ctx, items: list, tdir: Path, spec: JobSpec) -> dict[str, Any]:
+    """Everything exp10-13 do for one task, in memory, plus the planted lines; returns the task's summary."""
+    p, log = ctx.p, get_logger(spec.exp)
+    write_items(tdir / "items.jsonl", items)
+    h = pipeline.build_harvest(ctx, items)
+    pipeline.save_rows(tdir / "rows.jsonl", h.rows)
+    log.info(f"{name}: {len(h.rows)} rows x {len(h.layers)} layers")
+    geo, r2 = pipeline.sweep(h, h.layers, p, ctx.seed, n_null=p["n_null_sweep"], n_boot=p["n_boot_sweep"])
+    cands = pipeline.candidates(r2, p["n_candidates"])
+    chosen = pipeline.pick(ctx, h, r2, layers=cands)
+    layer = chosen["rule"]["layer"]
+    full, _ = pipeline.sweep(h, [layer], p, ctx.seed, n_null=p["n_null"], n_boot=p["n_boot_geometry"])
+    out = pipeline.confirm(ctx, h, layer, name)
+    budgets = pipeline.budgets_of(spec.kl_budgets, out["anchor_kl"])
+    held = pipeline.subset(out["res"], out["heldout_levels"])
+    sesoi = p["sesoi"] if p["sesoi"] is not None else pipeline.sesoi_of(spec)  # per task: months err in months
+    ana = pipeline.analyse_arms(
+        held,
+        budgets=budgets,
+        sesoi=sesoi,
+        table=out["table"],
+        period=p["period"],
+        axis=p["kl_axis"],
+        n_boot=p["n_boot"],
+        seed=ctx.seed,
+    )
+    plant = {s: planted(ctx, h, layer, out, s) for s in p["planted"]}
+    real = {"verdict": full[layer]["verdict"], "beyond_random": out["patching"]["beyond_random"]}
+    gate = {
+        "curved": real["verdict"] == "curved",
+        "patch_beyond_random": real["beyond_random"],
+        "planted_pass": all(v["passes"] for v in plant.values()),
+    }
+    gate["passed"] = all(gate.values())
+    io.write_json(tdir / "geometry.json", {"sweep": geo, "chosen": full, "r2": r2, "candidates": cands})
+    pipeline.save_eval(tdir / "frontier.npz", out["res"])
+    io.write_json(tdir / "patching.json", out["patching"])
+    io.write_json(tdir / "planted.json", plant)
+    plotting.save(
+        pipeline.kappa_figure(
+            geo,
+            r2,
+            subtitle=f"{spec.model} | {name} | {len(h.rows)} rows",
+            note=f"{name}/geometry.json; sweep nulls {p['n_null_sweep']} draws",
+        ),
+        tdir / "kappa_by_layer",
+    )
+    fr = pipeline.frontier(held, p["kl_axis"])
+    plotting.save(
+        pipeline.frontier_figure(
+            fr,
+            budgets,
+            axis=p["kl_axis"],
+            subtitle=f"{spec.model} | {name} | layer {layer}",
+            note=f"{name}/frontier.npz",
+        ),
+        tdir / "frontier",
+    )
+    return {
+        "h": h,
+        "out": out,
+        "geo": geo,
+        "full": full,
+        "layer": layer,
+        "budgets": budgets,
+        "analysis": ana,
+        "summary": {
+            "layer": layer,
+            "rule": chosen["rule"],
+            "candidates": cands,
+            "n_rows": len(h.rows),
+            "n_items": len(items),
+            "levels": {
+                "train": h.split["train_levels"],
+                "heldout": h.split["heldout_levels"],
+                "extrap": h.split["extrap_level"],
+            },
+            "geometry": {
+                k: full[layer][k]
+                for k in (
+                    "verdict",
+                    "kappa",
+                    "kappa_ci",
+                    "kappa_whitened",
+                    "p",
+                    "probe_r2",
+                    "n_rows",
+                    "n_items",
+                    "line_plus_hinge",
+                )
+            },
+            "n_null": p["n_null"],
+            "analysis": ana,
+            "patching": out["patching"],
+            "planted": {
+                s: {k: v for k, v in d.items() if k != "patching"} | {"beyond_random": d["patching"]["beyond_random"]}
+                for s, d in plant.items()
+            },
+            "anchor_kl": out["anchor_kl"],
+            "gate_A": gate,
+        },
+    }
+
+
+def main(spec: JobSpec, run_dir: Path) -> None:
+    log = get_logger(spec.exp)
+    base = pipeline.params_of(spec, {**pipeline.DEFAULTS, **DEFAULTS}, pipeline.SMOKE)
+    seed = spec.seeds[0]
+    model, tok, mspec = models.load(spec.model)
+    tasks: dict[str, dict[str, Any]] = {}
+    for name, overrides in base["tasks"].items():
+        p = {**base, **overrides, "task": name}
+        if name == "linepos":
+            p["task_params"] = {
+                **p["task_params"],
+                "paths": [str(x) for x in fetch_books(base["books"], base["cache_dir"])],
+            }
+        items = pipeline.task_items(name, p["task_params"], p["where"], seed)
+        ctx = pipeline.Ctx(model, tok, mspec, {it.id: it for it in items}, p, seed)
+        if not tasks:
+            rows = pipeline.make_rows(tok, mspec, items[:4], read=p["read"], max_reads=1)
+            io.write_json(run_dir / "self_test.json", pipeline.self_test(model, tok, rows, models.n_layers(model) // 2))
+        tdir = run_dir / name
+        tdir.mkdir()
+        tasks[name] = {**run_task(name, ctx, items, tdir, spec), "ctx": ctx}
+    model.float()  # discreteness in fp32 (bf16 rounding dominates finite differences)
+    for name, t in tasks.items():
+        p, out = t["ctx"].p, t["out"]
+        d = p["discreteness"]
+        di = pipeline.spread(out["rows"], d["rows"], t["ctx"].seed)
+        disc = pipeline.discreteness(
+            model,
+            tok,
+            layer=t["layer"],
+            fit=out["fit"],
+            rows=[out["rows"][i] for i in di],
+            ros=[out["ros"][i] for i in di],
+            acts=t["h"].acts[t["layer"]],
+            per_step=d["per_step"],
+            bs=p["bs"],
+        )
+        io.write_json(run_dir / name / "discreteness.json", disc)
+        held = pipeline.subset(out["res"], out["heldout_levels"])
+        bname = pipeline.primary(t["budgets"], p["primary_budget"])
+        gate = t["summary"]["gate_A"]
+        data = pipeline.explorer_data(
+            meta={"model": spec.model, "task": name, "layer": t["layer"], "job": spec.id, "budget": bname},
+            examples=pipeline.examples(tok, out["rows"][: p["n_examples"]], "test"),
+            geometry_panel=pipeline.geometry_panel({**t["geo"], **t["full"]}, t["layer"], t["h"].split["train_levels"]),
+            res=held,
+            analysis=t["analysis"],
+            budget=bname,
+            table=out["table"],
+            patch=out["patching"],
+            disc=disc,
+            decision={
+                "rule": spec.decision_rule,
+                "result": f"verdict {gate}",
+                "verdict": "PASS" if gate["passed"] else "FAIL",
+                "links": {"job spec": f"jobs/{spec.exp}/{spec.id}.yaml"},
+            },
+            axis=p["kl_axis"],
+        )
+        pages.explorer(run_dir / name / "explorer.html", f"{spec.model}: {name} (Gate A)", data)
+    summary = {name: t["summary"] for name, t in tasks.items()}
+    passed = bool(tasks) and all(s["gate_A"]["passed"] for s in summary.values())
+    io.write_json(
+        run_dir / "summary.json", {"tasks": summary, "gate_A": {"passed": passed, "rule": spec.decision_rule}}
+    )
+    numbers = []
+    for name, s in summary.items():
+        g = s["geometry"]
+        numbers += [
+            (
+                f"{name}: kappa at layer {s['layer']} (tasks.{name}.geometry)",
+                f"{g['kappa']} CI {g['kappa_ci']} -> {g['verdict']} (p_curve {g['p']['curve']}, p_linear "
+                f"{g['p']['linear']}, {s['n_null']} null draws, n={g['n_rows']} rows / {g['n_items']} items)",
+            ),
+            *[
+                (
+                    f"{name}: off-line minus random {w} (tasks.{name}.patching.sufficiency)",
+                    pipeline.fmt(s["patching"]["sufficiency"].get(f"offline_minus_random_{w}")),
+                )
+                for w in ("inside", "outside")
+            ],
+            *[
+                (
+                    f"{name}: planted {sp} line (tasks.{name}.planted.{sp})",
+                    f"{d['verdict']} kappa {d['kappa']} CI {d['kappa_ci']}, patch beyond random {d['beyond_random']}",
+                )
+                for sp, d in s["planted"].items()
+            ],
+        ]
+    outcome = "; ".join(f"{n}: {s['gate_A']}" for n, s in summary.items()) + f" -> {'PASS' if passed else 'FAIL'}"
+    (run_dir / "gate_note.md").write_text(
+        pipeline.gate_note(
+            spec,
+            title="Gate A (known curves, planted lines)",
+            numbers=numbers,
+            figure=", ".join(f"{n}/kappa_by_layer.html" for n in summary),
+            outcome=outcome,
+            dumbest=[
+                (
+                    "The planted line passes only because it is weaker than the real code.",
+                    "planted lines carry the real centroids' between-level variance (pipeline.planted_line).",
+                ),
+                (
+                    "Any high-variance subspace moves behaviour (subspace illusion).",
+                    "off-line patches are compared with random subspaces inside and outside the top PCs.",
+                ),
+                (
+                    "The layer was chosen where the curve looks best.",
+                    "layer rule on dev items and training levels only (R^2 x line efficacy), before full nulls.",
+                ),
+            ],
+        )
+    )
+    log.info(outcome)

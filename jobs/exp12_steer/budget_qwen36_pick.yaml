@@ -1,0 +1,58 @@
+id: steer_budget_qwen36_pick
+exp: exp12_steer
+model: qwen3.6-27b
+confirmatory: false
+question: >-
+  Which layer does the pre-registered rule pick for steering calls-left r in Qwen3.6-27B (stated-once cue, decision
+  point), using dev items and training levels only?
+why_it_matters: >-
+  The layer is frozen for every later steering run (pilot confirm, then the confirmatory spec). Choosing it on dev
+  items and training levels, by a rule fixed in advance, keeps the held-out comparison of line and curve untuned.
+hypotheses:
+  line_steers_at_small_kl:
+    prediction: >-
+      At 0.05 nats of KL on neutral prompts the calibrated line removes at least 20% of the unsteered error to the
+      training-level behaviour at the best candidate layer.
+    numbers: {max_line_efficacy: ">= 0.2"}
+    prior: 0.5
+  rule_picks_mid_depth:
+    prediction: the chosen layer lies in the middle third of the stack.
+    numbers: {chosen_layer_range: [21, 42]}
+    prior: 0.5
+decision_rule: >-
+  Score = max(dev CV R^2, 0) x max(efficacy, 0) per candidate layer, efficacy = 1 - (line error at 0.05 nats neutral
+  KL) / (unsteered error), errors against the behaviour of real items at the target (training) level. Chosen layer =
+  the earliest candidate with score >= 0.9 x max score (chosen_layer.json). If no candidate has positive efficacy, the
+  max-R^2 layer is written with how = "no positive efficacy" and the pilot reports that the line does not steer at
+  small KL. The human copies chosen_layer.json's layer into the confirm spec as params.layer.
+controls:
+  - hooks.self_test (identity edit bit-identical, injection read back) before any steering
+  - unsteered rows at lambda 0 as the efficacy baseline, same rows and targets
+  - fit on dev training-level rows only; test items and held-out levels never enter the pick
+  - KL measured on 100 neutral prompts with the same edit at their last token
+n:
+  dev_rows: 100
+  training_targets: 5
+  lambdas: 7
+  candidate_layers: 6
+seeds: [0]
+sesoi: {points: 10}
+kl_budgets: [0.05, 0.2]
+layer_rule: >-
+  earliest layer within 90% of the max of dev-split CV R2 x line efficacy at a fixed small KL (0.05 nats on neutral
+  prompts)
+pilot_history: []
+deviations: []
+params:
+  stage: pick
+  harvest: results/exp10_harvest/*_harvest_budget_qwen36_pilot
+  geometry: results/exp11_geometry/*_geometry_budget_qwen36_pilot
+  readout: p_call
+  target: behaviour
+  kl_axis: neutral
+  pick_kl: 0.05
+  rule_frac: 0.9
+  n_pick: 100
+  lams: [0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
+  k_pca: 3
+  bs: 8

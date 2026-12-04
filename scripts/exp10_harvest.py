@@ -1,0 +1,98 @@
+"""exp10: generic harvest. Task + model + item filter + layer list -> fp32 activations at the read positions.
+
+params (curveline.pipeline.DEFAULTS): task, task_params (the task's build params), where (item filter), read,
+level_key, level_bin, level_range, max_reads, per_level, layers ("all" | list | {"n": k}), readouts (names from
+curveline.readouts), split (every, offset, extrap, dev_frac, dev_by), neutral_positions, bs. One hooked forward per row
+reads every layer at the row's read position and the unsteered readouts at its last token; neutral prompts
+(tasks/neutral.py) are read the same way at several positions: the whitener reference and, at their last token, the
+ACE "off" class. Splits: held-out levels (tasks.base.split_levels[_extrap]) and dev/test items, leakage-checked.
+
+Writes items.jsonl, rows.jsonl (token ids per row), neutral_rows.jsonl, acts_L<layer>.npz (acts: task rows, ref:
+neutral rows), meta.npz (levels, split masks, readout values), harvest.json, readout_by_level.html/.json, summary.json.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+
+from curveline import io, models, pipeline, plotting
+from curveline.run import JobSpec, get_logger
+
+
+def main(spec: JobSpec, run_dir: Path) -> None:
+    log = get_logger(spec.exp)
+    p = pipeline.params_of(spec, pipeline.DEFAULTS, pipeline.SMOKE)
+    seed = spec.seeds[0]
+    model, tok, mspec = models.load(spec.model)
+    items = pipeline.task_items(p["task"], p["task_params"], p["where"], seed)
+    log.info(f"{len(items)} {p['task']} items after the filter")
+    ctx = pipeline.Ctx(model, tok, mspec, {it.id: it for it in items}, p, seed)
+    h = pipeline.build_harvest(ctx, items)
+    pipeline.save_harvest(run_dir, h, items)
+    log.info(f"{len(h.rows)} rows x {len(h.layers)} layers harvested; {len(h.neutral)} neutral rows")
+
+    lv, s, tmpl = h.levels, h.split, h.templates
+    per_level = {}
+    for x in sorted(set(lv.tolist())):
+        at = lv == x
+        per_level[str(x)] = {
+            "rows": int(at.sum()),
+            "items": len(set(h.items[at])),
+            "templates": len(set(tmpl[at])),
+            "split": "train" if s["train"][at].any() else "heldout" if s["heldout"][at].any() else "extrap",
+            "dev_rows": int((at & s["dev"]).sum()),
+            "test_rows": int((at & s["test"]).sum()),
+            **{
+                f"readout_{k}": pipeline.mean_ci(v[at], tmpl[at], n_boot=p["n_boot"], seed=seed)
+                for k, v in h.values.items()
+            },
+        }
+    fig = plotting.frame(
+        "Does the unsteered readout change with the level?",
+        x="level",
+        y="readout (mean)",
+        subtitle=f"{spec.model} | {len(h.rows)} rows | task {p['task']}",
+        note="meta.npz value_*; bars: 95% cluster-bootstrap CI over templates",
+    )
+    xs = sorted(set(lv.tolist()))
+    for k in h.values:
+        d = [per_level[str(x)][f"readout_{k}"] for x in xs]
+        fig.add_scatter(
+            x=xs,
+            y=[e["mean"] for e in d],
+            name=k,
+            mode="lines+markers",
+            error_y={
+                "type": "data",
+                "symmetric": False,
+                "array": [(e["hi"] or 0) - (e["mean"] or 0) for e in d],
+                "arrayminus": [(e["mean"] or 0) - (e["lo"] or 0) for e in d],
+            },
+        )
+    plotting.save(fig, run_dir / "readout_by_level")
+    io.write_json(
+        run_dir / "summary.json",
+        {
+            "task": p["task"],
+            "n_rows": len(h.rows),
+            "n_items": len(set(h.items)),
+            "n_templates": len(set(tmpl)),
+            "n_neutral_rows": len(h.neutral),
+            "layers": h.layers,
+            "d_model": int(next(iter(h.acts.values())).shape[1]),
+            "train_levels": s["train_levels"],
+            "heldout_levels": s["heldout_levels"],
+            "extrap_level": s["extrap_level"],
+            "per_level": per_level,
+            "leakage_check": {
+                "passed": True,
+                "train_rows": int(s["train"].sum()),
+                "heldout_or_extrap_rows": int((s["heldout"] | s["extrap"]).sum()),
+            },
+            "dev_items": len(set(h.items[s["dev"]])),
+            "test_items": len(set(h.items[s["test"]])),
+            "nan_readouts": {k: int(np.isnan(v).sum()) for k, v in h.values.items()},
+        },
+    )

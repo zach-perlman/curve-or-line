@@ -1,0 +1,61 @@
+# exp04 lists enumeration gate on the primary model (behaviour only).
+id: lists_gate_qwen36
+exp: exp04_lists_gate
+model: qwen3.6-27b
+confirmatory: false
+question: >-
+  For which closed sets and (order, format) conditions does Qwen3.6-27B enumerate the set exactly under greedy
+  decoding (no omission, extra or duplicate; nothing deduplicated) and also answer "How many X are there?" with K?
+why_it_matters: >-
+  "Items left" is only defined when the model knows the set: the forced-cut items read P(end) after item e of a list
+  whose length the model must know. Steering to an in-between items-left level is scored against the behaviour on
+  sets it enumerates perfectly; a set it cannot list would turn target errors into knowledge errors.
+hypotheses:
+  canonical:
+    prediction: canonical-order enumerations are exact for most short ordered sets (days, months, planets, zodiac, rainbow, great lakes)
+    numbers: {exact_canonical_min: 0.8}
+    prior: 0.7
+  alphabetical:
+    prediction: alphabetical order is harder (re-sorting from memory)
+    numbers: {exact_alphabetical: 0.6}
+    prior: 0.6
+  counts:
+    prediction: count answers are right for nearly every set
+    numbers: {count_correct_min: 0.9}
+    prior: 0.8
+  kept:
+    prediction: at least 12 of 22 sets keep a condition, covering K = 5, 6, 7, 8, 9, 10, 12
+    numbers: {kept_sets_min: 12, kept_K: [5, 6, 7, 8, 9, 10, 12]}
+    prior: 0.6
+  instructed:
+    prediction: instructed "List K X" prompts give exactly K items in most cases for K <= 12
+    numbers: {exact_count_min: 0.85}
+    prior: 0.7
+decision_rule: >-
+  Mechanical, from kept_sets.json and summary.json verdict: a (set, order, format) condition is kept iff its greedy
+  enumeration is exact (no omission, no extra, no duplicate; nothing deduplicated) and the set's count answer equals
+  K. PASS iff >= 8 sets keep at least one condition and the kept sets cover >= 4 distinct K in 5..12. On PASS the
+  lists harvest (exp10) uses exactly the kept conditions; on FAIL the lists rung stops and the null is reported.
+controls:
+  - the count question is a separate knowledge check, beside the enumeration (summary.json count_correct)
+  - any-order is the control for a memorised canonical sequence; alphabetical is the control for recall without order
+  - "instructed lists from open pools (List K X) are the control for stopping at K without a closed set"
+  - commas vs bullets is the format control (the separator token differs)
+n: {closed_sets: 22, orders: 3, formats: 2, instructed_pools: 8, instructed_K: [3, 12], instructed_reps: 2}
+seeds: [0]
+sesoi: {points: 10}
+kl_budgets: []
+layer_rule: "n/a: behaviour only (no steering, no probes)"
+pilot_history: []
+deviations: []
+params:
+  orders: [canonical, alphabetical, any]
+  formats: [bullets, commas]
+  instructed_K: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+  reps: 2
+  tokens_per_item: 12
+  min_kept_sets: 8
+  min_kept_K: 4
+  K_range: [5, 12]
+  bs: 8
+  device: cuda

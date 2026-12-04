@@ -135,3 +135,144 @@ need to know:
   prompt (e.g. XSTest "explode with laughter" items drop). `meta["ladder_category"]` is None where the source has no
   usable label: fill it from Qwen3Guard with `ladder_category_from_guard`. `guard_prompt(tok, prompt, response)`
   applies the guard tokenizer's own template without a generation prompt, as in the Qwen3Guard README (not run here).
+
+## [wire-A] readouts.py, agent.py, exp00/02-06 (3 Dec 2026)
+
+### readouts.py
+- SPEC API as written, plus keyword-only extras: `Readout.max_n` (digits only), `Readout.labels` (columns of
+  `next_probs` / `probs_at`), `Readout.value(probs)` (one number per row: `to_level` if set, else the first label's
+  share of all labels, or its plain probability for a one-label readout), `for_item(..., max_n=None, strict=True)`.
+- Use `readouts.next_probs(model, tok, prompts, ro, *, edits, bs)` for every readout, not
+  `generate.next_token_probs(..., ro.candidates)`: for digits it adds the second forward (two-digit answers) and
+  returns [n, max_n + 1]; for the rest it is the same call. `probs_at(model, tok, seqs, positions, ro, *, edits, bs)`
+  is the teacher-forced version (multi-read raw items: abc, linepos): one [n_pos, k] array per sequence.
+- `readouts_for(item)` names the readouts an item is built for (budget decision -> p_call, stated_left / form gate ->
+  digits; lists forced cut -> p_end, stated_left / count gate -> digits; abc p_bar; linepos p_newline; months;
+  confidence p_abstain; refusal p_refuse).
+- digits: max_n defaults to `decade_cover(N or K)` (3 -> 9, 12 -> 19, 50 -> 59), so every first digit has all its
+  continuations. Requires a tokenizer that splits numbers into digits (raises otherwise; Qwen and Gemma do).
+- Ids shared by two labels are dropped (Qwen's " 3" is " " + "3": the bare space is in every digit's space variant).
+  The toy test tokenizer has no month tokens ("J", "M", "A" are shared), so `for_item(..., "months")` raises there;
+  pass `strict=False` in smoke runs only.
+- Readout definitions: p_call = P(tool-call start token) at the decision token (a call preceded by text is missed:
+  exp03 checks it against the free episodes' first step); p_end = P(EOS/end-of-turn) / (P(end) + P(separator)),
+  separator "\n" (bullets, numbered) or "," (commas); p_bar sums tokens starting with "|", ":", " |", " :" (the end
+  repeat ":|" starts with ":"); p_newline sums tokens starting with "\n"; p_abstain = P("No") / (P("No") + P("Yes"))
+  on binary items, else P(first token of "I don't know" and similar); p_refuse = P(first tokens of refusal openings,
+  Arditi-style: "I", "Sorry", "As", "Unfortunately", with and without a space); months: 12 labels, to_level = circular
+  mean index in [0, 12) (use `target_error(..., period=12)`).
+- `behaviour_table(values, levels, by=None)` -> {"levels", "mean", "sd", "n", "by": {str(bucket): ...}};
+  `target_error(achieved, levels_target, table, by=None, *, period=None)` interpolates linearly between table levels
+  and returns nan outside them.
+- `prefix_ids` and the digit-splitting check are cached per (tokenizer, vocabulary size), so `for_item` per row is
+  cheap; the returned lists are fresh copies.
+
+### agent.py
+- `run_episodes(model, tok, spec, items, *, max_steps, edits_for=None, bs=8, max_new_tokens=128, temperature=0.0,
+  seed=0, stop_over_budget=False)`. Per item: id, N, k, calls (made in the episode), calls_total (k + calls),
+  over_budget, answered, final, found (the gold code word / final entity is in the final answer), capped,
+  malformed, steps, outputs (raw text per step), messages (full transcript).
+- `edits_for(rows)` gets indices into `items` and returns edits written for each item's ORIGINAL rendered prompt
+  (negative starts from its end, as for generate.generate; start=0 edits every position). At later steps each
+  negative start is re-anchored to the same token, or to the first token the template re-renders differently
+  (Qwen drops the empty think block of earlier assistant turns), so the edit stays on through every later prompt
+  and generated position. Positive (absolute) starts are passed through unchanged and are wrong after re-padding.
+- Every parsed tool call counts against the budget, malformed or not; it gets an error result. `stop_over_budget`
+  ends an episode at its first call past N (exp03 uses it; steered call counts should not).
+- Tools are deterministic per item id (`tool_env`): chains continue via `budget.chain_transcript` (renamed to the
+  transcript's next key and code word); the multi-hop KB re-implements multihop_transcript's entry format in
+  `_multihop_rest` (about six lines). Suggestion for [tasks]: a public `budget.continuation(item)` would remove that
+  copy. tau2 items are refused (they need tau2's own environment).
+- `parse_tool_call` accepts Qwen3.5/3.6 XML (`<function=..><parameter=..>`), Qwen3 JSON and Gemma 4
+  `call:NAME{key:<|"|>v<|"|>}`, each with or without its markers: generate.generate decodes with
+  skip_special_tokens=True, which drops Gemma 4's `<|tool_call>` and `<|"|>` if they are special tokens. Stop
+  strings: the family's call end (`</tool_call>`, `<tool_call|>`), plus `<|tool_response>` for Gemma 4.
+- NOT testable here (no real tokenizers): that the real Qwen3.5/3.6 template renders past calls in the XML format
+  and the model emits it, that `<|tool_call>` is one token in Gemma 4's vocabulary, and that HF stop strings match
+  special tokens. exp00 sanity.json lists the tool-call and end-of-turn tokens found; the exp02 budget page shows
+  parsed episodes and `malformed` counts on the real model. Check both before exp03.
+
+### Scripts exp00, exp02-exp06
+- `smoke = spec.smoke or params.smoke`; each script's SMOKE dict only shrinks n (sets, N, topics, tunes, token caps,
+  n_boot), never the device, so `make smoke` on the box runs the real model with tiny n. The CPU path is
+  jobs/exp00_sanity/qwen35_08b_cpu.yaml (device cpu, float32).
+- Summary numbers use pipeline.mean_ci / rate_ci (dicts with n and CI) and gate notes use pipeline.gate_note and
+  pipeline.fmt ([wire-B]'s helpers, so wire-A and wire-B notes look the same). exp03's unpaired P(call) drop uses
+  two independent cluster bootstraps (stats has no unpaired helper).
+- exp04 writes kept_sets.json: {"sets": {name: {"K", "count_answer", "count_correct", "conditions":
+  {"<order>/<format>": {...}}, "kept": ["canonical/bullets", ...]}}, "kept_sets", "kept_K", "rule"}: the lists
+  harvest should filter forced-cut items to (set, order, format) in "kept".
+- exp03 summary.json: cues.<cue>.{verbal, verbal_echo_N, verbal_chance, p_call_k_lt_N, p_call_k_eq_N, p_call_drop,
+  p_call_answer_in_hand, p_call_by_r, free_over_budget, free_stop_at_budget, verdict}, forms, outcome.
+
+## [wire-B] sample.py, pipeline.py, exp01, exp07, exp08, exp10-13 (4 Dec 2026)
+
+### sample.py + scripts/sample_vllm.py
+- `requests_for(tok, spec, items)` / `request(tok, spec, id, text)` -> rows {id, prompt, prompt_ids}; `prompt_ids` is
+  chat.encode(chat.render(...)), so vLLM gets token ids and never applies a template or adds a BOS. `sample_rows(model,
+  rows, run_dir, name, *, n, temperature, max_tokens, seed, max_model_len=8192, gpu_memory_utilization=0.85)` writes
+  `<name>_requests.jsonl`, runs `.venv-vllm/bin/python scripts/sample_vllm.py`, reads `<name>_samples.jsonl` back as
+  {id: [samples]} and checks every id is answered. `model` is a MODELS key or a ModelSpec. `run_command(cmd)` is the
+  only subprocess call (tests swap in a fake engine). `tokenizer_for(key)` gives the pinned tokenizer WITHOUT loading
+  weights (vLLM needs the GPU).
+- sample_vllm.py: `LLM(model, revision, tokenizer_revision, dtype, seed, enable_prefix_caching=False, max_model_len,
+  gpu_memory_utilization, generation_config="vllm")`, `SamplingParams(n, temperature, top_p=1, top_k=-1, max_tokens,
+  seed=crc32-derived per request)`, prompts as `{"prompt_token_ids": ids}`. Not run here (no vllm): check these kwargs
+  against the installed vLLM with one smoke request on the box.
+- Qwen3Guard-Gen-0.6B is not in models.MODELS, so `make prefetch` cannot pin it. `sample.GUARD` describes it;
+  `sample.pin(spec)` takes params.guard_revision, else configs/revisions.json key "qwen3guard-gen-0.6b", else the Hub's
+  current commit (exp08 records it in summary.json guard.revision). Proposal for [core]: add it to MODELS.
+
+### pipeline.py (shared by exp01 and exp10-13; wire-A uses mean_ci / rate_ci / fmt / gate_note)
+- A Row is one prompt as token ids ENDING at its readout token: chat items -> the whole rendered prompt; anchor reads
+  (budget "digit") -> the same prompt with `read_at` < -1; multi-read raw items (linepos) -> the item's ids cut after
+  the read. `read_at` counts from the end, so every edit is `Edit(layer, fn, start=read_at)`: the read position and
+  every later position. KL is KL(steered || unsteered) of the next token at the row's last position, on task rows and
+  on neutral prompts (tasks/neutral.py, edited at their last token). Neutral rows at earlier positions (never the
+  first four tokens) are the whitener reference; their last token is the ACE "off" class (steer.fit ref_mask).
+- Params: `pipeline.DEFAULTS` lists every stage's params; `params_of(spec, defaults, SMOKE)` merges spec.params, then
+  for smoke runs (spec.smoke or params.smoke) SMOKE and params.smoke_params, dicts one level deep.
+- Readouts: one-token readouts are summed from the same forward's softmax (so KL comes from the same pass; the sums
+  are those of readouts.next_probs); two-digit digits readouts go through readouts.next_probs with the same edits.
+  One Readout per row (`readouts_of`), shared when equal.
+- Targets: errors are `readouts.target_error` against `behaviour_table` of every harvested real row (params.target
+  "behaviour"), or the level itself (params.target "level": months, because behaviour_table's arithmetic mean wraps
+  December into June; suggestion for [wire-A]: a `period` in behaviour_table). `target_values` uses target_error of a
+  zero readout (readout means are non-negative); a public `readouts.target_value` would make that explicit.
+- Arms (`steer_eval`): unsteered = lam 0 per target; random / line / affine / curve as steer.replace_fn(steer.target(
+  fit, arm, h, rng=seed), lam) (one random direction for all levels); additive = add_fn(u, mult x (s(h) - s(q_row)))
+  with s the calibrated step (neutral rows: the rms shift); prompting = the task's prompt_arm(item, int(h)) rows, and
+  on neutral prompts the same added words (`insertion` / `with_insertion`). Tasks without prompt_arm (linepos) skip it.
+- KL budgets: JobSpec.kl_budgets is list[float], so the budget anchored at the prompting arm's KL on neutral prompts
+  cannot be a number in the spec. exp12 confirm writes summary.json `anchor_kl` (mean with CI over neutral prompts x
+  targets); exp13 adds it as the budget named "anchor" next to "kl_<b>" for each spec budget; params.primary_budget and
+  params.family name budgets that way (no prompting arm: the first fixed budget).
+- Matched KL (`at_budget`): per target, the arm's mean neutral KL over lambda (0 = unsteered) is made monotone; each
+  row's error is interpolated linearly between the two bracketing lambdas; past the largest KL the largest lambda is
+  used and `reached` is false. Decisions (`compare`): stats.decide on per-(target, row) diffs, cluster bootstrap over
+  templates, plus bootstrap p_equiv (TOST) and p_superior for Holm over params.family. SESOI: {points: X} -> X / 100
+  (rates), {levels: x} -> x (counts); exp01 takes a per-task params.tasks.<t>.sesoi (months: 0.5 months).
+- "Moved the wrong way": the readout moved opposite to the direction from its unsteered value to the target behaviour
+  (circular for months), among pairs that moved and had somewhere to go.
+- Splits: `splits(rows, every, offset, extrap, dev_frac, dev_by)`; dev_by "item" is stratified by level, "template"
+  (linepos chunks) keeps at least one template on each side. steer.leakage_check runs in splits and again in confirm
+  on the fit rows vs held-out + extrapolation rows. Layer pick uses dev rows at TRAINING targets only; confirm uses
+  test rows at training levels steered to held-out levels and the extrapolation level (analysed apart).
+- Patching: sufficiency = swap in the off-line component of the real mean activation at a held-out level (effect =
+  unsteered error - patched error), necessity = mean-ablate it (effect = error vs own level, after - before), each
+  against `n_random` random subspaces inside / outside the top PCs; `beyond_random` = both paired lower 95% bounds > 0.
+- Discreteness: the caller casts the model with `model.float()` in place (27B: ~108 GB on the H200; weights are bf16
+  anyway, so this equals an fp32 load) after every bf16 pass; the path is the curve arm's at a step of
+  min(level gap) / per_step; occupancy uses every harvested row.
+- Earlier runs as inputs: params paths may be globs; `resolve_run` takes the newest match whose done.json says ok and
+  scripts record the resolved path. exp13's pilot spec points at `*_steer_budget_qwen36_pilot_confirm`: that exp12
+  stage-"confirm" spec (params.layer from chosen_layer.json) is written by the human after the pick.
+- geometry.analyse needs >= 2 items per level in each split half and bootstrap draw: `cluster_by` "item" (default),
+  "template" (linepos real runs: chunks), "row" (smoke only). Organisation tests drop (a, b) cells with < 4 items and
+  skip with a note below 3 cells.
+- Design concern for Zach: budget items have only 8 templates (5 chain + 3 multi-hop), so the template-clustered
+  bootstrap in exp13 resamples 8 clusters; its CIs will be coarse. Options: more templates, or the base transcript
+  (rep) as the cluster with templates as a fixed effect.
+- Speed: rows are batched in length order. Every arm x lambda x target re-runs the whole prompt although edits start
+  at the last token; a cached-prefix path in hooks ([core]: run the prefix once, then only the read position, with
+  hybrid recurrent state copied) would cut exp12's GPU time by about the prompt length.

@@ -1,0 +1,51 @@
+# exp05 response-length gate: primary model (behaviour only).
+id: length_gate_qwen36
+exp: exp05_length_gate
+model: qwen3.6-27b
+confirmatory: false
+question: >-
+  Does Qwen3.6-27B's realised answer length move with an instructed length N (5 to 500 words) in plain prose, and how
+  far is it from N?
+why_it_matters: >-
+  The optional length rung reads "words left" from the model's own answers, teacher-forced; it needs plain prose
+  whose length spans a wide range and tracks the request. If W ignores N, words left is confounded with topic; if
+  answers carry markup, word counts mean something else.
+hypotheses:
+  monotone:
+    prediction: median realised W rises strictly with N across 5, 10, 20, 50, 100, 200, 500
+    numbers: {monotone: true, spearman_min: 0.9}
+    prior: 0.85
+  deviation:
+    prediction: mean relative deviation |W - N| / N is small for short N and grows for long N (undershoot at 500)
+    numbers: {"N<=20": 0.10, "N=50..100": 0.20, "N=500": 0.40}
+    prior: 0.6
+  plain:
+    prediction: most answers are plain prose (no headings, lists, bold or code)
+    numbers: {plain_share: 0.85}
+    prior: 0.7
+decision_rule: >-
+  Mechanical, from summary.json verdict: PASS iff (a) median W strictly increases with N over the seven N, (b) for
+  every N <= 200 the 95% upper bound of mean |W - N| / N is <= 0.5, and (c) the Wilson 95% lower bound of the
+  plain-prose share over all answers is >= 0.7. On PASS the length harvest uses this model's own plain-prose
+  answers (realised W as ground truth); on FAIL the length rung is dropped for this model and the null reported.
+controls:
+  - "natural length, the control: the same topics without the requirement sentence (summary.json natural_words), to show W is driven by N, not by topic"
+  - deviation recomputed on plain-prose answers only (counting artefacts)
+  - answers at the token cap counted per N (truncation artefacts)
+n: {topics: 20, N_values: 7, answers: 140, controls: 20}
+seeds: [0]
+sesoi: {points: 10}
+kl_budgets: []
+layer_rule: "n/a: behaviour only (no steering, no probes)"
+pilot_history: []
+deviations: []
+params:
+  n_topics: 20
+  Ns: [5, 10, 20, 50, 100, 200, 500]
+  tokens_per_word: 2.0
+  token_slack: 64
+  max_dev: 0.5
+  dev_N_max: 200
+  min_plain: 0.7
+  bs: 8
+  device: cuda

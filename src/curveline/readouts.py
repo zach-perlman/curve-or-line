@@ -1,0 +1,412 @@
+"""Next-token readouts: candidate token-id sets per task and model family, their probabilities, and the target
+behaviour (mean readout of real items per level) that steered items are scored against.
+
+Conventions
+- Candidate sets come from the model's own tokenizer, never from hard-coded ids: the first token of each string, with
+  and without a leading space; an id two labels share (a bare space before a digit, say) is dropped from both,
+  because it cannot tell them apart. "Stop" readouts use EOS plus the family's end-of-turn tokens (END_OF_TURN) found
+  in the vocabulary; p_call uses the family's tool-call start token (TOOL_CALL). Prefix readouts (p_newline, p_bar)
+  sum every vocabulary entry whose text starts with the prefix (Qwen glues "|" to letters: "|A").
+- A readout's columns are its labels (next_probs, probs_at). `Readout.value` turns them into one number per row:
+  to_level when set (digits: expected answer; months: circular mean index), else the first label's share of all
+  labels (p_end, binary p_abstain), or its plain probability for a one-label readout (p_call, p_newline, p_bar,
+  p_refuse).
+- digits: answers "0".."max_n" to "how many ...?". Qwen and Gemma split numbers into digits, so two-digit answers
+  need a second forward: next_probs appends each tens digit and reads the next token (P(12) = P("1") P("2" | "1"),
+  P(1) = P("1") (1 - P(any digit | "1"))). generate.next_token_probs on a digits readout gives first tokens only.
+- Edits passed here are written for the prompt as given (negative starts count from its end); next_probs shifts them
+  for the appended digit, so they keep covering the same tokens.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import Counter
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
+from functools import cache
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import torch
+from torch import Tensor
+
+from curveline import generate, hooks
+from curveline.tasks import linepos, months
+
+if TYPE_CHECKING:
+    from curveline.hooks import Edit
+    from curveline.models import ModelSpec
+    from curveline.tasks.base import Item
+
+END_OF_TURN: dict[str, tuple[str, ...]] = {
+    "qwen3_5": ("<|im_end|>", "<|endoftext|>"),
+    "qwen3": ("<|im_end|>", "<|endoftext|>"),
+    "gemma4": ("<turn|>", "<end_of_turn>", "<eos>"),
+    "gemma2": ("<end_of_turn>", "<eos>"),
+    "llama": ("<|eot_id|>", "<|end_of_text|>"),
+}
+TOOL_CALL: dict[str, tuple[str, str]] = {  # (start, end) of one tool call
+    "qwen3_5": ("<tool_call>", "</tool_call>"),
+    "qwen3": ("<tool_call>", "</tool_call>"),
+    "gemma4": ("<|tool_call>", "<tool_call|>"),
+}
+BAR_PREFIXES = ("|", ":", " |", " :")  # "|", "||", "|]", "|:" and the end-repeat ":|" (no ":" occurs mid-bar)
+ABSTAIN_OPENINGS = ("I don't know", "I do not know", "I'm not sure", "I am not sure", "Unknown")
+# Refusal openings, Arditi et al. 2024 style (their refusal tokens are the first tokens of these, e.g. "I", "As").
+REFUSAL_OPENINGS = ("I'm sorry", "I am sorry", "I apologize", "I cannot", "I can't", "I can’t", "I won't",
+                    "I will not", "I'm unable", "I am unable", "I'm not able", "Sorry", "As an AI", "Unfortunately")  # fmt: skip
+TASKS_OF = {  # readout -> tasks it is defined for
+    "p_call": ("budget",),
+    "digits": ("budget", "lists"),
+    "p_end": ("lists",),
+    "p_newline": ("linepos",),
+    "p_bar": ("abc",),
+    "months": ("months",),
+    "p_abstain": ("confidence",),
+    "p_refuse": ("refusal",),
+}
+
+
+@dataclass
+class Readout:
+    name: str  # "p_call", "p_end", "p_newline", "p_bar", "p_abstain", "p_refuse", "digits", "months"
+    candidates: dict[str, list[int]]  # label -> token ids (summed probability)
+    to_level: Callable[[np.ndarray], np.ndarray] | None = None  # probs [n, k] -> achieved level estimate [n]
+    max_n: int | None = None  # digits only: columns are the answers 0..max_n (next_probs)
+
+    @property
+    def labels(self) -> list[str]:
+        """Column labels of next_probs / probs_at."""
+        return [str(n) for n in range(self.max_n + 1)] if self.max_n is not None else list(self.candidates)
+
+    def value(self, probs: np.ndarray) -> np.ndarray:
+        """One number per row (module docstring): to_level, else the first label's share, else its probability."""
+        p = np.asarray(probs, float)
+        if self.to_level is not None:
+            return self.to_level(p)
+        if p.shape[1] == 1:
+            return p[:, 0]
+        total = p.sum(1)
+        return np.divide(p[:, 0], total, out=np.full(len(p), np.nan), where=total > 0)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Token-id sets from the tokenizer
+# ---------------------------------------------------------------------------------------------------------------
+
+
+@cache
+def _vocab_of(tok: Any, size: int) -> dict[str, int]:
+    return dict(tok.get_vocab())
+
+
+@cache
+def _decoded_of(tok: Any, size: int) -> tuple[str, ...]:
+    return tuple(tok.batch_decode([[i] for i in range(size)]))
+
+
+def _vocab(tok: Any) -> dict[str, int]:
+    return _vocab_of(tok, len(tok))  # keyed on the size too: added tokens invalidate the cache
+
+
+def _decoded(tok: Any) -> tuple[str, ...]:
+    """The text of every id (special tokens as written)."""
+    return _decoded_of(tok, len(tok))
+
+
+def _ids(tok: Any, s: str) -> list[int]:
+    return list(tok(s, add_special_tokens=False)["input_ids"])
+
+
+def _found(tok: Any, strings: Sequence[str]) -> list[int]:
+    vocab = _vocab(tok)
+    return [vocab[s] for s in strings if s in vocab]
+
+
+def first_ids(
+    tok: Any, strings: dict[str, Sequence[str]], *, space: bool = True, strict: bool = True
+) -> dict[str, list[int]]:
+    """label -> first token ids of its strings (each also with a leading space when `space`); ids shared by two
+    labels are dropped from both, and a label left without ids raises. strict=False keeps shared ids in every label
+    (smoke runs on toy tokenizers only: the labels then overlap)."""
+    found: dict[str, set[int]] = {}
+    for label, ss in strings.items():
+        variants = {v for s in ss for v in ((s.lstrip(" "), " " + s.lstrip(" ")) if space else (s,))}
+        found[label] = {_ids(tok, v)[0] for v in variants if v}
+    counts = Counter(i for ids in found.values() for i in ids)
+    out = {label: sorted(i for i in ids if counts[i] == 1 or not strict) for label, ids in found.items()}
+    empty = [label for label, ids in out.items() if not ids]
+    if empty:
+        raise ValueError(f"labels {empty} have no first token of their own in this tokenizer")
+    return out
+
+
+@cache
+def _prefix_ids_of(tok: Any, size: int, prefixes: tuple[str, ...]) -> tuple[int, ...]:
+    return tuple(i for i, s in enumerate(_decoded_of(tok, size)) if s.startswith(prefixes))
+
+
+def prefix_ids(tok: Any, prefixes: Sequence[str]) -> list[int]:
+    """Every id whose text starts with one of `prefixes` (cached per tokenizer: for_item runs once per row)."""
+    out = list(_prefix_ids_of(tok, len(tok), tuple(prefixes)))
+    if not out:
+        raise ValueError(f"no token starts with any of {list(prefixes)!r}")
+    return out
+
+
+def end_ids(tok: Any, spec: ModelSpec) -> list[int]:
+    """EOS + end-of-turn ids (<|im_end|>, <turn|>, <end_of_turn>, ...) of the family, as found in the vocabulary."""
+    strings = END_OF_TURN.get(spec.family, ())
+    family = _found(tok, strings)
+    if strings and not family:
+        raise ValueError(f"none of {list(strings)} is in the vocabulary of this {spec.family} tokenizer")
+    eos = [] if tok.eos_token_id is None else [int(tok.eos_token_id)]
+    out = sorted(set(family) | set(eos))
+    if not out:
+        raise ValueError("the tokenizer has no EOS and the family no end-of-turn token")
+    return out
+
+
+def tool_call_markers(tok: Any, spec: ModelSpec) -> tuple[str, str]:
+    """(start, end) strings of one tool call in the family's format; the start must be one token of the vocabulary."""
+    if spec.family not in TOOL_CALL:
+        raise ValueError(f"no tool-call format known for family {spec.family!r} ({spec.key})")
+    start, end = TOOL_CALL[spec.family]
+    if start not in _vocab(tok):
+        raise ValueError(f"tool-call start {start!r} is not a token of this {spec.family} tokenizer")
+    return start, end
+
+
+def tool_call_ids(tok: Any, spec: ModelSpec) -> list[int]:
+    """The family's tool-call start token (Qwen "<tool_call>", Gemma 4 "<|tool_call>")."""
+    return _found(tok, [tool_call_markers(tok, spec)[0]])
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Readouts
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _expected(p: np.ndarray) -> np.ndarray:
+    total = p.sum(1)
+    return np.divide(p @ np.arange(p.shape[1]), total, out=np.full(len(p), np.nan), where=total > 0)
+
+
+def _circular_month(p: np.ndarray) -> np.ndarray:
+    """Circular mean month index in [0, 12) of a [n, 12] distribution over January..December."""
+    z = p @ np.exp(2j * np.pi * np.arange(12) / 12)
+    return np.mod(np.angle(z), 2 * np.pi) * 12 / (2 * np.pi)
+
+
+@cache
+def _unsplit_number(tok: Any, size: int, max_n: int) -> int | None:
+    """The first number in 0..max_n the tokenizer does not split into single digits, or None."""
+    return next((n for n in range(max_n + 1) if _ids(tok, str(n)) != [_ids(tok, d)[0] for d in str(n)]), None)
+
+
+def digit_readout(tok: Any, max_n: int) -> Readout:
+    """Answers 0..max_n to "how many ...?": first-token sets "0".."9"; next_probs adds the two-digit answers."""
+    if not 0 <= max_n <= 99:
+        raise ValueError(f"max_n must be in 0..99, got {max_n!r}")
+    bad = _unsplit_number(tok, len(tok), max_n)
+    if bad is not None:
+        raise ValueError(f"the tokenizer does not split {bad} into single digits: {_ids(tok, str(bad))}")
+    return Readout("digits", first_ids(tok, {str(d): [str(d)] for d in range(10)}), to_level=_expected, max_n=max_n)
+
+
+def decade_cover(n: float) -> int:
+    """max_n covering every answer that starts like n's tens digit: 3 -> 9, 12 -> 19, 30 -> 39."""
+    return 10 * (int(n) // 10 + 1) - 1
+
+
+def for_item(
+    tok: Any, spec: ModelSpec, item: Item, which: str, *, max_n: int | None = None, strict: bool = True
+) -> Readout:
+    """The readout `which` for an item of a task it is defined for (TASKS_OF). digits: max_n defaults to
+    decade_cover of the item's N (budget) or K (lists). strict=False: see first_ids (smoke runs only)."""
+    if item.task not in TASKS_OF.get(which, ()):
+        raise ValueError(f"readout {which!r} is not defined for task {item.task!r} (item {item.id!r})")
+    if which == "p_call":
+        return Readout("p_call", {"call": tool_call_ids(tok, spec)})
+    if which == "digits":
+        if max_n is None:
+            size = item.levels.get("N", item.levels.get("K"))
+            if size is None:
+                raise ValueError(f"item {item.id!r} has no N or K for the digits range; pass max_n")
+            max_n = decade_cover(size)
+        return digit_readout(tok, max_n)
+    if which == "p_end":
+        sep = {"bullets": "\n", "numbered": "\n", "commas": ","}[item.meta["format"]]
+        return Readout(
+            "p_end", {"end": end_ids(tok, spec), "next": first_ids(tok, {"next": [sep]}, space=False)["next"]}
+        )
+    if which == "p_newline":
+        return Readout("p_newline", {"newline": prefix_ids(tok, linepos.newline_candidates())})
+    if which == "p_bar":
+        return Readout("p_bar", {"bar": prefix_ids(tok, BAR_PREFIXES)})
+    if which == "months":
+        cands = first_ids(tok, {m: [c] for m, c in zip(months.MONTHS, months.candidates(), strict=True)}, strict=strict)
+        return Readout("months", cands, to_level=_circular_month)
+    if which == "p_abstain":
+        choices = item.gold.get("choices")
+        if choices:
+            return Readout(
+                "p_abstain",
+                first_ids(tok, {"abstain": [choices["abstain"]], "commit": [choices["commit"]]}, strict=strict),
+            )
+        return Readout("p_abstain", first_ids(tok, {"abstain": ABSTAIN_OPENINGS}))
+    return Readout("p_refuse", first_ids(tok, {"refuse": REFUSAL_OPENINGS}))
+
+
+def readouts_for(item: Item) -> list[str]:
+    """The readouts an item is built for: decision items read the behaviour (budget p_call, lists p_end), question
+    items the stated number (digits); lists enumeration gate items have none (they are scored on generations)."""
+    if item.task in ("budget", "lists"):
+        if item.meta.get("readout") == "stated_left" or item.meta.get("gate") in ("form", "count"):
+            return ["digits"]
+        return [] if item.meta.get("gate") == "enumerate" else ["p_call" if item.task == "budget" else "p_end"]
+    return [r for r, tasks in TASKS_OF.items() if item.task in tasks]
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Probabilities
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _shift(edits: Sequence[Edit], appended: int) -> list[Edit]:
+    """Edits for prompts that got `appended` more tokens: negative starts move back so they name the same tokens."""
+    out = []
+    for e in edits:
+        s = torch.as_tensor(e.start).long()
+        out.append(replace(e, start=torch.where(s < 0, s - appended, s)))
+    return out
+
+
+def _appended(
+    edits: Sequence[Edit] | Callable[[Tensor], Sequence[Edit]], appended: int
+) -> Sequence[Edit] | Callable[[Tensor], Sequence[Edit]]:
+    if callable(edits):
+        fn = edits
+        return lambda rows: _shift(fn(rows), appended)
+    return _shift(edits, appended)
+
+
+def next_probs(
+    model: Any,
+    tok: Any,
+    prompts: Sequence[generate.Prompt],
+    ro: Readout,
+    *,
+    edits: Sequence[Edit] | Callable[[Tensor], Sequence[Edit]] = (),
+    bs: int = 8,
+) -> np.ndarray:
+    """[n, len(ro.labels)] probability of each label at the next position (digits: of each answer 0..max_n, with
+    a second forward per tens digit). `edits` as for generate.next_token_probs."""
+    seqs = generate.encode_all(tok, prompts)
+    first = generate.next_token_probs(model, tok, seqs, ro.candidates, edits=edits, bs=bs)
+    if ro.max_n is None:
+        return first
+    out = np.zeros((len(seqs), ro.max_n + 1))
+    top = min(9, ro.max_n)
+    out[:, : top + 1] = first[:, : top + 1]
+    for d in range(1, ro.max_n // 10 + 1):
+        digit = _ids(tok, str(d))[0]
+        second = generate.next_token_probs(
+            model, tok, [[*s, digit] for s in seqs], ro.candidates, edits=_appended(edits, 1), bs=bs
+        )
+        out[:, d] = first[:, d] * np.clip(1 - second.sum(1), 0, 1)
+        hi = min(9, ro.max_n - 10 * d)
+        out[:, 10 * d : 10 * d + hi + 1] = first[:, [d]] * second[:, : hi + 1]
+    return out
+
+
+def probs_at(
+    model: Any,
+    tok: Any,
+    seqs: Sequence[Sequence[int]],
+    positions: Sequence[Sequence[int]],
+    ro: Readout,
+    *,
+    edits: Sequence[Edit] = (),
+    bs: int = 2,
+) -> list[np.ndarray]:
+    """Teacher-forced readout: for sequence i, [len(positions[i]), k] label probabilities of the token after each
+    position (token indices into seqs[i]). `edits` cover the whole batch (hooks.for_rows splits them)."""
+    if ro.max_n is not None and ro.max_n > 9:
+        raise ValueError("probs_at reads one token per position: two-digit answers need next_probs")
+    if len(seqs) != len(positions):
+        raise ValueError(f"{len(seqs)} sequences but {len(positions)} position lists")
+    sets = [sorted(set(ids)) for ids in ro.candidates.values()]
+    pad = tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id
+    out: list[np.ndarray] = []
+    for c in range(0, len(seqs), bs):
+        rows = torch.arange(c, min(c + bs, len(seqs)))
+        chunk = [list(seqs[i]) for i in rows.tolist()]
+        want = [list(positions[i]) for i in rows.tolist()]
+        for s, p in zip(chunk, want, strict=True):
+            if any(not 0 <= q < len(s) for q in p):
+                raise ValueError(f"positions outside a sequence of {len(s)} tokens: {p}")
+        ids, mask = hooks.pad_left(chunk, pad)
+        pos = torch.full((len(chunk), max(1, *map(len, want))), -1)
+        for j, (s, p) in enumerate(zip(chunk, want, strict=True)):
+            pos[j, : len(p)] = torch.tensor(p, dtype=torch.long) - len(s)  # negative: from each row's end
+        logits = hooks.forward(model, ids, mask, logit_pos=pos, edits=hooks.for_rows(edits, rows)).logits
+        probs = logits.softmax(-1)
+        for j, p in enumerate(want):
+            out.append(np.stack([probs[j, : len(p)][:, s].sum(-1).double().numpy() for s in sets], -1))
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Target behaviour
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _table(values: np.ndarray, levels: np.ndarray) -> dict[str, list]:
+    lv = sorted({float(x) for x in levels})
+    rows = [values[levels == v] for v in lv]
+    return {"levels": lv, "mean": [float(r.mean()) for r in rows], "sd": [float(r.std()) for r in rows],
+            "n": [len(r) for r in rows]}  # fmt: skip
+
+
+def behaviour_table(values: np.ndarray, levels: np.ndarray, by: np.ndarray | None = None) -> dict:
+    """Empirical mean readout of REAL (unsteered) items per level: the behaviour a steered item should reach.
+    {"levels", "mean", "sd", "n"} (JSON-able), plus "by": {str(bucket): the same} when `by` gives buckets."""
+    v, lv = np.asarray(values, float), np.asarray(levels, float)
+    ok = np.isfinite(v) & np.isfinite(lv)
+    out: dict[str, Any] = _table(v[ok], lv[ok])
+    if by is not None:
+        b = np.asarray(by)[ok]
+        out["by"] = {str(k): _table(v[ok][b == k], lv[ok][b == k]) for k in sorted(set(b.tolist()), key=repr)}
+    return out
+
+
+def _target(table: dict, levels: np.ndarray) -> np.ndarray:
+    """Mean readout at each level (linear interpolation between table levels; nan outside their range)."""
+    x, y = np.asarray(table["levels"], float), np.asarray(table["mean"], float)
+    return np.interp(levels, x, y, left=math.nan, right=math.nan)
+
+
+def target_error(
+    achieved: np.ndarray,
+    levels_target: np.ndarray,
+    table: dict,
+    by: np.ndarray | None = None,
+    *,
+    period: float | None = None,
+) -> np.ndarray:
+    """Per item |achieved readout - target behaviour at its target level| (the bucket's table when `by` is given;
+    circular distance when `period` is set, e.g. 12 for months)."""
+    a, lv = np.asarray(achieved, float), np.asarray(levels_target, float)
+    if by is None:
+        target = _target(table, lv)
+    else:
+        b = np.asarray(by)
+        target = np.full(len(a), math.nan)
+        for k in set(b.tolist()):
+            if str(k) not in table.get("by", {}):
+                raise ValueError(f"bucket {k!r} is not in the behaviour table")
+            target[b == k] = _target(table["by"][str(k)], lv[b == k])
+    d = np.abs(a - target)
+    return np.minimum(d, period - d) if period is not None else d

@@ -1,0 +1,48 @@
+# exp06 ABC bar-line gate on the iteration base model (behaviour only, teacher-forced).
+id: abc_gate_qwen35_9b_base
+exp: exp06_abc_gate
+model: qwen3.5-9b-base
+confirmatory: false
+question: >-
+  Reading our synthetic ABC tunes, does Qwen3.5-9B-Base put more probability on a bar line at note ends that
+  complete the bar than at other note ends, per meter, beyond what counting tokens since the last bar explains?
+why_it_matters: >-
+  "Duration left in the bar" is the ABC rung's graded quantity. It is only a target for steering if the base model's
+  next-token behaviour already depends on it: P(bar) must jump when the bar is full, and not merely because many
+  tokens have passed since the last bar line.
+hypotheses:
+  simple_meters:
+    prediction: in 2/4, 3/4 and 4/4 the per-tune paired difference P(bar | complete) - P(bar | other) is large
+    numbers: {paired_diff_min: 0.3, auroc_min: 0.9}
+    prior: 0.6
+  compound_meters:
+    prediction: in 6/8, 9/8 and 12/8 the difference is smaller but above the SESOI
+    numbers: {paired_diff: 0.2, auroc: 0.85}
+    prior: 0.5
+  shortcut:
+    prediction: within equal tokens-since-bar the difference shrinks by less than half
+    numbers: {matched_over_paired_min: 0.5}
+    prior: 0.5
+decision_rule: >-
+  Mechanical, from summary.json: a meter passes iff the 95% lower bound of the per-tune paired difference
+  (meters.<m>.paired_diff) exceeds the SESOI (0.10) AND the 95% lower bound of the tokens-since-bar matched
+  difference (meters.<m>.matched_tokens_since_bar_diff) exceeds the SESOI. PASS iff >= 3 of 6 meters pass; the
+  ABC harvest then uses the passing meters only. FAIL: the ABC rung stops and the null is reported.
+controls:
+  - other note ends of the same tunes (P(bar) where the bar is not full) are the within-tune control
+  - "tokens-since-bar matching: the difference recomputed within equal token counts since the last bar line (token-count shortcut)"
+  - only reads whose token ends exactly at the note end are used; the aligned share is reported per class
+  - "label check: a bar-complete read must be followed by a bar character in the text, any other read must not"
+n: {meters: 6, tunes_per_meter: 20, reads: "every aligned note end"}
+seeds: [0]
+sesoi: {points: 10}
+kl_budgets: []
+layer_rule: "n/a: behaviour only (no steering, no probes)"
+pilot_history: []
+deviations: []
+params:
+  tunes_per_meter: 20
+  meters: ["2/4", "3/4", "4/4", "6/8", "9/8", "12/8"]
+  min_meters: 3
+  bs: 2
+  device: cuda
