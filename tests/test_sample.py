@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 import tiny
 
-from curveline import chat, io, sample
+from curveline import chat, io, models, sample
 from curveline.models import MODELS
 from curveline.tasks.base import Item
 
@@ -152,6 +152,10 @@ def test_unpinned_models_and_missing_samples_are_refused(tmp_path, monkeypatch):
     io.write_jsonl(tmp_path / "o.jsonl", [{"id": "a", "samples": ["x"]}])
     with pytest.raises(ValueError, match="no samples"):
         sample.read_samples(tmp_path / "o.jsonl", ["a", "b"])
+
+
+def test_guard_is_the_registry_entry():
+    assert sample.GUARD is MODELS[models.GUARD] and sample.GUARD.repo == "Qwen/Qwen3Guard-Gen-0.6B"
 
 
 def test_pin_prefers_own_then_revisions_file(monkeypatch):

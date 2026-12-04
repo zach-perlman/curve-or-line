@@ -51,6 +51,21 @@ def test_gemma4_empty_thought_once_whether_or_not_the_template_writes_it(kind):
     assert ids[0] == tok.bos_token_id and ids.count(tok.bos_token_id) == 1  # the template's BOS, not a second one
 
 
+def test_gemma4_template_block_with_trailing_newline_is_not_doubled():
+    """/tmp/review/gemma_thought.py: a template that writes the block plus a newline got a second block appended."""
+    tok = tiny.tokenizer("gemma4_thought")
+    tok.chat_template = tok.chat_template.replace("<channel|>{% endif %}", "<channel|>\n{% endif %}")
+    text = chat.render(tok, GEMMA4, chat_item(prefill="Answer:"))
+    assert text.count(GEMMA4.empty_thought) == 1 and text.endswith(GEMMA4.empty_thought + "\nAnswer:")
+    assert chat.template_thought(tok, GEMMA4, chat_item()) is True
+    assert chat.template_thought(tiny.tokenizer("gemma4"), GEMMA4, chat_item()) is False  # render adds it there
+    assert chat.template_thought(tok, QWEN, chat_item()) is None
+    twice = tiny.tokenizer("gemma4_thought")
+    twice.chat_template = twice.chat_template.replace("<|turn>model\n", "<|turn>model\n<|channel>thought\n<channel|>")
+    with pytest.raises(ValueError, match="2 empty thought blocks"):
+        chat.render(twice, GEMMA4, chat_item())
+
+
 def test_bos_exactly_once():
     tok = tiny.tokenizer("gemma4")
     raw = chat.encode(tok, GEMMA4, "Answer: 5")

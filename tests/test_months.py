@@ -30,3 +30,11 @@ def test_prompt_arm():
     chat = M.prompt_arm(next(i for i in items if i.messages is not None), 3)
     assert chat.msgs[0]["content"].endswith("Hint: the answer is April.") and chat.prefill == "It is"
     assert chat.meta["arm"] == "prompt"
+
+
+def test_base_is_the_start_offset_problem():
+    items = M.build()
+    bases = Counter(i.meta["base"] for i in items)
+    assert len(bases) == 12 * 6 and set(bases.values()) == {(3 + 1) * 2}  # templates x offset forms share a problem
+    it = next(i for i in items if i.id == "months-raw-after_is-word-s02-o2")
+    assert it.meta["base"] == "months-s02-o2"

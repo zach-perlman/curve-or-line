@@ -1,9 +1,11 @@
-"""Steering arms as target maps fitted on TRAINING levels only, and the edit functions that apply them.
+"""Steering arms fitted on TRAINING levels only, and the edit functions that apply them.
 
-The line, affine and curve arms share MAxBench's replacement form h' = (1 - λ) h + λ·target: they differ only in the
-target point, and λ traces each arm's damage frontier. The random arm is the null; plain additive h + αv is the
-secondary arm. Edit functions take fp32 hidden states [n, d] as a numpy array or a torch tensor and return the same
-type (hooks.Edit.fn); torch is imported lazily.
+Every arm is a λ-indexed family whose λ traces its damage frontier (arm_fn). The line, curve and random arms share
+MAxBench's replacement form h' = (1 - λ) h + λ·target and differ only in the target point (target). The affine arm is
+ACE's projection form (Marshall et al.): h' = h + λ (ref·u + s_ref(level) - h·u) u sets only the u-coordinate and
+leaves everything off u alone, so it does not drag states toward the reference's cloud. The random arm is the null;
+plain additive h + αv is the secondary arm. Edit functions take fp32 hidden states [n, d] as a numpy array or a torch
+tensor and return the same type (hooks.Edit.fn); torch is imported lazily.
 """
 
 from __future__ import annotations
@@ -18,12 +20,17 @@ from scipy.interpolate import CubicSpline, PchipInterpolator
 
 __all__ = [
     "ARMS",
+    "POINT_ARMS",
     "Fit",
     "add_fn",
+    "affine_coord",
+    "arm_fn",
     "fit",
     "leakage_check",
     "offline_basis",
     "offline_fns",
+    "project_fn",
+    "random_norm",
     "random_subspace_fns",
     "replace_fn",
     "target",
@@ -31,6 +38,7 @@ __all__ = [
 ]
 
 ARMS = ("line", "affine", "curve", "random")
+POINT_ARMS = ("line", "curve", "random")  # replacement form toward a target point; affine is a projection edit
 
 Edit = Callable[[Any], Any]  # [n, d] numpy array or torch tensor -> same type and shape
 
@@ -45,7 +53,7 @@ class Fit:
     pca: np.ndarray  # (k, d) orthonormal top-k PCs of the centred centroids
     mean: np.ndarray  # (d,) mean of the training centroids: line origin, PCA centre, necessity mean
     steps: dict[float, float]  # level -> (centroid - mean)·direction (calibrated line)
-    ref: np.ndarray  # (d,) ACE-style reference point: origin of the affine arm
+    ref: np.ndarray  # (d,) ACE-style reference point; the affine arm uses only ref·direction
     act_pcs: np.ndarray = field(default_factory=lambda: np.empty((0, 0)))  # (m, d) top PCs of the training rows
 
 
@@ -130,27 +138,51 @@ def _unit(rng: int | np.random.Generator | None, d: int) -> np.ndarray:
     return v / np.linalg.norm(v)
 
 
-def target(fit: Fit, arm: str, level: float, rng: int | np.random.Generator | None = None) -> np.ndarray:
-    """Target point (d,) of an arm for a (possibly held-out) level.
+def random_norm(fit: Fit) -> float:
+    """Offset norm of the random arm: the RMS of the training steps, one constant for every level (|s(level)| would
+    be about 0 at mid levels, making the null a no-op exactly where the arms are compared)."""
+    return float(np.sqrt(np.mean(np.square(list(fit.steps.values())))))
 
-    line: mean + s(level) u. affine: ref + (s(level) + (mean - ref)·u) u (same position along u, ACE origin).
-    curve: mean + spline(level) @ pca. random: mean + |s(level)| v, v a seeded random unit vector (pass the same int
-    seed at every level to keep one direction)."""
+
+def target(fit: Fit, arm: str, level: float, rng: int | np.random.Generator | None = None) -> np.ndarray:
+    """Target point (d,) of a point arm (POINT_ARMS) for a (possibly held-out) level.
+
+    line: mean + s(level) u. curve: mean + spline(level) @ pca. random: mean + random_norm(fit) v, v a seeded random
+    unit vector (pass the same int seed at every level to keep one direction). The affine arm has no target point:
+    it sets only the u-coordinate (affine_coord, arm_fn)."""
     if arm == "line":
         return fit.mean + _step(fit, level) * fit.direction
-    if arm == "affine":
-        return fit.ref + (_step(fit, level) + float((fit.mean - fit.ref) @ fit.direction)) * fit.direction
     if arm == "curve":
         return fit.mean + _curve(fit, level) @ fit.pca
     if arm == "random":
-        return fit.mean + abs(_step(fit, level)) * _unit(rng, len(fit.mean))
-    raise ValueError(f"arm must be one of {ARMS}, got {arm!r}")
+        return fit.mean + random_norm(fit) * _unit(rng, len(fit.mean))
+    if arm == "affine":
+        raise ValueError("the affine arm sets only the u-coordinate (affine_coord / arm_fn): it has no target point")
+    raise ValueError(f"arm must be one of {POINT_ARMS}, got {arm!r}")
+
+
+def affine_coord(fit: Fit, level: float) -> float:
+    """u-coordinate the affine arm sets: ref·u + s_ref(level), with s_ref the calibrated step measured from the
+    reference (ACE's α·r with r = μ_level - ref along u, SPEC's step'). It equals the line's mean·u + s(level), so
+    level ℓ gets the u-coordinate of the real level-ℓ centroid and the reference cancels: only its projection on u
+    enters, and the arm differs from the line only off u, where it changes nothing."""
+    u = fit.direction
+    s_ref = _step(fit, level) + float((fit.mean - fit.ref) @ u)
+    return float(fit.ref @ u) + s_ref
+
+
+def arm_fn(fit: Fit, arm: str, level: float, lam: float, rng: int | np.random.Generator | None = None) -> Edit:
+    """The edit of a λ-indexed arm (ARMS) steering toward `level`: affine -> project_fn(u, affine_coord(level), lam);
+    line, curve, random -> replace_fn(target(...), lam)."""
+    if arm == "affine":
+        return project_fn(fit.direction, affine_coord(fit, level), lam)
+    return replace_fn(target(fit, arm, level, rng), lam)
 
 
 def target_error(
     fit: Fit, arm: str, levels: Iterable[float], centroids: ArrayLike, rng: int | np.random.Generator | None = None
 ) -> float:
-    """Relative squared target error against known centroids (synthetic validation only):
+    """Relative squared target error of a point arm against known centroids (synthetic validation only):
     sum_h ||target(h) - mu(h)||^2 / sum_h mean_q ||mu(h) - c_q||^2 over the fit's training centroids c_q."""
     mu = np.asarray(centroids, float)
     lv = list(levels)
@@ -183,6 +215,21 @@ def replace_fn(target: ArrayLike, lam: float) -> Edit:
         if lam == 1:
             return np.broadcast_to(tt, h.shape).copy() if isinstance(h, np.ndarray) else tt.expand(h.shape).clone()
         return (1 - lam) * h + lam * tt
+
+    return fn
+
+
+def project_fn(direction: ArrayLike, coord: float, lam: float) -> Edit:
+    """Edit h -> h + lam (coord - h·u) u (u a unit vector): only the u-coordinate moves, a fraction lam of the way to
+    `coord`; lam = 0 returns h."""
+    u = np.asarray(direction, float)
+    cache: dict[Any, Any] = {}
+
+    def fn(h: Any) -> Any:
+        if lam == 0:
+            return h
+        uu = _like(u, h, cache)
+        return h + lam * (coord - h @ uu)[..., None] * uu
 
     return fn
 
@@ -261,8 +308,19 @@ def random_subspace_fns(
     return _subspace_fns(B, fit.mean, target_acts)
 
 
-def leakage_check(train_ids: Iterable[Any], heldout_ids: Iterable[Any]) -> None:
-    """Raise ValueError if any id is in both the training and the held-out set."""
+def leakage_check(
+    train_ids: Iterable[Any],
+    heldout_ids: Iterable[Any],
+    *,
+    fit_levels: Iterable[float] | None = None,
+    train_levels: Iterable[float] | None = None,
+) -> None:
+    """Raise ValueError if any id is in both the training and the held-out set, or (both level sets given) if any
+    level of the fit's input rows is not a training level."""
     both = set(train_ids) & set(heldout_ids)
     if both:
         raise ValueError(f"{len(both)} ids are in both train and held-out, e.g. {sorted(map(str, both))[:5]!r}")
+    if fit_levels is not None and train_levels is not None:
+        bad = {float(x) for x in fit_levels} - {float(x) for x in train_levels}
+        if bad:
+            raise ValueError(f"fit rows at non-training levels {sorted(bad)!r}")

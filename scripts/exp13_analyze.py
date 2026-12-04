@@ -3,10 +3,14 @@
 Reads an exp12 confirm run (params.steer) and, for the geometry panel, an exp11 run (params.geometry, optional).
 Per arm: the error-vs-KL frontier (KL on neutral prompts unless params.kl_axis says "task"), errors read at the spec's
 kl_budgets plus "anchor" (the prompting arm's mean KL on neutral prompts, from the steer run), each row's error
-interpolated between the two lambdas that bracket the budget. Paired per-(target, row) differences with the cluster
-bootstrap over templates -> stats.decide with the spec's SESOI (points / 100 for rates, levels for counts): line vs
-curve (primary), affine vs curve (the rival that matters), random / unsteered / prompting / additive vs line as
-controls; Holm across params.family; share of pairs moved the wrong way; the extrapolation level apart.
+interpolated between the two lambdas that bracket the budget; a budget below an arm's smallest lambda's KL is
+"unreached" (no verdict, nothing read toward the unsteered point). Paired per-(target, row) differences with the
+cluster bootstrap (the steer run's clusters within strata; fewer than 30 clusters: the wider of that and a t interval
+on cluster means) -> stats.decide with the spec's SESOI (points / 100 for rates, levels for counts): line vs curve
+(primary), affine vs curve (the rival that matters), both behind the steerability gate (unsteered error minus the
+better arm's must exceed the SESOI, else "not steerable"), random / unsteered / prompting / additive vs line as
+controls; Holm across params.family; share of pairs moved the wrong way; the extrapolation level apart; rows needed
+for a 90% CI of width 2 x SESOI (stats.n_for_ci_width) per family comparison.
 
 Writes summary.json, frontier.html/.json, explorer.html (pages.explorer: examples, geometry, frontier, per item,
 patching, discreteness, decision card), gate_note.md.
@@ -14,13 +18,38 @@ patching, discreteness, decision card), gate_note.md.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
-from curveline import io, pages, pipeline, plotting
+import numpy as np
+
+from curveline import io, pages, pipeline, plotting, stats
 from curveline.run import JobSpec, get_logger
 
 DEFAULTS: dict[str, Any] = {"steer": None, "geometry": None}
+FAMILY_ARMS = {"line_vs_curve": ("line", "curve"), "affine_vs_curve": ("affine", "curve")}
+
+
+def sizing(res: dict[str, Any], budget: float, sesoi: float, axis: str, seed: int) -> dict[str, Any]:
+    """Rows (and (target, row) pairs) needed for a 90% CI of width 2 x SESOI, so that "line enough" is reachable,
+    scaled from this run's paired differences (stats.n_for_ci_width: assumes more rows bring more clusters, so with a
+    fixed template count it is optimistic)."""
+    T, n = len(set(res["target"].tolist())), len(res["row"])
+    out: dict[str, Any] = {"width": 2 * sesoi, "level": 0.90, "pilot_rows": n}
+    for name, (x, y) in FAMILY_ARMS.items():
+        mx, my = pipeline.at_budget(res, x, budget, axis), pipeline.at_budget(res, y, budget, axis)
+        if not mx or not my:
+            continue
+        d = mx["error"] - my["error"]
+        ok = np.isfinite(d)
+        if ok.sum() < 2:
+            out[name] = {"note": "fewer than two finite pairs at this budget (unreached?)"}
+            continue
+        st = None if mx["stratum"] is None else mx["stratum"][ok]
+        pairs = stats.n_for_ci_width(d[ok], 2 * sesoi, mx["cluster"][ok], strata=st, seed=seed)
+        out[name] = {"pairs": pairs, "rows": math.ceil(pairs / T), "pilot_pairs": int(ok.sum())}
+    return out
 
 
 def decision_text(a: dict[str, Any], budget: str) -> tuple[str, str]:
@@ -63,6 +92,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         else None
     )
     result, verdict = decision_text(a, main_budget)
+    need = sizing(held, budgets[main_budget], sesoi, p["kl_axis"], seed)
 
     fr = pipeline.frontier(held, p["kl_axis"])
     fig = pipeline.frontier_figure(
@@ -134,6 +164,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "extrapolation": ext,
             "frontier": fr,
             "anchor_kl": s12["anchor_kl"],
+            "rows_for_ci_width": need,
             "patching": io.read_json(sdir / "patching.json"),
             "decision": {
                 "rule": spec.decision_rule,
@@ -154,6 +185,20 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     numbers += [
         (f"{name} at {main_budget} (heldout.by_budget.{main_budget}.comparisons.{name})", pipeline.fmt(c))
         for name, c in a["by_budget"][main_budget]["comparisons"].items()
+    ]
+    numbers += [
+        (
+            f"steerability gate for {name}: unsteered - better arm (heldout.by_budget.{main_budget}.comparisons."
+            f"{name}.steerability)",
+            pipeline.fmt(c["steerability"]) + f", steerable={c['steerability']['steerable']}",
+        )
+        for name, c in a["by_budget"][main_budget]["comparisons"].items()
+        if "steerability" in c
+    ]
+    numbers += [
+        (f"rows needed for a 90% CI of width 2 x SESOI, {k} (rows_for_ci_width.{k})", str(v.get("rows", v)))
+        for k, v in need.items()
+        if k in FAMILY_ARMS
     ]
     numbers.append(("collateral: prompting arm's KL on neutral prompts (anchor_kl)", pipeline.fmt(s12["anchor_kl"])))
     pat = s12["patching"]["sufficiency"]
@@ -176,7 +221,11 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                     "pipeline.splits and confirm() call steer.leakage_check (run "
                     "would have raised); fit levels in the steer summary.",
                 ),
-                ("The curve wins only through its offset.", "affine_vs_curve is reported next to line_vs_curve."),
+                (
+                    '"Line enough" only because neither arm steers, or the budget sits below the lambda grid.',
+                    "steerability gate (unsteered minus the better arm's error > SESOI, else 'not steerable') and "
+                    "budgets below the smallest lambda's KL give 'unreached', not a verdict.",
+                ),
             ],
             extra=f"Extrapolation level {s12['extrap_level']} analysed apart: summary.json extrapolation.",
         )

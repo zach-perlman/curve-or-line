@@ -403,14 +403,21 @@ def tangent_profile(M: ArrayLike, E: ArrayLike | None = None) -> dict[str, Any]:
 
 
 def probe_scores(
-    acts: ArrayLike, levels: ArrayLike, clusters: ArrayLike | None = None, n_folds: int = 5, seed: int = 0
+    acts: ArrayLike,
+    levels: ArrayLike,
+    clusters: ArrayLike | None = None,
+    n_folds: int = 5,
+    seed: int = 0,
+    *,
+    value: bool = False,
 ) -> tuple[np.ndarray, float]:
-    """(out-of-fold ridge-probe scores (n,), out-of-fold R^2) for the level INDEX; folds split by item."""
+    """(out-of-fold ridge-probe scores (n,), out-of-fold R^2) for the level INDEX (value=True: the level value, so
+    uneven level spacing counts); folds split by item."""
     from sklearn.linear_model import RidgeCV
 
     X = np.asarray(acts, float)
     design = _design(levels, clusters)
-    y = design.li.astype(float)
+    y = np.asarray(levels, float) if value else design.li.astype(float)
     folds = np.random.default_rng(seed).permutation(np.arange(design.J) % n_folds)[design.ii]
     s = np.empty(design.N)
     for f in range(n_folds):

@@ -21,7 +21,8 @@ hypotheses:
     numbers: {ci95_low: "> 0.10"}
     prior: 0.15
   steering_beats_random:
-    prediction: the calibrated line beats the norm-matched random direction at the anchored budget.
+    prediction: >-
+      The calibrated line beats the random direction (offset norm = RMS of the training steps) at the anchored budget.
     numbers: {random_minus_line_ci95_low: "> 0"}
     prior: 0.7
   prompting_competitive:
@@ -29,15 +30,23 @@ hypotheses:
     numbers: {prompting_minus_best: "< 0.10"}
     prior: 0.5
 decision_rule: >-
-  At the anchored budget (the prompting arm's mean KL on neutral prompts) and on held-out levels only: "line enough" if
-  the 90% CI of mean(error_line - error_curve) lies inside +-0.10; "curve better" if its lower 95% bound exceeds 0.10;
-  "line better" if the upper 95% bound is below -0.10; otherwise "undetermined" (stats.decide; CIs from the two-stage
-  cluster bootstrap over templates, 10,000 draws). Holm over {line_vs_curve, affine_vs_curve} at the anchored budget.
-  Pilot: no claim; the CI width sizes the confirmatory n.
+  At the anchored budget (the prompting arm's mean KL on neutral prompts) and on held-out levels only. Errors at a
+  budget are interpolated between the two lambdas (> 0) whose KL brackets it; a budget below an arm's smallest
+  lambda's KL is "unreached": no verdict (nothing is interpolated toward the unsteered point). "line enough" if the
+  90% CI of mean(error_line - error_curve) lies inside +-0.10 AND the steerability gate passes (the lower 95% bound of
+  unsteered error minus the better of line and curve exceeds 0.10; else "not steerable"); "curve better" if its lower
+  95% bound exceeds 0.10; "line better" if the upper 95% bound is below -0.10; otherwise "undetermined" (or "not
+  steerable" when the gate fails). The same for affine vs curve (gate: unsteered minus the better of affine and
+  curve). CIs: two-stage cluster bootstrap over base transcripts within templates (templates as strata), 10,000
+  draws; with fewer than 30 clusters the wider of that and a t interval on cluster means (df = clusters - 1), and
+  the larger of the two p-values. Holm over {line_vs_curve, affine_vs_curve} at the anchored budget. Pilot: no claim;
+  the CI width sizes the confirmatory n (summary.json rows_for_ci_width: rows for a 90% CI of width 0.20).
 controls:
-  - random direction, norm-matched in the target map and KL-matched at every budget
+  - random direction, its offset norm the RMS of the training steps at every level, KL-matched at every budget
   - prompting arm (the task's note stating the target calls left); its KL on neutral prompts anchors one budget
-  - affine line from the ACE origin (neutral prompts), the rival that a curve must beat
+  - affine arm in ACE's projection form (sets only the u-coordinate to ref·u + the step from the neutral-prompt
+    reference; nothing off u moves), the rival that a curve must beat
+  - steerability gate before any "line enough", and "unreached" budgets below the lambda grid
   - unsteered rows (lambda 0) and additive h + alpha v as a secondary arm
   - off-line sufficiency and necessity against random subspaces of the same dimension inside and outside the top PCs
   - extrapolation level analysed apart, never pooled with held-out levels
@@ -55,7 +64,7 @@ layer_rule: >-
 pilot_history: []
 deviations: []
 params:
-  steer: results/exp12_steer/*_steer_budget_qwen36_pilot_confirm
+  steer: results/exp12_steer/*_steer_budget_qwen36_confirm  # jobs/exp12_steer/budget_qwen36_confirm.yaml
   geometry: results/exp11_geometry/*_geometry_budget_qwen36_pilot
   kl_axis: neutral
   primary_budget: anchor

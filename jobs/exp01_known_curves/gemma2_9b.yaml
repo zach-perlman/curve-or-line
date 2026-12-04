@@ -33,15 +33,17 @@ hypotheses:
 decision_rule: >-
   Gate A passes for a task iff (1) geometry.analyse at the rule-chosen layer gives verdict "curved" (p_curve < 0.05 and
   p_linear < 0.05, 1000 null draws), (2) the off-line sufficiency patch's improvement minus random subspaces has a
-  lower 95% bound > 0 for random subspaces inside AND outside the top PCs (cluster bootstrap over source chunks /
-  templates), and (3) for both planted lines (even, log; real activations with permuted rows plus a line code carrying
+  lower 95% bound > 0 for random subspaces inside AND outside the top PCs (cluster bootstrap over source chunks for
+  linepos and over (start month, offset) problems for months; with fewer than 30 clusters the wider of that and a t
+  interval on cluster means), and (3) for both planted lines (even, log; real activations with permuted rows plus a line code carrying
   the real between-level variance) the verdict is not "curved" and the same patch test does not pass. Gate A passes iff
   it passes for every task. Arms at held-out levels are reported, not gated.
 controls:
   - planted even and log-spaced lines in the same real activations (negative control for kappa and for patching)
   - line-null and linear-score null for kappa (1000 draws at the chosen layer)
   - random subspaces of the same dimension inside and outside the top 50 activation PCs for every patch
-  - whitener estimated on neutral prompts only; matched-norm random direction among the arms
+  - whitener estimated on neutral prompts only; a random direction among the arms, its offset norm the RMS of the
+    training steps at every level
   - layer chosen by the pre-registered rule on dev chunks and training levels, then frozen
   - hooks.self_test before any steering
 n:
@@ -97,6 +99,7 @@ params:
       target: level
       period: 12
       sesoi: 0.5
+      cluster: meta.base  # the (start month, offset) problem, shared by its templates and offset forms
       split: {every: 3, offset: 1, extrap: null, dev_frac: 0.3, dev_by: item}
   smoke_params:
     tasks:

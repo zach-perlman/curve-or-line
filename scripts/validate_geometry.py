@@ -327,7 +327,7 @@ def _coord_run(args: tuple) -> dict[str, Any]:
     }
 
 
-ARMS = ("line", "affine", "curve", "random")
+ARMS = steer.POINT_ARMS  # the affine arm is a projection edit with no target point (steer.arm_fn)
 HELD_OUT = (1, 4, 7)  # every third interior level of L = 11 (tasks.base.split_levels(every=3, offset=1))
 
 
@@ -612,7 +612,7 @@ def exp_steer(cfg: dict[str, Any], log: Log) -> list[dict[str, Any]]:
     )
     log(
         "steer.fit on training levels only (difference-of-means direction, per-level steps with monotone PCHIP "
-        "interpolation, ACE reference = lowest-level centroid, natural cubic spline through the centroids on 3 PCs). "
+        "interpolation, natural cubic spline through the centroids on 3 PCs, random arm at the RMS step). "
         "Error = sum_h ||target(h) - mu(h)||^2 / sum_h mean_q ||mu(h) - c_q||^2 against the TRUE centroids "
         "(lambda = 1; lower is better).\n"
     )

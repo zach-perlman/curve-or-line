@@ -150,13 +150,16 @@ def generate(model, tok, texts, *, max_new_tokens, temperature=0.0, n=1, seed=0,
 class Fit:                     # everything the arms need, fitted on training items at one layer
     levels: np.ndarray; centroids: np.ndarray; direction: np.ndarray; pca: np.ndarray; mean: np.ndarray
     steps: dict[float, float]  # level -> step along `direction` (calibrated line)
-    ref: np.ndarray            # ACE-style reference point (e.g. mean of the "off" class); affine arm origin
+    ref: np.ndarray            # ACE-style reference point (e.g. mean of the "off" class); affine uses ref·direction
 def fit(acts: np.ndarray, levels: np.ndarray, *, k_pca=3, ref_mask=None) -> Fit
-def target(fit: Fit, arm: str, level: float, rng=None) -> np.ndarray   # arm in {"line","affine","curve","random"}
+def target(fit: Fit, arm: str, level: float, rng=None) -> np.ndarray   # point arms {"line","curve","random"}
     # line: mean + step(level)*direction (steps interpolated monotonically for held-out levels)
-    # affine: ref + step'(level)*direction ; curve: point on natural cubic spline through PCA-space centroids
-    # random: same norm as the line target offset, random direction (seeded)
-def replace_fn(target: np.ndarray, lam: float) -> Callable   # h' = (1 - lam) h + lam * target  (one form for all arms)
+    # curve: point on natural cubic spline through PCA-space centroids
+    # random: mean + RMS(training steps) * random unit direction (seeded; the same norm at every level)
+def arm_fn(fit, arm, level, lam, rng=None) -> Callable    # every arm as a lambda-indexed edit (fixes, 4 Dec 2026):
+    # line/curve/random: replace_fn(target, lam); affine (ACE projection form, only the u-coordinate moves):
+    # h' = h + lam (ref·u + step'(level) - h·u) u, step' measured from the reference (= the line's u-position)
+def replace_fn(target: np.ndarray, lam: float) -> Callable   # h' = (1 - lam) h + lam * target
 def add_fn(direction: np.ndarray, alpha: float) -> Callable  # secondary additive arm h + alpha v
 def offline_fns(fit, target_acts) -> tuple[Callable, Callable]   # sufficiency swap / necessity mean-ablation of the
                                                                   # off-line component (top PCs minus the line)
@@ -164,9 +167,10 @@ def offline_fns(fit, target_acts) -> tuple[Callable, Callable]   # sufficiency s
 Prompting is an arm too, but it lives in the task (a prompt variant that states the target level).
 
 ### stats.py
-`wilson(k, n)`, `cluster_bootstrap(values, clusters, stat, n_boot=10_000, seed)`, `paired_diff_ci(a, b, clusters, ...)`,
-`tost(ci90, sesoi) -> "equivalent" | "not equivalent"`, `superior(ci95_low, sesoi) -> bool`, `holm(pvals)`,
-`bh(pvals, q)`, `rogan_gladen(rate, sens, spec)`.
+`wilson(k, n)`, `cluster_bootstrap(values, clusters, stat, n_boot=10_000, seed, strata=None)`,
+`paired_diff_ci(a, b, clusters, ...)`, `tost(ci90, sesoi) -> "equivalent" | "not equivalent"`,
+`superior(ci95_low, sesoi) -> bool`, `holm(pvals)`, `bh(pvals, q)`, `rogan_gladen(rate, sens, spec)`; fewer than 30
+clusters: the wider of the bootstrap and a t interval on cluster means decides (`small_g_ci`).
 
 ### geometry.py (port + extend /home/claude/curveline/geometry.py)
 Keep the validated functions (centroids with split-half, noise-corrected curvature index with structure test and
@@ -223,8 +227,9 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
 - Confidence: agreement over 20 samples, split by correctness; 7-rung within-item context ladder.
 - Refusal: pilot a ~7-rung strictness ladder, keep rungs monotone within category; borderline/over-refusal data only,
   no CBRN/weapons; completions stay local; no refusal-lowering vectors published. Scorer Qwen3Guard-Gen-0.6B.
-- Six arms in one replacement form; matched KL; TOST at SESOI X = 10 points; cluster bootstrap over templates;
-  layer chosen by a rule on a dev split, then frozen.
+- Six arms, each a lambda-indexed family (replacement form; affine in ACE's projection form, fixes 4 Dec 2026);
+  matched KL (budgets below the lambda grid: no verdict); TOST at SESOI X = 10 points behind a steerability gate;
+  cluster bootstrap over base transcripts within templates (budget); layer chosen by a rule on a dev split, then frozen.
 - Verification: VERIFIED.md cards + standalone recompute scripts (stdlib only, no repo imports) + ~10 fixed-seed
   examples per claim; job YAML with pilot history and deviations log.
 - Steered generation through HF hooks only; vLLM only for unsteered sampling (prefix caching off).

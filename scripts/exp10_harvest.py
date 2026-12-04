@@ -7,6 +7,9 @@ reads every layer at the row's read position and the unsteered readouts at its l
 (tasks/neutral.py) are read the same way at several positions: the whitener reference and, at their last token, the
 ACE "off" class. Splits: held-out levels (tasks.base.split_levels[_extrap]) and dev/test items, leakage-checked.
 
+Marker reads (linepos, abc) whose token runs past the read character are dropped (pipeline.make_rows) and counted
+per item and in total: summary.json and harvest.json dropped_reads.
+
 Writes items.jsonl, rows.jsonl (token ids per row), neutral_rows.jsonl, acts_L<layer>.npz (acts: task rows, ref:
 neutral rows), meta.npz (levels, split masks, readout values), harvest.json, readout_by_level.html/.json, summary.json.
 """
@@ -34,6 +37,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     log.info(f"{len(h.rows)} rows x {len(h.layers)} layers harvested; {len(h.neutral)} neutral rows")
 
     lv, s, tmpl = h.levels, h.split, h.templates
+    u = pipeline.units(ctx, h.rows)  # bootstrap clusters (params.cluster) within strata (params.strata)
     per_level = {}
     for x in sorted(set(lv.tolist())):
         at = lv == x
@@ -45,7 +49,13 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "dev_rows": int((at & s["dev"]).sum()),
             "test_rows": int((at & s["test"]).sum()),
             **{
-                f"readout_{k}": pipeline.mean_ci(v[at], tmpl[at], n_boot=p["n_boot"], seed=seed)
+                f"readout_{k}": pipeline.mean_ci(
+                    v[at],
+                    u["cluster"][at],
+                    strata=u["stratum"][at] if "stratum" in u else None,
+                    n_boot=p["n_boot"],
+                    seed=seed,
+                )
                 for k, v in h.values.items()
             },
         }
@@ -54,7 +64,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         x="level",
         y="readout (mean)",
         subtitle=f"{spec.model} | {len(h.rows)} rows | task {p['task']}",
-        note="meta.npz value_*; bars: 95% cluster-bootstrap CI over templates",
+        note=f"meta.npz value_*; bars: 95% cluster-bootstrap CI ({p['cluster']} within {p['strata']})",
     )
     xs = sorted(set(lv.tolist()))
     for k in h.values:
@@ -94,5 +104,6 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "dev_items": len(set(h.items[s["dev"]])),
             "test_items": len(set(h.items[s["test"]])),
             "nan_readouts": {k: int(np.isnan(v).sum()) for k, v in h.values.items()},
+            "dropped_reads": h.dropped_reads(),
         },
     )

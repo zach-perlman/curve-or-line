@@ -5,6 +5,7 @@ slow on CPU over long budget prompts, and hooks/generation on it are covered by 
 
 from __future__ import annotations
 
+import importlib.util
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -14,6 +15,7 @@ import tiny
 
 from curveline import io, models
 from curveline.run import load_main, load_spec
+from curveline.tasks import neutral
 
 ROOT = Path(__file__).resolve().parents[1]
 TINY = {"qwen3_5": ("llama", "qwen"), "qwen3": ("llama", "qwen"), "gemma4": ("gemma4", "gemma4_thought"),
@@ -49,7 +51,7 @@ def test_job_specs_parse_and_name_their_scripts():
         assert spec.question and spec.why_it_matters and spec.hypotheses and spec.decision_rule and spec.controls
         assert spec.n and spec.sesoi and spec.layer_rule and spec.deviations == []
     keys = {load_spec(p).model for p in (ROOT / "jobs" / "exp00_sanity").glob("*.yaml")}
-    assert keys == set(models.MODELS)
+    assert keys == set(models.MODELS) - {models.GUARD}  # the refusal scorer is sampled through vLLM only
 
 
 @pytest.mark.parametrize("job", ["exp00_sanity/qwen35_08b_cpu.yaml", "exp00_sanity/gemma4_31b_it.yaml",
@@ -65,9 +67,24 @@ def test_exp00_sanity(job, tmp_path, fake_load):
         assert (
             sanity["describe"]["layer_scalars"] and s["thinking_off_marker"]["k"] == s["thinking_off_marker"]["n"] > 0
         )
+        assert s["thinking_off_marker"]["passed"]
         assert "error" in sanity["items"]["budget_decision"]["readouts"]["p_call"]  # no <|tool_call> in the toy vocab
     if "qwen" in job:
         assert sanity["items"]["budget_decision"]["readouts"]["p_call"]["candidates"] == {"call": ["<tool_call>"]}
+
+
+def test_exp00_thinking_check_reads_the_template_and_can_fail():
+    """chat.render appends Gemma 4's empty thought when the template does not write it, so the check reads the
+    template's own output: the tiny "gemma4" template writes none (fail), "gemma4_thought" does (pass)."""
+    spec = importlib.util.spec_from_file_location("exp00_sanity", ROOT / "scripts" / "exp00_sanity.py")
+    assert spec is not None and spec.loader is not None
+    exp00 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(exp00)
+    gemma4, item = models.MODELS["gemma-4-31b-it"], neutral.build()[0]
+    assert exp00.thinking_marker(tiny.tokenizer("gemma4"), gemma4, item) is False
+    assert exp00.thinking_marker(tiny.tokenizer("gemma4_thought"), gemma4, item) is True
+    assert exp00.thinking_marker(tiny.tokenizer("qwen"), models.MODELS["qwen3.6-27b"], item) is True
+    assert exp00.thinking_marker(tiny.tokenizer("gemma2"), models.MODELS["gemma-2-9b"], item) is None
 
 
 @pytest.mark.parametrize("job", ["budget_qwen36", "lists_qwen36", "length_qwen35_9b", "abc_qwen35_9b_base"])

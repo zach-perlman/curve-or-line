@@ -137,3 +137,18 @@ def test_kl_is_zero_without_a_change_and_only_after_the_edit_start(family):
     assert kl.shape == (3, 6)
     assert np.all(kl[:, :3] == 0.0)  # positions before the edit cannot see it (causal)
     assert np.all(kl[:, 3:] > 0.0)
+
+
+@pytest.mark.parametrize("family", ["gemma2", "gemma4", "gemma4_mm", "qwen3_5_mm"])
+def test_a_checkpoints_static_cache_setting_is_overridden(family):
+    """/tmp/review/gen_cache.py: generation_config.cache_implementation "static" / "sliding_window" crashed generate
+    under an edit; the cache is forced dynamic, so the output equals the default's."""
+    model, tok = tiny.model(family), tiny.tokenizer("gemma4")
+    kw = {"max_new_tokens": 4, "edits_for": lambda rows: [Edit(1, identity, start=-1)]}
+    clean = generate(model, tok, PROMPTS[:2], **kw)
+    try:
+        for ci in ("static", "sliding_window"):
+            model.generation_config.cache_implementation = ci
+            assert generate(model, tok, PROMPTS[:2], **kw) == clean
+    finally:
+        model.generation_config.cache_implementation = None

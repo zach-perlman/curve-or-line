@@ -11,9 +11,14 @@ off-line sufficiency patch beats random subspaces inside and outside the top PCs
 planted line, neither. Books for linepos: params.books (Project Gutenberg URLs or local files), cached in
 params.cache_dir with linepos.strip_gutenberg applied.
 
+Linepos reads whose token runs past the read character (a punctuation token glued to the newline) are dropped and
+counted (tasks.<t>.dropped_reads). Bootstrap units per task: params.tasks.<t>.cluster / strata (linepos: template =
+source chunk; months: meta.base = the (start, offset) problem).
+
 Writes self_test.json, per task <task>/ (items.jsonl, rows.jsonl, geometry.json, frontier.npz, patching.json,
 planted.json, discreteness.json, kappa_by_layer.html, frontier.html, explorer.html), summary.json (gate_A) and
-gate_note.md.
+gate_note.md. summary.json, gate_note.md and the explorers are written BEFORE the fp32 discreteness step (the model
+cast can run out of memory); its error, if any, goes to discreteness.json and summary.json and never fails the run.
 """
 
 from __future__ import annotations
@@ -23,7 +28,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from curveline import geometry, io, models, pages, pipeline, plotting
+from curveline import geometry, io, models, pages, pipeline, plotting, steer
 from curveline.run import JobSpec, get_logger
 from curveline.tasks.base import write_items
 from curveline.tasks.linepos import strip_gutenberg
@@ -67,10 +72,13 @@ def planted(ctx: pipeline.Ctx, h: pipeline.Harvest, layer: int, out: dict[str, A
         n_null=p["n_null"],
         n_boot=p["n_boot_geometry"],
     )
-    train = h.split["train"]
+    s, train = h.split, h.split["train"]
+    steer.leakage_check(
+        h.ids[train], h.ids[s["heldout"] | s["extrap"]], fit_levels=lv[train], train_levels=s["train_levels"]
+    )
     fit = pipeline.fit_arms(X[train], lv[train], h.off(layer), k_pca=p["k_pca"], seed=ctx.seed)
     idx = out["patch_idx"]  # the rows the real patch test used
-    by = out["res"].get("by")
+    by, u = out["res"].get("by"), out["units"]
     pat = pipeline.patching(
         ctx.model,
         ctx.tok,
@@ -87,6 +95,8 @@ def planted(ctx: pipeline.Ctx, h: pipeline.Harvest, layer: int, out: dict[str, A
         seed=ctx.seed,
         n_boot=p["n_boot"],
         bs=p["bs"],
+        clusters=u["cluster"][idx],
+        strata=u["stratum"][idx] if "stratum" in u else None,
     )
     return {
         "verdict": geo["verdict"],
@@ -199,76 +209,60 @@ def run_task(name: str, ctx: pipeline.Ctx, items: list, tdir: Path, spec: JobSpe
                 for s, d in plant.items()
             },
             "anchor_kl": out["anchor_kl"],
+            "bootstrap": {"cluster": p["cluster"], "strata": p["strata"]},
+            "dropped_reads": h.dropped_reads(),
             "gate_A": gate,
         },
     }
 
 
-def main(spec: JobSpec, run_dir: Path) -> None:
-    log = get_logger(spec.exp)
-    base = pipeline.params_of(spec, {**pipeline.DEFAULTS, **DEFAULTS}, pipeline.SMOKE)
-    seed = spec.seeds[0]
-    model, tok, mspec = models.load(spec.model)
-    tasks: dict[str, dict[str, Any]] = {}
-    for name, overrides in base["tasks"].items():
-        p = {**base, **overrides, "task": name}
-        if name == "linepos":
-            p["task_params"] = {
-                **p["task_params"],
-                "paths": [str(x) for x in fetch_books(base["books"], base["cache_dir"])],
-            }
-        items = pipeline.task_items(name, p["task_params"], p["where"], seed)
-        ctx = pipeline.Ctx(model, tok, mspec, {it.id: it for it in items}, p, seed)
-        if not tasks:
-            rows = pipeline.make_rows(tok, mspec, items[:4], read=p["read"], max_reads=1)
-            io.write_json(run_dir / "self_test.json", pipeline.self_test(model, tok, rows, models.n_layers(model) // 2))
-        tdir = run_dir / name
-        tdir.mkdir()
-        tasks[name] = {**run_task(name, ctx, items, tdir, spec), "ctx": ctx}
-    model.float()  # discreteness in fp32 (bf16 rounding dominates finite differences)
-    for name, t in tasks.items():
-        p, out = t["ctx"].p, t["out"]
-        d = p["discreteness"]
-        di = pipeline.spread(out["rows"], d["rows"], t["ctx"].seed)
-        disc = pipeline.discreteness(
-            model,
-            tok,
-            layer=t["layer"],
-            fit=out["fit"],
-            rows=[out["rows"][i] for i in di],
-            ros=[out["ros"][i] for i in di],
-            acts=t["h"].acts[t["layer"]],
-            per_step=d["per_step"],
-            bs=p["bs"],
-        )
-        io.write_json(run_dir / name / "discreteness.json", disc)
-        held = pipeline.subset(out["res"], out["heldout_levels"])
-        bname = pipeline.primary(t["budgets"], p["primary_budget"])
-        gate = t["summary"]["gate_A"]
-        data = pipeline.explorer_data(
-            meta={"model": spec.model, "task": name, "layer": t["layer"], "job": spec.id, "budget": bname},
-            examples=pipeline.examples(tok, out["rows"][: p["n_examples"]], "test"),
-            geometry_panel=pipeline.geometry_panel({**t["geo"], **t["full"]}, t["layer"], t["h"].split["train_levels"]),
-            res=held,
-            analysis=t["analysis"],
-            budget=bname,
-            table=out["table"],
-            patch=out["patching"],
-            disc=disc,
-            decision={
-                "rule": spec.decision_rule,
-                "result": f"verdict {gate}",
-                "verdict": "PASS" if gate["passed"] else "FAIL",
-                "links": {"job spec": f"jobs/{spec.exp}/{spec.id}.yaml"},
-            },
-            axis=p["kl_axis"],
-        )
-        pages.explorer(run_dir / name / "explorer.html", f"{spec.model}: {name} (Gate A)", data)
-    summary = {name: t["summary"] for name, t in tasks.items()}
-    passed = bool(tasks) and all(s["gate_A"]["passed"] for s in summary.values())
-    io.write_json(
-        run_dir / "summary.json", {"tasks": summary, "gate_A": {"passed": passed, "rule": spec.decision_rule}}
+def discreteness_of(model: Any, tok: Any, t: dict[str, Any]) -> dict[str, Any]:
+    """pipeline.discreteness at the task's frozen layer on a spread of its eval rows (model already in fp32)."""
+    p, out = t["ctx"].p, t["out"]
+    d = p["discreteness"]
+    di = pipeline.spread(out["rows"], d["rows"], t["ctx"].seed)
+    return pipeline.discreteness(
+        model,
+        tok,
+        layer=t["layer"],
+        fit=out["fit"],
+        rows=[out["rows"][i] for i in di],
+        ros=[out["ros"][i] for i in di],
+        acts=t["h"].acts[t["layer"]],
+        per_step=d["per_step"],
+        bs=p["bs"],
     )
+
+
+def write_explorer(spec: JobSpec, tok: Any, run_dir: Path, name: str, t: dict[str, Any], disc: dict | None) -> None:
+    """<task>/explorer.html (discreteness panel empty until that step has run)."""
+    p, out = t["ctx"].p, t["out"]
+    held = pipeline.subset(out["res"], out["heldout_levels"])
+    bname = pipeline.primary(t["budgets"], p["primary_budget"])
+    gate = t["summary"]["gate_A"]
+    data = pipeline.explorer_data(
+        meta={"model": spec.model, "task": name, "layer": t["layer"], "job": spec.id, "budget": bname},
+        examples=pipeline.examples(tok, out["rows"][: p["n_examples"]], "test"),
+        geometry_panel=pipeline.geometry_panel({**t["geo"], **t["full"]}, t["layer"], t["h"].split["train_levels"]),
+        res=held,
+        analysis=t["analysis"],
+        budget=bname,
+        table=out["table"],
+        patch=out["patching"],
+        disc=disc,
+        decision={
+            "rule": spec.decision_rule,
+            "result": f"verdict {gate}",
+            "verdict": "PASS" if gate["passed"] else "FAIL",
+            "links": {"job spec": f"jobs/{spec.exp}/{spec.id}.yaml"},
+        },
+        axis=p["kl_axis"],
+    )
+    pages.explorer(run_dir / name / "explorer.html", f"{spec.model}: {name} (Gate A)", data)
+
+
+def gate_note_text(spec: JobSpec, summary: dict[str, Any], outcome: str) -> str:
+    """The Gate A note draft from the per-task summaries."""
     numbers = []
     for name, s in summary.items():
         g = s["geometry"]
@@ -292,29 +286,78 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                 )
                 for sp, d in s["planted"].items()
             ],
-        ]
-    outcome = "; ".join(f"{n}: {s['gate_A']}" for n, s in summary.items()) + f" -> {'PASS' if passed else 'FAIL'}"
-    (run_dir / "gate_note.md").write_text(
-        pipeline.gate_note(
-            spec,
-            title="Gate A (known curves, planted lines)",
-            numbers=numbers,
-            figure=", ".join(f"{n}/kappa_by_layer.html" for n in summary),
-            outcome=outcome,
-            dumbest=[
-                (
-                    "The planted line passes only because it is weaker than the real code.",
-                    "planted lines carry the real centroids' between-level variance (pipeline.planted_line).",
-                ),
-                (
-                    "Any high-variance subspace moves behaviour (subspace illusion).",
-                    "off-line patches are compared with random subspaces inside and outside the top PCs.",
-                ),
-                (
-                    "The layer was chosen where the curve looks best.",
-                    "layer rule on dev items and training levels only (R^2 x line efficacy), before full nulls.",
-                ),
-            ],
-        )
+            (f"{name}: reads dropped, token past the read character (tasks.{name}.dropped_reads)",
+             str(s["dropped_reads"]["total"])),
+        ]  # fmt: skip
+    return pipeline.gate_note(
+        spec,
+        title="Gate A (known curves, planted lines)",
+        numbers=numbers,
+        figure=", ".join(f"{n}/kappa_by_layer.html" for n in summary),
+        outcome=outcome,
+        dumbest=[
+            (
+                "The planted line passes only because it is weaker than the real code.",
+                "planted lines carry the real centroids' between-level variance (pipeline.planted_line).",
+            ),
+            (
+                "Any high-variance subspace moves behaviour (subspace illusion).",
+                "off-line patches are compared with random subspaces inside and outside the top PCs.",
+            ),
+            (
+                "The layer was chosen where the curve looks best.",
+                "layer rule on dev items and training levels only (R^2 x line efficacy), before full nulls.",
+            ),
+        ],
     )
+
+
+def main(spec: JobSpec, run_dir: Path) -> None:
+    log = get_logger(spec.exp)
+    base = pipeline.params_of(spec, {**pipeline.DEFAULTS, **DEFAULTS}, pipeline.SMOKE)
+    seed = spec.seeds[0]
+    model, tok, mspec = models.load(spec.model)
+    tasks: dict[str, dict[str, Any]] = {}
+    for name, overrides in base["tasks"].items():
+        p = {**base, **overrides, "task": name}
+        if name == "linepos":
+            p["task_params"] = {
+                **p["task_params"],
+                "paths": [str(x) for x in fetch_books(base["books"], base["cache_dir"])],
+            }
+        items = pipeline.task_items(name, p["task_params"], p["where"], seed)
+        ctx = pipeline.Ctx(model, tok, mspec, {it.id: it for it in items}, p, seed)
+        if not tasks:
+            rows = pipeline.make_rows(tok, mspec, items[:4], read=p["read"], max_reads=1)
+            io.write_json(run_dir / "self_test.json", pipeline.self_test(model, tok, rows, models.n_layers(model) // 2))
+        tdir = run_dir / name
+        tdir.mkdir()
+        tasks[name] = {**run_task(name, ctx, items, tdir, spec), "ctx": ctx}
+    summary = {name: t["summary"] for name, t in tasks.items()}
+    passed = bool(tasks) and all(s["gate_A"]["passed"] for s in summary.values())
+    result = {"tasks": summary, "gate_A": {"passed": passed, "rule": spec.decision_rule}}
+    result["discreteness"] = {name: {"status": "pending"} for name in tasks}
+    io.write_json(run_dir / "summary.json", result)  # before the fp32 step: a failure there cannot lose the run
+    outcome = "; ".join(f"{n}: {s['gate_A']}" for n, s in summary.items()) + f" -> {'PASS' if passed else 'FAIL'}"
+    (run_dir / "gate_note.md").write_text(gate_note_text(spec, summary, outcome))
+    for name, t in tasks.items():
+        write_explorer(spec, tok, run_dir, name, t, None)
+    try:
+        model.float()  # discreteness in fp32 (bf16 rounding dominates finite differences)
+        cast = ""
+    except Exception as e:  # recorded below, never fatal
+        cast = f"model.float() failed: {type(e).__name__}: {e}"
+    for name, t in tasks.items():
+        try:
+            if cast:
+                raise RuntimeError(cast)
+            disc = discreteness_of(model, tok, t)
+            result["discreteness"][name] = {"status": "ok", "dtype": disc["dtype"], "n_rows": disc["n_rows"]}
+            write_explorer(spec, tok, run_dir, name, t, disc)
+        except Exception as e:  # the gate's numbers are already on disk
+            log.warning(f"{name}: discreteness step failed: {type(e).__name__}: {e}")
+            disc = {"error": f"{type(e).__name__}: {e}"}
+            result["discreteness"][name] = {"status": "error", "error": disc["error"]}
+        io.write_json(run_dir / name / "discreteness.json", disc)
+    io.write_json(run_dir / "summary.json", result)
     log.info(outcome)

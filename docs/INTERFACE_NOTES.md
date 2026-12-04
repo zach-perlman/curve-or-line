@@ -64,7 +64,7 @@ need to know:
   each template.
 - `paired_diff_ci(a, b, clusters, level=0.90, n_boot=10_000, seed=0)` returns (mean(a - b), lo, hi).
 - `decide(diff_samples, sesoi, estimate=None)` takes `diff = error_line - error_curve` (positive means the curve is
-  better). Verdicts:
+  better; extended in [fixes] 4 Dec: small-G t interval, steerability gate, p-values). Verdicts:
   - "line enough": the 90% CI lies inside ±SESOI.
   - "curve better": the lower 95% bound exceeds SESOI.
   - "line better": the upper 95% bound is below -SESOI.
@@ -182,7 +182,7 @@ need to know:
 - Tools are deterministic per item id (`tool_env`): chains continue via `budget.chain_transcript` (renamed to the
   transcript's next key and code word); the multi-hop KB re-implements multihop_transcript's entry format in
   `_multihop_rest` (about six lines). Suggestion for [tasks]: a public `budget.continuation(item)` would remove that
-  copy. tau2 items are refused (they need tau2's own environment).
+  copy. (Done in [fixes] 4 Dec: `budget.multihop_continuation`.) tau2 items are refused (they need tau2's own environment).
 - `parse_tool_call` accepts Qwen3.5/3.6 XML (`<function=..><parameter=..>`), Qwen3 JSON and Gemma 4
   `call:NAME{key:<|"|>v<|"|>}`, each with or without its markers: generate.generate decodes with
   skip_special_tokens=True, which drops Gemma 4's `<|tool_call>` and `<|"|>` if they are special tokens. Stop
@@ -219,7 +219,7 @@ need to know:
   gpu_memory_utilization, generation_config="vllm")`, `SamplingParams(n, temperature, top_p=1, top_k=-1, max_tokens,
   seed=crc32-derived per request)`, prompts as `{"prompt_token_ids": ids}`. Not run here (no vllm): check these kwargs
   against the installed vLLM with one smoke request on the box.
-- Qwen3Guard-Gen-0.6B is not in models.MODELS, so `make prefetch` cannot pin it. `sample.GUARD` describes it;
+- (Superseded by [fixes] 4 Dec: the guard is MODELS["qwen3guard-gen-0.6b"].) Qwen3Guard-Gen-0.6B is not in models.MODELS, so `make prefetch` cannot pin it. `sample.GUARD` describes it;
   `sample.pin(spec)` takes params.guard_revision, else configs/revisions.json key "qwen3guard-gen-0.6b", else the Hub's
   current commit (exp08 records it in summary.json guard.revision). Proposal for [core]: add it to MODELS.
 
@@ -239,7 +239,7 @@ need to know:
   "behaviour"), or the level itself (params.target "level": months, because behaviour_table's arithmetic mean wraps
   December into June; suggestion for [wire-A]: a `period` in behaviour_table). `target_values` uses target_error of a
   zero readout (readout means are non-negative); a public `readouts.target_value` would make that explicit.
-- Arms (`steer_eval`): unsteered = lam 0 per target; random / line / affine / curve as steer.replace_fn(steer.target(
+- Arms (`steer_eval`; affine and random changed in [fixes] 4 Dec): unsteered = lam 0 per target; random / line / affine / curve as steer.replace_fn(steer.target(
   fit, arm, h, rng=seed), lam) (one random direction for all levels); additive = add_fn(u, mult x (s(h) - s(q_row)))
   with s the calibrated step (neutral rows: the rms shift); prompting = the task's prompt_arm(item, int(h)) rows, and
   on neutral prompts the same added words (`insertion` / `with_insertion`). Tasks without prompt_arm (linepos) skip it.
@@ -247,7 +247,7 @@ need to know:
   cannot be a number in the spec. exp12 confirm writes summary.json `anchor_kl` (mean with CI over neutral prompts x
   targets); exp13 adds it as the budget named "anchor" next to "kl_<b>" for each spec budget; params.primary_budget and
   params.family name budgets that way (no prompting arm: the first fixed budget).
-- Matched KL (`at_budget`): per target, the arm's mean neutral KL over lambda (0 = unsteered) is made monotone; each
+- Matched KL (`at_budget`; below-grid budgets changed in [fixes] 4 Dec): per target, the arm's mean neutral KL over lambda (0 = unsteered) is made monotone; each
   row's error is interpolated linearly between the two bracketing lambdas; past the largest KL the largest lambda is
   used and `reached` is false. Decisions (`compare`): stats.decide on per-(target, row) diffs, cluster bootstrap over
   templates, plus bootstrap p_equiv (TOST) and p_superior for Holm over params.family. SESOI: {points: X} -> X / 100
@@ -265,14 +265,93 @@ need to know:
   anyway, so this equals an fp32 load) after every bf16 pass; the path is the curve arm's at a step of
   min(level gap) / per_step; occupancy uses every harvested row.
 - Earlier runs as inputs: params paths may be globs; `resolve_run` takes the newest match whose done.json says ok and
-  scripts record the resolved path. exp13's pilot spec points at `*_steer_budget_qwen36_pilot_confirm`: that exp12
-  stage-"confirm" spec (params.layer from chosen_layer.json) is written by the human after the pick.
+  scripts record the resolved path. exp13's pilot spec points at `*_steer_budget_qwen36_confirm` ([fixes] 4 Dec:
+  jobs/exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml, filled with chosen_layer.json's layer and committed).
 - geometry.analyse needs >= 2 items per level in each split half and bootstrap draw: `cluster_by` "item" (default),
   "template" (linepos real runs: chunks), "row" (smoke only). Organisation tests drop (a, b) cells with < 4 items and
   skip with a note below 3 cells.
-- Design concern for Zach: budget items have only 8 templates (5 chain + 3 multi-hop), so the template-clustered
+- (Addressed in [fixes] 4 Dec: base transcripts as clusters, templates as strata, small-G t check.) Design concern for Zach: budget items have only 8 templates (5 chain + 3 multi-hop), so the template-clustered
   bootstrap in exp13 resamples 8 clusters; its CIs will be coarse. Options: more templates, or the base transcript
   (rep) as the cluster with templates as a fixed effect.
 - Speed: rows are batched in length order. Every arm x lambda x target re-runs the whole prompt although edits start
   at the last token; a cached-prefix path in hooks ([core]: run the prefix once, then only the read position, with
   hybrid recurrent state copied) would cut exp12's GPU time by about the prompt length.
+
+## [fixes] code-review fixes across owners (4 Dec 2026)
+
+One pass over the whole repo after a code review; reproductions were in /tmp/review/*.py and live on as tests.
+
+### B1: no vacuous "line enough" (pipeline, stats)
+- Default lambda grid (and the budget job specs): 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0. SMOKE uses
+  [0.01, 1.0] so smoke budgets land on the grid.
+- `at_budget` reads only lam > 0 (`_bracket`). Below the smallest lambda's KL a target is "unreached": error and value
+  nan, `lam` None, `status[target] = "unreached"`, `unreached` lists the targets; nothing is interpolated toward the
+  unsteered point. Past the largest lambda: "capped" (largest lambda). Prompting: "within" / "over". `reached` = every
+  target "interpolated" or "within". A comparison with an unreached arm is `{"verdict": "unreached", ...}`, has no
+  p-values and stays out of Holm (test: test_pipeline::test_a_budget_below_the_lambda_grid_gets_no_verdict).
+- Steerability gate (`pipeline.steerability`) on line_vs_curve and affine_vs_curve (`GATED`): per pair, unsteered
+  error minus the error of the better arm of the two; steerable iff its lower 95% bound (mean_ci, small-G aware)
+  exceeds the SESOI; no unsteered rows = not steerable. `stats.decide(..., steerable=False)` turns "line enough" and
+  "undetermined" into "not steerable" ("curve better" / "line better" stand: a real difference needs no gate). The
+  comparison carries `steerability`; Holm's `line_enough` also needs it.
+- Layer rule efficacy = `contrast_efficacy`: at ONE lambda (where the arm's KL averaged over targets reaches pick_kl),
+  1 - sum (e - e_row)^2 / sum (b - b_row)^2 with b the target behaviour, e the signed error (circular with a period),
+  centred within each row over targets. It measures level-specific steering only: the replacement form's pull toward
+  the task mean moves a row alike for every target and cancels (pure pull: 0, tracking: 1, nan when unreached). The
+  old 1 - e_line / e_unsteered is reported as `error_reduction`.
+
+### B2: affine arm in ACE's projection form (steer, pipeline)
+- `steer.arm_fn(fit, arm, level, lam, rng)` is the one edit per arm. affine: `project_fn(u, affine_coord(level), lam)`,
+  h' = h + lam (ref·u + s_ref(level) - h·u) u: only the u-coordinate moves. `target()` serves the point arms only
+  (`POINT_ARMS`; affine raises), so `target_error` and validate_geometry's table cover line / curve / random.
+- Reading of s(level): the step measured from the reference (ACE's α·r with r = μ_level - ref; SPEC's step'), so the
+  arm sets the u-coordinate of the real level-ℓ centroid, the same as the line's, and ref·u cancels. The arms then
+  differ only off u. The literal step from the task mean would put the arm (ref - mean)·u away from every real row
+  at that level; it is one term in `affine_coord` if that is wanted.
+- /tmp/review/affine.py (|t(h) - h| on neutral / task rows): affine 17.0 / 68.8 before, 5.8 / 2.6 now (line 69 / 16).
+
+### B3: linepos (and abc) reads that leak the next character (pipeline)
+- `make_rows` keeps a marker read only if its token ends exactly at the read character (offsets from
+  chat.encode_with_offsets; the abc.aligned idea). `dropped=` (a dict) gets item id -> dropped reads; `Harvest.dropped`
+  / `dropped_reads()` carry them to harvest.json and exp10 / exp01 summary.json (`dropped_reads` {total, items,
+  per_item}). Trimmed offsets (ByteLevel trim_offsets=True) still show ",\n" as one span, checked.
+
+### I1: the fp32 step cannot lose a run (exp12, exp01)
+- summary.json (and exp01's gate_note.md and explorers) are written before `model.float()`; the cast and
+  `pipeline.discreteness` run in try/except; the error goes to discreteness.json `{"error"}` and summary.json
+  `discreteness.status`; the run still ends "ok". `explorer_data` treats a discreteness dict with "error" as absent.
+
+### I2: bootstrap units (tasks, stats, pipeline, specs)
+- Budget items: `meta["base"]` = the base transcript id, shared by every cue / readout / phrasing / form / conflict /
+  prompting rendering; grid (N, k, rep) transcripts are drawn fresh, so k-prefixes never share a chain; tau2 replay:
+  the task (`tau2:<domain>:<id>`), shared across k-prefixes and budget offsets. Months: `meta["base"]` =
+  `months-s<start>-o<offset>`, shared by templates and offset forms.
+- params `cluster` / `strata` name Item fields (`pipeline.units`, raises if missing). Budget specs: cluster meta.base,
+  strata template; months (exp01): cluster meta.base; linepos: template (chunk). exp12 stores `cluster` / `stratum`
+  arrays in frontier.npz; at_budget / mean_ci / compare / patching / frontier use them.
+- `stats.cluster_bootstrap(..., strata=)` resamples clusters within strata (clusters must nest). With fewer than
+  `stats.SMALL_G` = 30 clusters, `small_g_ci` also computes the t interval on cluster means (df = G - 1) and the wider
+  one is used: in `mean_ci` (`method`, `boot`, `t`), `paired_diff_ci`, and `decide(values=, clusters=)`, whose
+  p_equiv / p_superior become the larger of bootstrap and t p-values.
+
+### I3: random arm norm (steer)
+- `random_norm(fit)` = RMS of the training steps, one constant for every level (|s(level)| was about 0 at mid levels).
+
+### Minor
+- RUNBOOK: step 0 writes HF_TOKEN into .env (setup_box.sh appends cache paths); step 5 adds the exp12 confirm stage
+  from jobs/exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml (id steer_budget_qwen36_confirm; exp13 globs
+  `*_steer_budget_qwen36_confirm`). exp12 confirm asserts params.layer is set.
+- chat.render: Gemma 4's block is detected with trailing whitespace, never appended twice, and must occur exactly once
+  (ValueError otherwise). `chat.template_thought(tok, spec, item)` says whether the template wrote it; exp00's
+  thinking check reads the template's own output, so it can fail (summary `thinking_off_marker.passed`).
+- `steer.leakage_check(..., fit_levels=, train_levels=)`: pick, confirm (`pipeline._fit`) and exp01's planted fit
+  assert every fit row is at a training level.
+- exp11 summary `sweep_bh`: BH at params.bh_q (0.1) over the sweep's p_curve and p_structure, with the smallest
+  attainable p. exp13 summary `rows_for_ci_width`: rows (and pairs) for a 90% CI of width 2 x SESOI per family
+  comparison (`stats.n_for_ci_width`, now with `strata`).
+- generate.generate always uses a dynamic cache (`cache_implementation="dynamic"` in its GenerationConfig).
+- `dev_r2` regresses on the level value (`geometry.probe_scores(..., value=True)`), not its index.
+- `models.MODELS["qwen3guard-gen-0.6b"]` (family qwen3, chat, no thinking switch), `models.GUARD` its key;
+  `sample.GUARD` is that entry. exp00 specs cover every model but the guard.
+- `budget.kb_entry` (one KB entry, used by multihop_transcript, draws unchanged) and `budget.multihop_continuation`
+  (agent.tool_env's multi-hop tool outputs; agent's copy removed).

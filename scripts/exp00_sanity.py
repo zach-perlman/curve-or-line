@@ -6,7 +6,8 @@ Run before anything else on a model (one job per MODELS key). Writes:
                   tail, the thinking-off marker, each readout's candidate tokens, the top-5 next tokens and readout
                   values (or the error a readout raised)
     rendered.txt  one rendered item per task, as the model reads it
-    summary.json  the headline checks with their n (known facts with a Wilson CI)
+    summary.json  the headline checks with their n (known facts with a Wilson CI); thinking_off_marker checks the chat
+                  template's OWN output, so it fails when Gemma 4's template does not write the empty thought
 Raises after writing everything if a hook self-test fails (identity edit not bit-identical, or the injected vector
 not read back): no steering run may use the model until it passes.
 """
@@ -67,13 +68,15 @@ def sample_items() -> dict[str, Item]:
     }  # fmt: skip
 
 
-def thinking_marker(spec: models.ModelSpec, text: str) -> bool | None:
-    """Whether the thinking-off marker is in the prompt (Qwen's empty think block, Gemma 4's empty thought)."""
-    if spec.base or spec.chat_kwargs.get("enable_thinking") is not False:
+def thinking_marker(tok: Any, spec: models.ModelSpec, item: Item) -> bool | None:
+    """Whether the chat TEMPLATE itself wrote the thinking-off marker (Qwen's empty think block, Gemma 4's empty
+    thought). chat.render appends Gemma 4's block when the template does not, so the rendered prompt cannot fail this
+    check; the template's own output can."""
+    if spec.base or item.messages is None or spec.chat_kwargs.get("enable_thinking") is not False:
         return None
-    if spec.family == "gemma4":
-        return spec.empty_thought in text
-    return "<think>\n\n</think>" in text
+    if spec.empty_thought:
+        return chat.template_thought(tok, spec, item)
+    return "<think>\n\n</think>" in chat.render(tok, spec, item)
 
 
 def top_tokens(tok: Any, logits: torch.Tensor, k: int = 5) -> list[list]:
@@ -87,7 +90,7 @@ def check_item(model: Any, tok: Any, spec: models.ModelSpec, item: Item) -> tupl
     rendered = chat.render(tok, spec, item)
     ids = chat.encode(tok, spec, rendered)
     rec: dict[str, Any] = {"id": item.id, "n_tokens": len(ids), "tail": rendered[-120:],
-                           "thinking_off_marker": thinking_marker(spec, rendered) if item.messages else None}  # fmt: skip
+                           "thinking_off_marker": thinking_marker(tok, spec, item)}  # fmt: skip
     x, mask = hooks.pad_left([ids], _pad(tok))
     rec["top5_next"] = top_tokens(tok, hooks.forward(model, x, mask).logits[0])
     rec["readouts"] = {}
@@ -177,7 +180,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         "digits_split_0_to_max": {"value": digits["splits_digits"], "n": p["max_digit"] + 1},
         "rendered_ok": {"k": rendered_ok, "n": len(items)},
         "readouts_ok": {"k": readout_ok, "n": readout_n},
-        "thinking_off_marker": {"k": sum(marker), "n": len(marker)},
+        "thinking_off_marker": {"k": sum(marker), "n": len(marker), "passed": sum(marker) == len(marker),
+                                "checks": "the chat template's own output (render adds Gemma 4's block if missing)"},
         "layer_scalars": desc["layer_scalars"],
     })  # fmt: skip
     failed = [t for t in self_tests if not t["passed"]]

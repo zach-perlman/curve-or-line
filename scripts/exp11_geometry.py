@@ -5,7 +5,8 @@ geometry.analyse at every harvested layer with reduced nulls (params n_null_swee
 neutral reference reads; dev-split CV R^2 of a linear readout of the level (training levels, dev items) per layer;
 candidate layers = the params.n_candidates best by that R^2, re-analysed with full nulls (n_null / n_boot_geometry)
 plus the organisation tests in params.organisation ({"additive": [N, k]} for budgets, {"coordinate": [e, K]} for
-lists). The sweep is exploratory; the steering layer comes from exp12's rule.
+lists). The sweep is exploratory: Benjamini-Hochberg at FDR params.bh_q over its layers' p_curve (and p_structure)
+names the discoveries (the smallest attainable p is 1 / (n_null_sweep + 1)); the steering layer comes from exp12's rule.
 
 Writes geometry.json, candidates.json (layers + R^2, read by exp12 pick), geometry_panel.json (explorer panel),
 kappa_by_layer.html/.json, summary.json.
@@ -16,8 +17,16 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from curveline import io, pipeline, plotting
+from curveline import io, pipeline, plotting, stats
 from curveline.run import JobSpec, get_logger
+
+
+def discoveries(geo: dict[int, dict[str, Any]], key: str, q: float) -> dict[str, Any]:
+    """Benjamini-Hochberg over the sweep's layers on p[key] (a missing p counts as 1): the layers discovered at FDR q."""
+    layers = sorted(geo)
+    pv = [1.0 if geo[k]["p"].get(key) is None else float(geo[k]["p"][key]) for k in layers]
+    hit = stats.bh(pv, q) if layers else []
+    return {"q": q, "p": key, "n_layers": len(layers), "layers": [k for k, h in zip(layers, hit, strict=True) if h]}
 
 
 def short(r: dict[str, Any], r2: float, n_null: int) -> dict[str, Any]:
@@ -80,8 +89,13 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "candidates": cands,
             "dev_r2_rows": int((h.split["dev"] & h.split["train"]).sum()),
             "sweep": {str(k): short(geo[k], r2[k], p["n_null_sweep"]) for k in h.layers},
+            "sweep_bh": {
+                key: {**discoveries(geo, key, p["bh_q"]), "min_attainable_p": 1 / (p["n_null_sweep"] + 1)}
+                for key in ("curve", "structure")
+            },
             "full": {str(k): short(full[k], r2[k], p["n_null"]) for k in cands},
             "organisation": {str(k): v for k, v in org.items()},
         },
     )
     log.info(f"candidates {cands}: " + ", ".join(f"L{k} {full[k]['verdict']}" for k in cands))
+    log.info(f"sweep BH (q {p['bh_q']}) on p_curve: layers {discoveries(geo, 'curve', p['bh_q'])['layers']}")

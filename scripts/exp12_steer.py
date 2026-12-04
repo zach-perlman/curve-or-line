@@ -1,21 +1,26 @@
 """exp12: generic steering. Stage "pick" chooses the layer on dev items; stage "confirm" runs every arm at it.
 
 pick (params.harvest, params.geometry): at each exp11 candidate layer, fit on dev training-level rows and steer dev
-rows to training levels with the calibrated line over the lambda grid; read the line's error at params.pick_kl (KL on
-neutral prompts) against the unsteered error -> efficacy; layer rule "earliest layer within rule_frac of the max of
-dev CV R^2 x efficacy" -> chosen_layer.json, which the human copies into the confirmatory spec as params.layer.
+rows to training levels with the calibrated line over the lambda grid; at the one lambda where the line's mean KL on
+neutral prompts reaches params.pick_kl, efficacy = pipeline.contrast_efficacy (how far readouts differ across targets
+as the target behaviours do, with the pull toward the task mean that every target shares removed; nan if pick_kl is
+below the smallest lambda's KL); layer rule "earliest layer within rule_frac of the max of dev CV R^2 x efficacy" ->
+chosen_layer.json, which the human copies into jobs/exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml (params.layer).
 
 confirm (params.harvest, params.layer): fit on training-level rows (leakage-checked), then test rows at training
 levels are steered to every held-out level (and the extrapolation level, analysed apart) by six arms through one hook,
-layer and position rule: unsteered, prompting (the task's prompt_arm), random (norm-matched; KL-matched in exp13),
-calibrated line, affine line (ACE origin = neutral prompts), curve (spline through training centroids), all as
-(1 - lam) h + lam target over params.lams, plus additive h + alpha v (params.mults). Readouts, per-item error against
+layer and position rule: unsteered, prompting (the task's prompt_arm), random (offset norm = RMS of the training steps, every level; KL-matched in exp13),
+calibrated line, affine (ACE projection: sets only the u-coordinate, h + lam (ref·u + s_ref(level) - h·u) u),
+curve (spline through training centroids); line, curve and random as (1 - lam) h + lam target; all over params.lams,
+plus additive h + alpha v (params.mults). Bootstrap units: params.cluster within params.strata. Readouts, error against
 the behaviour of real items at the target level, KL on the task rows and on neutral prompts; off-line sufficiency /
 necessity against random subspaces; Spokes-style sensitivity along the curve path with the model cast to fp32.
 
 Writes self_test.json and, for pick: chosen_layer.json, pick.json, layer_rule.html/.json, summary.json; for confirm:
-frontier.npz (all conditions x rows), per_item.jsonl, neutral_kl.jsonl, table.json, patching.json,
-discreteness.json, examples.jsonl + examples.html (fixed-seed rows, chosen before any result), summary.json.
+frontier.npz (all conditions x rows), per_item.jsonl, neutral_kl.jsonl, table.json, patching.json, examples.jsonl +
+examples.html (fixed-seed rows, chosen before any result), summary.json, then discreteness.json. summary.json is
+written BEFORE the fp32 discreteness step (the model cast can run out of memory); that step's error, if any, goes to
+discreteness.json and summary.json and never fails the run.
 """
 
 from __future__ import annotations
@@ -80,6 +85,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, run_dir: Path, spec: JobSpec) -> Non
 
 def run_confirm(ctx: pipeline.Ctx, hdir: Path, run_dir: Path, task: str) -> None:
     p, log = ctx.p, get_logger("exp12_steer")
+    assert p["layer"] is not None, "params.layer is not set: copy the pick run's chosen_layer.json layer into the spec"
     layer = int(p["layer"])
     h = pipeline.load_harvest(hdir, layers=[layer])
     io.write_json(run_dir / "self_test.json", pipeline.self_test(ctx.model, ctx.tok, h.rows, layer))
@@ -151,53 +157,61 @@ def run_confirm(ctx: pipeline.Ctx, hdir: Path, run_dir: Path, task: str) -> None
         intro="Rows chosen by seed before any result; readouts at the largest lambda of each arm, "
         "per target level (prompting: its one point).",
     )
-    d = p["discreteness"]
-    ctx.model.float()  # fp32 from the hooked layer on (bf16 rounding dominates finite differences)
-    di = pipeline.spread(rows, d["rows"], ctx.seed)
-    disc = pipeline.discreteness(
-        ctx.model,
-        ctx.tok,
-        layer=layer,
-        fit=out["fit"],
-        rows=[rows[i] for i in di],
-        ros=[out["ros"][i] for i in di],
-        acts=h.acts[layer],
-        per_step=d["per_step"],
-        bs=p["bs"],
-    )
-    io.write_json(run_dir / "discreteness.json", disc)
     T = len(out["targets"])
-    io.write_json(
-        run_dir / "summary.json",
-        {
-            "stage": "confirm",
-            "layer": layer,
-            "task": task,
-            "harvest": str(hdir),
-            "n_fit_rows": out["n_fit"],
-            "n_eval_rows": len(rows),
-            "n_eval_templates": len(set(res["template"])),
-            "targets": out["targets"],
-            "heldout_levels": out["heldout_levels"],
-            "extrap_level": out["extrap_level"],
-            "anchor_kl": out["anchor_kl"],
-            "arms": sorted(set(res["arm"].tolist())),
-            "lams": p["lams"],
-            "mults": p["mults"],
-            "unsteered_error": pipeline.mean_ci(
-                res["error"][res["arm"] == "unsteered"].ravel(),
-                np.tile(res["template"], T),
-                n_boot=p["n_boot"],
-                seed=ctx.seed,
-            ),
-            "patching": out["patching"],
-            "discreteness": {"dtype": disc["dtype"], "n_rows": disc["n_rows"]},
-            "fit": {"levels": out["fit"].levels, "k_pca": len(out["fit"].pca)},
-            "leakage_check": {"passed": True},
-            "kl_axis": p["kl_axis"],
-        },
-    )
+    u = out["units"]
+    summary = {
+        "stage": "confirm",
+        "layer": layer,
+        "task": task,
+        "harvest": str(hdir),
+        "n_fit_rows": out["n_fit"],
+        "n_eval_rows": len(rows),
+        "n_eval_templates": len(set(res["template"])),
+        "targets": out["targets"],
+        "heldout_levels": out["heldout_levels"],
+        "extrap_level": out["extrap_level"],
+        "anchor_kl": out["anchor_kl"],
+        "arms": sorted(set(res["arm"].tolist())),
+        "lams": p["lams"],
+        "mults": p["mults"],
+        "unsteered_error": pipeline.mean_ci(
+            res["error"][res["arm"] == "unsteered"].ravel(),
+            np.tile(u["cluster"], T),
+            strata=np.tile(u["stratum"], T) if "stratum" in u else None,
+            n_boot=p["n_boot"],
+            seed=ctx.seed,
+        ),
+        "bootstrap": {"cluster": p["cluster"], "strata": p["strata"], "n_clusters": len(set(u["cluster"]))},
+        "patching": out["patching"],
+        "discreteness": {"status": "pending"},
+        "fit": {"levels": out["fit"].levels, "k_pca": len(out["fit"].pca)},
+        "leakage_check": {"passed": True},
+        "kl_axis": p["kl_axis"],
+    }
+    io.write_json(run_dir / "summary.json", summary)  # before the fp32 step: a failure there cannot lose the run
     log.info(f"confirm at layer {layer}: {len(rows)} rows x {len(res['arm'])} conditions")
+    d = p["discreteness"]
+    try:
+        ctx.model.float()  # fp32 from the hooked layer on (bf16 rounding dominates finite differences)
+        di = pipeline.spread(rows, d["rows"], ctx.seed)
+        disc = pipeline.discreteness(
+            ctx.model,
+            ctx.tok,
+            layer=layer,
+            fit=out["fit"],
+            rows=[rows[i] for i in di],
+            ros=[out["ros"][i] for i in di],
+            acts=h.acts[layer],
+            per_step=d["per_step"],
+            bs=p["bs"],
+        )
+        summary["discreteness"] = {"status": "ok", "dtype": disc["dtype"], "n_rows": disc["n_rows"]}
+    except Exception as e:  # recorded, never fatal: the steering results are already on disk
+        log.warning(f"discreteness step failed: {type(e).__name__}: {e}")
+        disc = {"error": f"{type(e).__name__}: {e}"}
+        summary["discreteness"] = {"status": "error", "error": disc["error"]}
+    io.write_json(run_dir / "discreteness.json", disc)
+    io.write_json(run_dir / "summary.json", summary)
 
 
 def main(spec: JobSpec, run_dir: Path) -> None:

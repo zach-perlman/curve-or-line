@@ -18,6 +18,12 @@ Conventions
 - Errors are readouts.target_error of a row's readout against the mean readout of REAL unsteered rows at the target
   level (readouts.behaviour_table over all harvested rows). Readout means are non-negative (probabilities, counts, a
   month index), so target_error of a zero readout is the target behaviour itself (target_values).
+- KL budgets are read on each arm's own lambda grid (lam > 0). A budget below the smallest lambda's KL is "unreached":
+  no number and no verdict (never interpolated toward the unsteered point). "line enough" also needs the steerability
+  gate: unsteered error minus the better arm's error must exceed the SESOI (lower 95% bound), else "not steerable".
+- Bootstrap units: params.cluster names an Item field per row ("template", "id", "meta.base"), resampled within
+  params.strata (or unstratified); with fewer than stats.SMALL_G clusters the wider of the bootstrap and a t interval
+  on cluster means is used (stats.small_g_ci).
 - Every summary number is a dict with its n and a CI ({mean, lo, hi, n, n_clusters} or {rate, lo, hi, k, n}).
 """
 
@@ -36,6 +42,7 @@ import torch
 
 from curveline import chat, geometry, hooks, io, models, plotting, readouts, stats, steer
 from curveline.readouts import Readout
+from curveline.run import get_logger
 from curveline.tasks import abc, base, budget, confidence, length, linepos, lists, months, neutral, refusal
 from curveline.tasks.base import Item
 
@@ -49,8 +56,9 @@ TASKS: dict[str, Any] = {
     "linepos": linepos,
     "months": months,
 }
-REPLACE_ARMS = ("random", "line", "affine", "curve")  # replacement form (1 - lam) h + lam target
-ARMS = ("unsteered", "prompting", *REPLACE_ARMS, "additive")
+LAMBDA_ARMS = ("random", "line", "affine", "curve")  # steer.arm_fn families indexed by lam
+ARMS = ("unsteered", "prompting", *LAMBDA_ARMS, "additive")
+GATED = ("line_vs_curve", "affine_vs_curve")  # "line enough" only after the steerability gate
 EditFn = Callable[[Any], Any]
 
 # Parameters of every stage (job specs override them in `params`; params_of merges).
@@ -81,13 +89,14 @@ DEFAULTS: dict[str, Any] = {
     "n_boot_geometry": 1000,
     "n_candidates": 6,
     "organisation": {},
+    "bh_q": 0.1,
     # steering (exp12, exp01)
     "readout": None,
     "target": "behaviour",
     "behaviour_by": None,
     "period": None,
     "arms": ["prompting", "random", "line", "affine", "curve", "additive"],
-    "lams": [0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0],
+    "lams": [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0],
     "mults": [0.25, 0.5, 1.0, 1.5, 2.0, 3.0],
     "kl_axis": "neutral",
     "pick_kl": 0.05,
@@ -101,6 +110,9 @@ DEFAULTS: dict[str, Any] = {
     "discreteness": {"rows": 8, "per_step": 4},
     "n_examples": 8,
     "n_boot": 10_000,
+    # bootstrap units (exp12-13, exp01): an Item field per row ("template", "id", "meta.base"); strata: one too, or None
+    "cluster": "template",
+    "strata": None,
     # analysis (exp13, exp01): "anchor" = the prompting arm's KL on neutral prompts
     "primary_budget": "anchor",
     "family": [["line_vs_curve", "anchor"], ["affine_vs_curve", "anchor"]],
@@ -114,7 +126,7 @@ SMOKE: dict[str, Any] = {
     "n_null": 19,
     "n_boot_geometry": 19,
     "n_candidates": 2,
-    "lams": [1.0],
+    "lams": [0.01, 1.0],
     "mults": [1.0],
     "n_pick": 8,
     "n_eval": 8,
@@ -136,26 +148,31 @@ def mean_ci(
     values: Sequence[float] | np.ndarray,
     clusters: Sequence[Any] | np.ndarray | None = None,
     *,
+    strata: Sequence[Any] | np.ndarray | None = None,
     n_boot: int = 10_000,
     seed: int = 0,
     level: float = 0.95,
 ) -> dict[str, Any]:
-    """Mean with a percentile CI from the two-stage cluster bootstrap (clusters, then items); nan values dropped."""
+    """Mean with a percentile CI from the two-stage cluster bootstrap (clusters within strata, then items); nan values
+    dropped. Fewer than stats.SMALL_G clusters: the wider of that and the t interval on cluster means ("method")."""
     v = np.asarray(values, float)
     c = np.arange(len(v)) if clusters is None else np.asarray(clusters)
     ok = np.isfinite(v)
     v, c = v[ok], c[ok]
+    st = None if strata is None else np.asarray(strata)[ok]
     if len(v) == 0:
         return {"mean": None, "lo": None, "hi": None, "n": 0, "n_clusters": 0, "level": level}
-    draws = stats.cluster_bootstrap(v, c, np.mean, n_boot, seed)
-    lo, hi = np.quantile(draws, [(1 - level) / 2, (1 + level) / 2])
+    draws = stats.cluster_bootstrap(v, c, np.mean, n_boot, seed, strata=st)
+    ci = stats.small_g_ci(np.quantile(draws, [(1 - level) / 2, (1 + level) / 2]), v, c, level)
     return {
         "mean": float(v.mean()),
-        "lo": float(lo),
-        "hi": float(hi),
+        "lo": ci["ci"][0],
+        "hi": ci["ci"][1],
         "n": len(v),
-        "n_clusters": len(np.unique(c)),
+        "n_clusters": ci["n_clusters"],
         "level": level,
+        "method": ci["method"],
+        **({"boot": ci["boot"], "t": ci["t"]} if ci["t"] is not None else {}),
     }
 
 
@@ -171,7 +188,7 @@ def fmt(d: dict[str, Any] | None, digits: int = 3) -> str:
         return "n/a"
     value = d.get("mean", d.get("rate", d.get("estimate")))
     if value is None or (isinstance(value, float) and not math.isfinite(value)):
-        return f"n/a (n={d.get('n', 0)})"
+        return f"{d['verdict']}: {d.get('note', '')}" if "verdict" in d else f"n/a (n={d.get('n', 0)})"
 
     def f(x: Any) -> str:
         return "n/a" if x is None else f"{x:.{digits}f}"
@@ -297,14 +314,20 @@ def make_rows(
     level_range: Sequence[float] | None = None,
     max_reads: int | None = None,
     seed: int = 0,
+    dropped: dict[str, int] | None = None,
 ) -> list[Row]:
     """Rows of the items at read `read` (None: every read of the item), levels from `level_key` (default the item's),
-    binned to `level_bin`, kept inside `level_range` [lo, hi]; at most max_reads (seeded) reads per item."""
+    binned to `level_bin`, kept inside `level_range` [lo, hi]; at most max_reads (seeded) reads per item.
+
+    A marker read (multi-read raw items: linepos, abc) is kept only if its token ends exactly at the read character
+    (as tasks.abc.aligned): a token running past it already holds the next character, whose probability the readout
+    asks for (Qwen's pre-tokenizer glues punctuation to a following newline). `dropped`, if given, gets item id ->
+    reads dropped that way."""
     rng = np.random.default_rng(seed)
     out: list[Row] = []
     for it in items:
         text = chat.render(tok, spec, it)
-        ids = chat.encode(tok, spec, text)
+        ids, spans = chat.encode_with_offsets(tok, text, spec.bos)
         key = level_key or it.level_key
         names = [read] if read else list(it.read)
         if max_reads is not None and len(names) > max_reads:
@@ -318,6 +341,10 @@ def make_rows(
             if n in ("decision", "question"):
                 row = Row(f"{it.id}@{n}", it.id, it.template, n, float(it.levels[key]), ids, -1, cov)
             elif n in marks:  # multi-read raw item: per-read levels in gold["pos_levels"], aligned with item.read
+                if spans[pos[n]][1] != marks[n] + 1:
+                    if dropped is not None:
+                        dropped[it.id] = dropped.get(it.id, 0) + 1
+                    continue
                 i = it.read.index(n)
                 per = {k: float(v[i]) for k, v in it.gold["pos_levels"].items()}
                 level = per.pop(key) if key in per else float(it.levels[key])
@@ -558,11 +585,13 @@ def harvest(
 
 
 def dev_r2(acts: np.ndarray, levels: np.ndarray, items: np.ndarray, mask: np.ndarray, seed: int = 0) -> float:
-    """Cross-validated R^2 of a linear (ridge) readout of the level from the rows in mask (folds by item)."""
+    """Cross-validated R^2 of a linear (ridge) readout of the level VALUE from the rows in mask (folds by item)."""
     n_items = len(np.unique(items[mask]))
     if n_items < 2 or len(np.unique(levels[mask])) < 2:
         return math.nan
-    return geometry.probe_scores(acts[mask], levels[mask], items[mask], n_folds=min(5, n_items), seed=seed)[1]
+    return geometry.probe_scores(acts[mask], levels[mask], items[mask], n_folds=min(5, n_items), seed=seed, value=True)[
+        1
+    ]
 
 
 def candidates(r2: dict[int, float], n: int) -> list[int]:
@@ -667,7 +696,8 @@ def planted_line(acts: np.ndarray, levels: np.ndarray, *, spacing: str, seed: in
 def fit_arms(
     acts: np.ndarray, levels: np.ndarray, off: np.ndarray | None, *, k_pca: int = 3, seed: int = 0
 ) -> steer.Fit:
-    """steer.fit on TRAINING rows; `off` rows (the ACE "off" class, e.g. neutral prompts) set the affine origin."""
+    """steer.fit on TRAINING rows; `off` rows (the ACE "off" class, e.g. neutral prompts) set the reference, whose
+    projection on the line direction is the affine arm's origin (steer.affine_coord)."""
     if off is None or len(off) == 0:
         return steer.fit(acts, levels, k_pca=k_pca, seed=seed)
     X = np.vstack([acts, off])
@@ -747,8 +777,10 @@ def steer_eval(
 ) -> dict[str, Any]:
     """Every arm x lambda x target level on the same rows through the same hook, layer and positions. Returns arrays
     over conditions C (arm, lam, target) and rows n: value [C, n], error [C, n], kl_task [C, n], kl_neutral [C, m]
-    (m neutral rows), plus the rows' own level, template and id. "unsteered" is lam 0 at each target; additive uses
-    mults: alpha = mult x (s(target) - s(row level)) along the line direction (neutral rows: the rms of that)."""
+    (m neutral rows), plus the rows' own level, template and id. "unsteered" is lam 0 at each target; the
+    LAMBDA_ARMS are steer.arm_fn (line, curve, random: replacement toward a target point; affine: ACE projection of
+    the u-coordinate); additive uses mults: alpha = mult x (s(target) - s(row level)) along the line direction
+    (neutral rows: the rms of that)."""
     n = len(rows)
     clean = measure(model, tok, rows, ros=ros, keep=True, bs=bs)
     clean_n = measure(model, tok, neutral, keep=True, bs=bs)["lp"]
@@ -787,10 +819,9 @@ def steer_eval(
     for h in targets:
         add("unsteered", 0.0, h, clean["value"], zeros_n, zeros_m)
         for arm in arms:
-            if arm in REPLACE_ARMS:
-                t = steer.target(fit, arm, h, rng=seed)
+            if arm in LAMBDA_ARMS:
                 for lam in lams:
-                    fn = steer.replace_fn(t, lam)
+                    fn = steer.arm_fn(fit, arm, h, lam, rng=seed)
                     add(arm, lam, h, *run(lambda i, fn=fn: fn, fn))
             elif arm == "additive":
                 shift = {q: step(fit, h) - step(fit, q) for q in set(src.tolist())}
@@ -834,14 +865,17 @@ def patching(
     seed: int = 0,
     n_boot: int = 10_000,
     bs: int = 8,
+    clusters: np.ndarray | None = None,
+    strata: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Off-line component patches against random subspaces of the same dimension, inside and outside the top activation
     PCs (steer.offline_fns, steer.random_subspace_fns). Sufficiency: rows at their own level get a target level's
     component (target_acts: real activations at that level); effect = unsteered error - patched error (positive =
     moved toward the target). Full patch: the whole state replaced by target_acts. Necessity: the off-line component
-    mean-ablated; effect = error against the row's own level, after - before."""
+    mean-ablated; effect = error against the row's own level, after - before. CIs: bootstrap over `clusters` (default
+    the rows' templates) within `strata`, small-G t check (mean_ci)."""
     src = np.array([r.level for r in rows])
-    tmpl = np.array([r.template for r in rows])
+    tmpl = np.array([r.template for r in rows]) if clusters is None else np.asarray(clusters)
     v0 = measure(model, tok, rows, ros=ros, bs=bs)["value"]
 
     def err(v: np.ndarray, lv: np.ndarray) -> np.ndarray:
@@ -875,27 +909,19 @@ def patching(
     nec = {"offline": err(run(steer.offline_fns(fit, fit.mean)[1]), src) - e_own}
     for where in ("inside", "outside"):
         nec[f"random_{where}"] = mean_of(randoms(fit.mean, 1, where), src) - e_own
-    pairs = np.tile(tmpl, len(targets))
+    T = len(targets)
+    st = None if strata is None else np.asarray(strata)
     out: dict[str, Any] = {"dim": int(len(fit.pca) - 1), "n_random": n_random, "sufficiency": {}, "necessity": {}}
-    for kind, d, clusters in (
-        ("sufficiency", {k: np.concatenate(v) for k, v in suff.items()}, pairs),
-        ("necessity", nec, tmpl),
-    ):
+    for kind, d, cl, sa in (
+        ("sufficiency", {k: np.concatenate(v) for k, v in suff.items()}, np.tile(tmpl, T), None if st is None else np.tile(st, T)),
+        ("necessity", nec, tmpl, st),
+    ):  # fmt: skip
         for name, v in d.items():
-            out[kind][name] = mean_ci(v, clusters, n_boot=n_boot, seed=seed)
+            out[kind][name] = mean_ci(v, cl, strata=sa, n_boot=n_boot, seed=seed)
         for where in ("inside", "outside"):
-            a, b = d["offline"], d[f"random_{where}"]
-            ok = np.isfinite(a) & np.isfinite(b)
-            if ok.sum() >= 2:
-                est, lo, hi = stats.paired_diff_ci(a[ok], b[ok], clusters[ok], level=0.95, n_boot=n_boot, seed=seed)
-                out[kind][f"offline_minus_random_{where}"] = {
-                    "mean": est,
-                    "lo": lo,
-                    "hi": hi,
-                    "n": int(ok.sum()),
-                    "n_clusters": len(np.unique(clusters[ok])),
-                    "level": 0.95,
-                }
+            diff = d["offline"] - d[f"random_{where}"]
+            if np.isfinite(diff).sum() >= 2:
+                out[kind][f"offline_minus_random_{where}"] = mean_ci(diff, cl, strata=sa, n_boot=n_boot, seed=seed)
     diffs = [out["sufficiency"].get(f"offline_minus_random_{w}") for w in ("inside", "outside")]
     out["beyond_random"] = all(d is not None and d["lo"] > 0 for d in diffs)
     return out
@@ -956,68 +982,160 @@ def _kl_axis(res: dict[str, Any], c: int | np.integer, axis: str) -> float:
     return float(np.mean(res["kl_neutral"][c] if axis == "neutral" else res["kl_task"][c]))
 
 
+def _bracket(kl: Sequence[float], budget: float) -> tuple[str, int, int, float]:
+    """(status, lo, hi, w) for reading a lambda grid (its KL made monotone) at `budget`: "unreached" below the first
+    lambda's KL (lo = hi = -1: the grid says nothing there, so nothing is read toward the unsteered point), "capped"
+    past the last lambda's KL (the last point), else "interpolated" with weight w on point hi."""
+    k = np.maximum.accumulate(np.asarray(kl, float))
+    if budget < k[0]:
+        return "unreached", -1, -1, math.nan
+    j = int(np.searchsorted(k, budget))
+    if j >= len(k):
+        return "capped", len(k) - 1, len(k) - 1, 1.0
+    if j == 0 or k[j] == budget:
+        return "interpolated", j, j, 1.0
+    return "interpolated", j - 1, j, float((budget - k[j - 1]) / (k[j] - k[j - 1]))
+
+
+def _grid(res: dict[str, Any], arm: str, h: float) -> list[int]:
+    """Conditions of a lambda arm at target h with lam > 0, by lam (lam 0 is the unsteered point, never read)."""
+    at = (res["arm"] == arm) & (res["target"] == h) & (np.nan_to_num(res["lam"].astype(float)) > 0)
+    return sorted(np.flatnonzero(at).tolist(), key=lambda c: float(res["lam"][c]))
+
+
+def _units_of(res: dict[str, Any], T: int) -> dict[str, Any]:
+    """Template, bootstrap cluster and stratum of each (target, row) pair: the rows' own, tiled over T targets."""
+    cl = res.get("cluster", res["template"])
+    return {
+        "template": np.tile(res["template"], T),
+        "cluster": np.tile(cl, T),
+        "stratum": np.tile(res["stratum"], T) if "stratum" in res else None,
+    }
+
+
 def at_budget(res: dict[str, Any], arm: str, budget: float, axis: str = "neutral") -> dict[str, Any]:
     """Per (target, row) error and value of `arm` at KL = budget: each row's error interpolated linearly between the
-    two lambdas whose mean KL brackets the budget (lambda 0 = unsteered, KL 0). Not reached: the largest lambda.
-    Prompting has one point per target, used whatever its KL ("within" says if it is under the budget)."""
-    errs, vals, lam_at, reached = [], [], {}, True
-    for h in sorted(set(res["target"].tolist())):
-        at = res["target"] == h
+    two lambdas (> 0) whose mean KL brackets the budget. Below the smallest lambda's KL a target is "unreached": nan,
+    never interpolated toward the unsteered point (`unreached` lists those targets; comparisons give no verdict).
+    Past the largest lambda's KL: the largest lambda ("capped"). Prompting has one point per target, used whatever
+    its KL ("within" or "over" the budget); unsteered is lambda 0. `reached`: every target interpolated or within."""
+    targets = sorted(set(res["target"].tolist()))
+    n = len(res["template"])
+    errs, vals, lam_at, status = [], [], {}, {}
+    for h in targets:
         if arm in ("prompting", "unsteered"):
-            cs = np.flatnonzero(at & (res["arm"] == arm))
+            cs = np.flatnonzero((res["target"] == h) & (res["arm"] == arm))
             if len(cs) == 0:
                 return {}
             errs.append(res["error"][cs[0]])
             vals.append(res["value"][cs[0]])
             lam_at[h] = None if arm == "prompting" else 0.0
-            reached = reached and _kl_axis(res, cs[0], axis) <= budget
+            status[h] = "within" if _kl_axis(res, cs[0], axis) <= budget else "over"
             continue
-        cs = [int(np.flatnonzero(at & (res["arm"] == "unsteered"))[0])]
-        cs += sorted(np.flatnonzero(at & (res["arm"] == arm)).tolist(), key=lambda c: res["lam"][c])
-        if len(cs) == 1:
+        cs = _grid(res, arm, h)
+        if not cs:
             return {}
-        kl = np.maximum.accumulate([_kl_axis(res, c, axis) for c in cs])
-        j = int(np.searchsorted(kl, budget))
-        if j >= len(cs):
-            reached, j, w = False, len(cs) - 1, 1.0
-            lo_c = hi_c = cs[-1]
-        elif j == 0 or kl[j] == kl[j - 1]:
-            lo_c = hi_c = cs[j]
-            w = 1.0
-        else:
-            lo_c, hi_c = cs[j - 1], cs[j]
-            w = (budget - kl[j - 1]) / (kl[j] - kl[j - 1])
-        errs.append((1 - w) * res["error"][lo_c] + w * res["error"][hi_c])
-        vals.append((1 - w) * res["value"][lo_c] + w * res["value"][hi_c])
-        lam_at[h] = float((1 - w) * res["lam"][lo_c] + w * res["lam"][hi_c])
-    T = len(errs)
+        st, lo, hi, w = _bracket([_kl_axis(res, c, axis) for c in cs], budget)
+        status[h] = st
+        if st == "unreached":
+            errs.append(np.full(n, math.nan))
+            vals.append(np.full(n, math.nan))
+            lam_at[h] = None
+            continue
+        a, b = cs[lo], cs[hi]
+        errs.append((1 - w) * res["error"][a] + w * res["error"][b])
+        vals.append((1 - w) * res["value"][a] + w * res["value"][b])
+        lam_at[h] = float((1 - w) * res["lam"][a] + w * res["lam"][b])
     return {
         "error": np.concatenate(errs),
         "value": np.concatenate(vals),
         "lam": lam_at,
-        "reached": reached,
-        "template": np.tile(res["template"], T),
-        "target": np.repeat(sorted(set(res["target"].tolist())), len(res["template"])),
+        "status": status,
+        "reached": all(s in ("interpolated", "within") for s in status.values()),
+        "unreached": [h for h, s in status.items() if s == "unreached"],
+        "target": np.repeat(targets, n),
+        **_units_of(res, len(targets)),
     }
 
 
-def compare(a: np.ndarray, b: np.ndarray, clusters: np.ndarray, sesoi: float, *, n_boot: int, seed: int) -> dict:
-    """stats.decide on diff = a - b (per pair, cluster bootstrap over templates), with bootstrap p-values for
-    equivalence (TOST: max of P(diff <= -sesoi), P(diff >= sesoi)) and for "b better" (P(diff <= sesoi))."""
+def compare(
+    a: np.ndarray,
+    b: np.ndarray,
+    clusters: np.ndarray,
+    sesoi: float,
+    *,
+    strata: np.ndarray | None = None,
+    steerable: bool | None = None,
+    n_boot: int,
+    seed: int,
+) -> dict:
+    """stats.decide on diff = a - b per (target, row) pair: cluster bootstrap (clusters within strata), the small-G t
+    check, bootstrap p-values for equivalence (TOST) and for "b better" (P(diff <= sesoi)), and the steerability gate
+    (`steerable`: see steerability)."""
     d = np.asarray(a, float) - np.asarray(b, float)
     ok = np.isfinite(d)
     d, c = d[ok], np.asarray(clusters)[ok]
+    st = None if strata is None else np.asarray(strata)[ok]
     if len(d) < 2:
         return {"verdict": "n/a", "n": len(d)}
-    draws = stats.cluster_bootstrap(d, c, np.mean, n_boot, seed)
-    out = stats.decide(draws, sesoi, estimate=float(d.mean()))
-    out.update(
-        n=len(d),
-        n_clusters=len(np.unique(c)),
-        p_equiv=float(max(np.mean(draws <= -sesoi), np.mean(draws >= sesoi))),
-        p_superior=float(np.mean(draws <= sesoi)),
-    )
+    draws = stats.cluster_bootstrap(d, c, np.mean, n_boot, seed, strata=st)
+    out = stats.decide(draws, sesoi, estimate=float(d.mean()), values=d, clusters=c, steerable=steerable)
+    out.update(n=len(d), n_clusters=len(np.unique(c)))
     return out
+
+
+def steerability(m: dict[str, dict], arms: Sequence[str], sesoi: float, *, n_boot: int, seed: int) -> dict[str, Any]:
+    """Gate for "line enough": per (target, row) pair, unsteered error minus the error of the better of `arms` (lower
+    mean) at this budget; steerable iff its lower 95% bound (bootstrap, or the wider small-G t interval) exceeds the
+    SESOI. Otherwise both arms sit near the unsteered point and their equivalence says nothing about lines and curves.
+    No unsteered rows: not steerable."""
+    if "unsteered" not in m or any(a not in m for a in arms):
+        return {"steerable": False, "note": "no unsteered rows at this budget"}
+
+    def mean_error(a: str) -> float:
+        e = m[a]["error"]
+        return float(np.nanmean(e)) if np.isfinite(e).any() else math.inf
+
+    best = min(arms, key=mean_error)
+    d = m["unsteered"]["error"] - m[best]["error"]
+    ci = mean_ci(d, m[best]["cluster"], strata=m[best]["stratum"], level=0.95, n_boot=n_boot, seed=seed)
+    return {**ci, "best": best, "sesoi": sesoi, "steerable": ci["lo"] is not None and ci["lo"] > sesoi}
+
+
+def contrast_efficacy(
+    res: dict[str, Any], arm: str, budget: float, table: dict, *, axis: str = "neutral", period: float | None = None
+) -> dict[str, Any]:
+    """Level-specific efficacy of `arm` at ONE lambda for every target (where its KL, averaged over targets, reaches
+    `budget`): 1 - sum (e - e_row)^2 / sum (b - b_row)^2 over rows and targets, with b the target behaviour, e the
+    signed error (readout - b, wrapped with a period) and _row the mean over targets within a row. Centring within a
+    row removes whatever moves a row's readout alike for every target, above all the replacement form's shared pull
+    toward the task mean, so this measures only whether different targets give readouts that differ as their target
+    behaviours do: 1 = tracks them, 0 = no level-specific effect (or a 2x overshoot), < 0 = worse than none. nan when
+    the budget is below the smallest lambda's KL ("unreached")."""
+    targets = sorted(set(res["target"].tolist()))
+    grids = [_grid(res, arm, h) for h in targets]
+    lams = [float(res["lam"][c]) for c in grids[0]] if grids else []
+    if len(targets) < 2 or not lams or any([float(res["lam"][c]) for c in g] != lams for g in grids):
+        return {"efficacy": math.nan, "lam": None, "status": "n/a"}
+    kl = [float(np.mean([_kl_axis(res, g[i], axis) for g in grids])) for i in range(len(lams))]
+    st, lo, hi, w = _bracket(kl, budget)
+    if st == "unreached":
+        return {"efficacy": math.nan, "lam": None, "status": st, "kl": kl}
+    A = np.stack([(1 - w) * res["value"][g[lo]] + w * res["value"][g[hi]] for g in grids])  # [targets, rows]
+    B = np.stack([target_values(table, np.full(A.shape[1], h), res.get("by")) for h in targets])
+    e = A - B
+    if period is not None:
+        e = (e + period / 2) % period - period / 2
+    ok = np.isfinite(e).all(0) & np.isfinite(B).all(0)  # rows with every target read
+    num = float(((e[:, ok] - e[:, ok].mean(0)) ** 2).sum())
+    den = float(((B[:, ok] - B[:, ok].mean(0)) ** 2).sum())
+    return {
+        "efficacy": 1 - num / den if den > 0 else math.nan,
+        "lam": float((1 - w) * lams[lo] + w * lams[hi]),
+        "status": st,
+        "kl": kl,
+        "n_rows": int(ok.sum()),
+    }
 
 
 def worse_share(res: dict[str, Any], m: dict[str, Any], table: dict, period: float | None) -> dict[str, Any]:
@@ -1046,9 +1164,10 @@ def analyse_arms(
     n_boot: int = 10_000,
     seed: int = 0,
 ) -> dict[str, Any]:
-    """Errors at each KL budget per arm, the paired decisions (line vs curve, affine vs curve; random, unsteered and
-    prompting vs line as controls), the share moved the wrong way, and Holm across the confirmatory family
-    [(comparison, budget name)]."""
+    """Errors at each KL budget per arm, the paired decisions (line vs curve, affine vs curve, both behind the
+    steerability gate; random, unsteered and prompting vs line as controls), the share moved the wrong way, and Holm
+    across the confirmatory family [(comparison, budget name)]. A comparison with an arm below its lambda grid at the
+    budget is "unreached" (no verdict, not in Holm)."""
     arms = [a for a in ARMS if a in set(res["arm"].tolist())]
     comparisons = {
         "line_vs_curve": ("line", "curve"),
@@ -1065,16 +1184,36 @@ def analyse_arms(
         entry: dict[str, Any] = {"budget": b, "arms": {}, "comparisons": {}}
         for a, v in m.items():
             entry["arms"][a] = {
-                "error": mean_ci(v["error"], v["template"], n_boot=n_boot, seed=seed),
+                "error": mean_ci(v["error"], v["cluster"], strata=v["stratum"], n_boot=n_boot, seed=seed),
                 "reached": v["reached"],
+                "status": v["status"],
                 "lam": v["lam"],
                 "moved_wrong_way": worse_share(res, v, table, period),
             }
         for name, (x, y) in comparisons.items():
-            if x in m and y in m:
-                entry["comparisons"][name] = compare(
-                    m[x]["error"], m[y]["error"], m[x]["template"], sesoi, n_boot=n_boot, seed=seed
-                )
+            if x not in m or y not in m:
+                continue
+            below = sorted(set(m[x]["unreached"]) | set(m[y]["unreached"]))
+            if below:
+                entry["comparisons"][name] = {
+                    "verdict": "unreached",
+                    "unreached_targets": below,
+                    "note": f"budget {b:.4g} nats is below the smallest lambda's KL at these targets: no verdict",
+                }
+                continue
+            gate = steerability(m, (x, y), sesoi, n_boot=n_boot, seed=seed) if name in GATED else None
+            entry["comparisons"][name] = compare(
+                m[x]["error"],
+                m[y]["error"],
+                m[x]["cluster"],
+                sesoi,
+                strata=m[x]["stratum"],
+                steerable=None if gate is None else gate["steerable"],
+                n_boot=n_boot,
+                seed=seed,
+            )
+            if gate is not None:
+                entry["comparisons"][name]["steerability"] = gate
         out["by_budget"][bname] = entry
     fam = [(c, b) for c, b in family if "p_equiv" in out["by_budget"].get(b, {}).get("comparisons", {}).get(c, {})]
     if fam:
@@ -1086,7 +1225,7 @@ def analyse_arms(
                 "budget": b,
                 "p_equiv_holm": float(e),
                 "p_superior_holm": float(s),
-                "line_enough": bool(e < 0.05),
+                "line_enough": bool(e < 0.05) and x.get("steerable") is not False,
                 "curve_better": bool(s < 0.025),
                 "verdict": x["verdict"],
             }
@@ -1098,28 +1237,30 @@ def analyse_arms(
 def frontier(res: dict[str, Any], axis: str = "neutral", n_boot: int = 1000, seed: int = 0) -> dict[str, Any]:
     """Per arm and lambda: mean KL over targets and mean error over (target, row) pairs with a cluster CI."""
     out: dict[str, Any] = {}
-    T = len(set(res["target"].tolist()))
-    tmpl = np.tile(res["template"], T)
+    n = len(res["template"])
+    u = _units_of(res, len(set(res["target"].tolist())))
     for arm in [a for a in ARMS if a in set(res["arm"].tolist())]:
         lams = sorted({float(x) for x in res["lam"][res["arm"] == arm]}, key=lambda x: (math.isnan(x), x))
         pts: dict[str, list] = {"lam": [], "kl": [], "error": [], "lo": [], "hi": []}
         for lam in lams:
             sel = (res["arm"] == arm) & ((res["lam"] == lam) | (np.isnan(res["lam"]) & math.isnan(lam)))
             cs = np.flatnonzero(sel)
+            k = len(cs) * n
             e = mean_ci(
                 np.concatenate([res["error"][c] for c in cs]),
-                tmpl[: len(cs) * len(res["template"])],
+                u["cluster"][:k],
+                strata=None if u["stratum"] is None else u["stratum"][:k],
                 n_boot=n_boot,
                 seed=seed,
             )
-            for k, v in (
+            for key, v in (
                 ("lam", lam),
                 ("kl", float(np.mean([_kl_axis(res, c, axis) for c in cs]))),
                 ("error", e["mean"]),
                 ("lo", e["lo"]),
                 ("hi", e["hi"]),
             ):
-                pts[k].append(v)
+                pts[key].append(v)
         out[arm] = pts
     return out
 
@@ -1204,7 +1345,8 @@ def subsample(idx: np.ndarray, levels: np.ndarray, n: int | None, seed: int) -> 
 
 @dataclass
 class Harvest:
-    """Rows, their fp32 reads per layer, neutral reference reads, unsteered readout values and splits."""
+    """Rows, their fp32 reads per layer, neutral reference reads, unsteered readout values and splits; `dropped` =
+    item id -> marker reads dropped because their token runs past the read character (make_rows)."""
 
     rows: list[Row]
     neutral: list[Row]
@@ -1213,6 +1355,11 @@ class Harvest:
     ref: dict[int, np.ndarray]
     values: dict[str, np.ndarray]
     split: dict[str, Any]
+    dropped: dict[str, int] = field(default_factory=dict)
+
+    def dropped_reads(self) -> dict[str, Any]:
+        """{total, items, per_item} of the dropped misaligned reads, for summary.json."""
+        return {"total": sum(self.dropped.values()), "items": len(self.dropped), "per_item": dict(self.dropped)}
 
     @property
     def levels(self) -> np.ndarray:
@@ -1264,6 +1411,7 @@ def build_harvest(ctx: Ctx, items: Sequence[Item]) -> Harvest:
     """Rows of the items (params read, level_key, level_bin, level_range, max_reads, per_level), splits, neutral rows,
     and one hooked pass reading params.layers (plus the readouts) on both."""
     p = ctx.p
+    dropped: dict[str, int] = {}
     rows = make_rows(
         ctx.tok,
         ctx.spec,
@@ -1274,7 +1422,12 @@ def build_harvest(ctx: Ctx, items: Sequence[Item]) -> Harvest:
         level_range=p["level_range"],
         max_reads=p["max_reads"],
         seed=ctx.seed,
+        dropped=dropped,
     )
+    if dropped:
+        get_logger("pipeline").info(
+            f"dropped {sum(dropped.values())} reads in {len(dropped)} items: token runs past the read character"
+        )
     rows = per_level(rows, p["per_level"], ctx.seed)
     split = splits(rows, **p["split"], seed=ctx.seed)
     nrows = neutral_rows(ctx.tok, ctx.spec, neutral_items(ctx.spec, p["n_neutral"]), p["neutral_positions"])
@@ -1282,7 +1435,7 @@ def build_harvest(ctx: Ctx, items: Sequence[Item]) -> Harvest:
     ros = {name: readouts_of(ctx.tok, ctx.spec, ctx.items, rows, name) for name in p["readouts"]}
     acts, values = harvest(ctx.model, ctx.tok, rows, layers, ros, p["bs"])
     ref, _ = harvest(ctx.model, ctx.tok, nrows, layers, {}, p["bs"])
-    return Harvest(rows, nrows, layers, acts, ref, values, split)
+    return Harvest(rows, nrows, layers, acts, ref, values, split, dropped)
 
 
 def save_harvest(run_dir: Path, h: Harvest, items: Sequence[Item]) -> None:
@@ -1300,6 +1453,7 @@ def save_harvest(run_dir: Path, h: Harvest, items: Sequence[Item]) -> None:
             "layers": h.layers,
             "readouts": list(h.values),
             **{k: v for k, v in h.split.items() if not isinstance(v, np.ndarray)},
+            "dropped_reads": h.dropped_reads(),
         },
     )
 
@@ -1319,6 +1473,7 @@ def load_harvest(run_dir: Path, layers: Sequence[int] | None = None) -> Harvest:
         ref={k: f["ref"] for k, f in files.items()},
         values={k[6:]: v for k, v in meta.items() if k.startswith("value_")},
         split=split,
+        dropped=info.get("dropped_reads", {}).get("per_item", {}),
     )
 
 
@@ -1352,19 +1507,49 @@ def table_of(ctx: Ctx, h: Harvest) -> dict:
     return behaviour(h.values[ctx.p["readout"]], h.levels, h.by(ctx.p["behaviour_by"]), ctx.p["target"])
 
 
+def units(ctx: Ctx, rows: Sequence[Row]) -> dict[str, np.ndarray]:
+    """Bootstrap units of rows from their items: "cluster" (params.cluster) and, with params.strata, "stratum"; each
+    names an Item field ("template", "id", "meta.base", ...). A missing field raises (it would pool every row)."""
+
+    def field_of(key: str) -> np.ndarray:
+        vals = [_field(ctx.items[r.item], key) for r in rows]
+        if any(v is None for v in vals):
+            raise ValueError(
+                f"params cluster/strata {key!r}: missing on some items (e.g. {rows[vals.index(None)].item})"
+            )
+        return np.array([str(v) for v in vals])
+
+    out = {"cluster": field_of(ctx.p["cluster"])}
+    if ctx.p["strata"]:
+        out["stratum"] = field_of(ctx.p["strata"])
+    return out
+
+
+def _fit(ctx: Ctx, h: Harvest, layer: int, mask: np.ndarray) -> steer.Fit:
+    """fit_arms on the rows in mask, after checking they are training-level rows and none is held out."""
+    s = h.split
+    steer.leakage_check(
+        h.ids[mask], h.ids[s["heldout"] | s["extrap"]], fit_levels=h.levels[mask], train_levels=s["train_levels"]
+    )
+    return fit_arms(h.acts[layer][mask], h.levels[mask], h.off(layer), k_pca=ctx.p["k_pca"], seed=ctx.seed)
+
+
 def pick(ctx: Ctx, h: Harvest, r2: dict[int, float], layers: Sequence[int] | None = None) -> dict[str, Any]:
     """Layer pick on DEV items only: per layer, fit on dev training rows, steer dev rows to training levels with the
-    line arm, read its error at params.pick_kl (KL axis params.kl_axis); efficacy = 1 - error_line / error_unsteered;
-    then layer_rule(R^2, efficacy). Held-out levels and test items are never touched."""
+    line arm; efficacy = contrast_efficacy at params.pick_kl (KL axis params.kl_axis): how far readouts differ across
+    targets as the target behaviours do, with the pull every target shares removed; then layer_rule(R^2, efficacy).
+    The plain error reduction 1 - error_line / error_unsteered is reported too. Held-out levels and test items are
+    never touched."""
     p = ctx.p
     dev_train = h.split["dev"] & h.split["train"]
     idx, rows, ros = _eval_rows(ctx, h, dev_train, p["n_pick"], ctx.seed)
     table = table_of(ctx, h)
     by = h.by(p["behaviour_by"])
     neutral = [h.neutral[i] for i in h.decision()]
+    u = units(ctx, rows)
     per: dict[int, dict[str, Any]] = {}
     for layer in h.layers if layers is None else layers:
-        fit = fit_arms(h.acts[layer][dev_train], h.levels[dev_train], h.off(layer), k_pca=p["k_pca"], seed=ctx.seed)
+        fit = _fit(ctx, h, layer, dev_train)
         res = steer_eval(
             ctx.model,
             ctx.tok,
@@ -1382,13 +1567,22 @@ def pick(ctx: Ctx, h: Harvest, r2: dict[int, float], layers: Sequence[int] | Non
             seed=ctx.seed,
             bs=p["bs"],
         )
+        res.update(u)
         line, zero = at_budget(res, "line", p["pick_kl"], p["kl_axis"]), at_budget(res, "unsteered", 0.0)
-        e1, e0 = float(np.nanmean(line["error"])), float(np.nanmean(zero["error"]))
+        eff = contrast_efficacy(res, "line", p["pick_kl"], table, axis=p["kl_axis"], period=p["period"])
+        e_line = mean_ci(line["error"], line["cluster"], strata=line["stratum"], n_boot=p["n_boot"], seed=ctx.seed)
+        e_zero = mean_ci(zero["error"], zero["cluster"], strata=zero["stratum"], n_boot=p["n_boot"], seed=ctx.seed)
+        reduction = math.nan
+        if e_line["mean"] is not None and e_zero["mean"]:
+            reduction = 1 - e_line["mean"] / e_zero["mean"]
         per[layer] = {
-            "efficacy": 1 - e1 / e0 if e0 > 0 else math.nan,
-            "reached": line["reached"],
-            "error_line": mean_ci(line["error"], line["template"], n_boot=p["n_boot"], seed=ctx.seed),
-            "error_unsteered": mean_ci(zero["error"], zero["template"], n_boot=p["n_boot"], seed=ctx.seed),
+            "efficacy": eff["efficacy"],
+            "efficacy_lam": eff["lam"],
+            "efficacy_status": eff["status"],
+            "error_reduction": reduction,
+            "status": line["status"],
+            "error_line": e_line,
+            "error_unsteered": e_zero,
         }
     rule = layer_rule({k: r2[k] for k in per}, {k: v["efficacy"] for k, v in per.items()}, p["rule_frac"])
     return {
@@ -1453,9 +1647,9 @@ def confirm(ctx: Ctx, h: Harvest, layer: int, task: str) -> dict[str, Any]:
     p = ctx.p
     s = h.split
     fit_mask = s["train"] & (s["dev"] if p["fit_on"] == "dev" else np.ones(len(h.rows), bool))
-    steer.leakage_check(h.ids[fit_mask], h.ids[s["heldout"] | s["extrap"]])
-    fit = fit_arms(h.acts[layer][fit_mask], h.levels[fit_mask], h.off(layer), k_pca=p["k_pca"], seed=ctx.seed)
+    fit = _fit(ctx, h, layer, fit_mask)
     idx, rows, ros = _eval_rows(ctx, h, s["test"] & s["train"], p["n_eval"], ctx.seed)
+    u = units(ctx, rows)
     held = list(s["heldout_levels"])
     targets = held + ([s["extrap_level"]] if s["extrap_level"] is not None else [])
     table = table_of(ctx, h)
@@ -1483,6 +1677,7 @@ def confirm(ctx: Ctx, h: Harvest, layer: int, task: str) -> dict[str, Any]:
         seed=ctx.seed,
         bs=p["bs"],
     )
+    res.update(u)
     pidx = np.array(spread(rows, p["n_patch"], ctx.seed), dtype=int)
     tacts = {t: h.acts[layer][h.levels == t].mean(0) for t in held}
     pat = patching(
@@ -1501,6 +1696,8 @@ def confirm(ctx: Ctx, h: Harvest, layer: int, task: str) -> dict[str, Any]:
         seed=ctx.seed,
         n_boot=p["n_boot"],
         bs=p["bs"],
+        clusters=u["cluster"][pidx],
+        strata=u["stratum"][pidx] if "stratum" in u else None,
     )
     kl_p = res["kl_neutral"][res["arm"] == "prompting"]
     anchor = (
@@ -1517,6 +1714,7 @@ def confirm(ctx: Ctx, h: Harvest, layer: int, task: str) -> dict[str, Any]:
         "table": table,
         "patching": pat,
         "patch_idx": pidx,
+        "units": u,
         "anchor_kl": anchor,
         "targets": targets,
         "heldout_levels": held,
@@ -1587,7 +1785,8 @@ def explorer_data(
     axis: str = "neutral",
 ) -> dict[str, Any]:
     """pages.explorer data with the panels of docs/SPEC.md (examples, geometry, frontier, items, patching,
-    discreteness, decision); the per-item panel plots the achieved readout against the target behaviour."""
+    discreteness: none if `disc` is None or recorded an error, decision); the per-item panel plots the achieved
+    readout against the target behaviour."""
     T = len(set(res["target"].tolist()))
     by = np.tile(res["by"], T) if "by" in res else None
     items = {}
@@ -1615,7 +1814,9 @@ def explorer_data(
             "note": "A subspace patch counts only beyond random subspaces of the same dimension, inside "
             "and outside the top activation PCs (Makelov et al.: dormant parallel pathways).",
         },
-        "discreteness": None if disc is None else {k: disc[k] for k in ("t", "sensitivity", "bins", "occupancy")},
+        "discreteness": None
+        if disc is None or "error" in disc
+        else {k: disc[k] for k in ("t", "sensitivity", "bins", "occupancy")},
         "decision": decision,
     }
     return json.loads(io.dumps(data))

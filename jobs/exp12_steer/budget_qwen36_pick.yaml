@@ -11,29 +11,35 @@ why_it_matters: >-
 hypotheses:
   line_steers_at_small_kl:
     prediction: >-
-      At 0.05 nats of KL on neutral prompts the calibrated line removes at least 20% of the unsteered error to the
-      training-level behaviour at the best candidate layer.
+      At 0.05 nats of KL on neutral prompts the calibrated line's contrast efficacy is at least 0.2 at the best
+      candidate layer: steered readouts differ across training targets by at least a fifth of how the targets'
+      behaviours differ, once the pull toward the task mean that every target shares is removed.
     numbers: {max_line_efficacy: ">= 0.2"}
-    prior: 0.5
+    prior: 0.4
   rule_picks_mid_depth:
     prediction: the chosen layer lies in the middle third of the stack.
     numbers: {chosen_layer_range: [21, 42]}
     prior: 0.5
 decision_rule: >-
-  Score = max(dev CV R^2, 0) x max(efficacy, 0) per candidate layer, efficacy = 1 - (line error at 0.05 nats neutral
-  KL) / (unsteered error), errors against the behaviour of real items at the target (training) level. Chosen layer =
-  the earliest candidate with score >= 0.9 x max score (chosen_layer.json). If no candidate has positive efficacy, the
-  max-R^2 layer is written with how = "no positive efficacy" and the pilot reports that the line does not steer at
-  small KL. The human copies chosen_layer.json's layer into the confirm spec as params.layer.
+  Score = max(dev CV R^2 of the level value, 0) x max(efficacy, 0) per candidate layer. Efficacy (contrast efficacy)
+  is read at the one lambda where the line's KL on neutral prompts, averaged over the training targets, reaches 0.05
+  nats: 1 - sum over rows and targets of (e - e_row)^2 / sum of (b - b_row)^2, with b the behaviour of real items at
+  the target (training) level, e the signed error of the steered P(call) against it, and _row the mean over targets
+  within a row. The within-row centring removes everything that moves a row alike for every target (the replacement
+  form's pull toward the task mean), so efficacy measures level-specific steering only. If 0.05 nats lies below the
+  smallest lambda's KL at a layer, its efficacy is undefined (scored 0). Chosen layer = the earliest candidate with
+  score >= 0.9 x max score (chosen_layer.json). If no candidate has positive efficacy, the max-R^2 layer is written
+  with how = "no positive efficacy" and the pilot reports that the line does not steer at small KL. The human copies
+  chosen_layer.json's layer into jobs/exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml (params.layer).
 controls:
   - hooks.self_test (identity edit bit-identical, injection read back) before any steering
-  - unsteered rows at lambda 0 as the efficacy baseline, same rows and targets
+  - unsteered rows at lambda 0 reported next to the line (error reduction), same rows and targets
   - fit on dev training-level rows only; test items and held-out levels never enter the pick
   - KL measured on 100 neutral prompts with the same edit at their last token
 n:
   dev_rows: 100
   training_targets: 5
-  lambdas: 7
+  lambdas: 10
   candidate_layers: 6
 seeds: [0]
 sesoi: {points: 10}
@@ -53,6 +59,8 @@ params:
   pick_kl: 0.05
   rule_frac: 0.9
   n_pick: 100
-  lams: [0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
+  lams: [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
   k_pca: 3
+  cluster: meta.base
+  strata: template
   bs: 8

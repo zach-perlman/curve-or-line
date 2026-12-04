@@ -8,16 +8,18 @@ Stop at every gate and read the gate note before going on.
 ## 0. Box setup (about 30 min)
 ```bash
 git clone <repo-url> && cd curve-or-line
-cp .env.example .env            # add HF_TOKEN (Gemma repos are gated: accept the licences on Hugging Face first)
-bash infra/setup_box.sh         # uv env, CUDA check, fla/causal_conv1d check, vLLM venv, prefetch of 0.8B + 27B
+echo "HF_TOKEN=<token>" > .env  # Gemma repos are gated: accept the licences on Hugging Face first; never commit .env
+bash infra/setup_box.sh         # uv env, CUDA check, fla/causal_conv1d check, vLLM venv, prefetch of 0.8B + 27B;
+                                # adds HF_HOME/UV_CACHE_DIR to .env (writes a stub .env if there is none)
 make test-model                 # real tokenizers/templates on Qwen3.5-0.8B (and any model already downloaded)
-make prefetch MODEL=gemma-2-9b  # repeat for: qwen3-8b, gemma-4-31b-it, gemma-4-31b, qwen3.5-9b, qwen3.5-9b-base
+make prefetch MODEL=gemma-2-9b  # repeat for: qwen3-8b, gemma-4-31b-it, gemma-4-31b, qwen3.5-9b, qwen3.5-9b-base,
+                                # qwen3guard-gen-0.6b (the refusal scorer)
 git add configs/revisions.json && git commit -m "Pin model revisions"
 ```
 
 ## 1. Sanity per model (about 30 min in total)
 ```bash
-make run JOB=jobs/exp00_sanity/qwen36.yaml   # and one per model in jobs/exp00_sanity/
+make run JOB=jobs/exp00_sanity/qwen36_27b.yaml   # and one per model in jobs/exp00_sanity/
 ```
 Read `sanity.json`: zero edit = identical logits, injected vector recovered, known fact right, thinking off in
 `rendered.txt` (no reasoning block for Qwen; Gemma 4's empty thought block present), digits 0–30 tokenisation.
@@ -47,15 +49,21 @@ make run JOB=jobs/exp07_confidence_gate/qwen36.yaml  # vLLM sampling
 make run JOB=jobs/exp08_refusal_gate/qwen36.yaml     # vLLM sampling + Qwen3Guard; then hand-label handlabel.csv
 ```
 
-## 5. Budget pilot: harvest, geometry, layer pick, analysis
+## 5. Budget pilot: harvest, geometry, layer pick, steering, analysis
 ```bash
 make run JOB=jobs/exp10_harvest/budget_qwen36_pilot.yaml
 make run JOB=jobs/exp11_geometry/budget_qwen36_pilot.yaml   # CPU is fine
 make run JOB=jobs/exp12_steer/budget_qwen36_pick.yaml       # writes chosen_layer.json
-make run JOB=jobs/exp13_analyze/budget_qwen36_pilot.yaml    # explorer.html + gate_note.md
+# Freeze the layer: copy the template, set params.layer from the pick run's chosen_layer.json, commit, run.
+cp jobs/exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml jobs/exp12_steer/budget_qwen36_confirm.yaml
+#   edit: params.layer = chosen_layer.json "layer"; pilot_history = the pick run dir; drop the TEMPLATE comment
+git add jobs/exp12_steer/budget_qwen36_confirm.yaml && git commit -m "exp12 confirm spec: layer from the pick"
+make run JOB=jobs/exp12_steer/budget_qwen36_confirm.yaml    # id steer_budget_qwen36_confirm: arms x lambdas
+make run JOB=jobs/exp13_analyze/budget_qwen36_pilot.yaml    # reads *_steer_budget_qwen36_confirm; explorer + gate note
 ```
-Then write the confirmatory specs from the pilot (copy the chosen layer, n from the pilot's interval widths,
-pilot_history filled), commit them, and only then run them.
+exp12 confirm writes summary.json before its fp32 discreteness step; if that step fails (memory), discreteness.json
+and summary.json say so and the run still counts as finished. Then write the confirmatory specs from the pilot (copy
+the chosen layer, n from exp13's rows_for_ci_width, pilot_history filled), commit them, and only then run them.
 
 ## Before each confirmatory run
 - The spec is committed and the tree is clean (the runner refuses otherwise).

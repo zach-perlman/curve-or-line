@@ -1,6 +1,7 @@
 """Month-arithmetic items ("Two months after March is"): a circular quantity with a known answer.
 
 Level: target month index 0..11 (January = 0), a circle; covariates start, offset and the target's angle.
+meta["base"] = the (start, offset) problem, shared by its templates and offset forms: the bootstrap cluster.
 Raw-text items end right before the month ("... is"); chat items ask the question and prefill "It is", so both
 read the next token against the same candidates: the twelve month names with a leading space.
 """
@@ -52,7 +53,8 @@ def make_item(kind: str, tpl_name: str, start: int, offset: int, form: str) -> I
     return Item(id=f"months-{kind}-{tpl_name}-{form}-s{start:02d}-o{offset}", task="months", template=template,
                 messages=messages, text=text, prefill=prefill, levels=levels, level_key="target", read=["decision"],
                 gold={"answer": MONTHS[t], "answer_index": t, "candidates": candidates()},
-                meta={"kind": kind, "template_name": tpl_name, "offset_form": form, "arm": None})  # fmt: skip
+                meta={"kind": kind, "template_name": tpl_name, "offset_form": form, "arm": None,
+                      "base": f"months-s{start:02d}-o{offset}"})  # fmt: skip
 
 
 def build(params: dict | None = None, seed: int = 0) -> list[Item]:

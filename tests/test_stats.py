@@ -126,3 +126,58 @@ def test_n_for_ci_width_scales_as_inverse_square() -> None:
     n_half = stats.n_for_ci_width(pilot, width=0.5, n_boot=4000, seed=0)
     assert 4 * (n_same - 1) < n_half <= 4 * n_same  # both are ceilings of n0 (w0 / width)^2
     assert stats.n_for_ci_width(np.ones(10), width=0.1) == 10  # no spread: the pilot size suffices
+
+
+def test_cluster_bootstrap_within_strata_holds_the_stratum_mix_fixed() -> None:
+    """Base transcripts (clusters) nested in templates (strata): resampling within strata removes the between-template
+    variance that an unstratified bootstrap over 2 strata x 10 clusters would add."""
+    rng = np.random.default_rng(0)
+    strata = np.repeat(["a", "b"], 100)
+    clusters = np.repeat(np.arange(20), 10)
+    values = np.where(strata == "a", 0.0, 10.0) + rng.normal(0, 0.1, 200)
+    flat = stats.cluster_bootstrap(values, clusters, n_boot=2000, seed=0)
+    within = stats.cluster_bootstrap(values, clusters, n_boot=2000, seed=0, strata=strata)
+    assert within.std() < 0.1 * flat.std() and within.mean() == pytest.approx(5.0, abs=0.05)
+    with pytest.raises(ValueError, match="nested"):
+        stats.cluster_bootstrap(values, np.repeat(np.arange(2), 100), strata=np.tile(["a", "b"], 100))
+
+
+def test_t_cluster_ci_hand_example() -> None:
+    # cluster means 1, 2, 3, 4: mean 2.5, sd 1.2910, se 0.6455, t(0.95; 3) = 2.3534 -> half-width 1.5191
+    values, clusters = np.repeat([1.0, 2.0, 3.0, 4.0], 3), np.repeat(np.arange(4), 3)
+    mean, lo, hi = stats.t_cluster_ci(values, clusters, level=0.90)
+    assert mean == pytest.approx(2.5) and lo == pytest.approx(2.5 - 1.5191, abs=1e-3)
+    assert hi == pytest.approx(2.5 + 1.5191, abs=1e-3)
+    assert math.isnan(stats.t_cluster_ci([1.0, 2.0], [0, 0])[1])
+
+
+def test_small_g_uses_the_wider_interval_below_thirty_clusters() -> None:
+    rng = np.random.default_rng(1)
+    few = np.repeat(np.arange(6), 20)
+    values = rng.normal(0, 1, 6)[few] + rng.normal(0, 0.1, 120)
+    boot = np.quantile(stats.cluster_bootstrap(values, few, n_boot=4000, seed=0), [0.05, 0.95])
+    out = stats.small_g_ci(boot, values, few, 0.90)
+    _, tlo, thi = stats.t_cluster_ci(values, few, 0.90)
+    assert out["t"] == pytest.approx([tlo, thi]) and thi - tlo > boot[1] - boot[0]  # percentile too narrow at G = 6
+    assert out["ci"] == pytest.approx([tlo, thi]) and out["method"].startswith("t (G = 6")
+    many = np.repeat(np.arange(stats.SMALL_G), 4)
+    wide = stats.small_g_ci((-1.0, 1.0), np.zeros(len(many)), many, 0.90)
+    assert wide["method"] == "bootstrap" and wide["t"] is None and wide["ci"] == [-1.0, 1.0]
+
+
+def test_decide_small_g_and_steerability_gate() -> None:
+    rng = np.random.default_rng(2)
+    clusters = np.repeat(np.arange(5), 40)
+    d = rng.normal(0, 0.04, 5)[clusters] + rng.normal(0, 0.01, 200)
+    draws = stats.cluster_bootstrap(d, clusters, n_boot=4000, seed=0)
+    boot_only = stats.decide(draws, 0.1)
+    small = stats.decide(draws, 0.1, values=d, clusters=clusters)
+    assert small["ci_method"].startswith("t") and small["ci90_width"] > boot_only["ci90_width"]
+    assert small["p_equiv"] >= boot_only["p_equiv"] and small["n_clusters"] == 5
+    tight = rng.normal(0, 0.005, 200)
+    ok = stats.decide(stats.cluster_bootstrap(tight, None, n_boot=2000), 0.1, values=tight, steerable=True)
+    assert ok["verdict"] == "line enough" and ok["ci_method"] == "bootstrap"  # 200 items alone: no small-G
+    gated = stats.decide(stats.cluster_bootstrap(tight, None, n_boot=2000), 0.1, values=tight, steerable=False)
+    assert gated["verdict"] == "not steerable" and gated["steerable"] is False
+    better = stats.decide(np.random.default_rng(3).normal(0.5, 0.05, 4000), 0.1, steerable=False)
+    assert better["verdict"] == "curve better"  # a real difference between arms needs no gate

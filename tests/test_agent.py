@@ -78,10 +78,16 @@ def test_chain_env_continues_the_transcript_to_the_code_word(items):
 def test_multihop_env_reaches_the_final_entity(items):
     it = pick(items, variant="multihop", regime="budget", k=1)
     param = it.tools[0]["function"]["parameters"]["required"][0]
-    rest = agent._multihop_rest(it, param, np.random.default_rng(0))
+    rest = budget.multihop_continuation(it, param, np.random.default_rng(agent._seed(it.id)))  # as tool_env seeds it
     S, k = int(it.levels["S"]), int(it.levels["k"])
     assert len(rest) == S - k and next(iter(rest)) == it.gold["next_call"]["arguments"][param]
     assert it.gold["final_entity"] in list(rest.values())[-1]
+    for subj, entry in rest.items():  # the transcript's own entry format (budget.kb_entry)
+        assert entry.startswith(f"{subj[:1].upper()}{subj[1:]} is a")
+    first = it.msgs[3]["content"]
+    assert first.split(". ")[0].endswith(tuple(budget.TYPE_NOUN.values()))
+    env = agent.tool_env(it)
+    assert env(it.tools[0]["function"]["name"], {param: next(iter(rest))}) == next(iter(rest.values()))
     with pytest.raises(ValueError, match="tau2"):
         agent.tool_env(type(it)(**{**it.__dict__, "meta": {**it.meta, "variant": "tau2"}}))
 

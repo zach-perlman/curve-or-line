@@ -17,7 +17,7 @@ import pytest
 import tiny
 from test_sample import fake_runner
 
-from curveline import io, models, readouts, sample
+from curveline import io, models, pipeline, readouts, sample
 from curveline.models import MODELS
 from curveline.run import JobSpec, load_spec
 
@@ -67,31 +67,58 @@ def fake_models(monkeypatch):
     monkeypatch.setattr(models, "revisions", lambda path=None: {k: "test" for k in [*MODELS, sample.GUARD.key]})
 
 
-def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models):
-    """exp10 harvest -> exp11 geometry -> exp12 pick -> exp12 confirm at the picked layer -> exp13 analysis."""
+def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
+    """exp10 harvest -> exp11 geometry -> exp12 pick -> exp12 confirm (the committed TEMPLATE with the picked layer)
+    -> exp13 analysis; then a confirm whose fp32 discreteness step fails still finishes and feeds exp13."""
     h = run(job("exp10_harvest/budget_qwen36_pilot.yaml"), tmp_path / "h")
     hs = io.read_json(h / "summary.json")
     assert hs["leakage_check"]["passed"] and hs["heldout_levels"] == [1.0] and hs["extrap_level"] == 4.0
-    assert all(v["rows"] >= 2 for v in hs["per_level"].values())
+    assert all(v["rows"] >= 2 for v in hs["per_level"].values()) and hs["dropped_reads"]["total"] == 0
     g = run(job("exp11_geometry/budget_qwen36_pilot.yaml", harvest=str(h)), tmp_path / "g")
     cands = io.read_json(g / "candidates.json")["layers"]
-    assert len(cands) == 2 and io.read_json(g / "summary.json")["full"]
+    gs = io.read_json(g / "summary.json")
+    assert len(cands) == 2 and gs["full"] and gs["sweep_bh"]["curve"]["n_layers"] == len(gs["sweep"])
     pk = run(job("exp12_steer/budget_qwen36_pick.yaml", harvest=str(h), geometry=str(g)), tmp_path / "pick")
     chosen = io.read_json(pk / "chosen_layer.json")
     assert chosen["layer"] in cands and io.read_json(pk / "self_test.json")["passed"]
-    pick = job("exp12_steer/budget_qwen36_pick.yaml", harvest=str(h), stage="confirm", layer=chosen["layer"])
-    c = run(pick.model_copy(update={"id": "steer_budget_qwen36_pilot_confirm"}), tmp_path / "confirm")
+    per = io.read_json(pk / "pick.json")["per_layer"]
+    assert all({"efficacy", "efficacy_lam", "error_reduction"} <= set(v) for v in per.values())
+    template = job("exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml", harvest=str(h))
+    assert template.params["layer"] is None and template.params["stage"] == "confirm"
+    steer_glob = load_spec(ROOT / "jobs" / "exp13_analyze" / "budget_qwen36_pilot.yaml").params["steer"]
+    assert steer_glob.endswith(f"*_{template.id}")  # exp13 reads what the documented confirm spec writes
+    confirm = template.model_copy(update={"params": {**template.params, "layer": chosen["layer"]}})
+    c = run(confirm, tmp_path / "confirm")
     cs = io.read_json(c / "summary.json")
     assert cs["anchor_kl"]["n"] > 0 and set(cs["arms"]) >= {"unsteered", "prompting", "line", "curve", "affine"}
+    assert cs["bootstrap"]["cluster"] == "meta.base" and cs["discreteness"]["status"] == "ok"
     assert io.read_json(c / "discreteness.json")["dtype"] == "torch.float32" and (c / "examples.html").exists()
     rows = io.read_jsonl(c / "per_item.jsonl")
     assert {r["arm"] for r in rows} >= {"random", "additive"} and all(np.isfinite(r["kl_task"]) for r in rows)
     a = run(job("exp13_analyze/budget_qwen36_pilot.yaml", steer=str(c), geometry=str(g)), tmp_path / "a")
     s = io.read_json(a / "summary.json")
-    assert s["primary_budget"] == "anchor" and "line_vs_curve" in s["heldout"]["by_budget"]["anchor"]["comparisons"]
-    assert s["heldout"]["holm"] and s["extrapolation"] is not None
+    cmp = s["heldout"]["by_budget"]["anchor"]["comparisons"]
+    assert s["primary_budget"] == "anchor" and cmp["line_vs_curve"]["verdict"] in VERDICTS
+    assert "steerability" in cmp["line_vs_curve"] or cmp["line_vs_curve"]["verdict"] == "unreached"
+    assert s["extrapolation"] is not None and s["rows_for_ci_width"]["width"] == pytest.approx(0.2)
     html = (a / "explorer.html").read_text()
     assert "Steering frontier" in html and (a / "gate_note.md").read_text().startswith("# Gate note draft")
+
+    monkeypatch.setattr(pipeline, "discreteness", oom)
+    c2 = run(confirm, tmp_path / "confirm_oom")  # run() would raise if main() did
+    cs2 = io.read_json(c2 / "summary.json")
+    assert cs2["discreteness"]["status"] == "error" and "MemoryError" in cs2["discreteness"]["error"]
+    assert "error" in io.read_json(c2 / "discreteness.json") and cs2["arms"] == cs["arms"]
+    a2 = run(job("exp13_analyze/budget_qwen36_pilot.yaml", steer=str(c2), geometry=str(g)), tmp_path / "a2")
+    assert (a2 / "explorer.html").exists()
+
+
+VERDICTS = {"line enough", "curve better", "line better", "undetermined", "not steerable", "unreached"}
+
+
+def oom(*args: Any, **kw: Any) -> Any:
+    """pipeline.discreteness stand-in for a model cast to fp32 that does not fit."""
+    raise MemoryError("fp32 cast does not fit")
 
 
 def circular(p: np.ndarray) -> np.ndarray:
@@ -111,15 +138,21 @@ def months_readout(monkeypatch):
     monkeypatch.setattr(readouts, "for_item", for_item)
 
 
-def test_exp01_gate_a_runs_on_linepos_and_months(tmp_path, fake_models, months_readout):
+@pytest.mark.parametrize("disc", ["ok", "error"])
+def test_exp01_gate_a_runs_on_linepos_and_months(tmp_path, fake_models, months_readout, monkeypatch, disc):
+    if disc == "error":  # the fp32 step fails: the gate's summary, note and explorers are already written
+        monkeypatch.setattr(pipeline, "discreteness", oom)
     spec = job("exp01_known_curves/gemma2_9b.yaml", books=[str(FIX / "prose_mini.txt")])
     k = run(spec, tmp_path / "k")
     s = io.read_json(k / "summary.json")
     assert set(s["tasks"]) == {"linepos", "months"} and isinstance(s["gate_A"]["passed"], bool)
+    assert {v["status"] for v in s["discreteness"].values()} == {disc}
+    assert s["tasks"]["months"]["bootstrap"]["cluster"] == "meta.base"
     for name, t in s["tasks"].items():
         assert set(t["gate_A"]) == {"curved", "patch_beyond_random", "planted_pass", "passed"}
         assert set(t["planted"]) == {"even", "log"} and t["geometry"]["verdict"]
         assert (k / name / "explorer.html").exists() and (k / name / "discreteness.json").exists()
+        assert t["dropped_reads"]["total"] >= 0
     assert s["tasks"]["months"]["anchor_kl"]["n"] > 0  # months has a prompting arm (hint), linepos none
     assert s["tasks"]["linepos"]["anchor_kl"] is None
     assert "Gate A" in (k / "gate_note.md").read_text()

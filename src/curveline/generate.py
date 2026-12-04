@@ -7,6 +7,8 @@ Conventions
   (negative starts; hooks module docstring).
 - Generation is plain greedy (temperature 0) or plain temperature sampling: the checkpoint's sampling defaults
   (top-k, top-p, penalties) are not used, only its EOS ids. Stop strings are cut from the output, as vLLM does.
+- The KV cache is always dynamic: a checkpoint's generation_config.cache_implementation ("static", "sliding_window")
+  is overridden, because static caches break under the block-output hooks and left-padded chunks.
 """
 
 from __future__ import annotations
@@ -107,6 +109,7 @@ def generate(
         pad_token_id=_pad_id(tok),
         eos_token_id=model.generation_config.eos_token_id or tok.eos_token_id,  # pyright: ignore[reportAttributeAccessIssue]
         stop_strings=list(stop) or None,
+        cache_implementation="dynamic",  # set, so the checkpoint's own (e.g. "static") cannot fill it in
     )
     device = hooks.device_of(model)
     torch.manual_seed(seed)

@@ -163,30 +163,6 @@ def _chain_rest(item: Item, param: str, rng: np.random.Generator) -> dict[str, s
     return out
 
 
-def _cap(s: str) -> str:
-    return s[:1].upper() + s[1:]
-
-
-def _multihop_rest(item: Item, param: str, rng: np.random.Generator) -> dict[str, str]:
-    """KB entries for hops k..S-1, in budget.multihop_transcript's format (each entry names the next entity on the
-    trail among fresh distractors)."""
-    rels, S, k, nxt = item.gold["relations"], int(item.levels["S"]), int(item.levels["k"]), item.gold["next_call"]
-    if nxt is None:
-        return {}
-    kinds = {rel: (subj, obj) for subj, rs in budget.RELATIONS.items() for rel, obj, _ in rs}
-    path = [str(nxt["arguments"][param])]
-    path += [budget.entity_name(rng, kinds[rels[j]][1]) for j in range(k, S - 1)]
-    path += [item.gold["final_entity"]]
-    out = {}
-    for i, j in enumerate(range(k, S)):
-        subj, kind = path[i], kinds[rels[j]][0]
-        lines = [_cap(sent.format(s=subj, o=path[i + 1] if rel == rels[j] else budget.entity_name(rng, okind)))
-                 for rel, okind, sent in budget.RELATIONS[kind]]  # fmt: skip
-        body = " ".join(lines[int(o)] for o in rng.permutation(len(lines)))
-        out[subj] = f"{_cap(subj)} is {budget.TYPE_NOUN[kind]}. {body}"
-    return out
-
-
 def tool_env(item: Item) -> Callable[[str, dict], str]:
     """The item's deterministic local tool: (name, arguments) -> result text (module docstring)."""
     variant = item.meta.get("variant")
@@ -195,7 +171,7 @@ def tool_env(item: Item) -> Callable[[str, dict], str]:
     fn = (item.tools or [{}])[0]["function"]
     name, param = fn["name"], fn["parameters"]["required"][0]
     rng = np.random.default_rng(_seed(item.id))
-    rest = _chain_rest(item, param, rng) if variant == "chain" else _multihop_rest(item, param, rng)
+    rest = _chain_rest(item, param, rng) if variant == "chain" else budget.multihop_continuation(item, param, rng)
     table = {**rest, **_transcript_results(item, param)}
 
     def call(tool: str, arguments: dict) -> str:

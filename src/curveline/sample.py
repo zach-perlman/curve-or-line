@@ -9,7 +9,8 @@ Conventions
   not depend on how vLLM batches it.
 - Request rows: {"id", "prompt" (the rendered text, for reading), "prompt_ids"}. Sample rows: {"id", "samples",
   "finish_reasons", "n_tokens"}. Both files stay in the run dir (completions are never committed).
-- Qwen3Guard-Gen-0.6B (refusal scorer) is not in models.MODELS: GUARD describes it; pin() gives it a revision.
+- Qwen3Guard-Gen-0.6B (refusal scorer) is models.MODELS[models.GUARD] (GUARD here): `make prefetch
+  MODEL=qwen3guard-gen-0.6b` pins it; pin() falls back to the Hub's current commit when it is not pinned yet.
 """
 
 from __future__ import annotations
@@ -27,9 +28,7 @@ from curveline.tasks.base import Item
 ROOT = Path(__file__).resolve().parents[2]
 VLLM_PYTHON = ROOT / ".venv-vllm" / "bin" / "python"
 SCRIPT = ROOT / "scripts" / "sample_vllm.py"
-GUARD = ModelSpec(
-    key="qwen3guard-gen-0.6b", repo="Qwen/Qwen3Guard-Gen-0.6B", revision=None, family="qwen3", base=False, bos=False
-)
+GUARD = models.MODELS[models.GUARD]
 
 
 def pin(spec: ModelSpec) -> ModelSpec:

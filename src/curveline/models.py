@@ -81,8 +81,12 @@ MODELS: dict[str, ModelSpec] = {
                   system_role=False),
         ModelSpec(key="qwen3-8b", repo="Qwen/Qwen3-8B", revision=None, family="qwen3", base=False,
                   chat_kwargs={"enable_thinking": False}, bos=False),
+        # Refusal scorer (exp08, through vLLM only): a classifier with its own template, no thinking switch.
+        ModelSpec(key="qwen3guard-gen-0.6b", repo="Qwen/Qwen3Guard-Gen-0.6B", revision=None, family="qwen3",
+                  base=False, bos=False),
     )
 }  # fmt: skip
+GUARD = "qwen3guard-gen-0.6b"  # the refusal scorer's key: pinned by `make prefetch`, never steered
 
 
 def revisions(path: Path = REVISIONS) -> dict[str, str]:

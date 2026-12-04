@@ -18,6 +18,7 @@ REPOS = {
     "qwen3.5-0.8b": "Qwen/Qwen3.5-0.8B",
     "gemma-2-9b": "google/gemma-2-9b",
     "qwen3-8b": "Qwen/Qwen3-8B",
+    "qwen3guard-gen-0.6b": "Qwen/Qwen3Guard-Gen-0.6B",
 }
 
 
@@ -28,11 +29,13 @@ def test_registry_is_exactly_the_spec():
 
 def test_registry_prompting_facts():
     for s in MODELS.values():
-        chat_model = not s.base
+        chat_model = not s.base and s.key != models.GUARD  # the guard has no thinking switch
         if s.family in ("qwen3_5", "qwen3"):
             assert not s.bos and s.loader == "causal"
             assert s.chat_kwargs.get("enable_thinking") is (False if chat_model else None)
         assert s.hybrid == (s.family == "qwen3_5")
+    guard = MODELS[models.GUARD]
+    assert guard.family == "qwen3" and not guard.base and guard.chat_kwargs == {} and not guard.empty_thought
     assert MODELS["qwen3.8-27b"].chat_kwargs == {"enable_thinking": False, "preserve_thinking": False}
     g4, g4b = MODELS["gemma-4-31b-it"], MODELS["gemma-4-31b"]
     assert g4.loader == g4b.loader == "multimodal" and g4.bos and g4b.bos and g4b.base and not g4.base

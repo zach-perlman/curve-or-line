@@ -29,7 +29,8 @@ decision_rule: >-
   Candidate layers = the 6 layers with the highest dev-split CV R^2 (dev items, training levels). At each candidate,
   with 1000 null draws: "curved" iff geometry.analyse's verdict is "curved" (kappa beats the line-null and the
   linear-score null at alpha 0.05), "line" iff its verdict is "line", else "unresolved"/"no structure". The 64-layer
-  sweep (200 draws) is exploratory and never promoted to a claim.
+  sweep (200 draws) is exploratory and never promoted to a claim; Benjamini-Hochberg at FDR 0.1 over its layers'
+  p_curve (and p_structure) names the exploratory discoveries (summary.json sweep_bh).
 controls:
   - line-null (rank-1 fit plus fresh split-half noise) and linear-score null for kappa, 1000 draws at candidates
   - spike whitener estimated on neutral-prompt activations only (never the analysed rows)
@@ -59,3 +60,4 @@ params:
   n_boot_geometry: 1000
   n_candidates: 6
   organisation: {additive: [N, k]}
+  bh_q: 0.1

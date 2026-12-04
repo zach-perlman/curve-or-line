@@ -67,9 +67,11 @@ def test_fit_on_exact_line() -> None:
     assert list(f.steps.values()) == pytest.approx([-2.2, -1.2, -0.2, 0.8, 2.8], abs=1e-6)
     assert np.allclose(f.pca @ f.pca.T, np.eye(len(f.pca)), atol=1e-8)
     assert np.allclose(f.ref, f.centroids[0])  # default ACE reference: lowest training level
-    for arm in ("line", "affine", "curve"):
-        for level in (0.0, 4.0, 7.0):  # training, interpolated (held out), extrapolated
+    h = np.random.default_rng(1).normal(size=(3, 8))
+    for level in (0.0, 4.0, 7.0):  # training, interpolated (held out), extrapolated
+        for arm in ("line", "curve"):
             assert steer.target(f, arm, level)[0] == pytest.approx(level, abs=1e-5)
+        assert steer.arm_fn(f, "affine", level, 1.0)(h)[:, 0] == pytest.approx([level] * 3, abs=1e-5)
 
 
 def test_line_steps_interpolate_monotonically() -> None:
@@ -91,18 +93,70 @@ def test_arm_geometry() -> None:
     f = steer.fit(X, q, ref_mask=ref)
     assert np.allclose(f.ref, X[:20].mean(0))
     assert len(f.centroids) == 6
-    line, affine = steer.target(f, "line", 2.5), steer.target(f, "affine", 2.5)
-    assert line @ f.direction == pytest.approx(affine @ f.direction)  # same position along u, different origin
+    line = steer.target(f, "line", 2.5)
+    assert steer.affine_coord(f, 2.5) == pytest.approx(line @ f.direction)  # the line's u-position, ACE-calibrated
+    with pytest.raises(ValueError, match="no target point"):
+        steer.target(f, "affine", 2.5)
     curve = steer.target(f, "curve", 3.0)
     assert np.allclose(curve, f.mean + ((f.centroids[3] - f.mean) @ f.pca.T) @ f.pca)  # training level: projection
     r1, r2 = steer.target(f, "random", 4.0, rng=7), steer.target(f, "random", 4.0, rng=7)
     assert np.array_equal(r1, r2)
-    assert np.linalg.norm(r1 - f.mean) == pytest.approx(np.linalg.norm(steer.target(f, "line", 4.0) - f.mean))
     assert not np.allclose(r1, steer.target(f, "random", 4.0, rng=8))
     with pytest.raises(ValueError):
         steer.target(f, "random", 4.0)
     with pytest.raises(ValueError):
         steer.target(f, "spline", 4.0)
+
+
+def test_random_arm_offset_is_the_rms_step_at_every_level() -> None:
+    """|s(level)| is about 0 at mid levels, which made the null a no-op exactly where the arms are compared."""
+    X, q = _line_data(np.arange(9.0))
+    f = steer.fit(X, q)
+    rms = float(np.sqrt(np.mean(np.square(list(f.steps.values())))))
+    assert steer.random_norm(f) == pytest.approx(rms) and rms > 1
+    assert abs(steer.target(f, "line", 4.0) @ f.direction - f.mean @ f.direction) < 1e-6  # the mid level: s = 0
+    for level in (0.0, 4.0, 5.5, 8.0, 10.0):
+        assert np.linalg.norm(steer.target(f, "random", level, rng=3) - f.mean) == pytest.approx(rms)
+
+
+def test_affine_arm_moves_only_the_u_coordinate_and_costs_neutral_rows_what_the_line_does_along_u() -> None:
+    """/tmp/review/affine.py: task and neutral clouds apart. The old affine target sat near the neutral cloud (small
+    displacement on neutral rows, the KL axis; large on task rows); the projection form moves both only along u."""
+    rng = np.random.default_rng(0)
+    d, u_true = 256, rng.standard_normal(256)
+    u_true /= np.linalg.norm(u_true)
+    mu_task, mu_neut = rng.standard_normal(d) * 3, rng.standard_normal(d) * 3
+    lv = np.repeat(np.arange(9.0), 50)
+    task = mu_task + np.outer(lv - 4, u_true) + rng.standard_normal((len(lv), d))
+    neut = mu_neut + rng.standard_normal((100, d))
+    train = np.isin(lv, [0, 2, 3, 5, 6])
+    ref = np.r_[np.zeros(train.sum(), bool), np.ones(100, bool)]
+    f = steer.fit(np.vstack([task[train], neut]), np.r_[lv[train], np.full(100, np.nan)], ref_mask=ref)
+    affine, line = steer.arm_fn(f, "affine", 4.0, 1.0), steer.arm_fn(f, "line", 4.0, 1.0)
+    u = f.direction
+    for rows in (neut, task[lv == 2]):
+        da, dl = affine(rows) - rows, line(rows) - rows
+        assert np.allclose(da - np.outer(da @ u, u), 0, atol=1e-9)  # nothing off u moves
+        assert np.allclose(da @ u, dl @ u)  # along u: exactly the line's displacement
+    dist = {name: np.linalg.norm(affine(r) - r, axis=1).mean() for name, r in (("neut", neut), ("task", task[lv == 2]))}
+    line_neut = np.linalg.norm(line(neut) - neut, axis=1).mean()
+    assert (
+        max(dist.values()) < 0.25 * line_neut
+    )  # the old affine moved task rows about as far as the line moves neutral
+    half = steer.arm_fn(f, "affine", 4.0, 0.5)(neut)
+    assert np.allclose(half - neut, 0.5 * (affine(neut) - neut))  # lambda-indexed like the other arms
+    assert steer.arm_fn(f, "affine", 4.0, 0.0)(neut) is neut
+
+
+def test_project_fn_on_torch_matches_numpy() -> None:
+    torch = pytest.importorskip("torch")
+    u = np.zeros(4)
+    u[1] = 1.0
+    h = np.random.default_rng(0).normal(size=(3, 4)).astype(np.float32)
+    out = steer.project_fn(u, 2.0, 0.5)(torch.from_numpy(h))
+    assert isinstance(out, torch.Tensor) and out.dtype == torch.float32
+    assert np.allclose(out.numpy(), steer.project_fn(u, 2.0, 0.5)(h), atol=1e-6)
+    assert np.allclose(out.numpy()[:, 1], 0.5 * h[:, 1] + 1.0, atol=1e-6)
 
 
 def test_replace_fn_numpy() -> None:
@@ -195,3 +249,6 @@ def test_leakage_check() -> None:
     steer.leakage_check(["a", "b"], ["c"])
     with pytest.raises(ValueError, match="1 ids"):
         steer.leakage_check(["a", "b"], ["b", "c"])
+    steer.leakage_check(["a"], ["c"], fit_levels=[0.0, 2.0], train_levels=[0, 2, 3])
+    with pytest.raises(ValueError, match="non-training levels"):
+        steer.leakage_check(["a"], ["c"], fit_levels=[0.0, 1.0], train_levels=[0, 2, 3])

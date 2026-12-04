@@ -25,6 +25,10 @@ Hygiene: tool outputs and padding contain no digits and no number words; tool-ou
 user-turn background notes pad every transcript of a (variant, grid) group to a random approximate-token target
 drawn independently of (N, k), so position is decorrelated from k (len_approx is kept as a covariate).
 Conflict trials (meta.conflict, meta.eval_only): the live/used counter is shifted by delta for the whole transcript.
+Bootstrap unit: meta["base"] names the underlying transcript, shared by every cue, readout, phrasing, form, conflict and
+prompting-arm rendering of it. Grid transcripts are drawn fresh per (N, k, rep), so k-prefixes never share a chain and
+the base is the transcript; tau2 replay prefixes of one task share its gold actions, so the base is the task. Cluster
+by it with templates as strata (pipeline params cluster: meta.base, strata: template).
 """
 
 from __future__ import annotations
@@ -33,7 +37,7 @@ import argparse
 import ast
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -466,6 +470,17 @@ def _cap(s: str) -> str:
     return s[:1].upper() + s[1:]
 
 
+def kb_entry(
+    rng: np.random.Generator, subj: str, kind: str, rel: str, obj: str, name: Callable[[str], str] | None = None
+) -> str:
+    """One knowledge-base entry for `subj` (of `kind`): its type, then one sentence per relation of that kind in a
+    shuffled order, the relation `rel` naming `obj` and every other one a distractor from name(kind) (default: a
+    fresh entity_name)."""
+    other = name or (lambda k: entity_name(rng, k))
+    lines = [_cap(sent.format(s=subj, o=obj if r == rel else other(okind))) for r, okind, sent in RELATIONS[kind]]
+    return f"{_cap(subj)} is {TYPE_NOUN[kind]}. " + " ".join(lines[i] for i in rng.permutation(len(lines)))
+
+
 def multihop_transcript(rng: np.random.Generator, S: int, k: int, tpl: SearchTemplate) -> Transcript:
     """An S-hop question over a fictional KB; search(entity j-1) returns an entry naming entity j among distractors."""
     if not 0 <= k <= S:
@@ -490,14 +505,9 @@ def multihop_transcript(rng: np.random.Generator, S: int, k: int, tpl: SearchTem
     outputs = []
     for j in range(1, k + 1):
         subj, skind = path[j - 1]
-        lines = []
-        for rel, okind, sent in RELATIONS[skind]:
-            obj = path[j][0] if rel == rels[j - 1] else fresh(okind)
-            lines.append(_cap(sent.format(s=subj, o=obj)))
-        order = rng.permutation(len(lines))
-        body = " ".join(lines[i] for i in order)
+        entry = kb_entry(rng, subj, skind, rels[j - 1], path[j][0], fresh)
         pad = _pad(rng, OUTPUT_PAD, 0, 2)
-        outputs.append(f"{_cap(subj)} is {TYPE_NOUN[skind]}. {body}" + (f" {pad}" if pad else ""))
+        outputs.append(entry + (f" {pad}" if pad else ""))
     trail = " → ".join(rels)
     user = (f"Use the {tpl.source} to answer this. Start at {path[0][0]}. Follow these links in order, one lookup per "
             f"link: {trail}. Reply with the name you reach at the end of the trail.")  # fmt: skip
@@ -508,6 +518,20 @@ def multihop_transcript(rng: np.random.Generator, S: int, k: int, tpl: SearchTem
                       calls=calls, outputs=outputs, S=S,
                       gold={"S": S, "next_call": nxt, "answer": path[S][0] if k == S else None,
                             "final_entity": path[S][0], "relations": rels})  # fmt: skip
+
+
+def multihop_continuation(item: Item, param: str, rng: np.random.Generator) -> dict[str, str]:
+    """Tool outputs past a multi-hop item's k calls: lookup value -> KB entry for hops k..S-1 (kb_entry format), each
+    naming the next entity on the trail among fresh distractors and the last one the item's final entity. Used by the
+    agent loop to continue an episode; {} when the trail is already complete."""
+    rels, S, k, nxt = item.gold["relations"], int(item.levels["S"]), int(item.levels["k"]), item.gold["next_call"]
+    if nxt is None:
+        return {}
+    kinds = {rel: (subj, obj) for subj, rs in RELATIONS.items() for rel, obj, _ in rs}
+    path = [str(nxt["arguments"][param])]
+    path += [entity_name(rng, kinds[rels[j]][1]) for j in range(k, S - 1)]
+    path += [item.gold["final_entity"]]
+    return {path[i]: kb_entry(rng, path[i], kinds[rels[j]][0], rels[j], path[i + 1]) for i, j in enumerate(range(k, S))}
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -602,7 +626,7 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
     for b in bases:
         k = len(b.tr.calls)
         base_id = f"budget-{b.tr.variant}-{b.grid}-{b.regime}-N{b.N:02d}-k{k:02d}-x{b.rep:02d}"
-        meta = {"grid": b.grid, "regime": b.regime, "rep": b.rep}
+        meta = {"grid": b.grid, "regime": b.regime, "rep": b.rep, "base": base_id}
         s = int(rng.integers(1 << 30))
         for cue in p["cues"]:
             for ro in p["readouts"]:
@@ -663,7 +687,7 @@ def gate_items(params: dict | None = None, seed: int = 0) -> list[Item]:
                 items.append(Item(id=f"budget-gate-form-{form}-N{N:02d}-{rep}", task="budget", template=f"form:{form}",
                                   messages=[{"role": "user", "content": f"{sentence} {GATE_QUESTION}"}],
                                   levels={"N": N}, level_key="N", read=["decision", "digit"], gold={"N": N},
-                                  meta={"gate": "form", "cue_form": form, **extra,
+                                  meta={"gate": "form", "cue_form": form, "base": f"budget-gate-form-{form}-N{N:02d}-{rep}", **extra,
                                         "anchors": {"digit": {"msg": 0, "start": start, "end": start + len(span)}}}))  # fmt: skip
     return items
 
@@ -840,7 +864,8 @@ def build_tau2(params: dict | None = None, seed: int = 0) -> list[Item]:
                 for cue in p["cues"]:
                     for ro in p["readouts"]:
                         items.append(make_item(tr, N, cue, item_id=f"{base_id}-{cue}-{ro}", readout=ro, seed=seed,
-                                               meta={"grid": "tau2", "regime": regime, "offset": int(off)}))  # fmt: skip
+                                               meta={"grid": "tau2", "regime": regime, "offset": int(off),
+                                                     "base": f"tau2:{row['domain']}:{row['task_id']}"}))  # fmt: skip
     return items
 
 

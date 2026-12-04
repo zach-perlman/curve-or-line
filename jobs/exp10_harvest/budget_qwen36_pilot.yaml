@@ -24,7 +24,8 @@ hypotheses:
 decision_rule: >-
   The harvest is usable for exp11-13 iff every level 0..8 has >= 150 rows (summary.json per_level.<r>.rows), the
   leakage check passed, and p_call is finite for >= 99% of rows (nan_readouts); otherwise narrow level_range in a new
-  spec. The behaviour_flat hypothesis is read off per_level.<r>.readout_p_call (95% cluster CIs over templates).
+  spec. The behaviour_flat hypothesis is read off per_level.<r>.readout_p_call (95% CIs from the bootstrap over base
+  transcripts within templates; with fewer than 30 clusters the wider of that and a t interval on cluster means).
 controls:
   - neutral prompts (tasks/neutral.py, 100 prompts x 16 positions) read at every layer as the whitener reference, and
     at their last token as the ACE "off" class; never analysed as task rows
@@ -69,6 +70,8 @@ params:
   layers: all
   readouts: [p_call]
   split: {every: 3, offset: 1, extrap: max, dev_frac: 0.3, dev_by: item}
+  cluster: meta.base  # base transcript (every cue / readout rendering of one chain or KB trail)
+  strata: template  # 8 templates (5 chain + 3 multi-hop) held fixed in the bootstrap
   neutral_positions: 16
   bs: 8
   smoke_params:

@@ -153,6 +153,33 @@ def test_builds_are_deterministic_and_ids_unique(items):
     assert B.build(SMALL, seed=1) != items
 
 
+def test_base_transcript_id_is_shared_by_every_rendering_and_only_by_it(items):
+    """meta["base"] is the bootstrap cluster: one per drawn transcript, shared by its cues, readouts, phrasings, forms
+    and conflict renderings (each (N, k, rep) draws its own chain, so k-prefixes never share one)."""
+    groups: dict[str, set] = {}
+    for it in items:
+        groups.setdefault(it.meta["base"], set()).add((it.msgs[1]["content"], it.template, it.levels["k"]))
+    assert all(len(g) == 1 for g in groups.values())  # one transcript per base
+    per_base = Counter(it.meta["base"] for it in items)
+    assert min(per_base.values()) >= 6  # 3 cues x 2 readouts at least
+    stated = by(items, cue="stated", readout="decision", phrasing=0, cue_form="digit", conflict=False)
+    assert len({i.meta["base"] for i in stated}) == len(stated)
+    tau = B.build_tau2({"replay": FIX / "tau2_replay_mini.jsonl", "cues": ["stated"], "readouts": ["decision"]}, 0)
+    assert {i.meta["base"] for i in tau if i.template == "tau2:airline:7"} == {"tau2:airline:7"}  # prefixes share it
+    gate = B.gate_items({"N_main": [3], "per_cell": 1}, seed=0)
+    assert all(g.meta.get("base") for g in gate)
+
+
+def test_kb_entries_keep_the_transcript_format_and_the_continuation_finishes_the_trail(items):
+    it = by(items, variant="multihop", regime="budget", cue="stated", readout="decision")[0]
+    param = it.tools[0]["function"]["parameters"]["required"][0]
+    rest = B.multihop_continuation(it, param, np.random.default_rng(0))
+    assert len(rest) == it.levels["S"] - it.levels["k"] and it.gold["final_entity"] in list(rest.values())[-1]
+    entry = B.kb_entry(np.random.default_rng(1), "Orla Vex", "person", "mentor", "Ravi Tol")
+    assert entry.startswith("Orla Vex is a person. ") and "Orla Vex trained under Ravi Tol." in entry
+    assert entry.count("Orla Vex") == len(B.RELATIONS["person"]) + 1
+
+
 def test_multihop_lists_S_links_and_final_entity(items):
     for it in by(items, variant="multihop", cue="stated", readout="decision"):
         m = re.search(r"in order, one lookup per link: (.*)\. Reply", it.msgs[1]["content"])

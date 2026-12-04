@@ -3,8 +3,10 @@ offsets in the rendered text mapped to token positions.
 
 Conventions
 - Chat items go through the tokenizer's own chat template with spec.chat_kwargs (thinking off), then the generation
-  prompt gets spec.empty_thought (Gemma 4 it; added only if the template did not write it) and item.prefill. Raw items
-  (item.text, base models) are returned as they are.
+  prompt gets spec.empty_thought (Gemma 4 it; added only if the template did not write it, trailing whitespace after
+  the template's block allowed) and item.prefill; the prompt must then hold the block exactly once.
+  template_thought() says whether the template wrote it (exp00 checks that). Raw items (item.text, base models) are
+  returned as they are.
 - Tokenizers never add special tokens here: a chat template writes its own BOS, raw text gets one prepended. With
   spec.bos there is exactly one BOS, first; a BOS anywhere else is an error (a template BOS plus a prepended one).
 - Token positions are indices into encode(...)'s list, BOS included.
@@ -34,27 +36,39 @@ def merge_system(messages: list[dict]) -> list[dict]:
     return [first, *rest[1:]]
 
 
+def _template(tok: Any, spec: ModelSpec, item: Item, add_generation_prompt: bool) -> str:
+    """The chat template's own output for a chat item (thinking off via spec.chat_kwargs)."""
+    if item.messages is None:
+        raise ValueError(f"item {item.id!r} has neither messages nor text")
+    messages = item.messages if spec.system_role else merge_system(item.messages)
+    return tok.apply_chat_template(
+        messages, tools=item.tools, tokenize=False, add_generation_prompt=add_generation_prompt, **spec.chat_kwargs
+    )
+
+
+def template_thought(tok: Any, spec: ModelSpec, item: Item) -> bool | None:
+    """Whether the chat template itself ends its generation prompt with spec.empty_thought (trailing whitespace
+    allowed); None when the spec expects no block or the item is raw text."""
+    if not spec.empty_thought or item.text is not None:
+        return None
+    return _template(tok, spec, item, True).rstrip().endswith(spec.empty_thought)
+
+
 def render(tok: Any, spec: ModelSpec, item: Item, *, add_generation_prompt: bool = True) -> str:
     """The prompt text for one item: chat template with thinking off, empty thought block and prefill (chat items), or
-    item.text (raw items)."""
+    item.text (raw items). Raises if the prompt does not hold the empty thought block exactly once."""
     if item.text is not None:
         if item.prefill:
             raise ValueError(f"raw item {item.id!r} carries a prefill; put the whole prompt in text")
         return item.text
-    if item.messages is None:
-        raise ValueError(f"item {item.id!r} has neither messages nor text")
-    messages = item.messages if spec.system_role else merge_system(item.messages)
-    text = tok.apply_chat_template(
-        messages,
-        tools=item.tools,
-        tokenize=False,
-        add_generation_prompt=add_generation_prompt,
-        **spec.chat_kwargs,
-    )
+    text = _template(tok, spec, item, add_generation_prompt)
     if not add_generation_prompt:
         return text
-    if spec.empty_thought and not text.endswith(spec.empty_thought):
-        text += spec.empty_thought
+    if spec.empty_thought:
+        if not text.rstrip().endswith(spec.empty_thought):
+            text += spec.empty_thought
+        if text.count(spec.empty_thought) != 1:
+            raise ValueError(f"{spec.key}: {text.count(spec.empty_thought)} empty thought blocks in {item.id!r}")
     return text + item.prefill
 
 
