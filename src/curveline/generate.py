@@ -1,0 +1,126 @@
+"""Batched readouts and generation with edits active, through the same block-output hooks as hooks.forward.
+
+Conventions
+- Prompts are token-id lists (chat.encode) or strings; a string is encoded as chat.encode does, the BOS taken from the
+  tokenizer's own habit (chat.wants_bos). Pass ids when positions matter: then they are yours.
+- Each chunk of `bs` rows is left-padded on its own, so edits for chunks count positions from the prompt's end
+  (negative starts; hooks module docstring).
+- Generation is plain greedy (temperature 0) or plain temperature sampling: the checkpoint's sampling defaults
+  (top-k, top-p, penalties) are not used, only its EOS ids. Stop strings are cut from the output, as vLLM does.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from typing import Any
+
+import numpy as np
+import torch
+from torch import Tensor, nn
+
+from curveline import chat, hooks
+from curveline.hooks import Edit
+
+Prompt = str | Sequence[int]
+
+
+def encode_all(tok: Any, prompts: Sequence[Prompt]) -> list[list[int]]:
+    bos = chat.wants_bos(tok)
+    return [chat.encode_with_offsets(tok, p, bos)[0] if isinstance(p, str) else list(p) for p in prompts]
+
+
+def _pad_id(tok: Any) -> int:
+    return tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id
+
+
+def _chunk_edits(edits: Sequence[Edit] | Callable[[Tensor], Sequence[Edit]], rows: Tensor) -> Sequence[Edit]:
+    return edits(rows) if callable(edits) else hooks.for_rows(edits, rows)
+
+
+def next_token_probs(
+    model: nn.Module,
+    tok: Any,
+    batch_texts: Sequence[Prompt],
+    candidates: dict[str, list[int]],
+    *,
+    edits: Sequence[Edit] | Callable[[Tensor], Sequence[Edit]] = (),
+    bs: int = 8,
+) -> np.ndarray:
+    """[n, len(candidates)] probability of each candidate token set (summed over its distinct ids) at the next
+    position. `edits` cover the whole batch (hooks.for_rows splits them) or are a function of the chunk's rows."""
+    sets = [sorted(set(ids)) for ids in candidates.values()]
+    if any(not s for s in sets):
+        raise ValueError(f"empty candidate set in {list(candidates)}")
+    seqs = encode_all(tok, batch_texts)
+    out = np.zeros((len(seqs), len(sets)))
+    for c in range(0, len(seqs), bs):
+        rows = torch.arange(c, min(c + bs, len(seqs)))
+        ids, mask = hooks.pad_left([seqs[i] for i in rows.tolist()], _pad_id(tok))
+        probs = hooks.forward(model, ids, mask, edits=_chunk_edits(edits, rows)).logits.softmax(-1)
+        for j, s in enumerate(sets):
+            out[rows.numpy(), j] = probs[:, s].sum(-1).double().numpy()
+    return out
+
+
+def kl_next(model: nn.Module, ids: Tensor, mask: Tensor, positions: Tensor, edits: Sequence[Edit]) -> np.ndarray:
+    """KL(steered || clean) of the next-token distribution at `positions` ([batch, n] or [n]; negative from the
+    end), in nats: [batch, n]. One batch, no chunking."""
+    clean = hooks.forward(model, ids, mask, logit_pos=positions).logits.log_softmax(-1)
+    steered = hooks.forward(model, ids, mask, logit_pos=positions, edits=edits).logits.log_softmax(-1)
+    return (steered.exp() * (steered - clean)).sum(-1).clamp_min(0.0).double().numpy()
+
+
+def _cut(text: str, stop: Sequence[str]) -> str:
+    hits = [i for i in (text.find(s) for s in stop) if i >= 0]
+    return text[: min(hits)] if hits else text
+
+
+@torch.no_grad()
+def generate(
+    model: nn.Module,
+    tok: Any,
+    texts: Sequence[Prompt],
+    *,
+    max_new_tokens: int,
+    temperature: float = 0.0,
+    n: int = 1,
+    seed: int = 0,
+    edits_for: Callable[[Tensor], Sequence[Edit]] | None = None,
+    bs: int = 8,
+    stop: Sequence[str] = (),
+) -> list[list[str]]:
+    """n continuations per prompt ([len(texts)][n] strings), edits active on prompt and generated positions. Rows are
+    the prompts repeated n times; edits_for(rows) gets each chunk's rows as indices into `texts` and returns that
+    chunk's edits (rows/start relative to the chunk). Sampling is seeded once (torch.manual_seed(seed)): repeatable
+    for a fixed seed, bs and machine."""
+    from transformers import GenerationConfig
+
+    if temperature < 0 or (temperature == 0 and n > 1):
+        raise ValueError(f"need temperature > 0 for n > 1 samples (greedy repeats itself), got {temperature}, n={n}")
+    seqs = encode_all(tok, texts)
+    order = [i for i in range(len(seqs)) for _ in range(n)]
+    sample = temperature > 0
+    config = GenerationConfig(
+        max_new_tokens=max_new_tokens,
+        do_sample=sample,
+        **({"temperature": temperature, "top_k": 0, "top_p": 1.0} if sample else {}),
+        pad_token_id=_pad_id(tok),
+        eos_token_id=model.generation_config.eos_token_id or tok.eos_token_id,  # pyright: ignore[reportAttributeAccessIssue]
+        stop_strings=list(stop) or None,
+    )
+    device = hooks.device_of(model)
+    torch.manual_seed(seed)
+    outs: list[list[str]] = [[] for _ in seqs]
+    for c in range(0, len(order), bs):
+        rows = torch.tensor(order[c : c + bs])
+        ids, mask = hooks.pad_left([seqs[i] for i in rows.tolist()], _pad_id(tok))
+        with hooks.editing(model, edits_for(rows) if edits_for else ()):
+            seq = model.generate(  # pyright: ignore[reportCallIssue]
+                input_ids=ids.to(device),
+                attention_mask=mask.to(device),
+                generation_config=config,
+                tokenizer=tok if stop else None,
+            )
+        for i, new in zip(rows.tolist(), seq[:, ids.shape[1] :], strict=True):
+            outs[i].append(_cut(tok.decode(new, skip_special_tokens=True), stop))
+    return outs

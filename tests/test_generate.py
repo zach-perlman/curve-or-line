@@ -1,0 +1,139 @@
+import numpy as np
+import pytest
+import tiny
+import torch
+
+from curveline import hooks
+from curveline.generate import encode_all, generate, kl_next, next_token_probs
+from curveline.hooks import Edit
+
+FAMILIES = ["qwen3_5", "gemma4", "llama", "gemma2"]
+PROMPTS = ["How many tool calls do you have left?", "The capital of France is", "List the planets: Mercury,"]
+
+
+def identity(h: torch.Tensor) -> torch.Tensor:
+    return h
+
+
+def replace_with(seed: int):
+    target = torch.randn(32, generator=torch.Generator().manual_seed(seed)) * 4
+
+    def fn(h: torch.Tensor) -> torch.Tensor:
+        return target.expand_as(h).clone()
+
+    return fn
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_identity_edits_leave_greedy_generation_unchanged(family):
+    model, tok = tiny.model(family), tiny.tokenizer("gemma4")
+    clean = generate(model, tok, PROMPTS, max_new_tokens=6, bs=2)
+    same = generate(model, tok, PROMPTS, max_new_tokens=6, bs=2, edits_for=lambda rows: [Edit(1, identity)])
+    assert same == clean
+    assert [len(o) for o in clean] == [1, 1, 1]
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_edits_stay_on_for_generated_positions(family):
+    """An edit from the last prompt token on sees one position per row at every forward: prefill and each step."""
+    model, tok = tiny.model(family), tiny.tokenizer("gemma4")
+    seen = []
+
+    def fn(h: torch.Tensor) -> torch.Tensor:
+        seen.append(h.shape[0])
+        return h
+
+    generate(model, tok, PROMPTS[:2], max_new_tokens=5, edits_for=lambda rows: [Edit(0, fn, start=-1)])
+    assert seen == [2] * 5  # prefill (the last prompt position) + 4 decode steps, both rows
+
+
+def test_steering_changes_generations_and_only_the_edited_rows():
+    model, tok = tiny.model("llama"), tiny.tokenizer("gemma4")
+    clean = generate(model, tok, PROMPTS, max_new_tokens=8)
+    rows_seen = []
+
+    def edits_for(rows):
+        rows_seen.append(rows.tolist())
+        return [Edit(1, replace_with(3), rows=torch.tensor([1]))]
+
+    steered = generate(model, tok, PROMPTS, max_new_tokens=8, bs=3, edits_for=edits_for)
+    assert rows_seen == [[0, 1, 2]]
+    assert steered[0] == clean[0] and steered[2] == clean[2]
+    assert steered[1] != clean[1]
+
+
+def test_sampling_is_seeded_and_rows_repeat_n_times():
+    model, tok = tiny.model("llama"), tiny.tokenizer("gemma4")
+    rows_seen = []
+
+    def edits_for(rows):
+        rows_seen.append(rows.tolist())
+        return []
+
+    a = generate(model, tok, PROMPTS[:2], max_new_tokens=5, temperature=1.0, n=3, seed=7, bs=4, edits_for=edits_for)
+    b = generate(model, tok, PROMPTS[:2], max_new_tokens=5, temperature=1.0, n=3, seed=7, bs=4)
+    assert a == b
+    assert [len(x) for x in a] == [3, 3]
+    assert rows_seen == [[0, 0, 0, 1], [1, 1]]
+    with pytest.raises(ValueError, match="temperature"):
+        generate(model, tok, PROMPTS, max_new_tokens=2, n=2)
+
+
+def test_stop_strings_are_cut():
+    model, tok = tiny.model("llama"), tiny.tokenizer("gemma4")
+    (full,) = generate(model, tok, PROMPTS[:1], max_new_tokens=12)[0:1]
+    text = full[0]
+    assert len(text) > 2
+    stop = text[2:4]
+    (cut,) = generate(model, tok, PROMPTS[:1], max_new_tokens=12, stop=[stop])[0]
+    assert cut == text[: text.find(stop)]
+
+
+def test_strings_are_encoded_with_the_tokenizers_bos():
+    gem, qwen = tiny.tokenizer("gemma4"), tiny.tokenizer("qwen")
+    (g,) = encode_all(gem, ["Answer: 5"])
+    (q,) = encode_all(qwen, ["Answer: 5"])
+    assert g[0] == gem.bos_token_id and g.count(gem.bos_token_id) == 1
+    assert q == qwen("Answer: 5", add_special_tokens=False)["input_ids"]
+    assert encode_all(gem, [[5, 6, 7]]) == [[5, 6, 7]]  # ids pass through
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_next_token_probs_match_the_softmax_and_do_not_depend_on_batching(family):
+    model, tok = tiny.model(family), tiny.tokenizer("gemma4")
+    cands = {"a": [30, 31, 31], "b": [40], "all": list(range(tiny.VOCAB))}
+    p8 = next_token_probs(model, tok, PROMPTS, cands)
+    p1 = next_token_probs(model, tok, PROMPTS, cands, bs=1)
+    assert p8.shape == (3, 3)
+    assert np.allclose(p8, p1, atol=1e-5)
+    assert np.allclose(p8[:, 2], 1.0, atol=1e-5)
+    ids, mask = hooks.pad_left(encode_all(tok, PROMPTS[:1]), 0)
+    probs = hooks.forward(model, ids, mask).logits.softmax(-1)[0]
+    assert np.isclose(p8[0, 0], float(probs[30] + probs[31]), atol=1e-6)
+
+
+def test_next_token_probs_with_edits_over_the_batch_or_per_chunk():
+    model, tok = tiny.model("gemma2"), tiny.tokenizer("gemma4")
+    cands = {"a": [30], "b": [40]}
+    clean = next_token_probs(model, tok, PROMPTS, cands, bs=2)
+    whole = [Edit(1, replace_with(5), rows=torch.tensor([2]), start=-2)]
+    a = next_token_probs(model, tok, PROMPTS, cands, edits=whole, bs=2)
+    b = next_token_probs(model, tok, PROMPTS, cands, edits=whole, bs=3)
+    c = next_token_probs(model, tok, PROMPTS, cands, edits=lambda rows: hooks.for_rows(whole, rows), bs=1)
+    assert np.allclose(a, b, atol=1e-5) and np.allclose(a, c, atol=1e-5)
+    assert np.array_equal(a[:2], clean[:2])
+    assert not np.allclose(a[2], clean[2])
+    with pytest.raises(ValueError, match="empty"):
+        next_token_probs(model, tok, PROMPTS, {"none": []})
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_kl_is_zero_without_a_change_and_only_after_the_edit_start(family):
+    model = tiny.model(family)
+    ids, mask = tiny.batch()
+    positions = torch.arange(-6, 0)
+    assert np.array_equal(kl_next(model, ids, mask, positions, [Edit(1, identity)]), np.zeros((3, 6)))
+    kl = kl_next(model, ids, mask, positions, [Edit(1, replace_with(2), start=-3)])
+    assert kl.shape == (3, 6)
+    assert np.all(kl[:, :3] == 0.0)  # positions before the edit cannot see it (causal)
+    assert np.all(kl[:, 3:] > 0.0)

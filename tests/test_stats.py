@@ -1,0 +1,128 @@
+"""curveline.stats on hand-computed examples and small synthetic cases (CPU, deterministic)."""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+from curveline import stats
+
+
+def test_wilson_matches_hand_computation() -> None:
+    # 19/63: centre (p + z^2/2n)/(1 + z^2/n) = 0.31299, half-width 0.11061 -> [0.2024, 0.4236] ("30% [20-42%]")
+    rate, lo, hi = stats.wilson(19, 63)
+    assert rate == pytest.approx(19 / 63)
+    assert lo == pytest.approx(0.20238, abs=1e-4)
+    assert hi == pytest.approx(0.42360, abs=1e-4)
+    assert stats.wilson(0, 10)[1] == pytest.approx(0.0, abs=1e-12)
+    assert stats.wilson(10, 10)[2] == pytest.approx(1.0, abs=1e-12)
+    assert all(math.isnan(x) for x in stats.wilson(0, 0))
+
+
+def test_tost_and_superiority_on_hand_examples() -> None:
+    assert stats.tost((-0.04, 0.07), 0.1) == "equivalent"
+    assert stats.tost((-0.04, 0.12), 0.1) == "not equivalent"
+    assert stats.tost((-0.1, 0.05), 0.1) == "not equivalent"  # the bound itself is not inside
+    assert stats.superior(0.11, 0.1)
+    assert not stats.superior(0.1, 0.1)
+    assert not stats.superior(0.05, 0.1)
+
+
+@pytest.mark.parametrize(
+    ("centre", "spread", "verdict"),
+    [(0.0, 0.02, "line enough"), (0.5, 0.05, "curve better"), (-0.5, 0.05, "line better"), (0.05, 0.3, "undetermined")],
+)
+def test_decide_rules(centre: float, spread: float, verdict: str) -> None:
+    draws = np.random.default_rng(0).normal(centre, spread, 20_000)
+    out = stats.decide(draws, sesoi=0.1)
+    assert out["verdict"] == verdict
+    lo90, hi90 = out["ci90"]
+    lo95, hi95 = out["ci95"]
+    assert lo95 < lo90 < hi90 < hi95
+    assert out["underpowered"] == (hi90 - lo90 > 0.2)
+
+
+def test_decide_uses_the_report_bounds() -> None:
+    # draws spread evenly on [0, 1]: 90% CI [0.05, 0.95], 95% CI [0.025, 0.975]
+    draws = np.linspace(0, 1, 100_001)
+    out = stats.decide(draws, sesoi=0.02)
+    assert out["ci90"] == pytest.approx([0.05, 0.95])
+    assert out["ci95"] == pytest.approx([0.025, 0.975])
+    assert out["verdict"] == "curve better"  # lower 95% bound 0.025 > 0.02
+    assert stats.decide(draws, sesoi=0.03)["verdict"] == "undetermined"
+    assert stats.decide(draws - 0.5, sesoi=0.96)["verdict"] == "line enough"
+
+
+def test_holm_hand_example() -> None:
+    # sorted 0.005, 0.01, 0.03, 0.04 -> x4, x3, x2, x1 = 0.02, 0.03, 0.06, 0.04 -> cummax 0.02, 0.03, 0.06, 0.06
+    adj = stats.holm([0.01, 0.04, 0.03, 0.005])
+    assert adj == pytest.approx([0.03, 0.06, 0.06, 0.02])
+    assert stats.holm([0.5, 0.6]) == pytest.approx([1.0, 1.0])
+
+
+def test_bh_hand_example() -> None:
+    # sorted 0.005, 0.01, 0.03, 0.04 -> x4/1, x4/2, x4/3, x4/4 = 0.02, 0.02, 0.04, 0.04 (already monotone)
+    p = [0.01, 0.04, 0.03, 0.005]
+    assert stats.bh(p, 0.03).tolist() == [True, False, False, True]
+    assert stats.bh(p, 0.05).tolist() == [True, True, True, True]
+    assert stats.bh(p, 0.01).tolist() == [False, False, False, False]
+
+
+def test_rogan_gladen_hand_examples() -> None:
+    # (0.3 + 0.95 - 1) / (0.9 + 0.95 - 1) = 0.25 / 0.85
+    assert stats.rogan_gladen(0.3, sens=0.9, spec=0.95) == pytest.approx(0.25 / 0.85)
+    assert stats.rogan_gladen(0.02, sens=0.9, spec=0.95) == 0.0  # (0.02 - 0.05) / 0.85 < 0 -> clipped
+    assert stats.rogan_gladen(0.99, sens=0.9, spec=0.95) == 1.0  # 0.94 / 0.85 > 1 -> clipped
+    assert stats.rogan_gladen(np.array([0.3, 0.5]), 1.0, 1.0) == pytest.approx([0.3, 0.5])
+    with pytest.raises(ValueError):
+        stats.rogan_gladen(0.3, sens=0.5, spec=0.5)
+
+
+def test_cluster_bootstrap_is_seeded_and_resamples_clusters() -> None:
+    rng = np.random.default_rng(1)
+    clusters = np.repeat(np.arange(10), 20)
+    values = rng.normal(0, 1, 10)[clusters] + rng.normal(0, 0.1, 200)  # strong template effect
+    a = stats.cluster_bootstrap(values, clusters, n_boot=2000, seed=3)
+    b = stats.cluster_bootstrap(values, clusters, n_boot=2000, seed=3)
+    assert np.array_equal(a, b)
+    assert a.mean() == pytest.approx(values.mean(), abs=0.05)
+    iid = stats.cluster_bootstrap(values, None, n_boot=2000, seed=3)
+    assert a.std() > 3 * iid.std()  # clustered SEs are much larger than naive ones
+
+
+def test_cluster_bootstrap_two_stage_matches_cluster_means_for_constant_clusters() -> None:
+    # within-cluster resampling cannot change a constant cluster: draws are means over drawn clusters' items
+    clusters = np.repeat(np.arange(4), [1, 2, 3, 4])
+    values = np.repeat([0.0, 1.0, 2.0, 3.0], [1, 2, 3, 4])
+    draws = stats.cluster_bootstrap(values, clusters, n_boot=500, seed=0)
+    assert np.all((draws >= 0) & (draws <= 3))
+    assert len(np.unique(np.round(draws, 12))) > 5
+
+
+def test_cluster_bootstrap_custom_stat_on_rows() -> None:
+    a = np.column_stack([np.arange(6.0), np.zeros(6)])
+    draws = stats.cluster_bootstrap(a, [0, 0, 1, 1, 2, 2], lambda v: v[:, 0].mean() - v[:, 1].mean(), 200, seed=0)
+    assert draws.shape == (200,)
+    assert np.all((draws >= 0) & (draws <= 5))
+
+
+def test_paired_diff_ci() -> None:
+    rng = np.random.default_rng(2)
+    clusters = np.repeat(np.arange(20), 5)
+    a = rng.normal(1.0, 1, 100)
+    b = a - 0.3 + rng.normal(0, 0.2, 100)
+    est, lo, hi = stats.paired_diff_ci(a, b, clusters, level=0.90, n_boot=4000, seed=0)
+    assert est == pytest.approx(float((a - b).mean()))
+    assert lo < est < hi
+    _, lo95, hi95 = stats.paired_diff_ci(a, b, clusters, level=0.95, n_boot=4000, seed=0)
+    assert lo95 < lo and hi95 > hi
+
+
+def test_n_for_ci_width_scales_as_inverse_square() -> None:
+    pilot = np.random.default_rng(4).normal(0, 1, 20)
+    n_same = stats.n_for_ci_width(pilot, width=1.0, n_boot=4000, seed=0)
+    n_half = stats.n_for_ci_width(pilot, width=0.5, n_boot=4000, seed=0)
+    assert 4 * (n_same - 1) < n_half <= 4 * n_same  # both are ceilings of n0 (w0 / width)^2
+    assert stats.n_for_ci_width(np.ones(10), width=0.1) == 10  # no spread: the pilot size suffices

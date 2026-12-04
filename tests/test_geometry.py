@@ -1,0 +1,220 @@
+"""curveline.geometry on small planted cases from the synthetic validation (CPU, deterministic).
+
+Re-checks the prototype's headline behaviours: lines (even or log-spaced) are not called curved, ringing is, mixed
+items are caught by the linear-score null, line + hinge resolves when the end level is dropped, a nuisance handled
+inside the analysis is calibrated, and pure noise has no structure."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import numpy as np
+import pytest
+
+from curveline import geometry as G
+
+D_TEST = 64  # small d keeps every analysis well under a second
+FAST: dict[str, Any] = {"n_perm": 0, "n_boot": 0, "n_linear_null": 0, "n_line_null": 200}
+
+
+def _validation() -> ModuleType:
+    """The planted cases of scripts/validate_geometry.py (one source of synthetic data)."""
+    path = Path(__file__).resolve().parents[1] / "scripts" / "validate_geometry.py"
+    spec = importlib.util.spec_from_file_location("validate_geometry", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+VG = _validation()
+
+
+def _data(case: str, L: int, n: int, snr: float, seed: int) -> dict[str, Any]:
+    return VG.make_dataset(case, L, n, snr, np.random.default_rng(seed), d=D_TEST)
+
+
+def _fast(ds: dict[str, Any], seed: int, **kw: Any) -> G.Curvature:
+    return G.curvature_test(ds["X"], ds["q"], nuisance=ds["nuisance"], seed=seed, **{**FAST, **kw})
+
+
+def test_noise_free_shapes_give_planted_kappa() -> None:
+    t = np.linspace(0, 10, 9)
+    zeros = np.zeros((4, 9, D_TEST))
+    for kind, k0 in [("line", 0.0), ("log", 0.0), ("bend30", 0.30)]:
+        M = VG.shape_centroids(kind, t, np.random.default_rng(0), d=D_TEST)
+        assert G.curvature_index(M) == pytest.approx(k0, abs=1e-9)
+        assert G.corrected_curvature(M, zeros)["kappa"] == pytest.approx(k0, abs=1e-9)
+
+
+def test_tangent_profile_is_one_for_a_line_and_decays_for_ringing() -> None:
+    t = np.linspace(0, 10, 11)
+    line = G.tangent_profile(VG.shape_centroids("line", t, np.random.default_rng(0), d=D_TEST))
+    assert np.allclose(line["raw"], 1.0)
+    assert line["lags"].tolist() == list(range(1, 10))
+    ring = G.tangent_profile(VG.shape_centroids("ring2", t, np.random.default_rng(0), d=D_TEST))
+    assert ring["raw"][3] < 0.5
+
+
+@pytest.mark.parametrize("case", ["line", "log"])
+@pytest.mark.parametrize("seed", [0, 1, 2, 3])
+def test_lines_are_not_called_curved(case: str, seed: int) -> None:
+    r = _fast(_data(case, 7, 60, 8.0, seed), seed)
+    assert r.verdict == "line"
+    assert abs(r.kappa) < 0.2
+    assert r.naive > r.kappa  # centroid noise inflates the naive index
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_ringing_is_called_curved(seed: int) -> None:
+    r = _fast(_data("ring2", 11, 60, 8.0, seed), seed)
+    assert r.verdict == "curved"
+    assert r.kappa > 0.2
+
+
+def test_pure_noise_has_no_structure() -> None:
+    r = _fast(_data("noise", 7, 60, 0.0, 0), 0)
+    assert r.verdict == "no structure"
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+def test_linear_score_null_catches_mixed_items(seed: int) -> None:
+    ds = _data("hetero", 11, 100, 4.0, seed)
+    r = _fast(ds, seed, n_linear_null=40)
+    assert r.p_curve < 0.05  # the split-half line-null alone is fooled
+    assert r.p_linear > 0.05
+    assert r.verdict == "line"
+    assert len(r.null_linear_kappa) == 40
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+def test_line_plus_hinge_resolves_without_the_end_level(seed: int) -> None:
+    ds = _data("hinge", 11, 100, 16.0, seed)
+    assert _fast(ds, seed).verdict == "curved"
+    keep = G.drop_end_levels(ds["q"], n_low=1)
+    assert sorted(set(ds["q"][~keep])) == [0]
+    r = G.curvature_test(ds["X"][keep], ds["q"][keep], seed=seed, **FAST)
+    assert r.verdict == "line"
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_nuisance_inside_the_analysis(seed: int) -> None:
+    assert _fast(_data("confound_raw", 11, 60, 8.0, seed), seed).verdict == "curved"
+    ds = _data("confound_resid", 11, 60, 8.0, seed)
+    assert ds["nuisance"] is not None
+    assert _fast(ds, seed).verdict == "line"
+
+
+def test_items_spanning_levels_resample_as_items() -> None:
+    rng = np.random.default_rng(0)
+    L = 7
+    M = VG.scale_to_snr(VG.shape_centroids("line", np.linspace(0, 10, L), rng, d=D_TEST), 8.0)
+    nuis = VG.basis(rng, 4, D_TEST)
+    item_dir = VG.basis(rng, 2, D_TEST)
+    X, q, items = [], [], []
+    for j in range(80):  # every item covers all levels and carries a strong shared effect
+        X.append(M + (rng.standard_normal(2) * 12.0) @ item_dir + VG.noise(rng, L, nuis))
+        q += list(range(L))
+        items += [j] * L
+    r = G.curvature_test(np.vstack(X), np.array(q), np.array(items), seed=0, n_perm=50, n_boot=20, n_line_null=200)
+    assert r.verdict == "line"
+    assert np.isfinite(r.kappa_ci).all()
+    halves = G.split_half_centroids(np.vstack(X), np.array(q), np.array(items), n_splits=3)
+    assert halves.shape == (3, 2, L, D_TEST)
+
+
+def test_whitener_from_reference_shrinks_the_spikes() -> None:
+    rng = np.random.default_rng(0)
+    nuis = VG.basis(rng, 4, D_TEST)
+    W = G.spike_whitener(VG.noise(rng, 2000, nuis))
+    assert len(W.f) == 4
+    assert np.all(W.f < 0.5)
+    X = VG.noise(rng, 2000, nuis)
+    var_before = ((X - X.mean(0)) @ nuis.T).var(0)
+    var_after = ((G.apply_whitener(X, W) - G.apply_whitener(X, W).mean(0)) @ nuis.T).var(0)
+    assert np.all(var_after < 2.0) and np.all(var_before > 10.0)
+    empty = G.Whitener(V=np.empty((0, D_TEST)), f=np.empty(0))
+    assert np.array_equal(G.apply_whitener(X, empty), X)
+
+
+def test_whitened_test_keeps_lines_lines() -> None:
+    rng = np.random.default_rng(3)
+    nuis = VG.basis(rng, 4, D_TEST)
+    W = G.spike_whitener(VG.noise(rng, 2000, nuis))
+    ds = _data("line", 7, 60, 8.0, 1)
+    r = G.curvature_test(ds["X"], ds["q"], whitener=W, seed=1, **FAST)
+    assert r.verdict == "line" and r.n_whitened == 4
+
+
+def test_kappa_bootstrap_ci_covers_the_planted_value() -> None:
+    ds = _data("ring2", 11, 100, 8.0, 0)
+    r = G.curvature_test(ds["X"], ds["q"], seed=0, n_perm=0, n_boot=60, n_linear_null=0, n_line_null=100)
+    true = G.curvature_index(ds["true_M"])
+    assert r.kappa_ci[0] < true < r.kappa_ci[1]
+
+
+def test_analyse_returns_plain_json() -> None:
+    ds = _data("ring2", 7, 40, 8.0, 0)
+    rng = np.random.default_rng(1)
+    reference = VG.noise(rng, 500, VG.basis(rng, 4, D_TEST))
+    nuisance = rng.normal(size=len(ds["q"]))
+    clusters = np.arange(len(ds["q"])) // 2  # two rows per item
+    out = G.analyse(ds["X"], ds["q"], clusters, nuisance=nuisance, reference=reference, seed=0, n_null=40, n_boot=10)
+    json.dumps(out, allow_nan=False)  # strict JSON: nan became None
+    assert out["verdict"] in {"no structure", "unresolved", "line", "curved"}
+    assert out["n_per_level"] == [40] * 7
+    assert out["items_per_level"] == [20] * 7
+    assert out["n_items"] == len(ds["q"]) // 2
+    assert set(out["without_end"]) == {"low", "high"}
+    assert len(out["kappa_ci"]) == 2 and len(out["null"]["line_kappa"]) == 40
+    assert set(out["p"]) == {"structure", "line", "curve", "linear", "tangent"}
+    assert len(out["tangent"]["raw"]) == 5  # lags 1..L-2
+    assert np.array(out["centroids_pc"]).shape == (7, 3)
+    assert out["settings"]["whitened"] and out["settings"]["nuisance"]
+
+
+@pytest.mark.parametrize(("code", "flagged"), [("r", True), ("additive", False)])
+def test_coordinate_r2_and_additive_test(code: str, flagged: bool) -> None:
+    rng = np.random.default_rng(0)
+    cells = [(N, k) for N in range(3, 13) for k in range(N + 1)]
+    N = np.repeat([c[0] for c in cells], 6)
+    k = np.repeat([c[1] for c in cells], 6)
+    r = N - k
+    B = VG.basis(rng, 3, D_TEST)
+    nuis = VG.basis(rng, 4, D_TEST)
+    if code == "r":  # log r plus an end detector at r = 0: needs r beyond f(N) + g(k)
+        signal = np.outer(6 * np.log1p(r), B[0]) + np.outer(8.0 * (r == 0), B[1])
+    else:
+        signal = np.outer(6 * np.log1p(k), B[0]) + np.outer(1.2 * N, B[1])
+    X = signal + VG.noise(rng, len(N), nuis)
+    c = G.coordinate_r2(X, k, N, seed=0)
+    av = G.additive_vs_remaining(X, N, k, n_null=100, seed=0)
+    assert (av["p"] < 0.05) == flagged
+    best = max("erK", key=lambda name: c[name]["r2_corr"])
+    assert best == ("r" if code == "r" else "e")
+
+
+def test_power_helpers() -> None:
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(2000, D_TEST))
+    nm = G.noise_moments(X, np.repeat(np.arange(4), 500))
+    assert nm["tr_sigma"] == pytest.approx(D_TEST, rel=0.05)
+    assert nm["d_eff"] == pytest.approx(D_TEST, rel=0.1)
+    n_small = G.predict_items_per_level(10.0, 6785.0, 11, sigma2_signal=1.3)
+    n_big = G.predict_items_per_level(20.0, 6785.0, 11, sigma2_signal=1.3)
+    assert n_big < n_small
+    assert G.predict_items_per_level(0.0, 6785.0, 11) == float("inf")
+
+
+def test_drop_end_levels_and_input_checks() -> None:
+    q = np.array([0, 0, 1, 2, 3, 3])
+    assert G.drop_end_levels(q).tolist() == [False, False, True, True, True, True]
+    assert G.drop_end_levels(q, n_low=0, n_high=1).tolist() == [True, True, True, True, False, False]
+    with pytest.raises(ValueError, match="at least 3 levels"):
+        G.curvature_test(np.zeros((4, 3)), [0, 0, 1, 1])
+    with pytest.raises(ValueError):
+        G.curvature_test(np.zeros((4, 3)), [0, 1, 2, 2], clusters=[0, 1])

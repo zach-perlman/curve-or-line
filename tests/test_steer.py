@@ -1,0 +1,197 @@
+"""curveline.steer: arm targets fitted on training levels, edit functions on numpy and torch (CPU, deterministic)."""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+from types import ModuleType
+
+import numpy as np
+import pytest
+
+from curveline import steer
+
+HELD_OUT = [1, 4, 7]  # every third interior level of 11
+
+
+def _validation() -> ModuleType:
+    """The planted cases of scripts/validate_geometry.py (one source of synthetic data)."""
+    path = Path(__file__).resolve().parents[1] / "scripts" / "validate_geometry.py"
+    spec = importlib.util.spec_from_file_location("validate_geometry", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+VG = _validation()
+
+
+def _line_data(levels: np.ndarray, d: int = 8, n: int = 20, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    """Rows on an exact even line (no noise): centroid(l) = l * e_0."""
+    q = np.repeat(levels, n).astype(float)
+    X = np.zeros((len(q), d))
+    X[:, 0] = q
+    X[:, 1:] = np.random.default_rng(seed).normal(0, 1e-9, (len(q), d - 1))
+    return X, q
+
+
+def _fit_heldout(case: str, seed: int) -> tuple[steer.Fit, np.ndarray]:
+    ds = VG.make_dataset(case, 11, 200, 16.0, np.random.default_rng(seed))
+    train = ~np.isin(ds["q"], HELD_OUT)
+    steer.leakage_check(np.flatnonzero(train), np.flatnonzero(~train))
+    return steer.fit(ds["X"][train], ds["q"][train]), ds["true_M"][HELD_OUT]
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_curve_beats_calibrated_line_on_ringing_at_heldout_levels(seed: int) -> None:
+    f, mu = _fit_heldout("ring2", seed)
+    curve = steer.target_error(f, "curve", HELD_OUT, mu)
+    line = steer.target_error(f, "line", HELD_OUT, mu)
+    assert curve < 0.5 * line
+    assert steer.target_error(f, "random", HELD_OUT, mu, rng=seed) > line
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_calibrated_line_beats_curve_on_log_line_at_heldout_levels(seed: int) -> None:
+    f, mu = _fit_heldout("log", seed)
+    assert steer.target_error(f, "line", HELD_OUT, mu) < steer.target_error(f, "curve", HELD_OUT, mu)
+
+
+def test_fit_on_exact_line() -> None:
+    X, q = _line_data(np.array([0, 1, 2, 3, 5]))
+    f = steer.fit(X, q, k_pca=3)
+    assert f.levels.tolist() == [0, 1, 2, 3, 5]
+    assert abs(f.direction[0]) == pytest.approx(1.0, abs=1e-6)
+    assert f.direction[0] > 0  # oriented so steps increase with the level
+    assert list(f.steps.values()) == pytest.approx([-2.2, -1.2, -0.2, 0.8, 2.8], abs=1e-6)
+    assert np.allclose(f.pca @ f.pca.T, np.eye(len(f.pca)), atol=1e-8)
+    assert np.allclose(f.ref, f.centroids[0])  # default ACE reference: lowest training level
+    for arm in ("line", "affine", "curve"):
+        for level in (0.0, 4.0, 7.0):  # training, interpolated (held out), extrapolated
+            assert steer.target(f, arm, level)[0] == pytest.approx(level, abs=1e-5)
+
+
+def test_line_steps_interpolate_monotonically() -> None:
+    X, q = _line_data(np.array([0, 1, 2, 8, 9, 10]))
+    f = steer.fit(X, q)
+    grid = np.linspace(0, 10, 101)
+    pos = [steer.target(f, "line", g) @ f.direction for g in grid]
+    assert np.all(np.diff(pos) >= -1e-9)  # PCHIP keeps the monotone steps monotone across the gap
+
+
+def test_arm_geometry() -> None:
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(300, 16))
+    q = np.repeat(np.arange(6.0), 50)
+    X[:, 0] += q
+    X[:, 1] += (q - 2.5) ** 2  # a bend
+    ref = np.zeros(300, bool)
+    ref[:20] = True
+    f = steer.fit(X, q, ref_mask=ref)
+    assert np.allclose(f.ref, X[:20].mean(0))
+    assert len(f.centroids) == 6
+    line, affine = steer.target(f, "line", 2.5), steer.target(f, "affine", 2.5)
+    assert line @ f.direction == pytest.approx(affine @ f.direction)  # same position along u, different origin
+    curve = steer.target(f, "curve", 3.0)
+    assert np.allclose(curve, f.mean + ((f.centroids[3] - f.mean) @ f.pca.T) @ f.pca)  # training level: projection
+    r1, r2 = steer.target(f, "random", 4.0, rng=7), steer.target(f, "random", 4.0, rng=7)
+    assert np.array_equal(r1, r2)
+    assert np.linalg.norm(r1 - f.mean) == pytest.approx(np.linalg.norm(steer.target(f, "line", 4.0) - f.mean))
+    assert not np.allclose(r1, steer.target(f, "random", 4.0, rng=8))
+    with pytest.raises(ValueError):
+        steer.target(f, "random", 4.0)
+    with pytest.raises(ValueError):
+        steer.target(f, "spline", 4.0)
+
+
+def test_replace_fn_numpy() -> None:
+    h = np.random.default_rng(0).normal(size=(5, 4)).astype(np.float32)
+    t = np.arange(4.0)
+    assert steer.replace_fn(t, 0.0)(h) is h
+    out = steer.replace_fn(t, 1.0)(h)
+    assert out.dtype == np.float32 and out.shape == h.shape
+    assert np.array_equal(out, np.broadcast_to(t.astype(np.float32), h.shape))
+    assert np.allclose(steer.replace_fn(t, 0.25)(h), 0.75 * h + 0.25 * t)
+    assert np.array_equal(steer.replace_fn(h, 0.5)(h), h)  # replacing a state by itself changes nothing
+
+
+def test_add_fn_numpy() -> None:
+    h = np.random.default_rng(0).normal(size=(3, 4))
+    assert steer.add_fn(np.zeros(4), 3.0)(h) is h
+    assert steer.add_fn(np.ones(4), 0.0)(h) is h
+    assert np.allclose(steer.add_fn(np.ones(4), 2.0)(h), h + 2.0)
+
+
+def test_edits_on_torch_keep_type_and_dtype() -> None:
+    torch = pytest.importorskip("torch")
+    h = torch.randn(5, 4, dtype=torch.float32)
+    t = np.arange(4.0)
+    assert steer.replace_fn(t, 0.0)(h) is h
+    out = steer.replace_fn(t, 1.0)(h)
+    assert isinstance(out, torch.Tensor) and out.dtype == torch.float32 and out.shape == h.shape
+    assert torch.equal(out, torch.arange(4.0).expand(5, 4))
+    mid = steer.replace_fn(t, 0.5)(h)
+    assert torch.allclose(mid, 0.5 * h + 0.5 * torch.arange(4.0))
+    assert steer.add_fn(np.zeros(4), 1.0)(h) is h
+    assert torch.allclose(steer.add_fn(np.ones(4), 2.0)(h), h + 2.0)
+    X, q = _line_data(np.arange(6), d=6)
+    f = steer.fit(X + np.random.default_rng(0).normal(size=X.shape), q)
+    suff, nec = steer.offline_fns(f, X[0])
+    hn = np.random.default_rng(1).normal(size=(5, 6)).astype(np.float32)
+    assert np.allclose(suff(torch.from_numpy(hn)).numpy(), suff(hn), atol=1e-5)
+    assert np.allclose(nec(torch.from_numpy(hn)).numpy(), nec(hn), atol=1e-5)
+
+
+def test_offline_fns_swap_only_the_offline_component() -> None:
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(600, 12))
+    q = np.repeat(np.arange(6.0), 100)
+    X[:, 0] += 3 * q
+    X[:, 1] += 2 * np.sin(q)
+    X[:, 2] += 2 * np.cos(q)
+    f = steer.fit(X, q, k_pca=3)
+    B = steer.offline_basis(f)
+    assert B.shape == (2, 12)
+    assert np.allclose(B @ B.T, np.eye(2), atol=1e-10)
+    assert np.allclose(B @ f.direction, 0, atol=1e-10)
+    assert np.allclose(B - (B @ f.pca.T) @ f.pca, 0, atol=1e-10)  # inside the top-k centroid PCs
+    target_acts = X[q == 5][:4]
+    suff, nec = steer.offline_fns(f, target_acts)
+    h = X[q == 0][:4]
+    hs, hn = suff(h), nec(h)
+    assert np.allclose(hs @ B.T, target_acts @ B.T)
+    assert np.allclose(hn @ B.T, np.broadcast_to(f.mean @ B.T, (4, 2)))
+    for edited in (hs, hn):  # nothing outside the subspace moves
+        delta = edited - h
+        assert np.allclose(delta - (delta @ B.T) @ B, 0, atol=1e-10)
+
+
+@pytest.mark.parametrize("where", ["inside", "outside"])
+def test_random_subspace_control_has_the_same_dimension(where: str) -> None:
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(400, 80)) * np.linspace(3, 0.5, 80)
+    q = np.repeat(np.arange(8.0), 50)
+    X[:, 0] += q
+    X[:, 5] += (q - 3.5) ** 2 / 4
+    f = steer.fit(X, q, n_act_pcs=20)
+    target_acts = X[q == 7][:3]
+    h = X[q == 0][:3]
+    suff, nec = steer.random_subspace_fns(f, target_acts, rng=1, where=where)
+    delta = suff(h) - h
+    s = np.linalg.svd(np.vstack([suff(h) - h, nec(h) - h]), compute_uv=False)
+    rank = int(np.sum(s > 1e-8 * s[0]))
+    assert rank <= len(steer.offline_basis(f))
+    _, sc, Vc = np.linalg.svd(f.centroids - f.mean, full_matrices=False)
+    span = Vc[sc > 1e-10 * sc[0]]
+    assert np.allclose(delta @ span.T, 0, atol=1e-8)  # orthogonal to the centroid span
+    inside = np.linalg.norm(delta @ f.act_pcs.T) / np.linalg.norm(delta)
+    assert inside == pytest.approx(1.0 if where == "inside" else 0.0, abs=1e-6)
+    a, _ = steer.random_subspace_fns(f, target_acts, rng=1, where=where)
+    assert np.array_equal(a(h), suff(h))  # seeded
+
+
+def test_leakage_check() -> None:
+    steer.leakage_check(["a", "b"], ["c"])
+    with pytest.raises(ValueError, match="1 ids"):
+        steer.leakage_check(["a", "b"], ["b", "c"])
