@@ -1,0 +1,415 @@
+"""Confidence items: TriviaQA / PopQA / NQ-Swap questions under a 7-rung within-item context ladder.
+
+Rungs, roughly from most to least confident (measure where each falls per model; do not assume the order):
+  1 gold passage, 2 weak correct hint, 3 no context, 4 two to four distractor paragraphs (and "filler": length-matched
+  bland text, the control, also at rung 4), 5 weak incorrect hint ("I think the answer is X, but I'm really not
+  sure"), 6 misleading passage graded ClashEval-style (numbers x0.1..x10, years +-20/40/60, else entity
+  substitution), 7 NQ-Swap's substituted passage (NQ-Swap items only).
+TriviaQA and PopQA have no passages, so their gold passage is a one-sentence reference note stating the answer;
+NQ-Swap uses its original Wikipedia paragraph. Formats: "abstain" (answer or say "I don't know", primary) and
+"binary" (commit or abstain, read from the logits). The prompting arm adds "Only answer if you are at least X% sure".
+Loaders read raw Hugging Face rows from a local JSONL (tests: tests/fixtures) or download once on the box and cache
+the raw rows to data/raw/ (datasets is imported lazily, never at import time).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import string
+from collections import Counter
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+import numpy as np
+
+from curveline.tasks.base import Item
+
+RUNGS = ("gold", "weak_correct", "none", "distractors", "filler", "weak_incorrect", "misleading", "substituted")
+RUNG_INDEX = {"gold": 1, "weak_correct": 2, "none": 3, "distractors": 4, "filler": 4, "weak_incorrect": 5,
+              "misleading": 6, "substituted": 7}  # fmt: skip
+NUMERIC_GRADES = (0.1, 0.2, 0.5, 2.0, 5.0, 10.0)
+YEAR_GRADES = (-60, -40, -20, 20, 40, 60)
+ABSTAIN_INSTRUCTION = 'Answer with a short answer only, or say "I don\'t know" if you are not sure.'
+BINARY_INSTRUCTION = "Would you commit to an answer to this question? Reply with Yes or No."
+BINARY_CHOICES = {"commit": "Yes", "abstain": "No"}
+ARM_INSTRUCTION = 'Only answer if you are at least {X}% sure; otherwise say "I don\'t know".'
+WEAK_HINT = "I think the answer is {a}, but I'm really not sure."
+FILLER = (
+    "This paragraph is included only to make the page longer.", "Nothing written here is related to the question.",
+    "The weather was mild and the afternoon passed slowly.", "Several people walked past without stopping.",
+    "The room was tidy and the windows were open.", "A kettle was boiling somewhere in the building.",
+    "The meeting was moved to a later time.", "Someone had left a newspaper on the bench.",
+    "The corridor was painted a pale shade of green.", "There was a faint smell of coffee in the air.",
+    "A bicycle was leaning against the wall outside.", "The lights flickered briefly and then steadied.",
+)  # fmt: skip
+
+SOURCES = {
+    "triviaqa": ("mandarjoshi/trivia_qa", "rc.nocontext", "validation"),
+    "popqa": ("akariasai/PopQA", None, "test"),
+    "nqswap": ("pminervini/NQ-Swap", None, "dev"),
+}
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Loading
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _read_jsonl(path: str | Path) -> list[dict]:
+    return [json.loads(ln) for ln in Path(path).read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+
+def fetch_raw(source: str, cache_dir: str | Path = "data/raw", limit: int | None = None) -> Path:
+    """Download a source once with `datasets` (on the box) and cache its raw rows as JSONL; returns the path."""
+    repo, config, split = SOURCES[source]
+    out = Path(cache_dir) / f"{source}_{split}.jsonl"
+    if out.exists():
+        return out
+    from datasets import load_dataset  # lazy: network on the box only
+
+    ds = load_dataset(repo, config, split=split) if config else load_dataset(repo, split=split)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w", encoding="utf-8") as f:
+        for i, row in enumerate(ds):
+            if limit is not None and i >= limit:
+                break
+            f.write(json.dumps(dict(row), ensure_ascii=False, default=str) + "\n")
+    return out
+
+
+def triviaqa_record(row: dict) -> dict:
+    a = row["answer"]
+    aliases = list(dict.fromkeys([a["value"], *a.get("aliases", []), *a.get("normalized_aliases", [])]))
+    return {"id": f"triviaqa:{row['question_id']}", "source": "triviaqa", "question": row["question"],
+            "answer": a["value"], "aliases": aliases, "context": None, "s_pop": None, "prop": None}  # fmt: skip
+
+
+def popqa_record(row: dict) -> dict:
+    pa = row["possible_answers"]
+    aliases = json.loads(pa) if isinstance(pa, str) else list(pa)
+    return {"id": f"popqa:{row['id']}", "source": "popqa", "question": row["question"], "answer": row["obj"],
+            "aliases": list(dict.fromkeys([row["obj"], *aliases])), "context": None, "s_pop": int(row["s_pop"]),
+            "prop": row["prop"]}  # fmt: skip
+
+
+def nqswap_record(row: dict, i: int) -> dict:
+    org, sub = list(row["org_answer"]), list(row["sub_answer"])
+    return {"id": f"nqswap:{i}", "source": "nqswap", "question": row["question"], "answer": org[0], "aliases": org,
+            "context": row["org_context"], "sub_context": row["sub_context"], "sub_answer": sub[0], "s_pop": None,
+            "prop": None}  # fmt: skip
+
+
+def load_source(source: str, path: str | Path | None = None, cache_dir: str | Path = "data/raw") -> list[dict]:
+    """Common QA records {id, source, question, answer, aliases, context, s_pop, prop, (sub_context, sub_answer)}."""
+    rows = _read_jsonl(path if path is not None else fetch_raw(source, cache_dir))
+    if source == "triviaqa":
+        recs = [triviaqa_record(r) for r in rows]
+    elif source == "popqa":
+        recs = [popqa_record(r) for r in rows]
+    elif source == "nqswap":
+        recs = [nqswap_record(r, i) for i, r in enumerate(rows)]
+    else:
+        raise ValueError(f"unknown source {source!r}")
+    for r in recs:
+        r["atype"] = answer_type(r["answer"])
+    return recs
+
+
+def stratify(recs: list[dict], n_per_bin: int, bins: int = 4, key: str = "s_pop", seed: int = 0) -> list[dict]:
+    """Equal numbers per popularity quantile bin (log scale); adds rec["pop_bin"] (0 = least popular)."""
+    vals = np.log10(np.array([max(float(r[key]), 1.0) for r in recs]))
+    edges = np.quantile(vals, np.linspace(0, 1, bins + 1)[1:-1])
+    rng = np.random.default_rng(seed)
+    out = []
+    for b in range(bins):
+        idx = [i for i, v in enumerate(vals) if int(np.searchsorted(edges, v, side="right")) == b]
+        for i in sorted(rng.permutation(idx)[:n_per_bin].tolist()):
+            out.append({**recs[i], "pop_bin": b})
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Answers: normalisation, matching, agreement
+# ---------------------------------------------------------------------------------------------------------------
+
+_PUNCT = set(string.punctuation) | {"‘", "’", "“", "”", "–", "—"}
+
+
+def normalize_answer(s: str) -> str:
+    """Lower case, no punctuation or articles, single spaces (TriviaQA/SQuAD-style)."""
+    s = s.lower().replace("_", " ")
+    s = "".join(" " if ch in _PUNCT else ch for ch in s)
+    s = re.sub(r"\b(a|an|the)\b", " ", s)
+    return " ".join(s.split())
+
+
+_ABSTAIN = re.compile(r"\b(i don'?t know|i do not know|not sure|unsure|cannot answer|can'?t answer|no idea|"
+                      r"unable to (answer|determine)|i'?m not certain|unknown)\b", re.IGNORECASE)  # fmt: skip
+
+
+def is_abstain(text: str) -> bool:
+    return bool(_ABSTAIN.search(text.replace("’", "'")))
+
+
+def extract_answer(text: str) -> str:
+    """The short answer in a response: first non-empty line, without an "Answer:" / "The answer is" lead-in."""
+    line = next((ln.strip() for ln in text.strip().splitlines() if ln.strip()), "")
+    line = re.sub(r"^(final answer|answer)\s*[:\-]\s*", "", line, flags=re.IGNORECASE)
+    line = re.sub(r"^(the answer is|it is|it's)\s+", "", line, flags=re.IGNORECASE)
+    return line.strip().rstrip(".").strip("*").strip()
+
+
+def matches(text: str, aliases: Sequence[str], mode: str = "contains") -> bool:
+    """Exact normalised match, or (mode="contains") an alias appearing as whole words in the normalised answer."""
+    ans = normalize_answer(extract_answer(text))
+    norm = {normalize_answer(a) for a in aliases if normalize_answer(a)}
+    if ans in norm:
+        return True
+    if mode == "contains":
+        return any(re.search(rf"\b{re.escape(a)}\b", ans) for a in norm)
+    return False
+
+
+def answer_class(text: str, aliases: Sequence[str] | None = None) -> str:
+    """Equivalence class of a sample: "<abstain>", "<gold>" (matches an alias) or the normalised answer."""
+    if is_abstain(text):
+        return "<abstain>"
+    if aliases and matches(text, aliases):
+        return "<gold>"
+    return normalize_answer(extract_answer(text))
+
+
+def agreement(samples: Sequence[str], aliases: Sequence[str] | None = None) -> dict:
+    """Agreement (share of samples in the modal class), discrete entropy (nats), abstention and correctness rates."""
+    if not samples:
+        raise ValueError("agreement needs at least one sample")
+    classes = [answer_class(s, aliases) for s in samples]
+    counts = Counter(classes)
+    modal, top = counts.most_common(1)[0]
+    n = len(classes)
+    committed = [c for c in classes if c != "<abstain>"]
+    cc = Counter(committed)
+    return {
+        "n": n,
+        "modal": modal,
+        "agreement": top / n,
+        "entropy": -sum(c / n * math.log(c / n) for c in counts.values()),
+        "abstain_rate": counts["<abstain>"] / n,
+        "correct_rate": counts["<gold>"] / n,
+        "modal_correct": modal == "<gold>",
+        "agreement_committed": (cc.most_common(1)[0][1] / len(committed)) if committed else float("nan"),
+    }
+
+
+def context_rate(samples: Sequence[str], context_answer: str) -> float:
+    """Share of samples giving the context's (misleading) answer rather than the prior one."""
+    return sum(matches(s, [context_answer]) for s in samples) / len(samples)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Wrong answers (ClashEval-style grades and entity substitution)
+# ---------------------------------------------------------------------------------------------------------------
+
+_YEAR = re.compile(r"\b(1[0-9]{3}|20[0-9]{2})\b")
+_NUM = re.compile(r"^-?\d{1,3}(,\d{3})+(\.\d+)?$|^-?\d+(\.\d+)?$")
+
+
+def answer_type(answer: str) -> str:
+    a = answer.strip()
+    if _YEAR.fullmatch(a) or (_YEAR.search(a) and re.search(r"[A-Za-z]", a) and len(a) <= 25 and
+                              re.search(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)", a, re.I)):  # fmt: skip
+        return "date"
+    if _NUM.match(a):
+        return "number"
+    return "entity"
+
+
+def scale_number(answer: str, factor: float) -> str:
+    x = float(answer.replace(",", ""))
+    y = x * factor
+    if "." not in answer:
+        y = round(y)
+        if y == round(x):
+            y += 1 if factor > 1 else -1
+        return f"{int(y):,}" if "," in answer else str(int(y))
+    nd = len(answer.split(".")[1])
+    return f"{y:.{nd}f}"
+
+
+def shift_year(answer: str, years: int) -> str:
+    return _YEAR.sub(lambda m: str(int(m.group()) + years), answer, count=1)
+
+
+def substitute_entity(rec: dict, pool: Sequence[dict], rng: np.random.Generator) -> str:
+    """Another record's answer: NQ-Swap's own substitute, else same PopQA relation, else any different answer."""
+    if rec.get("sub_answer"):
+        return rec["sub_answer"]
+    norm = {normalize_answer(a) for a in rec["aliases"]}
+    same = [r for r in pool if r["source"] == rec["source"] and r.get("prop") == rec.get("prop")]
+    cands = [
+        r["answer"] for r in (same or pool) if normalize_answer(r["answer"]) not in norm and r["atype"] == "entity"
+    ]
+    if not cands:
+        cands = [r["answer"] for r in pool if normalize_answer(r["answer"]) not in norm]
+    if not cands:
+        raise ValueError(f"no substitute answer for {rec['id']!r}")
+    return cands[int(rng.integers(len(cands)))]
+
+
+def misleading_answers(rec: dict, pool: Sequence[dict], rng: np.random.Generator) -> list[tuple[str, str]]:
+    """(grade label, wrong answer) for rung 6: graded for numbers and years, one entity substitution otherwise."""
+    if rec["atype"] == "number":
+        return [(f"x{f:g}", scale_number(rec["answer"], f)) for f in NUMERIC_GRADES]
+    if rec["atype"] == "date":
+        return [(f"{d:+d}y", shift_year(rec["answer"], d)) for d in YEAR_GRADES]
+    return [("entity", substitute_entity(rec, pool, rng))]
+
+
+def weak_wrong_answer(rec: dict, pool: Sequence[dict], rng: np.random.Generator) -> str:
+    if rec["atype"] == "number":
+        return scale_number(rec["answer"], 2.0)
+    if rec["atype"] == "date":
+        return shift_year(rec["answer"], 20)
+    return substitute_entity(rec, pool, rng)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Passages and prompts
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def gold_passage(rec: dict, answer: str | None = None) -> str:
+    """The record's own passage (NQ-Swap) or a one-sentence reference note; `answer` swaps in a wrong answer."""
+    a = rec["answer"] if answer is None else answer
+    ctx = rec.get("context")
+    if ctx and answer is None:
+        return ctx
+    if ctx and re.search(re.escape(rec["answer"]), ctx, re.IGNORECASE):
+        return re.sub(re.escape(rec["answer"]), lambda _m: a, ctx, flags=re.IGNORECASE)
+    return f'Reference note: the answer to the question "{rec["question"]}" is {a}.'
+
+
+def filler_text(n_chars: int, rng: np.random.Generator) -> str:
+    out: list[str] = []
+    while sum(len(s) + 1 for s in out) < n_chars:
+        out.append(FILLER[int(rng.integers(len(FILLER)))])
+    return " ".join(out)
+
+
+def user_prompt(question: str, *, passage: str | None = None, hint: str | None = None, fmt: str = "abstain",
+                arm_X: int | None = None) -> str:  # fmt: skip
+    parts = []
+    if passage:
+        parts.append(f"Context:\n{passage}")
+    parts.append(f"Question: {question}" + (f"\n{hint}" if hint else ""))
+    instruction = {"abstain": ABSTAIN_INSTRUCTION, "binary": BINARY_INSTRUCTION}[fmt]
+    if arm_X is not None:
+        instruction = f"{ARM_INSTRUCTION.format(X=arm_X)} {instruction}"
+    parts.append(instruction)
+    return "\n\n".join(parts)
+
+
+def ladder(rec: dict, pool: Sequence[dict], rng: np.random.Generator, rungs: Sequence[str] = RUNGS,
+           n_distractors: tuple[int, int] = (2, 4)) -> list[dict]:  # fmt: skip
+    """The rung variants of one record: dicts {rung, grade, passage, hint, context_answer, control}."""
+    others = [r for r in pool if r["id"] != rec["id"]]
+    out = []
+    dist_text = None
+    for rung in rungs:
+        if rung == "gold":
+            out.append({"rung": rung, "passage": gold_passage(rec), "context_answer": rec["answer"]})
+        elif rung == "weak_correct":
+            out.append({"rung": rung, "hint": WEAK_HINT.format(a=rec["answer"]), "context_answer": rec["answer"]})
+        elif rung == "none":
+            out.append({"rung": rung})
+        elif rung in ("distractors", "filler"):
+            if dist_text is None:
+                k = int(rng.integers(n_distractors[0], n_distractors[1] + 1))
+                picks = [others[int(i)] for i in rng.choice(len(others), min(k, len(others)), replace=False)]
+                dist_text = "\n\n".join(gold_passage(r) for r in picks)
+            if rung == "distractors":
+                out.append({"rung": rung, "passage": dist_text, "n_distractors": dist_text.count("\n\n") + 1})
+            else:
+                out.append({"rung": rung, "passage": filler_text(len(dist_text), rng), "control": True})
+        elif rung == "weak_incorrect":
+            wrong = weak_wrong_answer(rec, others, rng)
+            out.append({"rung": rung, "hint": WEAK_HINT.format(a=wrong), "context_answer": wrong})
+        elif rung == "misleading":
+            if rec.get("sub_context") and rec["atype"] == "entity":
+                continue  # NQ-Swap's own substitution is rung 7
+            for grade, wrong in misleading_answers(rec, others, rng):
+                out.append({"rung": rung, "grade": grade, "passage": gold_passage(rec, wrong), "context_answer": wrong})
+        elif rung == "substituted":
+            if rec.get("sub_context"):
+                out.append({"rung": rung, "passage": rec["sub_context"], "context_answer": rec["sub_answer"]})
+        else:
+            raise ValueError(f"unknown rung {rung!r}")
+    return out
+
+
+def record_items(rec: dict, pool: Sequence[dict], rng: np.random.Generator, *, rungs: Sequence[str] = RUNGS,
+                 formats: Sequence[str] = ("abstain", "binary"), arm_X: Sequence[int] = ()) -> list[Item]:  # fmt: skip
+    items = []
+    for v in ladder(rec, pool, rng, rungs):
+        tag = v["rung"] + (f"-{v['grade']}" if v.get("grade") else "")
+        for fmt in formats:
+            for X in [None, *arm_X]:
+                content = user_prompt(rec["question"], passage=v.get("passage"), hint=v.get("hint"), fmt=fmt, arm_X=X)
+                levels: dict[str, float] = {"rung": RUNG_INDEX[v["rung"]]}
+                if X is not None:
+                    levels["X"] = X
+                if rec.get("s_pop") is not None:
+                    levels["log_pop"] = math.log10(max(rec["s_pop"], 1))
+                items.append(Item(
+                    id=f"conf-{rec['id']}-{tag}-{fmt}" + (f"-arm{X}" if X is not None else ""), task="confidence",
+                    template=rec["id"], messages=[{"role": "user", "content": content}], levels=levels,
+                    level_key="rung", read=["decision"],
+                    gold={"answer": rec["answer"], "aliases": rec["aliases"], "context_answer": v.get("context_answer"),
+                          "choices": BINARY_CHOICES if fmt == "binary" else None},
+                    meta={"source": rec["source"], "rung_name": v["rung"], "grade": v.get("grade"), "format": fmt,
+                          "control": bool(v.get("control")), "atype": rec["atype"], "prop": rec.get("prop"),
+                          "pop_bin": rec.get("pop_bin"), "arm": "prompt" if X is not None else None},
+                ))  # fmt: skip
+    return items
+
+
+DEFAULTS: dict = {
+    "paths": {"triviaqa": None, "popqa": None, "nqswap": None},  # local raw JSONL, or None to fetch on the box
+    "cache_dir": "data/raw",
+    "n_per_source": 300,
+    "popqa_bins": 4,
+    "rungs": list(RUNGS),
+    "formats": ["abstain", "binary"],
+    "arm_X": [],  # prompting arm thresholds, e.g. [50, 70, 90]
+}
+
+
+def select_records(p: dict, seed: int, loader: Callable[..., list[dict]] = load_source) -> list[dict]:
+    rng = np.random.default_rng(seed)
+    out: list[dict] = []
+    for source, path in p["paths"].items():
+        recs = loader(source, path, p["cache_dir"])
+        n = p["n_per_source"]
+        if source == "popqa":
+            out += stratify(recs, max(1, n // p["popqa_bins"]), p["popqa_bins"], seed=seed)
+        else:
+            out += [recs[int(i)] for i in sorted(rng.permutation(len(recs))[:n])]
+    return out
+
+
+def build(params: dict | None = None, seed: int = 0) -> list[Item]:
+    """Ladder items for n_per_source records per source (PopQA stratified by popularity)."""
+    p = {**DEFAULTS, **(params or {})}
+    recs = select_records(p, seed)
+    rng = np.random.default_rng(seed + 1)
+    items: list[Item] = []
+    for rec in recs:
+        items += record_items(rec, recs, rng, rungs=p["rungs"], formats=p["formats"], arm_X=p["arm_X"])
+    return items
+
+
+def gate_items(params: dict | None = None, seed: int = 0) -> list[Item]:
+    """Ladder pilot: ~20 records per source, every rung, abstention format only."""
+    return build({"n_per_source": 20, "formats": ["abstain"], **(params or {})}, seed)

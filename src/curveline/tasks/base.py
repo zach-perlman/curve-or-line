@@ -1,0 +1,181 @@
+"""Item record shared by every task, its JSONL round trip, and the held-out-level split.
+
+Conventions (see docs/SPEC.md and docs/INTERFACE_NOTES.md):
+- One Item is one prompt. Chat items set `messages` (OpenAI style, tool calls with dict arguments); raw-text items
+  (base models) set `text`. Exactly one of the two is set.
+- `levels` holds floats. `level_key` names the graded quantity q. Single-read items keep q in `levels`; multi-read
+  items (lists of note/word/line positions) keep per-position values in `gold["pos_levels"]` (one list per key,
+  aligned with `gold["positions"]`) and `levels` holds item-level covariates.
+- Read names "decision" and "question" both resolve to the last token of the rendered prompt (+ prefill); the name
+  says what precedes it. Other names resolve through `markers` (rendered-text char offsets). Tasks cannot know the
+  rendered text, so they store anchors in `meta["anchors"]` as {name: {"msg": i, "start": s, "end": e}} (a span of
+  messages[i]["content"]); `anchor_offsets(item, rendered)` turns them into rendered offsets for chat.locate.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable, Sequence
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+TASKS = ("budget", "lists", "length", "abc", "confidence", "refusal", "linepos", "months", "neutral")
+
+
+@dataclass(kw_only=True)
+class Item:
+    """One prompt with its levels, read positions, gold answers and condition labels (keyword-only)."""
+
+    id: str
+    task: str
+    template: str
+    messages: list[dict] | None = None
+    text: str | None = None
+    prefill: str = ""
+    tools: list[dict] | None = None
+    levels: dict[str, float] = field(default_factory=dict)
+    level_key: str = ""
+    read: list[str] = field(default_factory=list)
+    markers: dict[str, int] = field(default_factory=dict)
+    gold: dict = field(default_factory=dict)
+    meta: dict = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if (self.messages is None) == (self.text is None):
+            raise ValueError(f"exactly one of messages/text must be set, got item {self.id!r}")
+        if self.task not in TASKS:
+            raise ValueError(f"unknown task {self.task!r}")
+        self.levels = {k: float(v) for k, v in self.levels.items()}
+        pos_levels = self.gold.get("pos_levels", {})
+        if self.level_key and self.level_key not in self.levels and self.level_key not in pos_levels:
+            raise ValueError(f"level_key {self.level_key!r} not in levels or gold['pos_levels'] of {self.id!r}")
+
+    @property
+    def q(self) -> float:
+        """The graded quantity of a single-read item."""
+        return self.levels[self.level_key]
+
+    @property
+    def msgs(self) -> list[dict]:
+        """The messages of a chat item (raises for raw-text items); saves Optional checks at call sites."""
+        if self.messages is None:
+            raise ValueError(f"item {self.id!r} is a raw-text item")
+        return self.messages
+
+
+def to_dict(item: Item) -> dict:
+    return asdict(item)
+
+
+def from_dict(d: dict) -> Item:
+    return Item(**d)
+
+
+def write_items(path: str | Path, items: Iterable[Item]) -> Path:
+    """Write items as JSONL (one item per line, UTF-8). Refuses duplicate ids."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    seen: set[str] = set()
+    with path.open("w", encoding="utf-8") as f:
+        for it in items:
+            if it.id in seen:
+                raise ValueError(f"duplicate item id {it.id!r}")
+            seen.add(it.id)
+            f.write(json.dumps(to_dict(it), ensure_ascii=False) + "\n")
+    return path
+
+
+def read_items(path: str | Path) -> list[Item]:
+    with Path(path).open(encoding="utf-8") as f:
+        return [from_dict(json.loads(line)) for line in f if line.strip()]
+
+
+def check_unique(items: Sequence[Item]) -> None:
+    ids = [it.id for it in items]
+    if len(ids) != len(set(ids)):
+        dup = sorted({i for i in ids if ids.count(i) > 1})[:5]
+        raise ValueError(f"duplicate item ids, e.g. {dup}")
+
+
+def split_levels(levels: Iterable[float], every: int = 3, offset: int = 1) -> tuple[set[float], set[float]]:
+    """(train, held-out): hold out every `every`-th interior level starting at sorted index `offset`.
+
+    The smallest and largest levels always stay in training, so every held-out level is an interpolation target.
+    """
+    u = sorted({float(x) for x in levels})
+    if every < 2 or offset < 1:
+        raise ValueError(f"need every >= 2 and offset >= 1, got {every!r}, {offset!r}")
+    held = {u[i] for i in range(1, len(u) - 1) if (i - offset) % every == 0 and i >= offset}
+    return set(u) - held, held
+
+
+def split_levels_extrap(
+    levels: Iterable[float], every: int = 3, offset: int = 1, side: str = "max"
+) -> tuple[set[float], set[float], float]:
+    """(train, held-out, extrapolation level): as split_levels, plus one end level removed from training.
+
+    The extrapolation level is reported separately so interpolation and extrapolation errors are never pooled.
+    """
+    train, held = split_levels(levels, every, offset)
+    if side not in ("max", "min"):
+        raise ValueError(f"side must be 'max' or 'min', got {side!r}")
+    ext = max(train) if side == "max" else min(train)
+    return train - {ext}, held, ext
+
+
+def heldout_ids(items: Iterable[Item], heldout: Iterable[float], key: str | None = None) -> set[str]:
+    """Ids of single-read items whose level (levels[key or level_key]) is held out."""
+    held = {float(x) for x in heldout}
+    return {it.id for it in items if it.levels[key or it.level_key] in held}
+
+
+def anchor_offsets(item: Item, rendered: str) -> dict[str, int]:
+    """Rendered-text char offset of the LAST character of each anchor span in item.meta["anchors"].
+
+    The message content is located verbatim in the rendered text (chat templates copy content; Gemma trims it, so
+    tasks never put leading/trailing whitespace in content). Falls back to a unique window of +-40 characters around
+    the span, then to the span's own line (for templates that escape newlines in tool results).
+    """
+    out: dict[str, int] = {}
+    if item.messages is None:
+        return {name: a["end"] - 1 for name, a in item.meta.get("anchors", {}).items()}
+    for name, a in item.meta.get("anchors", {}).items():
+        content = item.messages[a["msg"]]["content"]
+        line_lo = content.rfind("\n", 0, a["start"]) + 1
+        line_hi = content.find("\n", a["end"])
+        windows = [(0, len(content)), (max(0, a["start"] - 40), min(len(content), a["end"] + 40)),
+                   (line_lo, len(content) if line_hi < 0 else line_hi)]  # fmt: skip
+        for lo, hi in windows:
+            w = content[lo:hi]
+            pos = rendered.find(w) if w else -1
+            if pos >= 0 and rendered.find(w, pos + 1) < 0:
+                out[name] = pos + (a["end"] - lo) - 1
+                break
+        else:
+            raise ValueError(f"anchor {name!r} of {item.id!r} not found uniquely in the rendered text")
+    return out
+
+
+def prefill_offsets(rendered: str, prefill: str, positions: Sequence[int]) -> list[int]:
+    """Map char offsets inside `prefill` to offsets in the rendered text (which ends with the prefill)."""
+    if not rendered.endswith(prefill):
+        raise ValueError("rendered text does not end with the prefill")
+    start = len(rendered) - len(prefill)
+    return [start + p for p in positions]
+
+
+def subsample(items: Sequence[Item], per_cell: int, cell_keys: Sequence[str], seed: int) -> list[Item]:
+    """At most `per_cell` items per cell (cell = tuple of meta/levels values), chosen with a seeded shuffle."""
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    cells: dict[tuple, list[Item]] = {}
+    for it in items:
+        key = tuple(it.meta.get(k, it.levels.get(k)) for k in cell_keys)
+        cells.setdefault(key, []).append(it)
+    out: list[Item] = []
+    for key in sorted(cells, key=repr):
+        group = cells[key]
+        idx = rng.permutation(len(group))[:per_cell]
+        out.extend(group[i] for i in sorted(idx))
+    return out

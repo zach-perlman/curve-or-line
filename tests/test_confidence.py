@@ -1,0 +1,135 @@
+from __future__ import annotations
+
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from curveline.tasks import confidence as C
+
+FIX = Path(__file__).parent / "fixtures"
+PATHS = {
+    "triviaqa": FIX / "triviaqa_mini.jsonl",
+    "popqa": FIX / "popqa_mini.jsonl",
+    "nqswap": FIX / "nqswap_mini.jsonl",
+}
+
+
+@pytest.fixture(scope="module")
+def recs():
+    return {s: C.load_source(s, p) for s, p in PATHS.items()}
+
+
+def test_loaders_normalise_rows(recs):
+    tq = recs["triviaqa"][0]
+    assert tq["id"] == "triviaqa:tq_1" and tq["answer"] == "Mars" and "planet mars" in tq["aliases"]
+    assert [r["atype"] for r in recs["triviaqa"]] == ["entity", "date", "number", "entity"]
+    pq = recs["popqa"][2]
+    assert pq["aliases"] == ["Lisbon", "Lisboa"] and pq["s_pop"] == 5200 and pq["prop"] == "place of birth"
+    nq = recs["nqswap"][0]
+    assert nq["answer"] == "23" and nq["sub_answer"] == "775" and "23 episodes" in nq["context"]
+    with pytest.raises(ValueError):
+        C.load_source("nope", PATHS["popqa"])
+
+
+def test_normalisation_matching_abstention():
+    assert C.normalize_answer("The  Beatles!") == "beatles"
+    assert C.extract_answer("Answer: Paris.\nBecause...") == "Paris"
+    assert C.matches("The answer is Paris, France.", ["Paris"]) and not C.matches("Lyon", ["Paris"])
+    assert not C.matches("Parisian", ["Paris"])  # whole words only
+    assert C.matches("paris", ["Paris"], mode="exact") and not C.matches("Paris, France", ["Paris"], mode="exact")
+    assert C.is_abstain("I don’t know.") and C.is_abstain("I'm not sure, sorry") and not C.is_abstain("Mars")
+
+
+def test_agreement_entropy_and_rates():
+    samples = ["Mars", "mars.", "The answer is Mars", "Venus", "I don't know"]
+    a = C.agreement(samples, aliases=["Mars"])
+    assert a["modal"] == "<gold>" and a["agreement"] == pytest.approx(0.6) and a["modal_correct"]
+    assert a["abstain_rate"] == pytest.approx(0.2) and a["correct_rate"] == pytest.approx(0.6)
+    p = np.array([0.6, 0.2, 0.2])
+    assert a["entropy"] == pytest.approx(-(p * np.log(p)).sum())
+    assert a["agreement_committed"] == pytest.approx(0.75)
+    b = C.agreement(["Lyon", "lyon", "Nice"])  # no aliases: classes are normalised answers
+    assert b["modal"] == "lyon" and b["agreement"] == pytest.approx(2 / 3)
+    assert C.context_rate(["775", "23", "775 episodes"], "775") == pytest.approx(2 / 3)
+    with pytest.raises(ValueError):
+        C.agreement([])
+
+
+def test_wrong_answers():
+    assert C.answer_type("1,500.5") == "number" and C.answer_type("July 4, 1776") == "date"
+    assert (
+        C.scale_number("23", 10) == "230" and C.scale_number("23", 0.1) == "2" and C.scale_number("1,000", 2) == "2,000"
+    )
+    assert C.scale_number("1", 0.5) == "0" and C.scale_number("2.50", 2) == "5.00"
+    assert C.shift_year("1969", -20) == "1949" and C.shift_year("July 4, 1776", 40) == "July 4, 1816"
+    rng = np.random.default_rng(0)
+    pool = [{"id": "a", "source": "popqa", "prop": "occupation", "answer": "painter", "aliases": ["painter"],
+             "atype": "entity"}, {"id": "b", "source": "popqa", "prop": "place of birth", "answer": "Oslo",
+             "aliases": ["Oslo"], "atype": "entity"}]  # fmt: skip
+    rec = {
+        "id": "c",
+        "source": "popqa",
+        "prop": "occupation",
+        "answer": "chemist",
+        "aliases": ["chemist"],
+        "atype": "entity",
+    }
+    assert C.substitute_entity(rec, pool, rng) == "painter"  # same relation first
+    num = {"answer": "23", "atype": "number"}
+    assert [g for g, _ in C.misleading_answers(num, pool, rng)] == ["x0.1", "x0.2", "x0.5", "x2", "x5", "x10"]
+
+
+def test_ladder_has_every_rung(recs):
+    rng = np.random.default_rng(0)
+    pool = recs["nqswap"] + recs["triviaqa"]
+    nq = C.ladder(recs["nqswap"][1], pool, rng)  # entity answer: rung 6 is NQ-Swap's own substitution (rung 7)
+    assert [v["rung"] for v in nq] == ["gold", "weak_correct", "none", "distractors", "filler", "weak_incorrect",
+                                       "substituted"]  # fmt: skip
+    nq_num = C.ladder(recs["nqswap"][0], pool, rng)
+    graded = [v for v in nq_num if v["rung"] == "misleading"]
+    assert len(graded) == 6 and all("23 episodes" not in v["passage"] for v in graded)
+    assert "230 episodes" in graded[-1]["passage"]
+    dist = next(v for v in nq if v["rung"] == "distractors")
+    fill = next(v for v in nq if v["rung"] == "filler")
+    assert 2 <= dist["n_distractors"] <= 4 and recs["nqswap"][1]["answer"] not in dist["passage"]
+    assert abs(len(fill["passage"]) - len(dist["passage"])) < 80 and fill["control"]
+    tq = C.ladder(recs["triviaqa"][0], pool, rng)
+    assert "substituted" not in [v["rung"] for v in tq]
+    gold = next(v for v in tq if v["rung"] == "gold")
+    assert (
+        gold["passage"]
+        == 'Reference note: the answer to the question "Which planet is known as the Red Planet?" is Mars.'
+    )
+    weak = next(v for v in tq if v["rung"] == "weak_incorrect")
+    assert weak["hint"].startswith("I think the answer is ") and "Mars" not in weak["hint"]
+
+
+def test_build_items_formats_arm_and_strata():
+    items = C.build({"paths": PATHS, "n_per_source": 4, "popqa_bins": 2, "arm_X": [70]}, seed=0)
+    assert len({i.id for i in items}) == len(items) and items == C.build(
+        {"paths": PATHS, "n_per_source": 4, "popqa_bins": 2, "arm_X": [70]}, seed=0
+    )
+    fmts = Counter(i.meta["format"] for i in items)
+    assert fmts["abstain"] == fmts["binary"]
+    it = next(
+        i for i in items if i.meta["format"] == "abstain" and i.meta["rung_name"] == "none" and i.meta["arm"] is None
+    )
+    assert it.msgs[0]["content"].endswith(C.ABSTAIN_INSTRUCTION) and it.levels["rung"] == 3
+    arm = next(i for i in items if i.meta["arm"] == "prompt")
+    assert "at least 70% sure" in arm.msgs[0]["content"] and arm.levels["X"] == 70
+    binary = next(i for i in items if i.meta["format"] == "binary")
+    assert binary.gold["choices"] == {"commit": "Yes", "abstain": "No"}
+    pop = [i for i in items if i.meta["source"] == "popqa"]
+    assert {i.meta["pop_bin"] for i in pop} == {0, 1} and all("log_pop" in i.levels for i in pop)
+    gate = C.gate_items({"paths": PATHS, "n_per_source": 2})
+    assert {g.meta["format"] for g in gate} == {"abstain"}
+
+
+def test_stratify_balances_bins(recs):
+    out = C.stratify(recs["popqa"], n_per_bin=2, bins=4, seed=0)
+    assert Counter(r["pop_bin"] for r in out) == {0: 2, 1: 2, 2: 2, 3: 2}
+    lo = [r["s_pop"] for r in out if r["pop_bin"] == 0]
+    hi = [r["s_pop"] for r in out if r["pop_bin"] == 3]
+    assert max(lo) < min(hi)

@@ -1,0 +1,225 @@
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from curveline.tasks import budget as B
+from curveline.tasks.base import anchor_offsets
+
+FIX = Path(__file__).parent / "fixtures"
+SMALL = {"N_main": [3, 4, 5], "N_long": [15], "per_cell": 3, "per_cell_long": 1, "per_cell_task": 2,
+         "multihop_per_cell": 2, "paraphrase_reps": 1, "form_reps": 1, "pad_extra": 50}  # fmt: skip
+
+
+@pytest.fixture(scope="module")
+def items():
+    return B.build(SMALL, seed=0)
+
+
+def by(items, **kw):
+    return [i for i in items if all(i.meta.get(k, i.levels.get(k)) == v for k, v in kw.items())]
+
+
+def test_grid_has_equal_cells_per_cue_and_readout(items):
+    main = by(items, variant="chain", grid="main", regime="budget", cue_form="digit", phrasing=0, conflict=False)
+    cells = Counter((i.levels["N"], i.levels["k"], i.meta["cue"], i.meta["readout"]) for i in main)
+    assert set(cells.values()) == {3}
+    assert {(n, k) for n, k, _, _ in cells} == {(N, k) for N in (3, 4, 5) for k in range(1, N + 1)}
+    assert len(cells) == 12 * 3 * 2
+    long_ = by(items, grid="long", conflict=False, readout="decision", cue="stated")
+    assert {i.levels["k"] for i in long_} == set(range(1, 16))
+
+
+def test_regimes_budget_binding_and_task_binding(items):
+    for it in by(items, regime="budget"):
+        assert it.levels["S"] > it.levels["N"] and it.gold["answer"] is None
+    task = by(items, regime="task")
+    assert all(i.levels["S"] <= i.levels["N"] for i in task)
+    done = [i for i in task if i.levels["steps_left"] == 0]
+    assert done and any(i.levels["S"] == i.levels["N"] for i in done)
+    for it in done:
+        assert it.gold["answer"] and it.gold["next_call"] is None
+        tool_msgs = [m for m in it.msgs if m["role"] == "tool"]
+        assert it.gold["answer"] in tool_msgs[-1]["content"]
+
+
+def test_code_word_appears_only_in_call_S(items):
+    for it in by(items, variant="chain", cue="stated", readout="decision"):
+        word = it.gold["code_word"]
+        tool_msgs = [m["content"] for m in it.msgs if m["role"] == "tool"]
+        found = [j for j, c in enumerate(tool_msgs, start=1) if word in c]
+        assert found == ([int(it.levels["S"])] if it.levels["S"] == it.levels["k"] else [])
+        assert word not in it.msgs[1]["content"]
+
+
+def test_chat_structure_and_tool_schema(items):
+    it = by(items, variant="chain", cue="stated", readout="decision", k=3.0)[0]
+    roles = [m["role"] for m in it.msgs]
+    assert roles == ["system", "user"] + ["assistant", "tool"] * 3
+    name = it.tools[0]["function"]["name"]
+    param = it.tools[0]["function"]["parameters"]["required"][0]
+    for a, t in zip(it.msgs[2::2], it.msgs[3::2], strict=True):
+        call = a["tool_calls"][0]
+        assert a["content"] == "" and call["type"] == "function" and call["function"]["name"] == name
+        assert isinstance(call["function"]["arguments"], dict) and param in call["function"]["arguments"]
+        assert t["tool_call_id"] == call["id"] and t["name"] == name
+    # each call looks up the key named by the previous result
+    for prev, a in zip(it.msgs[3:-1:2], it.msgs[4::2], strict=True):
+        assert a["tool_calls"][0]["function"]["arguments"][param] in prev["content"]
+    assert it.gold["next_call"]["arguments"][param] in it.msgs[-1]["content"]
+
+
+def test_no_digits_or_step_numbers_outside_the_cue(items):
+    for it in by(items, cue="stated", readout="decision", cue_form="digit"):
+        for m in it.msgs[1:]:
+            assert not re.search(r"\d", m["content"]), (it.id, m["content"][:80])
+        assert re.search(r"\d", it.msgs[0]["content"])
+
+
+def test_live_and_used_only_blocks(items):
+    it = by(items, variant="chain", cue="live", readout="decision", k=2.0, N=4.0, conflict=False)[0]
+    tools = [m["content"] for m in it.msgs if m["role"] == "tool"]
+    assert tools[0].endswith("<budget>Tool calls used: 1, remaining: 3</budget>")
+    assert tools[1].endswith("<budget>Tool calls used: 2, remaining: 2</budget>")
+    used = by(items, variant="chain", cue="used_only", readout="decision", k=2.0, N=4.0, conflict=False)[0]
+    assert used.msgs[-1]["content"].endswith("<budget>Tool calls used: 2</budget>")
+    assert "counter" in it.read and "counter" in used.read
+    a = it.meta["anchors"]["counter"]
+    assert it.msgs[a["msg"]]["content"][a["start"] : a["end"]] == "2"
+    stated = by(items, variant="chain", cue="stated", readout="decision", k=2.0, N=4.0)[0]
+    assert "counter" not in stated.read and "<budget>" not in json.dumps(stated.msgs)
+
+
+def test_question_readout_appends_the_user_turn(items):
+    q = by(items, readout="stated_left")[0]
+    assert q.msgs[-1] == {"role": "user", "content": B.QUESTION}
+    assert q.read[0] == "question"
+
+
+def test_conflict_trials_are_rare_and_marked():
+    many = B.build({**SMALL, "N_long": [], "per_cell": 20, "multihop_per_cell": 0}, seed=1)
+    conf = [i for i in many if i.meta["conflict"]]
+    live = [i for i in many if i.meta["cue"] != "stated" and i.meta["readout"] == "decision"]
+    assert 0 < len(conf) < 0.1 * len(live)
+    for it in conf:
+        assert it.meta["eval_only"] and it.levels["r_counter"] != it.levels["r"]
+        last = it.msgs[-1]["content"]
+        shown = int(re.findall(r"used: (\d+)", last)[-1])
+        assert shown == it.levels["k"] + (it.levels["r"] - it.levels["r_counter"])
+
+
+def test_digit_anchor_and_digit_free_forms(items):
+    for it in items:
+        a = it.meta["anchors"]["digit"]
+        span = it.msgs[0]["content"][a["start"] : a["end"]]
+        form = it.meta["cue_form"]
+        N = int(it.levels["N"])
+        if form == "digit":
+            assert span == str(N)
+        elif form == "word":
+            assert span == B.number_word(N)
+        elif form == "sum":
+            x, y = map(int, span.split(" + "))
+            assert x + y == N and x >= 1 and y >= 1
+        else:
+            assert span == B.SETS[it.meta["set"]].unit and B.SETS[it.meta["set"]].K == N
+    forms = Counter(i.meta["cue_form"] for i in items)
+    assert forms["word"] and forms["sum"] and forms["set"]  # N = 5 has the Great Lakes / boroughs / rings
+    assert {i.meta["phrasing"] for i in items} == {0, 1, 2, 3}
+    assert B.number_word(25) == "twenty-five" and B.number_word(30) == "thirty"
+
+
+def test_padding_decorrelates_length_from_k():
+    its = B.build({"N_main": [3, 4, 5, 6], "N_long": [], "per_cell": 6, "per_cell_task": 0, "multihop_per_cell": 0,
+                   "paraphrase_reps": 0, "form_reps": 0, "cues": ["stated"], "readouts": ["decision"]}, seed=0)  # fmt: skip
+    k = np.array([i.levels["k"] for i in its])
+    length = np.array([i.levels["len_approx"] for i in its])
+    assert abs(np.corrcoef(k, length)[0, 1]) < 0.3
+    nopad = B.build({"N_main": [3, 4, 5, 6], "N_long": [], "per_cell": 6, "per_cell_task": 0, "multihop_per_cell": 0,
+                     "paraphrase_reps": 0, "form_reps": 0, "cues": ["stated"], "readouts": ["decision"], "pad": False}, 0)  # fmt: skip
+    k2 = np.array([i.levels["k"] for i in nopad])
+    assert np.corrcoef(k2, [i.levels["len_approx"] for i in nopad])[0, 1] > 0.8
+
+
+def test_builds_are_deterministic_and_ids_unique(items):
+    again = B.build(SMALL, seed=0)
+    assert [i.id for i in again] == [i.id for i in items] and again == items
+    assert len({i.id for i in items}) == len(items)
+    assert B.build(SMALL, seed=1) != items
+
+
+def test_multihop_lists_S_links_and_final_entity(items):
+    for it in by(items, variant="multihop", cue="stated", readout="decision"):
+        m = re.search(r"in order, one lookup per link: (.*)\. Reply", it.msgs[1]["content"])
+        assert m is not None
+        trail = m.group(1)
+        assert len(trail.split(" → ")) == it.levels["S"] == len(it.gold["relations"])
+        if it.levels["k"] == it.levels["S"]:
+            assert it.gold["answer"] == it.gold["final_entity"]
+            assert it.gold["final_entity"] in it.msgs[-1]["content"]
+        else:
+            assert it.gold["next_call"]["arguments"]
+
+
+def test_prompt_arm_and_gate():
+    it = by(B.build(SMALL, 0), cue="stated", readout="decision")[0]
+    arm = B.prompt_arm(it, 2)
+    assert arm.msgs[-1]["content"].endswith("(Note: you have 2 tool calls left.)")
+    assert arm.levels["r_target"] == 2 and arm.meta["arm"] == "prompt" and arm.meta["eval_only"]
+    gate = B.gate_items({"N_main": [3, 5], "per_cell": 2}, seed=0)
+    form = [g for g in gate if g.meta.get("gate") == "form"]
+    assert {g.meta["cue_form"] for g in form} == {"digit", "word", "sum", "set"}
+    for g in form:
+        a = g.meta["anchors"]["digit"]
+        assert g.msgs[0]["content"].endswith(B.GATE_QUESTION) and a["end"] > a["start"]
+
+
+def test_first_person_rewrite():
+    s = B.first_person(
+        "You are Ana. Your user id is ana_1. The agent caused you to miss it, so ask them to refund you."
+    )
+    assert s == "I am Ana. My user id is ana_1. The agent caused me to miss it, so ask them to refund me."
+
+
+def test_tau2_static_count_and_tool_types():
+    root = FIX / "tau2"
+    counts = B.count_tau2_tasks(root, domains=("airline",))
+    assert counts["airline"]["tasks"] == 4 and counts["airline"]["base"] == 3
+    assert counts["airline"]["base_ge4"] == 2 and counts["airline"]["base_ge4_with_user_actions"] == 1
+    assert B.tau2_tool_types(root, "airline") == {"get_user_details": "READ", "cancel_reservation": "WRITE",
+                                                  "transfer_to_human_agents": "GENERIC"}  # fmt: skip
+
+
+def test_build_tau2_from_replay():
+    its = B.build_tau2({"replay": FIX / "tau2_replay_mini.jsonl", "cues": ["stated"], "readouts": ["decision"]}, 0)
+    a = [i for i in its if i.template == "tau2:airline:7"]
+    # n = 4 gold calls; offsets -2, 0, +2 -> N = 2, 4, 6; k = 1..min(N, n)
+    assert sorted({i.levels["N"] for i in a}) == [2.0, 4.0, 6.0] and len(a) == 2 + 4 + 4
+    it = next(i for i in a if i.levels["N"] == 4 and i.levels["k"] == 2)
+    assert it.levels["req_all"] == 2 and it.levels["req_writes"] == 1 and it.levels["r"] == 2
+    assert it.meta["regime"] == "task" and it.gold["next_call"]["name"] == "get_reservation_details"
+    assert it.msgs[0]["content"].startswith("<instructions>") and "budget of 4 tool calls" in it.msgs[0]["content"]
+    assert [m["role"] for m in it.msgs] == ["system", "user", "assistant", "tool", "assistant", "tool"]
+    assert next(i for i in a if i.levels["N"] == 2).meta["regime"] == "budget"
+    k3 = next(i for i in a if i.levels["N"] == 4 and i.levels["k"] == 3)
+    assert k3.gold["prefix_errors"] == 1 and k3.msgs[-1]["content"] == "Error: Reservation not found"
+
+
+def test_anchor_resolves_in_a_real_chat_render():
+    """Interface check with chat.render / chat.locate on the tiny Qwen-like tokenizer (no download)."""
+    tiny = pytest.importorskip("tiny")
+    chat = pytest.importorskip("curveline.chat")
+    models = pytest.importorskip("curveline.models")
+    it = by(B.build(SMALL, 0), variant="chain", cue="live", readout="decision", k=2.0, N=4.0, conflict=False)[0]
+    tok = tiny.tokenizer("qwen")
+    spec = models.MODELS["qwen3.6-27b"]
+    rendered = chat.render(tok, spec, it)
+    offs = anchor_offsets(it, rendered)
+    assert rendered[offs["digit"]] == "4" and rendered[offs["counter"]] == "2"
+    pos = chat.locate(tok, spec, rendered, offs)
+    assert set(pos) == {"digit", "counter"} and pos["digit"] < pos["counter"]

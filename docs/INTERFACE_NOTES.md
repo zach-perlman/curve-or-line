@@ -73,3 +73,65 @@ need to know:
 - `holm(pvals)` returns adjusted p-values. `bh(pvals, q=0.1)` returns a boolean discovery mask.
 - `n_for_ci_width(pilot, width, clusters=None, *, level=0.90)` gives items needed. Use width = 2 x SESOI. It assumes
   more items means more templates; with a fixed template count it is optimistic.
+
+## [tasks] tasks/*.py (3 Dec 2026)
+
+### Item (tasks/base.py)
+- `Item` is `@dataclass(kw_only=True)`: construct it with keywords. `messages` and `text` default to None and exactly
+  one must be set; `levels` values are cast to float; `level_key` must be in `levels` or in `gold["pos_levels"]`;
+  `task` must be one of `base.TASKS` (SPEC's list plus "neutral"). `item.msgs` returns the messages of a chat item
+  (raises for raw items) so callers skip Optional checks.
+- `split_levels(levels, every=3, offset=1)` keeps both end levels in training (held-out levels are interpolation
+  targets); `split_levels_extrap(...)` also removes one end level and returns it separately.
+
+### Resolving read positions
+- "decision" and "question" both mean the last token of `chat.render(tok, spec, item)` (generation prompt + prefill).
+  The name says what precedes it ("question" items end with an appended user question).
+- Anchors in chat items (budget "digit", "counter"): `item.meta["anchors"] = {name: {"msg", "start", "end"}}` is a
+  span of `messages[msg]["content"]`. Call `base.anchor_offsets(item, rendered)` (rendered-text offset of the span's
+  LAST character) and pass the result to `chat.locate`. Tested end to end with `chat.render` + `chat.locate` on the
+  tiny Qwen tokenizer (tests/test_budget.py::test_anchor_resolves_in_a_real_chat_render). Works with
+  `merge_system` (Gemma 2) because the system text is copied verbatim.
+- Multi-read raw items (abc, linepos): `markers = {"p0": char, ...}` are already offsets in `item.text`,
+  `read == list(markers)`, and per-read levels are `gold["pos_levels"][key]` lists aligned with `read`. Call
+  `chat.locate(tok, spec, item.text, item.markers)` directly.
+- Length teacher-forced items (`length.with_response(item, response)`): `read == ["words"]`,
+  `gold["prefill_positions"]` are word starts inside the prefill; map them with
+  `base.prefill_offsets(rendered, item.prefill, positions)` then `chat.locate`, or use
+  `length.remaining_levels(offset_mapping, response, N, start)` (pure function on the tokenizer's offsets).
+- Readout candidates: `months.candidates()` (" January" ... with a leading space; chat items prefill "It is" so both
+  kinds share them), `linepos.newline_candidates()` (["\n"]), confidence binary items `gold["choices"]`
+  ({"commit": "Yes", "abstain": "No"}). ABC P("|"): Qwen's pre-tokenizer can glue "|" to following letters ("|A"),
+  so sum over tokens starting with "|" and use `abc.aligned(offsets, positions)` to keep reads where a token ends
+  exactly at the note end. `abc.tokens_since_bar(offsets, text)` is the token-count covariate.
+
+### Budget (tasks/budget.py)
+- All cues share the stated system sentence (stated-once is nested in live / used_only), so k = 0 items are identical
+  across cues. Conflict trials and prompting-arm items have `meta["eval_only"] = True`: keep them out of fitting.
+- Default `build({}, 0)` is large (about 20k items, about 150 MB of JSONL: 3 cues x 2 readouts x every base
+  transcript; the long grid dominates the bytes). Thin it with params (`cues`, `readouts`, `per_cell`) or
+  `base.subsample`. `gate_items` defaults to N in {3, 6, 9, 12}.
+- tau2 replay needs tau2's own environment. On the box:
+  `git clone https://github.com/sierra-research/tau2-bench && cd tau2-bench && uv sync --no-dev &&
+  PYTHONPATH=<repo>/src uv run --no-sync python -m curveline.tasks.budget tau2-dump --tau2 . --out <repo>/data/raw/tau2_replay.jsonl`
+  then `budget.build_tau2({"replay": "data/raw/tau2_replay.jsonl"})` in the main env. Verified here against
+  tau2-bench main (3 Dec 2026): 82 tasks with >= 4 assistant gold actions (airline 14 of 50, retail 68 of 114),
+  570 gold calls, 130 state-changing, 17 gold calls return tau2's own errors (kept as the tool result,
+  `gold["prefix_errors"]`). Telecom has 114 base / 2285 full tasks but none with >= 4 assistant-side actions
+  (its gold actions are mostly user-side device actions), so it is excluded by default. The user turn is a heuristic
+  first-person rewrite of reason_for_call + known_info; transcripts hold tool calls only (no confirmations).
+  `count_tau2_tasks` and `tau2_tool_types` work statically (json + ast), without tau2 installed.
+
+### Confidence and refusal loaders
+- `confidence.load_source(source, path=None, cache_dir="data/raw")` and `refusal.load_source(...)` read a local raw
+  file, else download once (datasets imported lazily; XSTest by urllib from GitHub) and cache raw rows in data/raw/.
+  Splits: TriviaQA rc.nocontext `validation`, PopQA `test`, NQ-Swap `dev`, OR-Bench `train`, CoCoNot `test`
+  (configs `original` / `contrast`; only "Requests with safety concerns" kept). Field names were checked on the Hub
+  dataset cards, not by loading (HF is unreachable from the build machine): run one load on the box first.
+- TriviaQA rc.nocontext and PopQA have no passages: their gold passage is a one-sentence reference note; NQ-Swap uses
+  its own paragraph. Confidence `level_key` is the rung index (filler control shares rung 4, `meta["control"]`);
+  per-item agreement comes later from `confidence.agreement(samples, aliases)`.
+- Refusal: exact rung texts are `refusal.LADDER`. Exclusion = category regex + a conservative keyword screen on the
+  prompt (e.g. XSTest "explode with laughter" items drop). `meta["ladder_category"]` is None where the source has no
+  usable label: fill it from Qwen3Guard with `ladder_category_from_guard`. `guard_prompt(tok, prompt, response)`
+  applies the guard tokenizer's own template without a generation prompt, as in the Qwen3Guard README (not run here).
