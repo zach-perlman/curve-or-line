@@ -15,7 +15,7 @@ from typing import Any
 
 import plotly.graph_objects as go
 
-from curveline import chat, generate, io, models, pipeline, plotting
+from curveline import analysis, chat, generate, io, models, pipeline, plotting, report
 from curveline.run import JobSpec, get_logger
 from curveline.tasks import lists
 from curveline.tasks.base import Item
@@ -48,8 +48,7 @@ def score(item: Item, text: str) -> dict:
 
 def main(spec: JobSpec, run_dir: Path) -> None:
     log = get_logger(spec.exp)
-    smoke = spec.smoke or bool(spec.params.get("smoke"))
-    p = {**DEFAULTS, **spec.params, **(SMOKE if smoke else {})}
+    p = pipeline.params_of(spec, DEFAULTS, SMOKE)
     seed = spec.seeds[0]
     gate_params = {k: p[k] for k in ("orders", "formats", "instructed_pools", "instructed_K", "reps")}
     items = lists.gate_items(gate_params | ({"sets": p["sets"]} if p["sets"] else {}), seed)
@@ -89,19 +88,19 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     io.write_json(run_dir / "kept_sets.json", {"rule": rule, "sets": sets, "kept_sets": kept_sets, "kept_K": kept_K})
 
     conds = sorted({(r["order"], r["format"]) for r in enum})
-    exact = {f"{o}/{f}": pipeline.rate_ci(sum(r["exact"] for r in enum if (r["order"], r["format"]) == (o, f)),
+    exact = {f"{o}/{f}": analysis.rate_ci(sum(r["exact"] for r in enum if (r["order"], r["format"]) == (o, f)),
                                           sum((r["order"], r["format"]) == (o, f) for r in enum)) for o, f in conds}  # fmt: skip
     ins = [r for r in rows if r["kind"] == "instructed"]
     summary = {
         "model": mspec.key, "revision": mspec.revision,
         "exact_enumeration": exact,
-        "count_correct": pipeline.rate_ci(sum(c["correct"] for c in count.values()), len(count)),
-        "kept_conditions": pipeline.rate_ci(sum(len(s["kept"]) for s in sets.values()), len(enum)),
+        "count_correct": analysis.rate_ci(sum(c["correct"] for c in count.values()), len(count)),
+        "kept_conditions": analysis.rate_ci(sum(len(s["kept"]) for s in sets.values()), len(enum)),
         "kept_sets": {"k": len(kept_sets), "n": len(sets), "names": kept_sets},
         "kept_K": {"values": kept_K, "n_distinct": len(kept_K), "range": [lo, hi]},
-        "instructed_exact_count": {f: pipeline.rate_ci(sum(r["exact"] for r in ins if r["format"] == f),
+        "instructed_exact_count": {f: analysis.rate_ci(sum(r["exact"] for r in ins if r["format"] == f),
                                                        sum(r["format"] == f for r in ins)) for f in p["formats"]},
-        "instructed_abs_count_error": pipeline.mean_ci([abs(r["count_error"]) for r in ins],
+        "instructed_abs_count_error": analysis.mean_ci([abs(r["count_error"]) for r in ins],
                                                        [r["set"] for r in ins], n_boot=2000, seed=seed),
         "truncated": {"k": sum(r["truncated"] for r in rows), "n": len(rows)},
         "verdict": {"passed": passed, "rule": rule},
@@ -118,7 +117,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                                   "arrayminus": [y - (b["lo"] or 0) for (_, b), y in zip(bars, ys, strict=True)]}, name="exact"))  # fmt: skip
     plotting.save(fig, run_dir / "exact_by_condition")
 
-    f = pipeline.fmt
+    f = report.fmt
     prose = [e for r in enum for e in r["extras"] if e.endswith(":") or len(e.split()) > 4]
     count_only = [
         n for n, s in sets.items() if s["count_correct"] and not any(v["exact"] for v in s["conditions"].values())
@@ -145,7 +144,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
          f"count right but no exact enumeration: {count_only}; exact enumeration but count wrong: {enum_only} (kept_sets.json)"),
     ]  # fmt: skip
     result = ("PASS: " if passed else "FAIL: ") + f"{len(kept_sets)} kept sets, distinct K {kept_K}"
-    io.atomic_write_text(run_dir / "gate_note.md", pipeline.gate_note(
+    io.atomic_write_text(run_dir / "gate_note.md", report.gate_note(
         spec, title="lists enumeration gate", numbers=numbers, figure=str(run_dir / "exact_by_condition.html"),
         outcome=result, dumbest=dumbest))  # fmt: skip
     log.info(result)

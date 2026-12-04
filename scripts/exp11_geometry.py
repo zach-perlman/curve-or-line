@@ -17,8 +17,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from curveline import io, pipeline, plotting, stats
+from curveline import analysis, io, pipeline, plotting, prompts, report, stats
 from curveline.run import JobSpec, get_logger
+from curveline.tasks.base import read_items
 
 
 def discoveries(geo: dict[int, dict[str, Any]], key: str, q: float) -> dict[str, Any]:
@@ -55,14 +56,16 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     hdir = pipeline.resolve_run(p["harvest"], smoke=bool(p.get("smoke")))
     h = pipeline.load_harvest(hdir)
     log.info(f"harvest {hdir}: {len(h.rows)} rows, layers {h.layers}")
-    geo, r2 = pipeline.sweep(h, h.layers, p, seed, n_null=p["n_null_sweep"], n_boot=p["n_boot_sweep"])
-    cands = pipeline.candidates(r2, p["n_candidates"])
-    full, _ = pipeline.sweep(h, cands, p, seed, n_null=p["n_null"], n_boot=p["n_boot_geometry"])
+    items = {it.id: it for it in read_items(hdir / "items.jsonl")}
+    cl = prompts.cluster_ids(items, h.rows, p["cluster_by"])  # params.cluster_by: "item", "row" or an Item field
+    geo, r2 = pipeline.sweep(h, h.layers, p, seed, clusters=cl, n_null=p["n_null_sweep"], n_boot=p["n_boot_sweep"])
+    cands = analysis.candidates(r2, p["n_candidates"])
+    full, _ = pipeline.sweep(h, cands, p, seed, clusters=cl, n_null=p["n_null"], n_boot=p["n_boot_geometry"])
     keys = {k for ks in p["organisation"].values() for k in ks}
     org = (
         {
-            layer: pipeline.organisation(
-                h.acts[layer], {k: h.cov(k) for k in keys}, h.items, p["organisation"], seed, p["n_null"]
+            layer: analysis.organisation(
+                h.acts[layer], {k: h.cov(k) for k in keys}, cl, p["organisation"], seed, p["n_null"]
             )
             for layer in cands
         }
@@ -72,10 +75,10 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     io.write_json(run_dir / "geometry.json", {"sweep": geo, "candidates": full, "organisation": org})
     io.write_json(run_dir / "candidates.json", {"layers": cands, "r2": r2, "harvest": str(hdir)})
     io.write_json(
-        run_dir / "geometry_panel.json", pipeline.geometry_panel({**geo, **full}, None, h.split["train_levels"])
+        run_dir / "geometry_panel.json", report.geometry_panel({**geo, **full}, None, h.split["train_levels"])
     )
 
-    fig = pipeline.kappa_figure(
+    fig = report.kappa_figure(
         geo,
         r2,
         subtitle=f"{spec.model} | {len(h.rows)} rows",

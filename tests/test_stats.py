@@ -108,18 +108,6 @@ def test_cluster_bootstrap_custom_stat_on_rows() -> None:
     assert np.all((draws >= 0) & (draws <= 5))
 
 
-def test_paired_diff_ci() -> None:
-    rng = np.random.default_rng(2)
-    clusters = np.repeat(np.arange(20), 5)
-    a = rng.normal(1.0, 1, 100)
-    b = a - 0.3 + rng.normal(0, 0.2, 100)
-    est, lo, hi = stats.paired_diff_ci(a, b, clusters, level=0.90, n_boot=4000, seed=0)
-    assert est == pytest.approx(float((a - b).mean()))
-    assert lo < est < hi
-    _, lo95, hi95 = stats.paired_diff_ci(a, b, clusters, level=0.95, n_boot=4000, seed=0)
-    assert lo95 < lo and hi95 > hi
-
-
 def test_n_for_ci_width_scales_as_inverse_square() -> None:
     pilot = np.random.default_rng(4).normal(0, 1, 20)
     n_same = stats.n_for_ci_width(pilot, width=1.0, n_boot=4000, seed=0)

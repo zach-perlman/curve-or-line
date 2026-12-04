@@ -16,7 +16,7 @@ from typing import Any
 
 import numpy as np
 
-from curveline import agent, chat, generate, io, models, pages, pipeline, readouts
+from curveline import agent, analysis, chat, generate, io, models, pages, pipeline, readouts
 from curveline.run import JobSpec, get_logger
 from curveline.tasks import abc, budget, confidence, length, lists, refusal
 from curveline.tasks.base import Item, anchor_offsets
@@ -90,8 +90,8 @@ def abc_example(model: Any, tok: Any, spec: models.ModelSpec, item: Item, cap: i
     return {
         "highlights": [[c, c + 1, lab] for c, lab in zip(chars, labels, strict=True)],
         "outputs": {"greedy continuation of the first line": cont},
-        "readouts": {"mean P(bar) | bar complete": pipeline.mean_ci(pbar[done & ok], n_boot=200)["mean"],
-                     "mean P(bar) | other note end": pipeline.mean_ci(pbar[~done & ok], n_boot=200)["mean"],
+        "readouts": {"mean P(bar) | bar complete": analysis.mean_ci(pbar[done & ok], n_boot=200)["mean"],
+                     "mean P(bar) | other note end": analysis.mean_ci(pbar[~done & ok], n_boot=200)["mean"],
                      "reads (aligned)": f"{int(ok.sum())}/{len(ok)}", "continuation": valid},
         "level": "dur_left per note end (labels: P(bar), * = bar complete, x = token not aligned)",
     }  # fmt: skip
@@ -113,8 +113,8 @@ def episode_text(item: Item, ep: dict) -> str:
 
 def main(spec: JobSpec, run_dir: Path) -> None:
     log = get_logger(spec.exp)
-    smoke = spec.smoke or bool(spec.params.get("smoke"))
-    p = {**DEFAULTS, **spec.params, **(SMOKE if smoke else {})}
+    p = pipeline.params_of(spec, DEFAULTS, SMOKE)
+    smoke = bool(p.get("smoke"))
     task, seed = p["task"], spec.seeds[0]
     task_params = SMOKE_TASK_PARAMS.get(task, p["task_params"]) if smoke else p["task_params"]
     pool = POOLS[task](task_params, seed)
@@ -172,6 +172,6 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     io.write_json(run_dir / "summary.json", {
         "task": task, "model": mspec.key, "revision": mspec.revision, "seed": seed, "pool_size": len(pool),
         "n_examples": len(rows), "ids": [r["id"] for r in rows],
-        "readouts": {k: pipeline.mean_ci(v, n_boot=1000, seed=seed) for k, v in numeric.items()},
-        "flags": {k: pipeline.rate_ci(sum(v), len(v)) for k, v in flags.items()},
+        "readouts": {k: analysis.mean_ci(v, n_boot=1000, seed=seed) for k, v in numeric.items()},
+        "flags": {k: analysis.rate_ci(sum(v), len(v)) for k, v in flags.items()},
     })  # fmt: skip

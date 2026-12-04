@@ -1,5 +1,6 @@
 # TEMPLATE: copy to jobs/exp12_steer/budget_qwen36_confirm.yaml, set params.layer to the pick run's
-# chosen_layer.json "layer" (and pilot_history to that run), delete this comment, commit, then run it.
+# chosen_layer.json "layer" (and pilot_history to that run), delete this comment, commit, then run it. The harvest and
+# geometry come from that pick run's chosen_layer.json (params.pick); a layer that differs from it is refused.
 # exp13_analyze/budget_qwen36_pilot.yaml reads results/exp12_steer/*_steer_budget_qwen36_confirm.
 id: steer_budget_qwen36_confirm
 exp: exp12_steer
@@ -8,7 +9,7 @@ confirmatory: false
 question: >-
   Pilot: at the frozen layer, how close does each arm (unsteered, prompting, random, calibrated line, affine, curve;
   additive as a secondary arm) bring Qwen3.6-27B's P(call) to the behaviour of real items at held-out calls-left levels
-  (1, 4, 7; 8 as extrapolation), and at what KL on neutral prompts?
+  (1, 4; 8 as extrapolation), and at what KL on neutral prompts?
 why_it_matters: >-
   These per-row readouts and KLs are what exp13 compares at matched KL. The arms share one hook, layer, position rule
   and lambda grid, so a difference between line and curve is a difference in where they steer, not in how.
@@ -33,10 +34,11 @@ controls:
   - random direction, its offset norm the RMS of the training steps at every level
   - affine arm in ACE's projection form (only the u-coordinate set; reference = neutral prompts' last token)
   - off-line sufficiency and necessity against random subspaces of the same dimension inside and outside the top PCs
+    (beyond_random needs both offline-minus-random lower 95% bounds above patch_floor, PROPOSED 0.05 = half the SESOI)
   - KL on 100 neutral prompts with the same edit at their last token
 n:
   test_rows: 300
-  heldout_targets: 3
+  heldout_targets: 2
   extrapolation_targets: 1
   lambdas: 10
   patch_rows: 100
@@ -50,8 +52,8 @@ pilot_history: []
 deviations: []
 params:
   stage: confirm
-  harvest: results/exp10_harvest/*_harvest_budget_qwen36_pilot
-  layer: null  # FILL IN from the pick run's chosen_layer.json before committing
+  pick: results/exp12_steer/*_steer_budget_qwen36_pick  # harvest + geometry from its chosen_layer.json
+  layer: null  # FILL IN from the pick run's chosen_layer.json before committing (checked against it)
   readout: p_call
   target: behaviour
   kl_axis: neutral
@@ -61,6 +63,7 @@ params:
   n_eval: 300
   n_patch: 100
   n_random: 3
+  patch_floor: 0.05  # PROPOSED 4 Dec (audit), needs Zach's OK: half the SESOI; beyond_random needs lo > this
   k_pca: 3
   fit_on: all
   cluster: meta.base

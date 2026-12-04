@@ -27,10 +27,10 @@ def test_wrap_is_greedy_and_reads_are_consistent():
         assert all(len(ln) <= w for ln in lines)
         for a, b in itertools.pairwise(lines):  # greedy: the next line's first word did not fit
             assert len(a) + 1 + len(b.split(" ")[0]) > w
-        assert text.replace("\n", " ") == para and len(reads) == len(para.split()) - 1
+        assert text.replace("\n", " ") == para and len(reads) == sum(x[-1].isalnum() for x in para.split()[:-1])
         for r in reads:
             nxt = text[r["pos"] + 1]
-            assert text[r["pos"]] != " " and nxt == (" " if r["next_fits"] else "\n")
+            assert text[r["pos"]].isalnum() and nxt == (" " if r["next_fits"] else "\n")
             assert r["c"] == r["pos"] + 1 - (text.rfind("\n", 0, r["pos"]) + 1) and r["r"] == w - r["c"]
             assert r["line"] == text.count("\n", 0, r["pos"])
     text, reads = LP.wrap("tiny averyveryverylongword end", 8)
@@ -50,3 +50,24 @@ def test_build_items():
     assert LP.newline_candidates() == ["\n"]
     with pytest.raises(ValueError):
         LP.build({}, 0)
+
+
+def test_reads_do_not_depend_on_what_follows_them():
+    """Audit 4 Dec: a word is read iff it ends in a letter or digit, so the same words are read at every width,
+    whether a newline or a space follows them."""
+    para = " ".join(LP.paragraphs(LP.strip_gutenberg(FIX.read_text())))
+    words = para.split()
+    read_words = set()
+    for w in range(20, 95, 5):
+        text, reads = LP.wrap(para, w)
+        last = {k - 1: i for i, k in enumerate(_word_ends(text, words))}
+        read_words.add(tuple(last[r["pos"]] for r in reads))
+    assert read_words == {tuple(i for i, x in enumerate(words[:-1]) if x[-1].isalnum())}
+
+
+def _word_ends(text: str, words: list[str]) -> list[int]:
+    out, k = [], 0
+    for word in words:
+        k = text.index(word, k) + len(word)
+        out.append(k)
+    return out

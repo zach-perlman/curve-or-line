@@ -118,10 +118,3 @@ def locate(tok: Any, spec: ModelSpec, text: str, char_offsets: dict[str, int]) -
         else:
             raise ValueError(f"marker {name!r}: no token at or after character {c}")
     return out
-
-
-def last_token(ids: list[int]) -> int:
-    """Position of the last token: where the next-token readout and the "decision" read sit."""
-    if not ids:
-        raise ValueError("no tokens")
-    return len(ids) - 1

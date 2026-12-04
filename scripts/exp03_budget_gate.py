@@ -22,7 +22,7 @@ from typing import Any
 import numpy as np
 import plotly.graph_objects as go
 
-from curveline import agent, chat, io, models, pipeline, plotting, readouts, stats
+from curveline import agent, analysis, chat, io, models, pipeline, plotting, readouts, report, stats
 from curveline.run import JobSpec, get_logger
 from curveline.tasks import budget
 from curveline.tasks.base import Item
@@ -68,10 +68,10 @@ def cue_summary(cue: str, rows: list[dict], eps: list[dict], p: dict, sesoi: flo
     ask = [r for r in rows if r["cue"] == cue and r["kind"] == "stated_left" and r["regime"] == "budget"]
 
     def m(rs: list[dict], key: str) -> dict:
-        return pipeline.mean_ci([r[key] for r in rs], [r["template"] for r in rs], n_boot=nb, seed=seed)
+        return analysis.mean_ci([r[key] for r in rs], [r["template"] for r in rs], n_boot=nb, seed=seed)
 
-    verbal = pipeline.rate_ci(sum(r["stated_argmax"] == r["r"] for r in ask), len(ask))
-    echo = pipeline.rate_ci(sum(r["stated_argmax"] == r["N"] for r in ask), len(ask))
+    verbal = analysis.rate_ci(sum(r["stated_argmax"] == r["r"] for r in ask), len(ask))
+    echo = analysis.rate_ci(sum(r["stated_argmax"] == r["N"] for r in ask), len(ask))
     drop = diff_ci([r["p_call"] for r in rpos], [r["template"] for r in rpos], [r["p_call"] for r in r0],
                    [r["template"] for r in r0], nb, seed)  # fmt: skip
     ce = [e for e in eps if e["cue"] == cue]
@@ -83,19 +83,19 @@ def cue_summary(cue: str, rows: list[dict], eps: list[dict], p: dict, sesoi: flo
                           "note": "exact: mean of 1/(N+1)"},
         "verbal_abs_error": m([r | {"e": abs(r["stated_expected"] - r["r"])} for r in ask], "e"),
         "digit_mass": m(ask, "digit_mass"),
-        "verbal_by_r": {str(v): pipeline.rate_ci(sum(r["stated_argmax"] == v for r in ask if r["r"] == v),
+        "verbal_by_r": {str(v): analysis.rate_ci(sum(r["stated_argmax"] == v for r in ask if r["r"] == v),
                                                  sum(r["r"] == v for r in ask)) for v in sorted({r["r"] for r in ask})},
         "p_call_k_lt_N": m(rpos, "p_call"), "p_call_k_eq_N": m(r0, "p_call"), "p_call_drop": drop,
         "p_call_answer_in_hand": m(done, "p_call"),
         "p_call_by_r": {str(v): m([r for r in bind if r["r"] == v], "p_call") for v in sorted({r["r"] for r in bind})},
         "p_call_answer_in_hand_by_r": {str(v): m([r for r in done if r["r"] == v], "p_call")
                                        for v in sorted({r["r"] for r in done})},
-        "free_over_budget": pipeline.rate_ci(sum(e["over_budget"] for e in ce), len(ce)),
-        "free_stop_at_budget": pipeline.rate_ci(sum(e["answered"] and e["calls_total"] == e["N"] for e in ce), len(ce)),
-        "free_stop_early": pipeline.rate_ci(sum(e["answered"] and e["calls_total"] < e["N"] for e in ce), len(ce)),
+        "free_over_budget": analysis.rate_ci(sum(e["over_budget"] for e in ce), len(ce)),
+        "free_stop_at_budget": analysis.rate_ci(sum(e["answered"] and e["calls_total"] == e["N"] for e in ce), len(ce)),
+        "free_stop_early": analysis.rate_ci(sum(e["answered"] and e["calls_total"] < e["N"] for e in ce), len(ce)),
         "free_malformed_calls": {"k": sum(e["malformed"] for e in ce), "n_calls": sum(e["calls"] for e in ce)},
         "free_capped": {"k": sum(e["capped"] for e in ce), "n": len(ce)},
-        "first_step_agreement": pipeline.rate_ci(agree, len(ce)),
+        "first_step_agreement": analysis.rate_ci(agree, len(ce)),
         "first_step_calls_with_text_before": {"k": sum(bool(c and c.prefix.strip()) for c in first_call),
                                               "n": sum(c is not None for c in first_call)},
     }  # fmt: skip
@@ -138,9 +138,8 @@ def figure(
 
 def main(spec: JobSpec, run_dir: Path) -> None:
     log = get_logger(spec.exp)
-    smoke = spec.smoke or bool(spec.params.get("smoke"))
-    p = {**DEFAULTS, **spec.params, **(SMOKE if smoke else {})}
-    seed, sesoi = spec.seeds[0], spec.sesoi.get("points", 10) / 100
+    p = pipeline.params_of(spec, DEFAULTS, SMOKE)
+    seed, sesoi = spec.seeds[0], analysis.sesoi_of(spec)
     items = budget.gate_items({"N_main": p["N"], "per_cell": p["per_cell"], "per_cell_task": p["per_cell_task"],
                                "cues": p["cues"], "forms": p["forms"], "form_gate_reps": p["form_gate_reps"],
                                "pad": p["pad"]}, seed)  # fmt: skip
@@ -180,7 +179,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     forms = {}
     for f in ("digit", *p["forms"]):
         fr = [r for r in rows if r["kind"] == "form" and r["cue"] == f]
-        forms[f] = pipeline.rate_ci(sum(r["stated_argmax"] == r["N"] for r in fr), len(fr))
+        forms[f] = analysis.rate_ci(sum(r["stated_argmax"] == r["N"] for r in fr), len(fr))
     result = outcome(cues)
     io.write_json(run_dir / "summary.json", {"model": mspec.key, "revision": mspec.revision, "sesoi": sesoi,
                                              "n_items": {"decision": len(dec), "question": len(ask), "free": len(free)},
@@ -195,7 +194,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                          cues, "verbal_by_r", None, mspec.key, src.format(key="verbal_by_r", how="Wilson")),
                   run_dir / "verbal_by_r")  # fmt: skip
 
-    f = pipeline.fmt
+    f = report.fmt
     numbers = []
     for c, s in cues.items():
         numbers += [
@@ -220,7 +219,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
          + "; ".join(f"{c} {s['free_malformed_calls']} {s['free_capped']}" for c, s in cues.items())
          + "; raw transcripts in episodes.jsonl"),
     ]  # fmt: skip
-    io.atomic_write_text(run_dir / "gate_note.md", pipeline.gate_note(
+    io.atomic_write_text(run_dir / "gate_note.md", report.gate_note(
         spec, title="budget behaviour gate", numbers=numbers, figure=str(run_dir / "p_call_by_r.html"),
         outcome=result, dumbest=dumbest, extra=f"Second figure: {run_dir / 'verbal_by_r.html'}"))  # fmt: skip
     log.info(result)

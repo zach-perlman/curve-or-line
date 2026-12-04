@@ -339,7 +339,7 @@ def _steer_run(args: tuple) -> dict[str, float]:
     train = ~np.isin(ds["q"], HELD_OUT)
     f = steer.fit(ds["X"][train], ds["q"][train])
     true_M = ds["true_M"][list(HELD_OUT)]
-    return {a: steer.target_error(f, a, HELD_OUT, true_M, rng=seed) for a in ARMS}
+    return {a: steer.geometric_error(f, a, HELD_OUT, true_M, rng=seed) for a in ARMS}
 
 
 def _struct_run(args: tuple) -> tuple[bool, bool, bool]:

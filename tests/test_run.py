@@ -152,3 +152,15 @@ def test_cli(repo, monkeypatch):
     runner.main(["jobs/exp99_probe/probe.yaml", "--smoke"])
     (run_dir,) = (repo / "cache" / "smoke" / "exp99_probe").iterdir()
     assert (run_dir / "done.json").exists()
+
+
+def test_sesoi_keys_are_checked_at_load(tmp_path):
+    """Audit 4 Dec: a misspelt SESOI used to load and fail only in exp13, after the GPU runs."""
+    raw = yaml.safe_load(
+        (Path(__file__).resolve().parents[1] / "jobs/exp13_analyze/budget_qwen36_pilot.yaml").read_text()
+    )
+    for bad in ({"pts": 10}, {"points": 10, "levels": 1}):
+        path = tmp_path / "x.yaml"
+        path.write_text(yaml.safe_dump({**raw, "sesoi": bad}))
+        with pytest.raises(ValueError, match="sesoi"):
+            load_spec(path)

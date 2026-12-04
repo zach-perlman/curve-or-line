@@ -4,7 +4,7 @@ import tiny
 import torch
 
 from curveline import hooks
-from curveline.generate import encode_all, generate, kl_next, next_token_probs
+from curveline.generate import encode_all, generate, next_token_probs
 from curveline.hooks import Edit
 
 FAMILIES = ["qwen3_5", "gemma4", "llama", "gemma2"]
@@ -132,8 +132,14 @@ def test_kl_is_zero_without_a_change_and_only_after_the_edit_start(family):
     model = tiny.model(family)
     ids, mask = tiny.batch()
     positions = torch.arange(-6, 0)
-    assert np.array_equal(kl_next(model, ids, mask, positions, [Edit(1, identity)]), np.zeros((3, 6)))
-    kl = kl_next(model, ids, mask, positions, [Edit(1, replace_with(2), start=-3)])
+
+    def kl_next(edits: list[Edit]) -> np.ndarray:  # KL(steered || clean) of the next token at `positions`
+        clean = hooks.forward(model, ids, mask, logit_pos=positions).logits.log_softmax(-1)
+        steered = hooks.forward(model, ids, mask, logit_pos=positions, edits=edits).logits.log_softmax(-1)
+        return (steered.exp() * (steered - clean)).sum(-1).clamp_min(0.0).double().numpy()
+
+    assert np.array_equal(kl_next([Edit(1, identity)]), np.zeros((3, 6)))
+    kl = kl_next([Edit(1, replace_with(2), start=-3)])
     assert kl.shape == (3, 6)
     assert np.all(kl[:, :3] == 0.0)  # positions before the edit cannot see it (causal)
     assert np.all(kl[:, 3:] > 0.0)

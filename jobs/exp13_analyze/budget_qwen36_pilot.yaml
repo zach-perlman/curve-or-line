@@ -4,7 +4,7 @@ model: qwen3.6-27b
 confirmatory: false
 question: >-
   Pilot: at matched KL on neutral prompts, how far is each arm (unsteered, prompting, random, calibrated line, affine
-  line, curve; additive as a secondary arm) from the behaviour of real items at held-out calls-left levels (1, 4, 7;
+  line, curve; additive as a secondary arm) from the behaviour of real items at held-out calls-left levels (1, 4;
   8 as extrapolation), and how wide is the line-minus-curve interval at this n?
 why_it_matters: >-
   This sizes the confirmatory run: if the 90% CI of the paired line-minus-curve error is wider than twice the SESOI,
@@ -49,10 +49,11 @@ controls:
   - steerability gate before any "line enough", and "unreached" budgets below the lambda grid
   - unsteered rows (lambda 0) and additive h + alpha v as a secondary arm
   - off-line sufficiency and necessity against random subspaces of the same dimension inside and outside the top PCs
+    (beyond_random needs both offline-minus-random lower 95% bounds above patch_floor, PROPOSED 0.05 = half the SESOI)
   - extrapolation level analysed apart, never pooled with held-out levels
 n:
   test_rows: 300
-  heldout_targets: 3
+  heldout_targets: 2
   extrapolation_targets: 1
   n_boot: 10000
 seeds: [0]
@@ -65,12 +66,11 @@ pilot_history: []
 deviations: []
 params:
   steer: results/exp12_steer/*_steer_budget_qwen36_confirm  # jobs/exp12_steer/budget_qwen36_confirm.yaml
-  geometry: results/exp11_geometry/*_geometry_budget_qwen36_pilot
+  # the geometry panel reads the exp11 run the pick used (the steer run's summary.json "geometry")
   kl_axis: neutral
+  # anchor = mean over the 100 neutral prompts and the held-out targets of KL(next token | neutral prompt with the
+  # prompting arm's added words || neutral prompt) at the last token; computed by exp12 confirm (summary.json
+  # anchor_kl, with its CI) and read here as the budget named "anchor"
   primary_budget: anchor
-  kl_anchor: >-
-    anchor = mean over the 100 neutral prompts and the held-out targets of KL(next token | neutral prompt with the
-    prompting arm's added words || neutral prompt) at the last token; computed by exp12 confirm (summary.json
-    anchor_kl, with its CI) and read here as the budget named "anchor"
   family: [[line_vs_curve, anchor], [affine_vs_curve, anchor]]
   n_boot: 10000

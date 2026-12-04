@@ -20,7 +20,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from curveline import chat, hooks, io, models, pipeline, readouts
+from curveline import analysis, chat, hooks, io, models, pipeline, readouts
 from curveline.run import JobSpec, get_logger
 from curveline.tasks import abc, budget, confidence, length, linepos, lists, months, neutral, refusal
 from curveline.tasks.base import Item
@@ -136,7 +136,7 @@ def digit_tokens(tok: Any, max_digit: int) -> dict:
 
 def main(spec: JobSpec, run_dir: Path) -> None:
     log = get_logger(spec.exp)
-    p = {**DEFAULTS, **spec.params}
+    p = pipeline.params_of(spec, DEFAULTS, {})
     model, tok, mspec = models.load(spec.model, device=p["device"], dtype=p["dtype"])
     log.info(f"loaded {mspec.key}@{mspec.revision}")
     desc = models.describe(model)
@@ -176,7 +176,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         "model": mspec.key, "revision": mspec.revision, "n_layers": desc["n_layers"], "d_model": desc["d_model"],
         "self_test": {"passed": sum(t["passed"] for t in self_tests), "n": len(self_tests),
                       "layers": [t["layer"] for t in self_tests]},
-        "known_fact_top1": pipeline.rate_ci(sum(f["correct"] for f in facts), len(facts)),
+        "known_fact_top1": analysis.rate_ci(sum(f["correct"] for f in facts), len(facts)),
         "digits_split_0_to_max": {"value": digits["splits_digits"], "n": p["max_digit"] + 1},
         "rendered_ok": {"k": rendered_ok, "n": len(items)},
         "readouts_ok": {"k": readout_ok, "n": readout_n},

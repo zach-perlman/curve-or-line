@@ -112,7 +112,7 @@ def test_locate_maps_characters_to_the_token_holding_them(kind, spec):
     marks = {"seven": text.index("7"), "digit": len(text) - 1, "space": text.rindex(" ")}
     pos = chat.locate(tok, spec, text, marks)
     assert "7" in tok.decode([ids[pos["seven"]]])
-    assert pos["digit"] == chat.last_token(ids) and "5" in tok.decode([ids[pos["digit"]]])
+    assert pos["digit"] == len(ids) - 1 and "5" in tok.decode([ids[pos["digit"]]])
     assert " " in tok.decode([ids[pos["space"]]])
     with pytest.raises(ValueError, match="outside"):
         chat.locate(tok, spec, text, {"x": len(text)})
@@ -125,13 +125,6 @@ def test_locate_counts_a_prepended_bos():
     assert ids[0] == tok.bos_token_id and "5" in tok.decode([ids[pos["five"]]])
 
 
-def test_last_token():
-    assert chat.last_token([4, 5, 6]) == 2
-    with pytest.raises(ValueError):
-        chat.last_token([])
-
-
-# Real tokenizers (download; run on the box with `make test-model`).
 @pytest.mark.model
 @pytest.mark.parametrize("key", ["qwen3.6-27b", "qwen3.8-27b", "gemma-4-31b-it", "qwen3-8b", "qwen3.5-0.8b"])
 def test_real_chat_templates(key):

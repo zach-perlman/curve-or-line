@@ -5,8 +5,9 @@ Conventions
   template, thinking-off block, prefill and BOS are exactly those of the hooked runs (vLLM applies no template and adds
   no special tokens).
 - scripts/sample_vllm.py (vllm + stdlib only) runs in .venv-vllm with prefix caching OFF, plain temperature sampling
-  (top_p 1, top_k off, the checkpoint's generation_config ignored) and one seed per request, so a request's samples do
-  not depend on how vLLM batches it.
+  (top_p 1, top_k off, the checkpoint's generation_config ignored) and one seed per request. Seeds fix the random draws,
+  but batching can still shift the numbers slightly; VLLM_BATCH_INVARIANT=1 aborts on gated-DeltaNet models, so it is
+  not used.
 - Request rows: {"id", "prompt" (the rendered text, for reading), "prompt_ids"}. Sample rows: {"id", "samples",
   "finish_reasons", "n_tokens"}. Both files stay in the run dir (completions are never committed).
 - Qwen3Guard-Gen-0.6B (refusal scorer) is models.MODELS[models.GUARD] (GUARD here): `make prefetch

@@ -33,7 +33,6 @@ __all__ = [
     "analyse",
     "apply_whitener",
     "coordinate_r2",
-    "corrected_curvature",
     "curvature_index",
     "curvature_test",
     "drop_end_levels",
@@ -44,8 +43,6 @@ __all__ = [
     "probe_scores",
     "residualise_nuisance",
     "spike_whitener",
-    "split_half_centroids",
-    "split_half_noise",
     "tangent_profile",
 ]
 
@@ -68,6 +65,7 @@ class _Design:
     ii: np.ndarray  # (n,) item index 0..J-1 of each row
     J: int  # number of items
     singleton: bool  # every item contributes exactly one row
+    nested: bool = True  # every item's rows share one level (true for singletons; e.g. renderings of one problem)
 
     @property
     def L(self) -> int:
@@ -92,7 +90,9 @@ def _design(levels: ArrayLike, clusters: ArrayLike | None = None) -> _Design:
         raise ValueError(f"clusters must have the same shape as levels, got {c.shape!r} vs {q.shape!r}")
     _, ii = np.unique(c, return_inverse=True)
     ii = ii.ravel()
-    return _Design(lv, li, ii, int(ii.max()) + 1, bool(np.bincount(ii).max() == 1))
+    J = int(ii.max()) + 1
+    nested = bool((np.bincount(ii * len(lv) + li, minlength=J * len(lv)).reshape(J, -1) > 0).sum(1).max() == 1)
+    return _Design(lv, li, ii, J, bool(np.bincount(ii).max() == 1), nested)
 
 
 def _item_level_counts(design: _Design, w_item: np.ndarray) -> np.ndarray:
@@ -112,7 +112,8 @@ def _centroid_rows(design: _Design, w_item: np.ndarray) -> sp.csr_matrix:
 
 
 def _stratified_halves(design: _Design, present: np.ndarray) -> Callable[[np.random.Generator], np.ndarray]:
-    """Halves for one-row items: split each level's items as equally as possible (odd extra item at random)."""
+    """Halves for items nested in levels (one-row items, or all rows at one level): split each level's items as
+    equally as possible (odd extra item at random)."""
     item_level = np.empty(design.J, dtype=int)
     item_level[design.ii] = design.li
     lev_p = item_level[present]
@@ -148,7 +149,7 @@ def _draw_halves(design: _Design, w_item: np.ndarray, rng: np.random.Generator, 
     """Assign every present item (w_item > 0) to half A (+1) or B (-1), redrawn until every level is in both halves."""
     present = np.flatnonzero(w_item > 0)
     a = _item_level_counts(design, w_item)
-    draw = _stratified_halves(design, present) if design.singleton else _grouped_halves(design, present)
+    draw = _stratified_halves(design, present) if design.nested else _grouped_halves(design, present)
     for _ in range(max_tries):
         h = draw(rng)
         if np.all(a[h == 1].sum(0) > 0) and np.all(a[h == -1].sum(0) > 0):
@@ -259,31 +260,6 @@ def level_centroids(acts: ArrayLike, levels: ArrayLike) -> tuple[np.ndarray, np.
     return d.levels, np.asarray(_centroid_rows(d, np.ones(d.J)) @ X), np.bincount(d.li, minlength=d.L)
 
 
-def split_half_centroids(
-    acts: ArrayLike, levels: ArrayLike, clusters: ArrayLike | None = None, n_splits: int = 50, seed: int = 0
-) -> np.ndarray:
-    """Centroids of random item halves, (n_splits, 2, L, d): for reliability plots and custom statistics."""
-    X = np.asarray(acts, float)
-    design = _design(levels, clusters)
-    rng = np.random.default_rng(seed)
-    w = np.ones(design.J)
-    out = np.empty((n_splits, 2, design.L, X.shape[1]))
-    for s in range(n_splits):
-        h = _draw_halves(design, w, rng)
-        out[s, 0] = _centroid_rows(design, np.where(h == 1, 1.0, 0.0)) @ X
-        out[s, 1] = _centroid_rows(design, np.where(h == -1, 1.0, 0.0)) @ X
-    return out
-
-
-def split_half_noise(
-    acts: ArrayLike, levels: ArrayLike, clusters: ArrayLike | None = None, n_splits: int = 32, seed: int = 0
-) -> np.ndarray:
-    """Realisations of centroid-estimation noise, (n_splits, L, d), each with the covariance of the centroid error."""
-    X = np.asarray(acts, float)
-    design = _design(levels, clusters)
-    return _centroids_and_noise(X, design, np.ones(design.J), n_splits, np.random.default_rng(seed))[1]
-
-
 # =====================================================================================================================
 # 1. Curvature index and tangent profile
 # =====================================================================================================================
@@ -332,17 +308,6 @@ def _curv_stats(M: np.ndarray, E: np.ndarray) -> dict[str, np.ndarray]:
     """_curv_batch for one centroid matrix (batch of one)."""
     Ec = _center(E)
     return _curv_batch(_center(M)[None], Ec, (Ec**2).sum((1, 2)))
-
-
-def corrected_curvature(M: ArrayLike, E: ArrayLike) -> dict[str, float]:
-    """κ = (O - O_noise) / (T - T_noise) for centroids M (L, d) and a noise stack E (S, L, d) (split_half_noise).
-
-    Returns naive, kappa (nan without signal variance), total, offline, their noise parts, total_corr, offline_corr
-    and line_corr (noise-corrected variance captured by the line)."""
-    out = _curv_stats(np.asarray(M, float), np.asarray(E, float))
-    res = {k: float(v[0]) for k, v in out.items() if k not in ("m", "u", "sv")}
-    res["line_corr"] = res["total_corr"] - res["offline_corr"]
-    return res
 
 
 def _tangent_summary(G: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -608,9 +573,14 @@ class Curvature:
 
 
 def _permute_labels(design: _Design, rng: np.random.Generator, scheme: str) -> np.ndarray:
-    """Shuffled level labels: across all rows ('global') or among each item's own rows ('within_item')."""
+    """Shuffled level labels: across all rows ('global'), across items with each item's rows kept together ('items',
+    for items nested in levels) or among each item's own rows ('within_item')."""
     if scheme == "global":
         return rng.permutation(design.li)
+    if scheme == "items":
+        item_level = np.empty(design.J, dtype=int)
+        item_level[design.ii] = design.li
+        return rng.permutation(item_level)[design.ii]
     order = np.lexsort((rng.random(design.N), design.ii))
     by_item = np.argsort(design.ii, kind="stable")
     li = np.empty_like(design.li)
@@ -619,12 +589,13 @@ def _permute_labels(design: _Design, rng: np.random.Generator, scheme: str) -> n
 
 
 def _bootstrap_weights(design: _Design, rng: np.random.Generator, max_tries: int = 100) -> np.ndarray:
-    """Item multiplicities of one bootstrap draw (stratified by level for one-row items), >= 2 items per level."""
+    """Item multiplicities of one bootstrap draw (stratified by level for items nested in levels), >= 2 items per
+    level."""
     item_level = np.empty(design.J, dtype=int)
     item_level[design.ii] = design.li
-    by_level = [np.flatnonzero(item_level == lvl) for lvl in range(design.L)] if design.singleton else []
+    by_level = [np.flatnonzero(item_level == lvl) for lvl in range(design.L)] if design.nested else []
     for _ in range(max_tries):
-        if design.singleton:  # keep n per level fixed
+        if design.nested:  # keep the number of items per level fixed
             w = np.zeros(design.J)
             for its in by_level:
                 np.add.at(w, rng.choice(its, len(its)), 1)
@@ -699,8 +670,9 @@ def _permutation_null(
     B: np.ndarray | None,
 ) -> tuple[float, np.ndarray]:
     """(p, null totals): between-level variance vs shuffled labels (nuisance refitted for each shuffle)."""
-    if scheme == "auto":
-        scheme = "within_item" if np.bincount(design.ii).min() >= 2 else "global"
+    if scheme == "auto":  # items nested in levels: shuffle whole items (a within-item shuffle would change nothing)
+        multi = np.bincount(design.ii).min() >= 2
+        scheme = "global" if design.singleton else "items" if design.nested else "within_item" if multi else "global"
     ones = np.ones(design.J)
     totals = np.empty(n_perm)
     for p in range(n_perm):

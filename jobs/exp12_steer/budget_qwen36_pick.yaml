@@ -38,7 +38,7 @@ controls:
   - KL measured on 100 neutral prompts with the same edit at their last token
 n:
   dev_rows: 100
-  training_targets: 5
+  training_targets: 6  # 0, 2, 3, 5, 6, 7
   lambdas: 10
   candidate_layers: 6
 seeds: [0]

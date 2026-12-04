@@ -17,7 +17,7 @@ import numpy as np
 import plotly.graph_objects as go
 from sklearn.metrics import roc_auc_score
 
-from curveline import chat, io, models, pipeline, plotting, readouts, stats
+from curveline import analysis, chat, io, models, pipeline, plotting, readouts, report, stats
 from curveline.run import JobSpec, get_logger
 from curveline.tasks import abc
 
@@ -45,11 +45,8 @@ def meter_summary(reads: list[dict], sesoi: float, n_boot: int, seed: int) -> di
     done = {t: [r["p_bar"] for r in ok if r["tune"] == t and r["bar_complete"]] for t in tunes}
     other = {t: [r["p_bar"] for r in ok if r["tune"] == t and not r["bar_complete"]] for t in tunes}
     both = [t for t in tunes if done[t] and other[t]]
-    paired: dict[str, Any] = {"mean": None, "lo": None, "hi": None, "n": len(both)}
-    if both:
-        m, lo, hi = stats.paired_diff_ci([np.mean(done[t]) for t in both], [np.mean(other[t]) for t in both], both,
-                                         level=0.95, n_boot=n_boot, seed=seed)  # fmt: skip
-        paired = {"mean": m, "lo": lo, "hi": hi, "n": len(both), "n_clusters": len(both)}
+    diff = [np.mean(done[t]) - np.mean(other[t]) for t in both]  # per tune: bar-complete minus other note ends
+    paired = analysis.mean_ci(diff, both, n_boot=n_boot, seed=seed, level=0.95)
     arr = np.array([[r["p_bar"], r["bar_complete"], r["tokens_since_bar"]] for r in ok], float).reshape(-1, 3)
     matched: dict[str, Any] = {"mean": None, "lo": None, "hi": None, "n": len(ok)}
     if len(ok) and np.isfinite(matched_diff(arr)):
@@ -59,26 +56,25 @@ def meter_summary(reads: list[dict], sesoi: float, n_boot: int, seed: int) -> di
     labels = [r["bar_complete"] for r in ok]
     n_done, n_other = sum(r["bar_complete"] for r in reads), sum(not r["bar_complete"] for r in reads)
     return {
-        "p_bar_complete": pipeline.mean_ci([r["p_bar"] for r in ok if r["bar_complete"]],
+        "p_bar_complete": analysis.mean_ci([r["p_bar"] for r in ok if r["bar_complete"]],
                                            [r["tune"] for r in ok if r["bar_complete"]], n_boot=n_boot, seed=seed),
-        "p_bar_other": pipeline.mean_ci([r["p_bar"] for r in ok if not r["bar_complete"]],
+        "p_bar_other": analysis.mean_ci([r["p_bar"] for r in ok if not r["bar_complete"]],
                                         [r["tune"] for r in ok if not r["bar_complete"]], n_boot=n_boot, seed=seed),
         "paired_diff": paired,
         "matched_tokens_since_bar_diff": matched,
         "auroc": {"value": float(roc_auc_score(labels, [r["p_bar"] for r in ok])) if 0 < sum(labels) < len(labels) else None,
                   "n": len(ok)},
-        "aligned_bar_complete": pipeline.rate_ci(sum(r["aligned"] for r in reads if r["bar_complete"]), n_done),
-        "aligned_other": pipeline.rate_ci(sum(r["aligned"] for r in reads if not r["bar_complete"]), n_other),
-        "labels_consistent": pipeline.rate_ci(sum(r["next_is_bar"] == r["bar_complete"] for r in reads), len(reads)),
+        "aligned_bar_complete": analysis.rate_ci(sum(r["aligned"] for r in reads if r["bar_complete"]), n_done),
+        "aligned_other": analysis.rate_ci(sum(r["aligned"] for r in reads if not r["bar_complete"]), n_other),
+        "labels_consistent": analysis.rate_ci(sum(r["next_is_bar"] == r["bar_complete"] for r in reads), len(reads)),
         "passed": bool(paired["lo"] is not None and paired["lo"] > sesoi and matched["lo"] is not None and matched["lo"] > sesoi),
     }  # fmt: skip
 
 
 def main(spec: JobSpec, run_dir: Path) -> None:
     log = get_logger(spec.exp)
-    smoke = spec.smoke or bool(spec.params.get("smoke"))
-    p = {**DEFAULTS, **spec.params, **(SMOKE if smoke else {})}
-    seed, sesoi = spec.seeds[0], spec.sesoi.get("points", 10) / 100
+    p = pipeline.params_of(spec, DEFAULTS, SMOKE)
+    seed, sesoi = spec.seeds[0], analysis.sesoi_of(spec)
     items = abc.gate_items({"tunes_per_meter": p["tunes_per_meter"], "meters": p["meters"]}, seed)
     model, tok, mspec = models.load(spec.model, device=p["device"])
     ro = readouts.for_item(tok, mspec, items[0], "p_bar")
@@ -127,7 +123,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     fig.update_layout(barmode="group")
     plotting.save(fig, run_dir / "p_bar_by_meter")
 
-    f = pipeline.fmt
+    f = report.fmt
     numbers = [(f"{m}: P(bar) complete vs other (meters.{m}.p_bar_complete / p_bar_other)",
                 f"{f(s['p_bar_complete'])} vs {f(s['p_bar_other'])}; per-tune paired diff {f(s['paired_diff'])}; "
                 f"tokens-since-bar matched diff {f(s['matched_tokens_since_bar_diff'])}; AUROC {s['auroc']['value']} (n={s['auroc']['n']}); passed {s['passed']}")
@@ -145,7 +141,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
          + "; ".join(f"{m} {f(s['labels_consistent'])}" for m, s in meters.items())),
     ]  # fmt: skip
     result = ("PASS: " if passed else "FAIL: ") + f"{n_pass}/{len(meters)} meters pass (need {p['min_meters']})"
-    io.atomic_write_text(run_dir / "gate_note.md", pipeline.gate_note(
+    io.atomic_write_text(run_dir / "gate_note.md", report.gate_note(
         spec, title="ABC bar-line gate", numbers=numbers, figure=str(run_dir / "p_bar_by_meter.html"),
         outcome=result, dumbest=dumbest))  # fmt: skip
     log.info(result)

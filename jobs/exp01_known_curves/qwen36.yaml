@@ -20,7 +20,7 @@ hypotheses:
     prediction: >-
       Swapping in the off-line component of a held-out level's real activations moves P(newline) toward that level's
       behaviour more than random subspaces of the same dimension, inside and outside the top 50 PCs.
-    numbers: {offline_minus_random_ci95_low: "> 0 (both)"}
+    numbers: {offline_minus_random_ci95_low: "> patch_floor (both)"}
     prior: 0.6
   months_curved:
     prediction: month index 0..11 is "curved" (a circle) at the chosen layer.
@@ -32,8 +32,10 @@ hypotheses:
     prior: 0.9
 decision_rule: >-
   Gate A passes for a task iff (1) geometry.analyse at the rule-chosen layer gives verdict "curved" (p_curve < 0.05 and
-  p_linear < 0.05, 1000 null draws), (2) the off-line sufficiency patch's improvement minus random subspaces has a
-  lower 95% bound > 0 for random subspaces inside AND outside the top PCs (cluster bootstrap over source chunks for
+  p_linear < 0.05, 1000 null draws) and is not a line plus an end-level hinge (line_plus_hinge false: neither verdict
+  without one end level is "line"; added 4 Dec, a line with an end detector otherwise passes (1) and (2)), (2) the off-line sufficiency patch's improvement minus random subspaces has a
+  lower 95% bound > params.patch_floor (PROPOSED 4 Dec, needs Zach's OK: half the task's SESOI, 0.05 in P(newline),
+  0.25 months; "> 0" let rounding noise pass) for random subspaces inside AND outside the top PCs (cluster bootstrap over source chunks for
   linepos and over (start month, offset) problems for months; with fewer than 30 clusters the wider of that and a t
   interval on cluster means), and (3) for both planted lines (even, log; real activations with permuted rows plus a line code carrying
   the real between-level variance) the verdict is not "curved" and the same patch test does not pass. Gate A passes iff
@@ -45,6 +47,8 @@ controls:
   - whitener estimated on neutral prompts only; a random direction among the arms, its offset norm the RMS of the
     training steps at every level
   - layer chosen by the pre-registered rule on dev chunks and training levels, then frozen
+  - months geometry (split halves, nulls, CI, probe folds) resamples (start month, offset) problems (meta.base), not
+    items, since each problem is rendered 8 times (added 4 Dec)
   - hooks.self_test before any steering
 n:
   linepos_rows_per_level: 150
@@ -89,6 +93,7 @@ params:
       readouts: [p_newline]
       readout: p_newline
       behaviour_by: next_len
+      patch_floor: 0.05  # PROPOSED 4 Dec (audit), needs Zach's OK: half the SESOI (P(newline))
       split: {every: 3, offset: 1, extrap: null, dev_frac: 0.3, dev_by: template}
       arms: [random, line, affine, curve, additive]
     months:
@@ -100,6 +105,8 @@ params:
       target: level
       period: 12
       sesoi: 0.5
+      patch_floor: 0.25  # PROPOSED 4 Dec (audit), needs Zach's OK: half the SESOI (months)
+      cluster_by: meta.base  # geometry units: the (start, offset) problem; its 8 renderings are not independent
       cluster: meta.base  # the (start month, offset) problem, shared by its templates and offset forms
       split: {every: 3, offset: 1, extrap: null, dev_frac: 0.3, dev_by: item}
   smoke_params:

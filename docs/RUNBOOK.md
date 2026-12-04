@@ -5,19 +5,72 @@ starts it in a detached tmux session (`tmux attach -t <session>` or `tail -f log
 `manifest.json` before it starts and never overwrites an earlier run. Results land in `results/<exp>/<stamp>_<id>/`.
 Stop at every gate and read the gate note before going on.
 
-## 0. Box setup (about 30 min)
+## Before renting
+- **Driver for CUDA 13.** The main env runs torch 2.15 (CUDA 13.2) and `.venv-vllm` runs torch 2.14 (CUDA 13.0); neither
+  has a CUDA 12 build, so the host driver must be R580 or newer. RunPod: pick a CUDA 13.x template. Vast: set the CUDA
+  filter to >= 13.0. `setup_box.sh` stops on an older driver.
+- **Disk: 500 GB, chosen up front.** All ten models take ~331 GB (Qwen3.6/3.8-27B 55.6 GB each, Gemma-4-31B and -it
+  62.5 GB each, gemma-2-9b 37 GB in F32, Qwen3.5-9B and -Base 19.3 GB each, Qwen3-8B 16.4 GB, the two small ones
+  3 GB); the venvs and uv cache add ~30 GB. Vast fixes the disk size at creation (default 10 GB) and bills it while
+  stopped. RunPod: put a 500 GB volume on /workspace and clone the repo there (the container disk is wiped on stop).
+  `setup_box.sh` stops below 350 GB free (`MIN_FREE_GB` overrides).
+- **Hugging Face.** Only `google/gemma-2-9b` is gated: accept its licence on the model page with the account whose
+  token goes in `.env`. Gemma 4 (Apache 2.0) and all Qwen repos are open. A read token still avoids 429s.
+- **Git on the box.** Commits are made there (pins, confirm specs): have the clone URL and credentials ready, then
+  `git config --global user.name "<name>" && git config --global user.email "<email>"`.
+
+## 0. Box setup (about 1 h with the downloads)
 ```bash
-git clone <repo-url> && cd curve-or-line
-echo "HF_TOKEN=<token>" > .env  # Gemma repos are gated: accept the licences on Hugging Face first; never commit .env
-bash infra/setup_box.sh         # uv env, CUDA check, fla/causal_conv1d check, vLLM venv, prefetch of 0.8B + 27B;
-                                # adds HF_HOME/UV_CACHE_DIR to .env (writes a stub .env if there is none)
-make test-model                 # real tokenizers/templates on Qwen3.5-0.8B (and any model already downloaded)
+cd /workspace && git clone <repo-url> && cd curve-or-line   # RunPod: on the volume; elsewhere: the big disk
+echo "HF_TOKEN=<token>" > .env  # plain KEY=value; make and scripts/run.sh both read it; never commit .env
+bash infra/setup_box.sh         # tmux/git/curl, driver >= 580 and disk checks, uv env, CUDA check, fla kernel smoke,
+                                # vLLM venv, prefetch of 0.8B + 27B; adds HF_HOME/UV_CACHE_DIR to .env
+source ~/.bashrc
+make test-model                 # real tokenizers/templates (unpinned models are read at the Hub's head)
 make prefetch MODEL=gemma-2-9b  # repeat for: qwen3-8b, gemma-4-31b-it, gemma-4-31b, qwen3.5-9b, qwen3.5-9b-base,
                                 # qwen3guard-gen-0.6b (the refusal scorer)
 git add configs/revisions.json && git commit -m "Pin model revisions"
 ```
+vLLM smoke test (one request through the exact arguments exp07/exp08 use; Qwen3.5-0.8B has the same gated-DeltaNet
+layers as the 27B):
+```bash
+uv run python -c 'import json; from curveline import models; tok = models.tokenizer(models.pinned("qwen3.5-0.8b")); print(json.dumps({"id": "smoke", "prompt_ids": tok("The capital of France is")["input_ids"]}))' > /tmp/smoke_req.jsonl
+.venv-vllm/bin/python scripts/sample_vllm.py --model Qwen/Qwen3.5-0.8B \
+  --revision "$(uv run python -c 'from curveline import models; print(models.revisions()["qwen3.5-0.8b"])')" \
+  --requests /tmp/smoke_req.jsonl --out /tmp/smoke_out.jsonl --n 2 --temperature 1 --max-tokens 8 --seed 0
+cat /tmp/smoke_out.jsonl        # one row: 2 samples, finish_reasons, n_tokens
+```
+In the exp00 logs, one `causal_conv1d ... falling back to its reference PyTorch implementation` warning per run is
+expected (no causal-conv1d wheel for torch 2.15); the same warning for `chunk_gated_delta_rule` means fla is not used.
+Do not set `VLLM_BATCH_INVARIANT=1`: vLLM aborts at startup on gated-DeltaNet models.
 
-## 1. Sanity per model (about 30 min in total)
+## Time and cost of the first rental (estimates, not measurements)
+"Audit" rows come from a separate audit of the code; "guess" rows are rough and should be replaced by the first real
+timings (each run's log and manifest carry them). GPU idle time while you read gate notes is not included: stop the
+box when a pause will be long.
+
+| Step | Jobs | Hours | Source |
+|---|---|---|---|
+| 0. Setup + prefetch (~276 GB, all but Qwen3.8) | setup_box, prefetches, smoke tests | 0.75-1.5 | guess (download speed varies) |
+| 1. Sanity | exp00 x 10 models | 0.5-1 | guess |
+| 2. Raw examples | exp02 x 4 | 0.25-0.5 | guess |
+| 3. Gate A, Qwen3.6 | exp01 qwen36: linepos pick ~1.7 h, CPU layer sweep ~85 min on 2 cores | 3.5-5 | audit |
+| 3. Gate A, Gemma-2-9B + Qwen3-8B | exp01 x 2 | 3-5 | guess (scaled from Qwen3.6 by size and layers) |
+| 4. Behaviour gates | exp03, exp04, exp07, exp08 (+ optional exp05, exp06) | 3-4.5 | guess |
+| 5. Harvest | exp10 pilot | 0.25-0.5 | guess |
+| 5. Geometry | exp11 pilot (64 layers, CPU) | 0.5 | audit |
+| 5. Steering pick | exp12 pick | 1.5-2 | audit |
+| 5. Steering confirm | exp12 confirm (incl. fp32 discreteness step 10-15 min) | 3-4 | audit |
+| 5. Analysis | exp13 (CPU) | 0.25 | guess |
+| **Total** | | **16.5-25** | |
+
+At RunPod's $5.29/h (Secure Cloud, Dec 2026) that is about **$90-130** of GPU time; on a cheaper host at ~$4/h
+(Hyperbolic lists $3.99; Vast H200s ranged $3.58-5.28 in early Dec 2026, with few offers) about **$65-100**. Add 1-2 h
+of idle buffer and storage (RunPod volume $0.10/GB-month running, $0.20 stopped: ~$50-100/month for 500 GB). The
+CPU-only steps (exp11, exp13, Gate A's layer sweep) leave the GPU idle; exp11 and exp13 can run off the box on a copy of
+the run directories.
+
+## 1. Sanity per model
 ```bash
 make run JOB=jobs/exp00_sanity/qwen36_27b.yaml   # and one per model in jobs/exp00_sanity/
 ```
@@ -30,7 +83,7 @@ make run JOB=jobs/exp02_examples/budget_qwen36.yaml   # and lists, length, abc
 ```
 Open each `examples.html` (publish it as a Claude artifact or open it locally) and read the 20 items.
 
-## 3. Gate A: does the test see a known curve? (about 4 h)
+## 3. Gate A: does the test see a known curve? (about 6.5-10 h for the three models; see the table)
 ```bash
 make run JOB=jobs/exp01_known_curves/gemma2_9b.yaml
 make run JOB=jobs/exp01_known_curves/qwen3_8b.yaml
@@ -39,7 +92,7 @@ make run JOB=jobs/exp01_known_curves/qwen36.yaml
 Pass: on line position (and months), kappa beats both nulls and the off-line patch moves behaviour beyond random
 subspaces; on the planted line, neither. If it fails, stop: the test needs redesigning before any budget data.
 
-## 4. Behaviour gates (about 3 h)
+## 4. Behaviour gates (about 3-4.5 h; see the table)
 ```bash
 make run JOB=jobs/exp03_budget_gate/qwen36.yaml      # Gate B
 make run JOB=jobs/exp04_lists_gate/qwen36.yaml

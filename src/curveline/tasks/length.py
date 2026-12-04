@@ -1,4 +1,5 @@
-"""Response-length items: self-written open-ended topics x target length N, LIFEBench requirement wording.
+"""Response-length items: self-written open-ended topics x target length N, with a requirement line adapted from
+LIFEBench (whose template says "equal to N words"; ours says "exactly N words", REQUIREMENT).
 
 Ground truth comes from the realised response, not the instruction: at the word-initial token of word t
 (1-based: t words have been started, including the current one) the realised words remaining are W - t and the

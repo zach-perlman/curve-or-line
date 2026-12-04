@@ -9,8 +9,8 @@ Solo project by Zach Perlman. Status: code written and tested on CPU (tiny rando
 ## Quick start
 ```bash
 uv sync && make check          # ruff, pyright, unit tests (CPU, no network)
-bash infra/setup_box.sh        # on the GPU box (one H200): env, kernels, vLLM venv, model prefetch
-make test-model                # real tokenizers and templates (needs HF_TOKEN; Gemma repos are gated)
+bash infra/setup_box.sh        # on the GPU box (one H200, driver >= 580, 500 GB disk): env, kernels, vLLM venv, prefetch
+make test-model                # real tokenizers and templates (HF_TOKEN in .env; only google/gemma-2-9b is gated)
 make run JOB=jobs/exp00_sanity/qwen36_27b.yaml
 ```
 The order of runs, gates and what to read at each step: [docs/RUNBOOK.md](docs/RUNBOOK.md).

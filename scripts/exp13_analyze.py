@@ -1,6 +1,7 @@
 """exp13: generic analysis of an exp12 confirm run (CPU). At matched KL, is a line enough, or does the curve win?
 
-Reads an exp12 confirm run (params.steer) and, for the geometry panel, an exp11 run (params.geometry, optional).
+Reads an exp12 confirm run (params.steer) and, for the geometry panel, the exp11 run that run's pick used (its
+summary.json "geometry", from chosen_layer.json: never a glob of its own).
 Per arm: the error-vs-KL frontier (KL on neutral prompts unless params.kl_axis says "task"), errors read at the spec's
 kl_budgets plus "anchor" (the prompting arm's mean KL on neutral prompts, from the steer run), each row's error
 interpolated between the two lambdas that bracket the budget; a budget below an arm's smallest lambda's KL is
@@ -9,7 +10,8 @@ cluster bootstrap (the steer run's clusters within strata; fewer than 30 cluster
 on cluster means) -> stats.decide with the spec's SESOI (points / 100 for rates, levels for counts): line vs curve
 (primary), affine vs curve (the rival that matters), both behind the steerability gate (unsteered error minus the
 better arm's must exceed the SESOI, else "not steerable"), random / unsteered / prompting / additive vs line as
-controls; Holm across params.family; share of pairs moved the wrong way; the extrapolation level apart; rows needed
+controls (labelled "<y> beats <x>" / "equivalent"); prompting minus the best steering arm; Holm across
+params.family; share of pairs moved the wrong way; the extrapolation level apart; rows needed
 for a 90% CI of width 2 x SESOI (stats.n_for_ci_width) per family comparison.
 
 Writes summary.json, frontier.html/.json, explorer.html (pages.explorer: examples, geometry, frontier, per item,
@@ -24,23 +26,23 @@ from typing import Any
 
 import numpy as np
 
-from curveline import io, pages, pipeline, plotting, stats
+from curveline import analysis, io, pages, pipeline, plotting, report, stats
 from curveline.run import JobSpec, get_logger
 
-DEFAULTS: dict[str, Any] = {"steer": None, "geometry": None}
-FAMILY_ARMS = {"line_vs_curve": ("line", "curve"), "affine_vs_curve": ("affine", "curve")}
+DEFAULTS: dict[str, Any] = {"steer": None}
+FAMILY_ARMS = {k: analysis.COMPARISONS[k] for k in analysis.GATED}
 
 
-def sizing(res: dict[str, Any], budget: float, sesoi: float, axis: str, seed: int) -> dict[str, Any]:
+def sizing(res: dict[str, Any], m: dict[str, dict[str, Any]], sesoi: float, seed: int) -> dict[str, Any]:
     """Rows (and (target, row) pairs) needed for a 90% CI of width 2 x SESOI, so that "line enough" is reachable,
-    scaled from this run's paired differences (stats.n_for_ci_width: assumes more rows bring more clusters, so with a
-    fixed template count it is optimistic)."""
+    scaled from this run's paired differences at the budget of `m` (analysis.arms_at; stats.n_for_ci_width: assumes
+    more rows bring more clusters, so with a fixed template count it is optimistic)."""
     T, n = len(set(res["target"].tolist())), len(res["row"])
     out: dict[str, Any] = {"width": 2 * sesoi, "level": 0.90, "pilot_rows": n}
     for name, (x, y) in FAMILY_ARMS.items():
-        mx, my = pipeline.at_budget(res, x, budget, axis), pipeline.at_budget(res, y, budget, axis)
-        if not mx or not my:
+        if x not in m or y not in m:
             continue
+        mx, my = m[x], m[y]
         d = mx["error"] - my["error"]
         ok = np.isfinite(d)
         if ok.sum() < 2:
@@ -57,7 +59,7 @@ def decision_text(a: dict[str, Any], budget: str) -> tuple[str, str]:
     cmp = a["by_budget"][budget]["comparisons"]
     lvc, avc = cmp.get("line_vs_curve", {}), cmp.get("affine_vs_curve", {})
     holm = {h["comparison"]: h for h in a.get("holm", [])}
-    result = f"line - curve at {budget}: {pipeline.fmt(lvc)}; affine - curve: {pipeline.fmt(avc)}; Holm: " + ", ".join(
+    result = f"line - curve at {budget}: {report.fmt(lvc)}; affine - curve: {report.fmt(avc)}; Holm: " + ", ".join(
         f"{k} line_enough={v['line_enough']} curve_better={v['curve_better']}" for k, v in holm.items()
     )
     return result, f"{lvc.get('verdict', 'n/a')} (line vs curve); {avc.get('verdict', 'n/a')} (affine vs curve)"
@@ -71,9 +73,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     res = pipeline.load_eval(sdir / "frontier.npz")
     s12 = io.read_json(sdir / "summary.json")
     table = io.read_json(sdir / "table.json")
-    sesoi = pipeline.sesoi_of(spec)
-    budgets = pipeline.budgets_of(spec.kl_budgets, s12["anchor_kl"])
-    main_budget = pipeline.primary(budgets, p["primary_budget"])
+    sesoi = analysis.sesoi_of(spec)
+    budgets = analysis.budgets_of(spec.kl_budgets, s12["anchor_kl"])
+    main_budget = analysis.primary(budgets, p["primary_budget"])
     family = [(c, b) for c, b in p["family"] if b in budgets]
     kw = {
         "budgets": budgets,
@@ -84,18 +86,19 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         "n_boot": p["n_boot"],
         "seed": seed,
     }
-    held = pipeline.subset(res, s12["heldout_levels"])
-    a = pipeline.analyse_arms(held, family=family, **kw)
+    held = analysis.subset(res, s12["heldout_levels"])
+    a = analysis.analyse_arms(held, family=family, **kw)
     ext = (
-        pipeline.analyse_arms(pipeline.subset(res, [s12["extrap_level"]]), **kw)
+        analysis.analyse_arms(analysis.subset(res, [s12["extrap_level"]]), **kw)
         if s12["extrap_level"] is not None
         else None
     )
     result, verdict = decision_text(a, main_budget)
-    need = sizing(held, budgets[main_budget], sesoi, p["kl_axis"], seed)
+    m = analysis.arms_at(held, budgets[main_budget], p["kl_axis"])
+    need = sizing(held, m, sesoi, seed)
 
-    fr = pipeline.frontier(held, p["kl_axis"])
-    fig = pipeline.frontier_figure(
+    fr = analysis.frontier(held, p["kl_axis"])
+    fig = report.frontier_figure(
         fr,
         budgets,
         axis=p["kl_axis"],
@@ -105,14 +108,10 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     )
     figure = plotting.save(fig, run_dir / "frontier")
 
-    gdir = pipeline.resolve_run(p["geometry"], smoke=bool(p.get("smoke"))) if p["geometry"] else None
-    panel = io.read_json(gdir / "geometry_panel.json") if gdir else None
+    gdir = s12.get("geometry")  # the geometry run the pick used (exp12 confirm, from chosen_layer.json)
+    panel = io.read_json(Path(gdir) / "geometry_panel.json") if gdir else None
     if panel:
         panel["layer"] = int(res["layer"])
-    m = {
-        arm: pipeline.at_budget(held, arm, budgets[main_budget], p["kl_axis"])
-        for arm in a["by_budget"][main_budget]["arms"]
-    }
     rows_ex = [r for r in io.read_jsonl(sdir / "examples.jsonl")]
     n_rows = len(held["row"])
     for r in rows_ex:
@@ -124,7 +123,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                 for k, t in enumerate(T)
             }
     disc_path = sdir / "discreteness.json"
-    data = pipeline.explorer_data(
+    data = report.explorer_data(
         meta={
             "model": spec.model,
             "layer": int(res["layer"]),
@@ -148,10 +147,11 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "links": {"job spec": f"jobs/{spec.exp}/{spec.id}.yaml", "VERIFIED cards": "VERIFIED.md"},
         },
         axis=p["kl_axis"],
+        m=m,
     )
     pages.explorer(run_dir / "explorer.html", f"{spec.model}: line or curve? ({spec.id})", data)
 
-    arms_at = a["by_budget"][main_budget]["arms"]
+    at_main = a["by_budget"][main_budget]["arms"]
     io.write_json(
         run_dir / "summary.json",
         {
@@ -175,36 +175,44 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         },
     )
     numbers = [
-        (f"error at {main_budget}, {arm} (heldout.by_budget.{main_budget}.arms.{arm}.error)", pipeline.fmt(v["error"]))
-        for arm, v in arms_at.items()
+        (f"error at {main_budget}, {arm} (heldout.by_budget.{main_budget}.arms.{arm}.error)", report.fmt(v["error"]))
+        for arm, v in at_main.items()
     ]
     numbers += [
-        (f"moved the wrong way, {arm} (....{arm}.moved_wrong_way)", pipeline.fmt(v["moved_wrong_way"]))
-        for arm, v in arms_at.items()
+        (f"moved the wrong way, {arm} (....{arm}.moved_wrong_way)", report.fmt(v["moved_wrong_way"]))
+        for arm, v in at_main.items()
     ]
     numbers += [
-        (f"{name} at {main_budget} (heldout.by_budget.{main_budget}.comparisons.{name})", pipeline.fmt(c))
+        (f"{name} at {main_budget} (heldout.by_budget.{main_budget}.comparisons.{name})", report.fmt(c))
         for name, c in a["by_budget"][main_budget]["comparisons"].items()
     ]
     numbers += [
         (
             f"steerability gate for {name}: unsteered - better arm (heldout.by_budget.{main_budget}.comparisons."
             f"{name}.steerability)",
-            pipeline.fmt(c["steerability"]) + f", steerable={c['steerability']['steerable']}",
+            report.fmt(c["steerability"]) + f", steerable={c['steerability']['steerable']}",
         )
         for name, c in a["by_budget"][main_budget]["comparisons"].items()
         if "steerability" in c
     ]
+    pmb = a["by_budget"][main_budget]["prompting_minus_best"]
+    numbers.append(
+        (
+            f"prompting minus the best steering arm ({pmb['best'] if pmb else 'n/a'}) "
+            f"(heldout.by_budget.{main_budget}.prompting_minus_best)",
+            report.fmt(pmb),
+        )
+    )
     numbers += [
         (f"rows needed for a 90% CI of width 2 x SESOI, {k} (rows_for_ci_width.{k})", str(v.get("rows", v)))
         for k, v in need.items()
         if k in FAMILY_ARMS
     ]
-    numbers.append(("collateral: prompting arm's KL on neutral prompts (anchor_kl)", pipeline.fmt(s12["anchor_kl"])))
+    numbers.append(("collateral: prompting arm's KL on neutral prompts (anchor_kl)", report.fmt(s12["anchor_kl"])))
     pat = s12["patching"]["sufficiency"]
-    numbers += [(f"patching {k} (patching.sufficiency.{k})", pipeline.fmt(v)) for k, v in pat.items()]
+    numbers += [(f"patching {k} (patching.sufficiency.{k})", report.fmt(v)) for k, v in pat.items()]
     (run_dir / "gate_note.md").write_text(
-        pipeline.gate_note(
+        report.gate_note(
             spec,
             title=f"line or curve at held-out levels ({spec.id})",
             numbers=numbers,
@@ -218,7 +226,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                 ),
                 (
                     "Held-out rows leaked into a fit.",
-                    "pipeline.splits and confirm() call steer.leakage_check (run "
+                    "prompts.splits and confirm() call steer.leakage_check (run "
                     "would have raised); fit levels in the steer summary.",
                 ),
                 (

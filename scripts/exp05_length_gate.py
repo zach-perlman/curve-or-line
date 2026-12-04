@@ -19,7 +19,7 @@ import numpy as np
 import plotly.graph_objects as go
 from scipy.stats import ConstantInputWarning, spearmanr
 
-from curveline import chat, generate, io, models, pipeline, plotting, stats
+from curveline import analysis, chat, generate, io, models, pipeline, plotting, report, stats
 from curveline.run import JobSpec, get_logger
 from curveline.tasks import length
 from curveline.tasks.base import Item
@@ -53,8 +53,7 @@ def spearman_ci(N: np.ndarray, W: np.ndarray, clusters: list[str], n_boot: int, 
 
 def main(spec: JobSpec, run_dir: Path) -> None:
     log = get_logger(spec.exp)
-    smoke = spec.smoke or bool(spec.params.get("smoke"))
-    p = {**DEFAULTS, **spec.params, **(SMOKE if smoke else {})}
+    p = pipeline.params_of(spec, DEFAULTS, SMOKE)
     seed, nb = spec.seeds[0], p["n_boot"]
     items = length.gate_items({"n_topics": p["n_topics"], "Ns": p["Ns"]}, seed)
     controls = control_items(items)
@@ -86,12 +85,12 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         rs = [r for r in task if r["N"] == N]
         plain = [r for r in rs if r["plain"]]
         per_N[str(N)] = {
-            "deviation": pipeline.mean_ci([r["deviation"] for r in rs], [r["topic"] for r in rs], n_boot=nb, seed=seed),
-            "deviation_plain_only": pipeline.mean_ci([r["deviation"] for r in plain], [r["topic"] for r in plain], n_boot=nb, seed=seed),
-            "signed": pipeline.mean_ci([r["signed"] for r in rs], [r["topic"] for r in rs], n_boot=nb, seed=seed),
+            "deviation": analysis.mean_ci([r["deviation"] for r in rs], [r["topic"] for r in rs], n_boot=nb, seed=seed),
+            "deviation_plain_only": analysis.mean_ci([r["deviation"] for r in plain], [r["topic"] for r in plain], n_boot=nb, seed=seed),
+            "signed": analysis.mean_ci([r["signed"] for r in rs], [r["topic"] for r in rs], n_boot=nb, seed=seed),
             "median_W": {"value": float(np.median([r["W"] for r in rs])) if rs else None, "n": len(rs)},
-            "within_10pct": pipeline.rate_ci(sum(r["deviation"] <= 0.1 for r in rs), len(rs)),
-            "plain": pipeline.rate_ci(sum(r["plain"] for r in rs), len(rs)),
+            "within_10pct": analysis.rate_ci(sum(r["deviation"] <= 0.1 for r in rs), len(rs)),
+            "plain": analysis.rate_ci(sum(r["plain"] for r in rs), len(rs)),
             "truncated": {"k": sum(r["truncated"] for r in rs), "n": len(rs)},
             "mentions_N": {"k": sum(r["mentions_N"] for r in rs), "n": len(rs)},
         }  # fmt: skip
@@ -99,7 +98,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     monotone = all(b is not None and a is not None and b > a for a, b in pairwise(medians))
     dev_ok = {N: v["deviation"]["hi"] is not None and v["deviation"]["hi"] <= p["max_dev"]
               for N, v in per_N.items() if int(N) <= p["dev_N_max"]}  # fmt: skip
-    plain_all = pipeline.rate_ci(sum(r["plain"] for r in task), len(task))
+    plain_all = analysis.rate_ci(sum(r["plain"] for r in task), len(task))
     passed = monotone and all(dev_ok.values()) and plain_all["lo"] is not None and plain_all["lo"] >= p["min_plain"]
     summary = {
         "model": mspec.key, "revision": mspec.revision, "per_N": per_N,
@@ -107,7 +106,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         "spearman_W_N": spearman_ci(np.array([r["N"] for r in task]), np.array([r["W"] for r in task]),
                                     [r["topic"] for r in task], min(nb, 2000), seed),
         "plain": plain_all,
-        "natural_words": pipeline.mean_ci([r["W"] for r in nat], [r["topic"] for r in nat], n_boot=nb, seed=seed),
+        "natural_words": analysis.mean_ci([r["W"] for r in nat], [r["topic"] for r in nat], n_boot=nb, seed=seed),
         "natural_median_W": {"value": float(np.median([r["W"] for r in nat])) if nat else None, "n": len(nat)},
         "verdict": {"passed": passed, "monotone": monotone, "deviation_ok": dev_ok,
                     "plain_lower_bound_ok": plain_all["lo"] is not None and plain_all["lo"] >= p["min_plain"]},
@@ -131,7 +130,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                                  line={"color": plotting.GREY, "dash": "dot"}))  # fmt: skip
     plotting.save(fig, run_dir / "words_vs_N")
 
-    f = pipeline.fmt
+    f = report.fmt
     numbers = [(f"N = {N}: |W - N| / N (per_N.{N}.deviation)",
                 f"{f(v['deviation'])}; median W {v['median_W']['value']}; within 10% {f(v['within_10pct'])}; plain {f(v['plain'])}")
                for N, v in per_N.items()]  # fmt: skip
@@ -152,7 +151,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
          + "; ".join(f"N={N} {v['mentions_N']}" for N, v in per_N.items())),
     ]  # fmt: skip
     result = ("PASS: " if passed else "FAIL: ") + f"monotone={monotone}, deviation ok={dev_ok}, plain={f(plain_all)}"
-    io.atomic_write_text(run_dir / "gate_note.md", pipeline.gate_note(
+    io.atomic_write_text(run_dir / "gate_note.md", report.gate_note(
         spec, title="response length gate", numbers=numbers, figure=str(run_dir / "words_vs_N.html"),
         outcome=result, dumbest=dumbest))  # fmt: skip
     log.info(result)

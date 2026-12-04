@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 import traceback
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -32,7 +32,6 @@ from typing import Any
 import numpy as np
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from tqdm import tqdm
 
 from curveline import io
 from curveline.models import MODELS, pinned
@@ -112,6 +111,13 @@ class JobSpec(BaseModel):
             raise ValueError(f"unknown model {v!r}; one of {sorted(MODELS)}")
         return v
 
+    @field_validator("sesoi")
+    @classmethod
+    def _sesoi(cls, v: dict[str, float]) -> dict[str, float]:
+        if len(v) > 1 or not set(v) <= {"points", "levels"}:
+            raise ValueError(f"sesoi must be {{points: X}} (rates; X / 100) or {{levels: x}} (counts), got {v!r}")
+        return v
+
     @field_validator("seeds")
     @classmethod
     def _seeds(cls, v: list[int]) -> list[int]:
@@ -145,11 +151,6 @@ def get_logger(name: str = "curveline") -> logging.Logger:
         logger.addHandler(handler)
         logger.setLevel(logging.INFO)
     return logger
-
-
-def progress[T](iterable: Iterable[T], desc: str, total: int | None = None) -> Iterable[T]:
-    """tqdm with rate and ETA, redrawn at most every 5 s so tee'd log files stay readable."""
-    return tqdm(iterable, desc=desc, total=total, mininterval=5, dynamic_ncols=True)
 
 
 def seed_everything(seed: int) -> None:

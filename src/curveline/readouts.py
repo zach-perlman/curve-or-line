@@ -110,11 +110,6 @@ def _vocab(tok: Any) -> dict[str, int]:
     return _vocab_of(tok, len(tok))  # keyed on the size too: added tokens invalidate the cache
 
 
-def _decoded(tok: Any) -> tuple[str, ...]:
-    """The text of every id (special tokens as written)."""
-    return _decoded_of(tok, len(tok))
-
-
 def _ids(tok: Any, s: str) -> list[int]:
     return list(tok(s, add_special_tokens=False)["input_ids"])
 

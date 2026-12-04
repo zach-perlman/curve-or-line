@@ -90,13 +90,6 @@ def read_items(path: str | Path) -> list[Item]:
         return [from_dict(json.loads(line)) for line in f if line.strip()]
 
 
-def check_unique(items: Sequence[Item]) -> None:
-    ids = [it.id for it in items]
-    if len(ids) != len(set(ids)):
-        dup = sorted({i for i in ids if ids.count(i) > 1})[:5]
-        raise ValueError(f"duplicate item ids, e.g. {dup}")
-
-
 def split_levels(levels: Iterable[float], every: int = 3, offset: int = 1) -> tuple[set[float], set[float]]:
     """(train, held-out): hold out every `every`-th interior level starting at sorted index `offset`.
 
@@ -106,21 +99,28 @@ def split_levels(levels: Iterable[float], every: int = 3, offset: int = 1) -> tu
     if every < 2 or offset < 1:
         raise ValueError(f"need every >= 2 and offset >= 1, got {every!r}, {offset!r}")
     held = {u[i] for i in range(1, len(u) - 1) if (i - offset) % every == 0 and i >= offset}
-    return set(u) - held, held
+    return _interior(set(u) - held, held)
 
 
 def split_levels_extrap(
     levels: Iterable[float], every: int = 3, offset: int = 1, side: str = "max"
 ) -> tuple[set[float], set[float], float]:
-    """(train, held-out, extrapolation level): as split_levels, plus one end level removed from training.
-
-    The extrapolation level is reported separately so interpolation and extrapolation errors are never pooled.
-    """
-    train, held = split_levels(levels, every, offset)
+    """(train, held-out, extrapolation level): the end level on `side` is set aside FIRST, then split_levels runs on
+    the rest, so every held-out level lies strictly inside the training range and the extrapolation level is the only
+    one outside it (reported separately: interpolation and extrapolation errors are never pooled)."""
     if side not in ("max", "min"):
         raise ValueError(f"side must be 'max' or 'min', got {side!r}")
-    ext = max(train) if side == "max" else min(train)
-    return train - {ext}, held, ext
+    u = sorted({float(x) for x in levels})
+    ext = u[-1] if side == "max" else u[0]
+    train, held = split_levels(u[:-1] if side == "max" else u[1:], every, offset)
+    return train, held, ext
+
+
+def _interior(train: set[float], held: set[float]) -> tuple[set[float], set[float]]:
+    """(train, held) after checking every held-out level lies strictly inside the training range."""
+    if held and not all(min(train) < x < max(train) for x in held):
+        raise ValueError(f"held-out levels {sorted(held)} not strictly inside the training range {sorted(train)}")
+    return train, held
 
 
 def heldout_ids(items: Iterable[Item], heldout: Iterable[float], key: str | None = None) -> set[str]:

@@ -26,6 +26,7 @@ __all__ = [
     "affine_coord",
     "arm_fn",
     "fit",
+    "geometric_error",
     "leakage_check",
     "offline_basis",
     "offline_fns",
@@ -33,11 +34,11 @@ __all__ = [
     "random_norm",
     "random_subspace_fns",
     "replace_fn",
+    "step",
     "target",
-    "target_error",
 ]
 
-ARMS = ("line", "affine", "curve", "random")
+ARMS = ("random", "line", "affine", "curve")  # lambda-indexed arms (arm_fn)
 POINT_ARMS = ("line", "curve", "random")  # replacement form toward a target point; affine is a projection edit
 
 Edit = Callable[[Any], Any]  # [n, d] numpy array or torch tensor -> same type and shape
@@ -116,7 +117,7 @@ def _linear_extrapolation(f: Any, lo: float, hi: float, x: float) -> np.ndarray:
     return np.asarray(f(end)) + np.asarray(f.derivative()(end)) * (x - end)
 
 
-def _step(fit: Fit, level: float) -> float:
+def step(fit: Fit, level: float) -> float:
     """Calibrated step at any level: shape-preserving (monotone) PCHIP through the training steps."""
     lv = fit.levels
     f = PchipInterpolator(lv, [fit.steps[float(a)] for a in lv])
@@ -151,7 +152,7 @@ def target(fit: Fit, arm: str, level: float, rng: int | np.random.Generator | No
     unit vector (pass the same int seed at every level to keep one direction). The affine arm has no target point:
     it sets only the u-coordinate (affine_coord, arm_fn)."""
     if arm == "line":
-        return fit.mean + _step(fit, level) * fit.direction
+        return fit.mean + step(fit, level) * fit.direction
     if arm == "curve":
         return fit.mean + _curve(fit, level) @ fit.pca
     if arm == "random":
@@ -167,7 +168,7 @@ def affine_coord(fit: Fit, level: float) -> float:
     level ℓ gets the u-coordinate of the real level-ℓ centroid and the reference cancels: only its projection on u
     enters, and the arm differs from the line only off u, where it changes nothing."""
     u = fit.direction
-    s_ref = _step(fit, level) + float((fit.mean - fit.ref) @ u)
+    s_ref = step(fit, level) + float((fit.mean - fit.ref) @ u)
     return float(fit.ref @ u) + s_ref
 
 
@@ -179,7 +180,7 @@ def arm_fn(fit: Fit, arm: str, level: float, lam: float, rng: int | np.random.Ge
     return replace_fn(target(fit, arm, level, rng), lam)
 
 
-def target_error(
+def geometric_error(
     fit: Fit, arm: str, levels: Iterable[float], centroids: ArrayLike, rng: int | np.random.Generator | None = None
 ) -> float:
     """Relative squared target error of a point arm against known centroids (synthetic validation only):

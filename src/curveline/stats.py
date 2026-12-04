@@ -24,7 +24,6 @@ __all__ = [
     "decide",
     "holm",
     "n_for_ci_width",
-    "paired_diff_ci",
     "rogan_gladen",
     "small_g_ci",
     "superior",
@@ -95,23 +94,6 @@ def cluster_bootstrap(
         idx = np.repeat(starts[pick], n_b) + (rng.random(int(n_b.sum())) * np.repeat(n_b, n_b)).astype(int)
         out[b] = stat(vs[idx])
     return out
-
-
-def paired_diff_ci(
-    a: ArrayLike,
-    b: ArrayLike,
-    clusters: ArrayLike | None,
-    level: float = 0.90,
-    n_boot: int = 10_000,
-    seed: int = 0,
-) -> tuple[float, float, float]:
-    """(mean(a - b), lower, upper): percentile CI at `level` (0.90 for TOST, 0.95 for superiority) of the mean paired
-    per-item difference, from the cluster bootstrap (templates, then items); with fewer than SMALL_G clusters the wider
-    of that and the t interval on cluster means (small_g_ci)."""
-    d = np.asarray(a, float) - np.asarray(b, float)
-    draws = cluster_bootstrap(d, clusters, np.mean, n_boot, seed)
-    lo, hi = small_g_ci(np.quantile(draws, [(1 - level) / 2, (1 + level) / 2]), d, clusters, level)["ci"]
-    return float(d.mean()), float(lo), float(hi)
 
 
 def _cluster_means(values: ArrayLike, clusters: ArrayLike | None) -> np.ndarray:

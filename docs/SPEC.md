@@ -89,7 +89,6 @@ def render(tok, spec: ModelSpec, item: Item, *, add_generation_prompt=True) -> s
     # (spec.chat_kwargs), appends spec.empty_thought (Gemma 4) and item.prefill; returns item.text for raw items.
 def encode(tok, spec: ModelSpec, text: str) -> list[int]          # exactly one BOS when spec.bos is True
 def locate(tok, spec, text: str, char_offsets: dict[str, int]) -> dict[str, int]   # char offset -> token index
-def last_token(ids) -> int
 ```
 
 ### models.py
@@ -139,7 +138,6 @@ A zero edit must leave logits bit-identical (test it). Left padding; positions a
 ```python
 def next_token_probs(model, tok, batch_texts, candidates: dict[str, list[int]], *, edits=(), bs=8) -> np.ndarray
     # [n, len(candidates)] summed probability of each candidate token set at the next position
-def kl_next(model, ids, mask, positions, edits) -> np.ndarray          # KL(steered || clean) per position, nats
 def generate(model, tok, texts, *, max_new_tokens, temperature=0.0, n=1, seed=0, edits_for=None, bs=8,
              stop: list[str] = ()) -> list[list[str]]                  # edits_for(batch_rows) -> list[Edit]
 ```
@@ -168,7 +166,7 @@ Prompting is an arm too, but it lives in the task (a prompt variant that states 
 
 ### stats.py
 `wilson(k, n)`, `cluster_bootstrap(values, clusters, stat, n_boot=10_000, seed, strata=None)`,
-`paired_diff_ci(a, b, clusters, ...)`, `tost(ci90, sesoi) -> "equivalent" | "not equivalent"`,
+`tost(ci90, sesoi) -> "equivalent" | "not equivalent"`,
 `superior(ci95_low, sesoi) -> bool`, `holm(pvals)`, `bh(pvals, q)`, `rogan_gladen(rate, sens, spec)`; fewer than 30
 clusters: the wider of the bootstrap and a t interval on cluster means decides (`small_g_ci`).
 
@@ -217,7 +215,8 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
 ## Decisions already made (do not relitigate in code)
 - Reasoning OFF everywhere (`enable_thinking=False`; Gemma 4's empty thought block kept in the prompt).
 - Primary Qwen3.6-27B; replication Gemma-4-31B (it + base) on an H200; iteration Qwen3.5-9B (+ Base); CPU Qwen3.5-0.8B;
-  controls Gemma-2-9B base and Qwen3-8B (Simplex's character-count models). Qwen3.8-27B reruns the headline only.
+  controls Gemma-2-9B base (Simplex's prose line-position spiral) and Qwen3-8B (a replication attempt: Simplex used
+  it only in their hex-string analysis). Qwen3.8-27B reruns the headline only.
 - Budget: stated-once cue is PRIMARY (live counter and a "used: k" variant are conditions); transcripts from both
   pointer chains (exactly S calls needed; S > N budget-binding main, S <= N task-binding control) and templated
   multi-hop tasks, plus tau2-bench replay for realism. Readouts: stated calls left (digit distribution after

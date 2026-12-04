@@ -17,7 +17,7 @@ import pytest
 import tiny
 from test_sample import fake_runner
 
-from curveline import io, models, pipeline, readouts, sample
+from curveline import io, models, passes, pipeline, readouts, sample
 from curveline.models import MODELS
 from curveline.run import JobSpec, load_spec
 
@@ -83,19 +83,25 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert chosen["layer"] in cands and io.read_json(pk / "self_test.json")["passed"]
     per = io.read_json(pk / "pick.json")["per_layer"]
     assert all({"efficacy", "efficacy_lam", "error_reduction"} <= set(v) for v in per.values())
-    template = job("exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml", harvest=str(h))
+    template = job("exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml", pick=str(pk))
     assert template.params["layer"] is None and template.params["stage"] == "confirm"
     steer_glob = load_spec(ROOT / "jobs" / "exp13_analyze" / "budget_qwen36_pilot.yaml").params["steer"]
     assert steer_glob.endswith(f"*_{template.id}")  # exp13 reads what the documented confirm spec writes
     confirm = template.model_copy(update={"params": {**template.params, "layer": chosen["layer"]}})
+    run(job("exp10_harvest/budget_qwen36_pilot.yaml"), tmp_path / "h_newer")  # must not slip into the confirm
     c = run(confirm, tmp_path / "confirm")
     cs = io.read_json(c / "summary.json")
+    assert (cs["harvest"], cs["geometry"], cs["pick"]) == (chosen["harvest"], chosen["geometry"], str(pk))
+    assert cs["finite_readouts"]["min"] == 1.0 and len(cs["finite_readouts"]["per_condition"]) == len(
+        set(zip(*(np.load(c / "frontier.npz")[k].tolist() for k in ("arm", "lam", "target")), strict=True))
+    )
+    assert io.read_json(c / "patching.json")["floor"] == pytest.approx(0.05)
     assert cs["anchor_kl"]["n"] > 0 and set(cs["arms"]) >= {"unsteered", "prompting", "line", "curve", "affine"}
     assert cs["bootstrap"]["cluster"] == "meta.base" and cs["discreteness"]["status"] == "ok"
     assert io.read_json(c / "discreteness.json")["dtype"] == "torch.float32" and (c / "examples.html").exists()
     rows = io.read_jsonl(c / "per_item.jsonl")
     assert {r["arm"] for r in rows} >= {"random", "additive"} and all(np.isfinite(r["kl_task"]) for r in rows)
-    a = run(job("exp13_analyze/budget_qwen36_pilot.yaml", steer=str(c), geometry=str(g)), tmp_path / "a")
+    a = run(job("exp13_analyze/budget_qwen36_pilot.yaml", steer=str(c)), tmp_path / "a")
     s = io.read_json(a / "summary.json")
     cmp = s["heldout"]["by_budget"]["anchor"]["comparisons"]
     assert s["primary_budget"] == "anchor" and cmp["line_vs_curve"]["verdict"] in VERDICTS
@@ -104,12 +110,12 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     html = (a / "explorer.html").read_text()
     assert "Steering frontier" in html and (a / "gate_note.md").read_text().startswith("# Gate note draft")
 
-    monkeypatch.setattr(pipeline, "discreteness", oom)
+    monkeypatch.setattr(passes, "discreteness", oom)
     c2 = run(confirm, tmp_path / "confirm_oom")  # run() would raise if main() did
     cs2 = io.read_json(c2 / "summary.json")
     assert cs2["discreteness"]["status"] == "error" and "MemoryError" in cs2["discreteness"]["error"]
     assert "error" in io.read_json(c2 / "discreteness.json") and cs2["arms"] == cs["arms"]
-    a2 = run(job("exp13_analyze/budget_qwen36_pilot.yaml", steer=str(c2), geometry=str(g)), tmp_path / "a2")
+    a2 = run(job("exp13_analyze/budget_qwen36_pilot.yaml", steer=str(c2)), tmp_path / "a2")
     assert (a2 / "explorer.html").exists()
 
 
@@ -117,7 +123,7 @@ VERDICTS = {"line enough", "curve better", "line better", "undetermined", "not s
 
 
 def oom(*args: Any, **kw: Any) -> Any:
-    """pipeline.discreteness stand-in for a model cast to fp32 that does not fit."""
+    """passes.discreteness stand-in for a model cast to fp32 that does not fit."""
     raise MemoryError("fp32 cast does not fit")
 
 
@@ -141,7 +147,7 @@ def months_readout(monkeypatch):
 @pytest.mark.parametrize("disc", ["ok", "error"])
 def test_exp01_gate_a_runs_on_linepos_and_months(tmp_path, fake_models, months_readout, monkeypatch, disc):
     if disc == "error":  # the fp32 step fails: the gate's summary, note and explorers are already written
-        monkeypatch.setattr(pipeline, "discreteness", oom)
+        monkeypatch.setattr(passes, "discreteness", oom)
     spec = job("exp01_known_curves/gemma2_9b.yaml", books=[str(FIX / "prose_mini.txt")])
     k = run(spec, tmp_path / "k")
     s = io.read_json(k / "summary.json")
@@ -149,7 +155,7 @@ def test_exp01_gate_a_runs_on_linepos_and_months(tmp_path, fake_models, months_r
     assert {v["status"] for v in s["discreteness"].values()} == {disc}
     assert s["tasks"]["months"]["bootstrap"]["cluster"] == "meta.base"
     for name, t in s["tasks"].items():
-        assert set(t["gate_A"]) == {"curved", "patch_beyond_random", "planted_pass", "passed"}
+        assert set(t["gate_A"]) == {"curved", "no_line_plus_hinge", "patch_beyond_random", "planted_pass", "passed"}
         assert set(t["planted"]) == {"even", "log"} and t["geometry"]["verdict"]
         assert (k / name / "explorer.html").exists() and (k / name / "discreteness.json").exists()
         assert t["dropped_reads"]["total"] >= 0
@@ -211,3 +217,62 @@ def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch)
     rg = s2["rogan_gladen"]
     assert rg["n_labelled"] > 0 and rg["sensitivity"]["rate"] == 1.0 and rg["specificity"]["rate"] == 1.0
     assert rg["corrected"]["all"] == pytest.approx([s2["refusal_rate"]["all"][str(r)]["mean"] for r in range(7)])
+
+
+class _Stop(Exception):
+    pass
+
+
+@pytest.mark.parametrize("path", sorted(str(p.relative_to(ROOT / "jobs")) for p in (ROOT / "jobs").rglob("*.yaml")))
+def test_every_committed_spec_names_only_params_its_script_reads(path, monkeypatch, tmp_path):
+    """Audit 4 Dec: params_of refuses unknown keys (a misspelt `strata` used to fall back to None silently). Every
+    script calls it first; the spy stops main right after it."""
+    real = pipeline.params_of
+
+    def spy(*args: Any, **kw: Any) -> Any:
+        p = real(*args, **kw)
+        for name, overrides in p.get("tasks", {}).items():  # exp01 per-task overrides
+            pipeline.check_keys(overrides, p, f"params.tasks.{name}")
+        raise _Stop(p)
+
+    monkeypatch.setattr(pipeline, "params_of", spy)
+    spec = load_spec(ROOT / "jobs" / path)
+    for s in (spec, spec.model_copy(update={"smoke": True})):
+        with pytest.raises(_Stop):
+            script(spec.exp).main(s, tmp_path)
+    with pytest.raises(ValueError, match="unknown keys"):
+        script(spec.exp).main(spec.model_copy(update={"params": {**spec.params, "n_boots": 1}}), tmp_path)
+
+
+def test_confirm_refuses_a_layer_or_inputs_the_pick_did_not_freeze_before_loading(tmp_path, monkeypatch):
+    """Audit 4 Dec: the confirm stage took its own harvest glob (a newer harvest could slip in) and checked
+    params.layer only after loading the model."""
+    pick = tmp_path / "pick"
+    pick.mkdir()
+    io.write_json(pick / "done.json", {"status": "ok"})
+    io.write_json(pick / "chosen_layer.json", {"layer": 3, "harvest": "h", "geometry": "g"})
+    monkeypatch.setattr(models, "load", lambda *a, **k: pytest.fail("the model loaded before the checks"))
+    template = job("exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml", pick=str(pick))
+    for params, match in (
+        ({}, "params.layer is not set"),
+        ({"layer": 4}, "differs"),
+        ({"layer": 3, "harvest": "results/x"}, "from the pick run"),
+        ({"layer": 3, "pick": None}, "params.pick is not set"),
+    ):
+        spec = template.model_copy(update={"params": {**template.params, **params}})
+        with pytest.raises(ValueError, match=match):
+            script("exp12_steer").main(spec, tmp_path)
+
+
+def test_gate_a_refuses_a_line_plus_an_end_hinge():
+    """Audit 4 Dec: a planted line with an end detector was "curved" (line_plus_hinge true) and its off-line patch
+    beat random subspaces, so Gate A passed it as a known curve."""
+    gate_a = script("exp01_known_curves").gate_a
+    planted = {"even": {"passes": True}, "log": {"passes": True}}
+    curve = {"verdict": "curved", "line_plus_hinge": False}
+    assert gate_a(curve, True, planted)["passed"]
+    hinge = gate_a({**curve, "line_plus_hinge": True}, True, planted)
+    assert not hinge["passed"] and not hinge["no_line_plus_hinge"]
+    assert (
+        not gate_a(curve, False, planted)["passed"] and not gate_a(curve, True, {"even": {"passes": False}})["passed"]
+    )

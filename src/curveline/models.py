@@ -76,7 +76,8 @@ MODELS: dict[str, ModelSpec] = {
                   bos=False, hybrid=True),
         ModelSpec(key="qwen3.5-0.8b", repo="Qwen/Qwen3.5-0.8B", revision=None, family="qwen3_5", base=False,
                   chat_kwargs={"enable_thinking": False}, bos=False, hybrid=True),
-        # Controls: Simplex's character-count models.
+        # Controls: Gemma-2-9B (Simplex's prose line-position spiral) and Qwen3-8B (a replication attempt: Simplex
+        # used it only for hex strings).
         ModelSpec(key="gemma-2-9b", repo="google/gemma-2-9b", revision=None, family="gemma2", base=True,
                   system_role=False),
         ModelSpec(key="qwen3-8b", repo="Qwen/Qwen3-8B", revision=None, family="qwen3", base=False,

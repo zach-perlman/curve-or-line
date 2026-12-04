@@ -48,7 +48,7 @@ def test_noise_free_shapes_give_planted_kappa() -> None:
     for kind, k0 in [("line", 0.0), ("log", 0.0), ("bend30", 0.30)]:
         M = VG.shape_centroids(kind, t, np.random.default_rng(0), d=D_TEST)
         assert G.curvature_index(M) == pytest.approx(k0, abs=1e-9)
-        assert G.corrected_curvature(M, zeros)["kappa"] == pytest.approx(k0, abs=1e-9)
+        assert G._curv_stats(M, zeros)["kappa"][0] == pytest.approx(k0, abs=1e-9)
 
 
 def test_tangent_profile_is_one_for_a_line_and_decays_for_ringing() -> None:
@@ -123,8 +123,6 @@ def test_items_spanning_levels_resample_as_items() -> None:
     r = G.curvature_test(np.vstack(X), np.array(q), np.array(items), seed=0, n_perm=50, n_boot=20, n_line_null=200)
     assert r.verdict == "line"
     assert np.isfinite(r.kappa_ci).all()
-    halves = G.split_half_centroids(np.vstack(X), np.array(q), np.array(items), n_splits=3)
-    assert halves.shape == (3, 2, L, D_TEST)
 
 
 def test_whitener_from_reference_shrinks_the_spikes() -> None:
@@ -218,3 +216,28 @@ def test_drop_end_levels_and_input_checks() -> None:
         G.curvature_test(np.zeros((4, 3)), [0, 0, 1, 1])
     with pytest.raises(ValueError):
         G.curvature_test(np.zeros((4, 3)), [0, 1, 2, 2], clusters=[0, 1])
+
+
+def _renderings(seed: int, signal: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """6 levels x 4 problems x 8 renderings: a problem effect shared by its renderings, plus a level line."""
+    rng = np.random.default_rng(seed)
+    lv = np.repeat(np.arange(6), 32).astype(float)
+    prob = np.repeat(np.arange(24), 8)
+    X = (
+        signal * np.outer(lv, np.eye(20)[0])
+        + rng.standard_normal((24, 20))[prob]
+        + 0.2 * rng.standard_normal((192, 20))
+    )
+    return X, lv, prob
+
+
+def test_clusters_nested_in_levels_are_resampled_whole():
+    """Audit 4 Dec (months: each (start, offset) problem rendered 8 times): with the problem as the cluster, split
+    halves, bootstrap and label permutations move whole problems, so problem effects are not level structure; a
+    within-problem shuffle (the old auto scheme for multi-row items) would change nothing and miss real structure."""
+    X, lv, prob = _renderings(0, 0.0)
+    assert G._design(lv, prob).nested and not G._design(lv, np.arange(len(lv)) % 7).nested
+    assert G.analyse(X, lv, np.arange(len(lv)), seed=0, n_null=99, n_boot=20)["p"]["structure"] < 0.05  # renderings
+    assert G.analyse(X, lv, prob, seed=0, n_null=99, n_boot=20)["p"]["structure"] > 0.05  # problems
+    X, lv, prob = _renderings(0, 3.0)
+    assert G.analyse(X, lv, prob, seed=0, n_null=99, n_boot=20)["p"]["structure"] < 0.05

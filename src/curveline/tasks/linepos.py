@@ -1,5 +1,9 @@
 """Line-breaking items (the known-curve control, after Gurnee et al. / Simplex): public-domain prose hard-wrapped at
-width w with greedy word wrap, read at the end of every word except the last.
+width w with greedy word wrap, read at the end of every word except the last that ends in a letter or digit.
+
+Punctuation-final words are never read, at any level: a BPE pre-tokenizer (Qwen's) glues trailing punctuation to a
+following newline (",\n"), so such a read would be dropped by the token-alignment check (prompts.make_rows) only when
+the newline follows, i.e. selected on the outcome (about 30% of reads at r = 0..1, none at r >= 15; audit 4 Dec).
 
 At a read position (the last character of a word) the next character is " " (the next word fits) or "\n".
 Levels per read: c = characters since the last newline (the current line length, this word included), w, r = w - c,
@@ -10,6 +14,7 @@ per-read levels. Template (bootstrap cluster) = the source chunk.
 
 from __future__ import annotations
 
+import itertools
 import re
 from pathlib import Path
 
@@ -66,17 +71,19 @@ def chunks(paras: list[str], min_chars: int = 700) -> list[str]:
 
 
 def wrap(text: str, w: int) -> tuple[str, list[dict]]:
-    """Greedy word wrap at width w (a word longer than w gets its own line) and one record per word except the
-    last: {pos (char offset of the word's last char), c, w, r, next_fits, line, next_len}."""
+    """Greedy word wrap at width w (a word longer than w gets its own line) and one record per word except the last,
+    for words ending in a letter or digit (module docstring): {pos (char offset of the word's last char), c, w, r,
+    next_fits, line, next_len}."""
     words = text.split()
     if not words:
         return "", []
     out, reads = words[0], []
     line_len, line = len(words[0]), 0
-    for nxt in words[1:]:
+    for word, nxt in itertools.pairwise(words):
         fits = line_len + 1 + len(nxt) <= w
-        reads.append({"pos": len(out) - 1, "c": line_len, "w": w, "r": w - line_len, "next_fits": fits, "line": line,
-                      "next_len": len(nxt)})  # fmt: skip
+        if word[-1].isalnum():
+            reads.append({"pos": len(out) - 1, "c": line_len, "w": w, "r": w - line_len, "next_fits": fits,
+                          "line": line, "next_len": len(nxt)})  # fmt: skip
         if fits:
             out += " " + nxt
             line_len += 1 + len(nxt)

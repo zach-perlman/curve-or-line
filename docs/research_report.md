@@ -1,6 +1,6 @@
 # Pit lines against curves on one H200
 
-Study **Qwen3.6-27B with thinking off as the primary model** and **Gemma-4-31B (instruct plus base) as the replication**. Iterate on **Qwen3.5-9B and 9B-Base**, and calibrate the pipeline first on two already-studied models where curves have been published: **Llama-3.1-8B (base and Instruct) and Gemma-2-9B base**. Rerun only the headline figure on Qwen3.8-27B, and keep MoE models, gpt-oss, Nemotron and Gemma-4-12B out of the core claims. Gemma-4-31B earns its place because it is dense and uses only softmax attention. That makes it the only model in the line-up that can tell "curved because Qwen's linear-attention recurrence bends things" apart from "curved in the representation itself", and Simplex's character-count study already includes it. Rent **one Vast.ai H200 at about $3.69/h**. Gemma-4-31B's 59 GB of weights ran out of memory at about 2k tokens on an 80 GB card in your last project, and the budget transcripts are longer than that. A plan of about 90 GPU-hours costs about $330 at that rate and still fits under $500 at RunPod's $5.29 Secure rate. Start every rung with a cheap behavioural gate, because the literature predicts some cues will fail outright. A budget stated once barely changed Qwen3.5-9B's tool use (8.50 vs 8.26 calls), so your stated-once condition will probably become a "represented but ignored" study rather than a steering target. The central comparison has no published precedent: no paper pits a calibrated single direction against a curve at held-out levels under matched KL damage. The six arms, the KL frontier and a paired, template-clustered equivalence test (TOST) against a pre-registered smallest effect therefore belong in the job spec before any run. Your verification plan already targets the failures documented for agent-run interpretability. It needs five small additions: a pilot history, a deviations log, a plan-vs-code diff at each gate, hashed raw outputs, and a lock that stops the agent editing specs, recompute scripts or VERIFIED.md cards.
+Study **Qwen3.6-27B with thinking off as the primary model** and **Gemma-4-31B (instruct plus base) as the replication**. Iterate on **Qwen3.5-9B and 9B-Base**, and calibrate the pipeline first on two already-studied models where curves have been published: **Llama-3.1-8B (base and Instruct) and Gemma-2-9B base**. Rerun only the headline figure on Qwen3.8-27B, and keep MoE models, gpt-oss, Nemotron and Gemma-4-12B out of the core claims. Gemma-4-31B earns its place because it is dense and uses only softmax attention. That makes it the only model in the line-up that can tell "curved because Qwen's linear-attention recurrence bends things" apart from "curved in the representation itself", and Simplex's character-count study already includes it. Rent **one H200** (the Vast.ai figure of about $3.69/h from 3 Dec is superseded; see Prices). Gemma-4-31B's 59 GB of weights ran out of memory at about 2k tokens on an 80 GB card in your last project, and the budget transcripts are longer than that. A plan of about 90 GPU-hours costs about $350 at Vast's one-GPU listing of 4 Dec ($3.89/h) and still fits under $500 at RunPod's $5.29 Secure rate. Start every rung with a cheap behavioural gate, because the literature predicts some cues will fail outright. A budget stated once barely changed Qwen3.5-9B's tool use (8.50 vs 8.26 calls), so your stated-once condition will probably become a "represented but ignored" study rather than a steering target. The central comparison has no published precedent: no paper pits a calibrated single direction against a curve at held-out levels under matched KL damage. The six arms, the KL frontier and a paired, template-clustered equivalence test (TOST) against a pre-registered smallest effect therefore belong in the job spec before any run. Your verification plan already targets the failures documented for agent-run interpretability. It needs five small additions: a pilot history, a deviations log, a plan-vs-code diff at each gate, hashed raw outputs, and a lock that stops the agent editing specs, recompute scripts or VERIFIED.md cards.
 
 ## Qwen3.6-27B leads; Gemma-4-31B separates architecture from representation
 
@@ -11,7 +11,7 @@ It has the deepest stack of interpretability tools of any candidate:
 - a community collection with an NLA, an "olens" oracle-lens model, skip and modulation lenses and a BSF checkpoint ([ceselder collection](https://huggingface.co/collections/ceselder/qwen-36-27b-good-meta-models));
 - separate oracle-lens pilots ([HF oracle search](https://huggingface.co/api/models?search=oracle&limit=100&sort=createdAt)).
 
-Its ~54 GB of bf16 weights fit on one 80 GB card, and your bridge-jspace hooks already run it ([bridge-jspace style digest](/home/claude/style_digest/style_digest.md)). Its tokenizer splits digits one at a time, so every countdown value from 0 to 9 is a single token.
+Its 55.6 GB of bf16 weights (27.78B parameters, per the Hugging Face API) fit on one 80 GB card, and your bridge-jspace hooks already run it ([bridge-jspace style digest](/home/claude/style_digest/style_digest.md)). Its tokenizer splits digits one at a time, so every countdown value from 0 to 9 is a single token.
 
 It has two real costs. **There is no Qwen3.6 base checkpoint and no small Qwen3.6 size.** Qwen3.5-family models also lack Qwen3's `/think` soft switch, so thinking must be turned off through `enable_thinking=False`, set the same way in vLLM and in hooked runs ([Qwen3.5-2B card](https://huggingface.co/Qwen/Qwen3.5-2B)).
 
@@ -57,11 +57,11 @@ A pipeline that fails these checks cannot be trusted on new quantities. Gemma-2 
 
 | Role | Model (release) | Why | Rungs | bf16 weights |
 |---|---|---|---|---|
-| Primary | Qwen3.6-27B (Apr 2026), thinking off | Richest lens and meta-model stack; hybrid 3:1 layout; your hooks already run it | Budgets, lists, length, confidence, refusal | ~54 GB |
+| Primary | Qwen3.6-27B (Apr 2026), thinking off | Richest lens and meta-model stack; hybrid 3:1 layout; your hooks already run it | Budgets, lists, length, confidence, refusal | 55.6 GB |
 | Replication | Gemma-4-31B-it + base (Mar 2026) | Dense, softmax-only; in the Simplex char-count study (L32); J-lens; L30 SAE | All rungs; base model for ABC | 59 GB |
 | Development and base-model tasks | Qwen3.5-9B / 9B-Base (Feb 2026) | Same layout as 27B; Qwen-Scope SAEs on every layer | Dev split for all rungs; primary for ABC | ~19 GB each |
 | Unit tests | Qwen3.5-0.8B | Tiny; same family | CI tests | ~2 GB |
-| Newest-checkpoint check | Qwen3.8-27B (Aug 2026) | Same architecture; turn `preserve_thinking` off | Headline figure only | ~54 GB |
+| Newest-checkpoint check | Qwen3.8-27B (Aug 2026) | Same architecture; turn `preserve_thinking` off | Headline figure only | 55.6 GB |
 | Known-curve control | Llama-3.1-8B base + Instruct | Weekday spokes, Wurgaft manifold steering, Merzouk length steering, CASAL | Rung 0; length anchor; confidence anchor | 16 GB each |
 | Known-curve control | Gemma-2-9B base | Simplex char-count spiral (L11–14), Gemma Scope | Rung 0 | 18.5 GB |
 | Excluded | MoEs, gpt-oss-20b, Nemotron 3.5, Gemma-4-12B (H100 fallback only), Qwen3.8-Flash-Next | Routing confounds, no reasoning off-switch, misaligned depth, no tools, too large | None | n/a |
@@ -78,7 +78,7 @@ Where this week's newer notes disagree with the earlier model survey, this repor
 | ABC-Eval | "Frontier models are poor at bar counting" | Bar counting ranges from 30% to 99%; models are weak at bar-level reasoning. Its data includes IrishMAN, so it is banned ([ABC-Eval](https://arxiv.org/html/2509.23350v1)) |
 | Pre-registration | PREREG docstring at the top of each script | Job-spec YAML (your decision); update the AGENTS.md draft to match |
 
-## One H200 at about $3.70 an hour fits a 90-GPU-hour plan with $170 to spare
+## One H200 fits a 90-GPU-hour plan under $500
 
 **Why an H200.** vLLM's recipe puts Gemma-4-31B's weights at **59.0 GB**. It lists one 80 GB card as the minimum, but its only worked multi-GPU example uses two cards at 32k context ([vLLM Gemma 4 recipe](https://github.com/vllm-project/recipes/blob/main/Google/Gemma4.md)). In bridge-jspace the model ran out of memory twice at about 2k tokens in HF transformers on 80 GB ([bridge-jspace style digest](/home/claude/style_digest/style_digest.md)). Long-horizon budget transcripts, with up to 30 tool calls and padded tool outputs, run several times longer than that. An H200's 141 GB also leaves room for backward passes for attribution patching on the 27B models.
 
@@ -86,9 +86,11 @@ A single machine also avoids a quieter problem. In bridge-jspace, a ±3-point pr
 
 **Prices.** All Vast.ai prices come from aggregators, because Vast's own pages rendered no offers. Check the console before renting.
 
+**Update, 4 Dec: the 3 Dec Vast H200 figure below ($3.69) is superseded.** On 4 Dec computeprices listed Vast H200 SXM at $3.89/GPU-h for one GPU, and $4.74–5.79/GPU-h for the 2-, 4- and 8-GPU listings ([computeprices, Vast H200](https://computeprices.com/providers/vast/gpus/h200)). RunPod's pricing page gave $5.29/h for an H200 on Secure Cloud, read 4 Dec ([RunPod pricing](https://www.runpod.io/pricing)). At $3.89–5.29/h, 90 GPU-hours cost about $350–476.
+
 | Offer | $/GPU-h | 90 GPU-h costs | GPU-h for $500 |
 |---|---|---|---|
-| Vast.ai H200, 3 Dec ([computeprices](https://computeprices.com)) | 3.69 | $332 | 135 |
+| Vast.ai H200, 3 Dec ([computeprices](https://computeprices.com)); superseded, see the update above | 3.69 | $332 | 135 |
 | RunPod H200 Community ([RunPod H200](https://www.runpod.io/gpu-models/h200)) | 3.59 | $323 | 139 |
 | RunPod H200 Secure ([RunPod pricing](https://www.runpod.io/pricing)) | 5.29 | $476 | 95 |
 | Vast.ai H100 SXM, 2 Dec ([computeprices](https://computeprices.com)) | 1.74 | $157 | 287 |
@@ -141,7 +143,7 @@ All six rungs share one template:
 - In CARE-PO's GAIA runs, a budget stated once in the prompt did not reduce Qwen3.5-9B's tool use: **8.50 calls versus 8.26** for plain ReAct. Success fell from 40.2% to 35.4% ([CARE-PO](https://arxiv.org/pdf/2611.12125)).
 - The closest analogue to a live counter is exact-length generation. Qwen3-8B hit the target length 0.6% of the time when the length was stated once, and **72.1%** with a visible countdown marker. Its direct counting accuracy stayed at or above 95% only up to a count of 2 ([CAPEL](https://arxiv.org/html/2508.13805v1)).
 - BATS's budget tracker is the tested live format: a `<budget>` block showing calls used and remaining, appended after every tool response. But it was tested only on closed models, with no stated-once comparison, and with a hard cap, so it never measured overshoot. Its documented failure runs the other way: ReAct agents stop at around 15 calls even when given 100 ([BATS](https://arxiv.org/html/2511.17006v2)).
-- On mechanism: with thinking off, models count by retrieving broadly at the answer token rather than keeping a running counter. With thinking on, the counter states lie on an ordered, low-dimensional curve, and **steering along a linear direction did not reliably change the answer** ([2609.38958](https://arxiv.org/pdf/2609.38958)).
+- On mechanism, from long-context needle counting in Qwen3-8B and Gemma-4-E4B: with thinking off, models retrieve broadly at the answer token rather than keeping a running counter. With thinking on, they enumerate items one at a time and keep more compact counter states. In both modes the states follow a rough curve as the count rises. In thinking-off mode, **steering along a linear direction gave no reliable directional control** ([2609.38958](https://arxiv.org/pdf/2609.38958)).
 
 Because your runs keep reasoning off, expect the model in the stated-once condition to work out calls-left when asked, not to keep it as a running state.
 
@@ -217,13 +219,13 @@ The only mechanistic list-end study is relevant here. In Gemma 2 2B, zero-ablati
 
 **What this rung tests.** It is the only rung that directly tests whether short, exact horizons are curved while long, fuzzy ones are straight. Prior work splits cleanly along that line:
 - **Merzouk et al.** trained linear probes on all layers concatenated, for remaining tokens in natural completions of up to 1,024 tokens. They did no curvature analysis and no explicit "in N words" instructions. Their steering had no random-direction control ([Merzouk et al.](https://arxiv.org/html/2607.05316v2)).
-- **Dunefsky, Gurnee and Ameisen** found that length and position each lie on a **curved one-dimensional manifold** in three layer-18 heads of Llama-3.1-70B, for targets of at most 24 words. They used patching only and released no code ([Dunefsky et al.](https://arxiv.org/html/2607.12279v1)).
+- **Dunefsky, Gurnee and Ameisen** found that length and position lie on a **curved manifold** in the keys and queries of three layer-18 heads of Llama-3.1-70B-Instruct. Outputs are almost all exact below 11 words, and 24 words is the longest target they report. They used patching only and released no code ([Dunefsky et al.](https://arxiv.org/html/2607.12279v1)).
 
 Nobody has swept the horizon within one task in one model.
 
 **Design.**
 - **Data.** About 120 self-written open-ended topics × N ∈ {5, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512}, which is about 1,700 responses. Generate them with vLLM at T = 0.7, top-p 0.8, top-k 20, plus a greedy subset, and keep only plain-prose responses that end at EOS.
-- **Prompt.** LIFEBench's wording, "[Requirement] Your answer must be exactly {N} words long." ([LIFEBench](https://arxiv.org/html/2505.16234)).
+- **Prompt.** LIFEBench's wording for its "Equal To" setting, "[Requirement] Your answer must be equal to {N} words long." ([LIFEBench](https://arxiv.org/html/2505.16234)).
 - **Ground truth.** Realised words remaining at word-initial tokens. Also record the instructed remaining count N − t, words written so far t, and N.
 - **Activations.** Save about six layers, not all of them.
 - **Readouts.** Ridge regression on r, log(1 + r) and r/N, against a nonlinear regressor; the gap between them is a curvature index. Add PCA of the class means, the ratio of arc length to chord, and the cosine-similarity "ringing" between class means that Dunefsky reported.
@@ -348,7 +350,7 @@ This follows Arditi et al.'s ethics framing ([Arditi et al.](https://arxiv.org/h
 
 **Six arms.** Run all six through the same hook, layer and positions:
 1. **Unsteered** model.
-2. **Prompting.** The target level stated in text: a budget, an item count, a confidence threshold, or a strictness prompt. It is mandatory, because MAxBench found prompting beats every steering method on larger models. On Gemma-3-27B it scored 1.75, against 1.45 for the best steering method ([MAxBench](https://arxiv.org/pdf/2609.13072)).
+2. **Prompting.** The target level stated in text: a budget, an item count, a confidence threshold, or a strictness prompt. It is mandatory, because MAxBench found that prompting "outperforms all methods on larger models" ([MAxBench](https://arxiv.org/pdf/2609.13072)).
 3. **Random direction**, matched first in RMS-relative norm and then in KL. This is the null.
 4. **Calibrated line.** One difference-of-means direction, the method Im and Li found "consistently outperforms other methods by a large margin", ahead of PCA directions ([Im & Li](https://arxiv.org/html/2502.02716v2)). Fit a step size separately for each training level, and interpolate those steps monotonically for held-out levels. That absorbs Hewitt's warning that "intensity is not necessarily scaling" ([Hewitt](https://www.cs.columbia.edu/~johnhew/do-not-rely-linearity.html)).
 5. **Affine line.** The same direction, moved from an ACE-style reference point ([ACE](https://arxiv.org/html/2411.09003v3)).

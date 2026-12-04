@@ -5,8 +5,14 @@
 
 Called by curveline.sample.run_vllm. Requests carry token ids rendered and encoded in the main env, so vLLM applies no
 chat template and adds no special tokens. Prefix caching is OFF (hybrid models cache state only on a block grid); the
-checkpoint's generation_config is ignored (plain temperature sampling: top_p 1, top_k off); every request has its own
-seed (from the run seed and its id), so its samples do not depend on batching.
+checkpoint's generation_config is ignored (plain temperature sampling: top_p 1, top_k off); multimodal checkpoints run
+text-only (language_model_only: no vision encoder, no dummy-image profiling).
+
+Seeds: every request has its own seed (from the run seed and its id; vLLM gives its n samples seed, seed+1, ...), so
+its random draws do not depend on the other requests. Its logits still can: the numerics of a forward pass change with
+what vLLM batches it with, so a rerun reproduces samples only up to that. vLLM's batch-invariant mode would remove this,
+but VLLM_BATCH_INVARIANT=1 aborts at startup on gated-DeltaNet models (vllm issue #42960; checked for v0.34.0): do not
+set it for the Qwen3.5/3.6/3.8 runs.
 """
 
 from __future__ import annotations
@@ -48,8 +54,8 @@ def sample(
     prompts = [{"prompt_token_ids": list(r["prompt_ids"])} for r in rows]
     params = [
         params_cls(
-            n=n, temperature=temperature, top_p=1.0, top_k=-1, max_tokens=max_tokens, seed=request_seed(seed, r["id"])
-        )
+            n=n, temperature=temperature, top_p=1.0, top_k=0, max_tokens=max_tokens, seed=request_seed(seed, r["id"])
+        )  # top_k=0 is "off" (vLLM 0.34 still accepts -1 but prefers 0)
         for r in rows
     ]
     outs = llm.generate(prompts, params)
@@ -65,7 +71,12 @@ def sample(
 
 
 def engine_kwargs(args: argparse.Namespace) -> dict[str, Any]:
-    """vllm.LLM arguments: pinned revision, no prefix caching, vLLM's own sampling defaults."""
+    """vllm.LLM arguments: pinned revision, no prefix caching, vLLM's own sampling defaults, text only.
+
+    language_model_only is an EngineArgs field in vLLM 0.34.0 (LLM passes it through); it skips the vision encoder of
+    multimodal checkpoints (Qwen3.5/3.6/3.8, Gemma 4) and is ignored for text-only ones (Qwen3-8B, Qwen3Guard).
+    Do not set VLLM_BATCH_INVARIANT=1 in the environment: it aborts at startup on gated-DeltaNet models.
+    """
     return {
         "model": args.model,
         "revision": args.revision,
@@ -76,6 +87,7 @@ def engine_kwargs(args: argparse.Namespace) -> dict[str, Any]:
         "max_model_len": args.max_model_len,
         "gpu_memory_utilization": args.gpu_memory_utilization,
         "generation_config": "vllm",
+        "language_model_only": True,
     }
 
 

@@ -15,8 +15,10 @@ hypotheses:
     prior: 0.5
   mostly_line:
     prediction: >-
-      At the candidate layers the verdict is "line" or "unresolved" rather than "curved" (with reasoning off, counts
-      are retrieved at the answer token, not kept on a curve: 2609.38958).
+      At the candidate layers the verdict is "line" or "unresolved" rather than "curved". A guess, not a citation:
+      2609.38958 found curved count manifolds at prompt-needle and trace-item positions with thinking on and off
+      (thinking only tightened the clusters) and linear steering failing in non-thinking mode, but for long-context
+      needle counting, not tool budgets.
     numbers: {candidate_layers_curved: "<= 2 of 6", kappa_whitened: "< 0.2"}
     prior: 0.55
   remaining_not_additive:

@@ -64,14 +64,6 @@ def next_token_probs(
     return out
 
 
-def kl_next(model: nn.Module, ids: Tensor, mask: Tensor, positions: Tensor, edits: Sequence[Edit]) -> np.ndarray:
-    """KL(steered || clean) of the next-token distribution at `positions` ([batch, n] or [n]; negative from the
-    end), in nats: [batch, n]. One batch, no chunking."""
-    clean = hooks.forward(model, ids, mask, logit_pos=positions).logits.log_softmax(-1)
-    steered = hooks.forward(model, ids, mask, logit_pos=positions, edits=edits).logits.log_softmax(-1)
-    return (steered.exp() * (steered - clean)).sum(-1).clamp_min(0.0).double().numpy()
-
-
 def _cut(text: str, stop: Sequence[str]) -> str:
     hits = [i for i in (text.find(s) for s in stop) if i >= 0]
     return text[: min(hits)] if hits else text

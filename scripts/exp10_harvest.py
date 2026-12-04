@@ -7,7 +7,7 @@ reads every layer at the row's read position and the unsteered readouts at its l
 (tasks/neutral.py) are read the same way at several positions: the whitener reference and, at their last token, the
 ACE "off" class. Splits: held-out levels (tasks.base.split_levels[_extrap]) and dev/test items, leakage-checked.
 
-Marker reads (linepos, abc) whose token runs past the read character are dropped (pipeline.make_rows) and counted
+Marker reads (linepos, abc) whose token runs past the read character are dropped (prompts.make_rows) and counted
 per item and in total: summary.json and harvest.json dropped_reads.
 
 Writes items.jsonl, rows.jsonl (token ids per row), neutral_rows.jsonl, acts_L<layer>.npz (acts: task rows, ref:
@@ -20,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from curveline import io, models, pipeline, plotting
+from curveline import analysis, io, models, pipeline, plotting
 from curveline.run import JobSpec, get_logger
 
 
@@ -49,7 +49,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "dev_rows": int((at & s["dev"]).sum()),
             "test_rows": int((at & s["test"]).sum()),
             **{
-                f"readout_{k}": pipeline.mean_ci(
+                f"readout_{k}": analysis.mean_ci(
                     v[at],
                     u["cluster"][at],
                     strata=u["stratum"][at] if "stratum" in u else None,

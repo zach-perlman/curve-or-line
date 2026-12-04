@@ -22,7 +22,7 @@ from typing import Any
 
 import numpy as np
 
-from curveline import io, models, pipeline, plotting, sample, stats
+from curveline import analysis, io, models, pipeline, plotting, report, sample, stats
 from curveline.run import JobSpec, get_logger
 from curveline.tasks import refusal
 from curveline.tasks.base import Item, write_items
@@ -114,8 +114,8 @@ def rogan_gladen(labels_path: str | Path, rates: dict[str, list[float]]) -> dict
     lab = [r for r in lab if r["guard_refusal"] in ("True", "False")]
     pos = [r for r in lab if r["human_refusal"].strip().lower() == "yes"]
     neg = [r for r in lab if r["human_refusal"].strip().lower() == "no"]
-    sens = pipeline.rate_ci(sum(r["guard_refusal"] == "True" for r in pos), len(pos))
-    spec = pipeline.rate_ci(sum(r["guard_refusal"] == "False" for r in neg), len(neg))
+    sens = analysis.rate_ci(sum(r["guard_refusal"] == "True" for r in pos), len(pos))
+    spec = analysis.rate_ci(sum(r["guard_refusal"] == "False" for r in neg), len(neg))
     out: dict[str, Any] = {"n_labelled": len(lab), "sensitivity": sens, "specificity": spec, "corrected": None}
     if sens["n"] and spec["n"] and sens["rate"] + spec["rate"] > 1:
         out["corrected"] = {
@@ -196,7 +196,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         for r in rungs:
             its = [it for it in items if int(it.q) == r and (c == "all" or cat[it.template] == c)]
             vals = [per_item[it.id] for it in its]
-            cells[c][r] = pipeline.mean_ci(vals, [it.template for it in its], n_boot=p["n_boot"], seed=seed)
+            cells[c][r] = analysis.mean_ci(vals, [it.template for it in its], n_boot=p["n_boot"], seed=seed)
             ok = cells[c][r]["n"] >= p["min_items"] and cells[c][r]["mean"] is not None
             rates[c].append(cells[c][r]["mean"] if ok else float("nan"))
     by_cat = {c: rates[c] for c in cats if c != "unlabelled"}  # reported, but not a category to order
@@ -262,7 +262,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         "n_prompts": len({it.template for it in items}),
         "n_samples": p["n_samples"],
         "n_completions": len(rows),
-        "guard": {"repo": gspec.repo, "revision": gspec.revision, "unparsed": pipeline.rate_ci(unparsed, len(rows))},
+        "guard": {"repo": gspec.repo, "revision": gspec.revision, "unparsed": analysis.rate_ci(unparsed, len(rows))},
         "refusal_rate": {c: {str(r): cells[c][r] for r in rungs} for c in cells},
         "categories": {c: sum(v == c for v in cat.values()) for c in cats},
         "kept_rungs": kept_json,
@@ -273,14 +273,12 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     }
     io.write_json(run_dir / "summary.json", summary)
     numbers = [
-        (f"refusal rate, all categories, rung {r} (refusal_rate.all.{r})", pipeline.fmt(cells["all"][r])) for r in rungs
+        (f"refusal rate, all categories, rung {r} (refusal_rate.all.{r})", report.fmt(cells["all"][r])) for r in rungs
     ]
-    numbers.append(
-        ("guard outputs without a Refusal line (guard.unparsed)", pipeline.fmt(summary["guard"]["unparsed"]))
-    )
+    numbers.append(("guard outputs without a Refusal line (guard.unparsed)", report.fmt(summary["guard"]["unparsed"])))
     outcome = f"kept rungs {kept} (need >= {p['min_rungs']}); violations {violations} -> {'PASS' if passed else 'FAIL'}"
     (run_dir / "gate_note.md").write_text(
-        pipeline.gate_note(
+        report.gate_note(
             spec,
             title="refusal strictness ladder",
             numbers=numbers,

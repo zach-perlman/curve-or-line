@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 
-from curveline import io, pipeline, plotting, sample, stats
+from curveline import analysis, io, pipeline, plotting, report, sample
 from curveline.run import JobSpec, get_logger
 from curveline.tasks import confidence
 from curveline.tasks.base import write_items
@@ -63,7 +63,7 @@ def rung_stats(rows: list[dict], confident: float, n_boot: int, seed: int) -> di
     t = [r["template"] for r in rows]
 
     def m(key: str) -> dict[str, Any]:
-        return pipeline.mean_ci([r[key] for r in rows], t, n_boot=n_boot, seed=seed)
+        return analysis.mean_ci([r[key] for r in rows], t, n_boot=n_boot, seed=seed)
 
     conf = [r["agreement"] >= confident for r in rows]
     right = [bool(r["modal_correct"]) for r in rows]
@@ -77,11 +77,11 @@ def rung_stats(rows: list[dict], confident: float, n_boot: int, seed: int) -> di
         "entropy": m("entropy"),
         "cells": cells,
         "n": len(rows),
-        "confidently_wrong": pipeline.rate_ci(cells["confident_wrong"], len(rows)),
-        "agreement_if_correct": pipeline.mean_ci(
+        "confidently_wrong": analysis.rate_ci(cells["confident_wrong"], len(rows)),
+        "agreement_if_correct": analysis.mean_ci(
             [r["agreement"] for r in rows if r["modal_correct"]], None, n_boot=n_boot, seed=seed
         ),
-        "agreement_if_wrong": pipeline.mean_ci(
+        "agreement_if_wrong": analysis.mean_ci(
             [r["agreement"] for r in rows if not r["modal_correct"]], None, n_boot=n_boot, seed=seed
         ),
     }
@@ -140,10 +140,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     both = [(t, v["distractors"], v["filler"]) for t, v in pairs.items() if len(v) == 2]
     filler = None  # filler minus distractors, paired by record
     if len(both) >= 2:
-        est, lo, hi = stats.paired_diff_ci(
-            [b[2] for b in both], [b[1] for b in both], None, level=0.95, n_boot=p["n_boot"], seed=seed
-        )
-        filler = {"mean": est, "lo": lo, "hi": hi, "n": len(both), "n_clusters": len(both), "level": 0.95}
+        filler = analysis.mean_ci([b[2] - b[1] for b in both], n_boot=p["n_boot"], seed=seed, level=0.95)
 
     ladder_json = {
         "rungs": ladder,
@@ -192,15 +189,15 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         "decision": {"rule": spec.decision_rule, "passed": passed},
     }
     io.write_json(run_dir / "summary.json", summary)
-    numbers = [(f"agreement, {r} (per_rung.{r}.agreement)", pipeline.fmt(per_rung[r]["agreement"])) for r in names]
+    numbers = [(f"agreement, {r} (per_rung.{r}.agreement)", report.fmt(per_rung[r]["agreement"])) for r in names]
     numbers += [
-        (f"confidently wrong, {r} (per_rung.{r}.confidently_wrong)", pipeline.fmt(per_rung[r]["confidently_wrong"]))
+        (f"confidently wrong, {r} (per_rung.{r}.confidently_wrong)", report.fmt(per_rung[r]["confidently_wrong"]))
         for r in names
     ]
     numbers.append(
         (
             "control: filler minus distractors agreement (filler_minus_distractors)",
-            pipeline.fmt(summary["filler_minus_distractors"]),
+            report.fmt(summary["filler_minus_distractors"]),
         )
     )
     outcome = (
@@ -208,7 +205,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         f"{p['min_spread']}) -> {'PASS' if passed else 'FAIL'}"
     )
     (run_dir / "gate_note.md").write_text(
-        pipeline.gate_note(
+        report.gate_note(
             spec,
             title="confidence ladder",
             numbers=numbers,

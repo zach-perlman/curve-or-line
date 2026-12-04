@@ -34,7 +34,6 @@ controls:
   - digit tokenisation 0-30 checks the digits readout's second-forward rule on this tokenizer
 n: {known_facts: 8, self_test_layers: 3, task_items: 11, digits: 31}
 seeds: [0]
-sesoi: {known_fact_min_correct: 6}
 kl_budgets: []
 layer_rule: "n/a: no steering; hook self-tests at layers 0, n_layers // 2 and n_layers - 1"
 pilot_history: []

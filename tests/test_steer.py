@@ -46,16 +46,16 @@ def _fit_heldout(case: str, seed: int) -> tuple[steer.Fit, np.ndarray]:
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_curve_beats_calibrated_line_on_ringing_at_heldout_levels(seed: int) -> None:
     f, mu = _fit_heldout("ring2", seed)
-    curve = steer.target_error(f, "curve", HELD_OUT, mu)
-    line = steer.target_error(f, "line", HELD_OUT, mu)
+    curve = steer.geometric_error(f, "curve", HELD_OUT, mu)
+    line = steer.geometric_error(f, "line", HELD_OUT, mu)
     assert curve < 0.5 * line
-    assert steer.target_error(f, "random", HELD_OUT, mu, rng=seed) > line
+    assert steer.geometric_error(f, "random", HELD_OUT, mu, rng=seed) > line
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_calibrated_line_beats_curve_on_log_line_at_heldout_levels(seed: int) -> None:
     f, mu = _fit_heldout("log", seed)
-    assert steer.target_error(f, "line", HELD_OUT, mu) < steer.target_error(f, "curve", HELD_OUT, mu)
+    assert steer.geometric_error(f, "line", HELD_OUT, mu) < steer.geometric_error(f, "curve", HELD_OUT, mu)
 
 
 def test_fit_on_exact_line() -> None:

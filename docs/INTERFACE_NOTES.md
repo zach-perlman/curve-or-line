@@ -216,9 +216,9 @@ need to know:
   only subprocess call (tests swap in a fake engine). `tokenizer_for(key)` gives the pinned tokenizer WITHOUT loading
   weights (vLLM needs the GPU).
 - sample_vllm.py: `LLM(model, revision, tokenizer_revision, dtype, seed, enable_prefix_caching=False, max_model_len,
-  gpu_memory_utilization, generation_config="vllm")`, `SamplingParams(n, temperature, top_p=1, top_k=-1, max_tokens,
-  seed=crc32-derived per request)`, prompts as `{"prompt_token_ids": ids}`. Not run here (no vllm): check these kwargs
-  against the installed vLLM with one smoke request on the box.
+  gpu_memory_utilization, generation_config="vllm", language_model_only=True)`, `SamplingParams(n, temperature,
+  top_p=1, top_k=0, max_tokens, seed=crc32-derived per request)`, prompts as `{"prompt_token_ids": ids}`. Checked
+  against the v0.34.0 source on 4 Dec, not run here (no vllm): the RUNBOOK's vLLM smoke test runs it on the box.
 - (Superseded by [fixes] 4 Dec: the guard is MODELS["qwen3guard-gen-0.6b"].) Qwen3Guard-Gen-0.6B is not in models.MODELS, so `make prefetch` cannot pin it. `sample.GUARD` describes it;
   `sample.pin(spec)` takes params.guard_revision, else configs/revisions.json key "qwen3guard-gen-0.6b", else the Hub's
   current commit (exp08 records it in summary.json guard.revision). Proposal for [core]: add it to MODELS.
@@ -355,3 +355,71 @@ One pass over the whole repo after a code review; reproductions were in /tmp/rev
   `sample.GUARD` is that entry. exp00 specs cover every model but the guard.
 - `budget.kb_entry` (one KB entry, used by multihop_transcript, draws unchanged) and `budget.multihop_continuation`
   (agent.tool_env's multi-hop tool outputs; agent's copy removed).
+
+## [fixes-2] second audit, fixes across owners (4 Dec 2026)
+
+Reproductions and planted-truth end-to-end runs (a synthetic model behind `passes.measure`, the real exp11-13
+scripts) were in /tmp/audit2/; each fix has a regression test.
+
+### Module split (behaviour-preserving)
+`pipeline.py` kept the stages (params_of, check_keys, resolve_run, Harvest, Ctx, build/save/load_harvest, sweep,
+units, pick, prompt_arm_rows, confirm, save/load_eval, patch_floor, TASKS, DEFAULTS, SMOKE). The steps moved, unchanged:
+`prompts` (Row, make_rows, select, splits, neutral_items/rows, readouts_of, insertion, with_insertion, per_level,
+levels_of, item_field, cluster_ids, save/load_rows), `passes` (measure, self_test, harvest, steer_eval, patching,
+discreteness), `analysis` (mean_ci, rate_ci, dev_r2, candidates, layer_rule, organisation, planted_line, fit_arms,
+behaviour, target_values, at_budget, arms_at, compare, steerability, contrast_efficacy, worse_share, analyse_arms,
+frontier, subset, sesoi_of, budgets_of, primary, the arm/comparison constants), `report` (fmt, gate_note, examples,
+geometry_panel, explorer_data, kappa_figure, frontier_figure). Earlier notes' `pipeline.<name>` means the new home.
+The planted-truth dumps (every summary, pick, patching, table and frontier array) were identical before and after.
+
+### Splits and units
+- `base.split_levels_extrap` sets the extrapolation level aside FIRST, then splits the rest; held-out levels must lie
+  strictly inside the training range (ValueError otherwise). Budget 0..8: held out {1, 4}, extrapolation 8, training
+  {0, 2, 3, 5, 6, 7} (before: 7 was held out with training {0, ..., 6}, an extrapolation pooled with the
+  interpolation targets).
+- `params.cluster_by` (geometry) is "item", "row" or any Item field (`prompts.cluster_ids`, e.g. "meta.base"); it is
+  also the probe-fold unit of dev_r2 and the organisation tests. exp01 months clusters by the (start, offset) problem.
+  geometry: items whose rows share one level (`_Design.nested`; months problems) get level-stratified halves and
+  bootstraps and whole-item label permutations (the old auto scheme shuffled within items, a no-op for them).
+- Not changed (for Zach): `split.dev_by` is still "item" or "template", so months renderings of one problem can sit in
+  both dev (layer pick) and test (confirm).
+
+### Patching, Gate A
+- `passes.patching(..., floor)`: beyond_random needs both sufficiency offline-minus-random lower 95% bounds above
+  `floor` (was > 0: a zero effect passed on rounding, 3.5e-18). `params.patch_floor`, None = half the SESOI; the specs
+  set it explicitly (0.05 P(newline) / P(call), 0.25 months), marked PROPOSED pending Zach's OK.
+- exp01 `gate_a`: also requires geometry `line_plus_hinge` false (a planted line with an end detector was "curved"
+  with its patch beyond random).
+
+### linepos reads
+- Only words ending in a letter or digit are read, at every width and level (Qwen's pre-tokenizer glues trailing
+  punctuation to a following newline, so the token-alignment drop removed punctuation-final reads only before a
+  newline: about 30% of reads at r = 0..1, none at r >= 15). The alignment check in make_rows stays as a safety net.
+
+### Job specs and params
+- `params_of` (now used by every script) refuses keys the script's defaults do not have (`check_keys`; exp01 checks
+  each params.tasks.<t> too); JobSpec refuses a SESOI other than {points: X} or {levels: x} at load. exp00's
+  `sesoi: {known_fact_min_correct: 6}` was not a SESOI (nothing read it; the threshold is in its decision_rule) and is
+  gone; exp13's prose `kl_anchor` param became a comment.
+- Budget harvest: N_main 9..12, per_cell 40 + multihop 10 = 50 items per (N, r) for r = 0..8, so every r has the same N
+  mix (N 3..12 made mean N rise from about 7.5 to 10.5 across r). r = 8 needs N >= 9 (k >= 1 at a decision point).
+  Price: budgets below 9 are not in the harvest.
+- exp12 confirm takes harvest and geometry from the pick run's chosen_layer.json (`params.pick`), checks params.layer
+  against it and refuses params.harvest/geometry, all before the model loads; summary.json records harvest, geometry,
+  pick and `finite_readouts` {min, per_condition "arm|lam|target"}. exp13 reads the geometry panel from the steer run's
+  summary (no `geometry` param).
+- `anchor_kl` averages the prompting arm's neutral KL over the held-out targets only (not the extrapolation level).
+- analyse_arms: control comparisons are labelled "<y> beats <x>" / "<x> beats <y>" / "equivalent" (e.g. random_vs_line
+  "line beats random"); `prompting_minus_best` per budget: prompting error minus the best of line, affine, curve,
+  additive (paired, mean_ci).
+- Note for Zach (not changed): the steerability gate counts any error drop, including the pull toward the task mean
+  that every target shares (contrast_efficacy removes it for the layer rule only).
+
+### Simplifications (behaviour-preserving)
+Removed: `geometry.split_half_centroids`, `split_half_noise`, `corrected_curvature` (unused), `generate.kl_next`
+(measure computes KL; the hook-causality test computes it inline), `run.progress`, `readouts._decoded`,
+`chat.last_token`, `base.check_unique` (write_items checks ids), `stats.paired_diff_ci` (exp06/07 use mean_ci of the
+differences: same draws, same small-G rule). One sampler `prompts.per_level(levels, n, seed, total=False)` replaces
+per_level / subsample / spread; `steer.step` is public (pipeline.step gone); `steer.target_error` (synthetic only) is
+`steer.geometric_error`; `analysis.LAMBDA_ARMS = steer.ARMS`; `analysis.arms_at` serves analyse_arms, exp13 and
+explorer_data (at_budget once per arm per budget); exp03/exp06 use `sesoi_of`.
