@@ -1,0 +1,14 @@
+.venv/
+.venv-vllm/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+cache/
+log/
+results/
+data/raw/
+.env
+*.npz
+*.pt
+*.safetensors
