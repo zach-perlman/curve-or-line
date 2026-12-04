@@ -51,14 +51,17 @@ ARMS = {
     "prompting": ORANGE,
     "affine": BLUE,  # the headline line
     "line_point": SKY,
-    "curve": VERMILLION,
-    "curve_proj": VERMILLION,
+    "curve": VERMILLION,  # the headline curve (projection form)
+    "curve_point": VERMILLION,
     "chord": GREEN,
     "snap": GREEN,
+    "snap_lo": GREEN,
+    "snap_hi": GREEN,
     "oracle": INK,
     "additive": GREEN,
 }
-DASH = {"random": "dot", "curve_shuffled": "dash", "curve_proj": "dash", "snap": "dot", "additive": "dashdot"}
+DASH = {"random": "dot", "curve_shuffled": "dash", "curve_point": "dash", "line_point": "dash", "snap": "dot",
+        "snap_lo": "dot", "snap_hi": "dot", "additive": "dashdot"}  # fmt: skip
 FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif'
 
 # JS: swap a figure's light colours for their dark steps when the viewer prefers dark (used by pages.py too).

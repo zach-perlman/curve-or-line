@@ -153,3 +153,19 @@ def test_real_base_tokenizers(key):
     assert (ids[0] == tok.bos_token_id and ids.count(tok.bos_token_id) == 1) if spec.bos else True
     if not spec.system_role and tok.chat_template:  # a base checkpoint may ship no template at all
         assert "You have a budget" in chat.render(tok, spec, chat_item())
+
+
+@pytest.mark.model
+@pytest.mark.parametrize("key", ["qwen3.6-27b", "qwen3.8-27b", "gemma-4-31b-it", "qwen3-8b"])
+def test_real_templates_name_the_verify_call(key):
+    """Round 3: p_check reads verify's first own name token after the template's own call prefix (readouts.py)."""
+    from curveline import readouts
+    from curveline.tasks import budget
+
+    spec = pinned(key)
+    tok = tokenizer(spec)
+    tools = [budget.tool_schema("lookup", "Look up a key.", {"key": "the key"}), budget.VERIFY_TOOL]
+    app, ids = readouts.tool_name_follow(tok, spec, tools, "verify")
+    read = tok.decode([*app, *ids])
+    assert app[0] == readouts.tool_call_ids(tok, spec)[0] and "ver" in tok.decode(list(ids))
+    assert tok.decode(readouts._call_ids(tok, spec, tools, "verify")).startswith(read)

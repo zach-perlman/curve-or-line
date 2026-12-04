@@ -327,7 +327,7 @@ def _coord_run(args: tuple) -> dict[str, Any]:
     }
 
 
-ARMS = steer.POINT_ARMS  # the affine arm is a projection edit with no target point (steer.arm_fn)
+ARMS = steer.POINTS  # target points; the affine arm is a projection edit with none (steer.arm_fn)
 HELD_OUT = (1, 4, 7)  # every third interior level of L = 11 (tasks.base.split_levels(every=3, offset=1))
 
 

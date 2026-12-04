@@ -150,16 +150,19 @@ class Fit:                     # everything the arms need, fitted on training it
     steps: dict[float, float]  # level -> step along `direction` (calibrated line)
     ref: np.ndarray            # ACE-style reference point (e.g. mean of the "off" class); affine uses ref·direction
 def fit(acts: np.ndarray, levels: np.ndarray, *, k_pca=3, ref_mask=None) -> Fit
-def target(fit: Fit, arm: str, level: float, rng=None) -> np.ndarray   # point arms (POINT_ARMS)
+def target(fit: Fit, point: str, level: float, rng=None) -> np.ndarray   # target points (POINTS)
     # line_point: mean + step(level)*direction (the calibrated line as a point; steps interpolated monotonically)
     # curve: point on natural cubic spline through PCA-space centroids
-    # chord: straight between the two neighbouring training centroids; snap: the nearest training centroid
+    # chord: straight between the two neighbouring training centroids; snap_lo / snap_hi: those two centroids
     # random: mean + RMS(training steps) * random unit direction (seeded; the same norm at every level)
-def arm_fn(fit, arm, level, lam, rng=None) -> Callable    # every arm as a lambda-indexed edit:
-    # point arms: replace_fn(target, lam); affine (the HEADLINE line, ACE projection form, only the u-coordinate
-    # moves): h' = h + lam (ref·u + step'(level) - h·u) u; curve_proj (optional): span_fn(pca, curve point, lam)
-# Not fitted: oracle (the true held-out centroid, a ceiling) and curve_shuffled (the curve of a fit on shuffled
-# labels, a negative control) are replacement arms with targets from pipeline.point_targets.
+def arm_fn(fit, arm, level, lam, rng=None) -> Callable    # every arm as a lambda-indexed edit. The HEADLINE pair
+    # shares ACE's projection form, a fraction lam of the way from the same reference: affine (the line) moves only
+    # the u-coordinate, h' = h + lam (ref·u + step'(level) - h·u) u; curve moves only the top-k PCA-span coordinates
+    # of the training centroids, h' = h + lam ((p - h) B^T) B (span_fn), p the spline point. chord, snap_lo and
+    # snap_hi use the curve's form (analysis keeps the better snap per target, a best-case bound). The path-shape
+    # pair is replacement toward a point, replace_fn(target, lam): line_point and curve_point; random too.
+# Not fitted: oracle (the true held-out centroid's span coordinates, a ceiling) and curve_shuffled (the curve of a fit
+# on shuffled labels, its own span, a negative control), in the curve's form, from pipeline.extra_arms.
 def replace_fn(target: np.ndarray, lam: float) -> Callable   # h' = (1 - lam) h + lam * target
 def add_fn(direction: np.ndarray, alpha: float) -> Callable  # secondary additive arm h + alpha v
 def offline_fns(fit, target_acts) -> tuple[Callable, Callable]   # sufficiency swap / necessity mean-ablation of the
@@ -201,7 +204,7 @@ n: {...}
 seeds: [0]
 sesoi: {points: 10}               # X = 10 points (rates) or half a level step (counts)
 kl_budgets: [...]                 # nats; one anchored at the prompting arm's KL on neutral prompts
-layer_rule: "earliest layer within 90% of the max of dev-split CV R2 x line efficacy at fixed small KL"
+layer_rule: "earliest layer within 90% of the max of dev-split CV R2 x affine efficacy at fixed small KL"
 pilot_history: []                 # what ran before this spec and what it showed
 deviations: []                    # dated notes, written before confirmatory numbers are seen
 params: {...}                     # free-form inputs for the script
@@ -232,13 +235,18 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
 - Confidence: agreement over 20 samples, split by correctness; 7-rung within-item context ladder. Geometry (4 Dec) is
   fitted on natural variation under ONE fixed prompt, items binned by measured agreement (refusal: refusal rate); the
   ladder only defines steering targets; a nuisance ladder (behaviour-neutral prompt variants, one per level) gives the
-  curvature floor the real kappa must beat.
+  curvature floor the real kappa must beat. Steering (round 3): fit, held-out bins and target behaviour from the
+  natural bins; the ladder supplies the prompting arm (the same question at the rung mapped to the target bin,
+  params.prompt_rungs) and so a within-question reference (to_prompting); no anchor, primary budget 0.2 nats.
 - Refusal: pilot a ~7-rung strictness ladder, keep rungs monotone within category; borderline/over-refusal data only,
   no CBRN/weapons; completions stay local; no refusal-lowering vectors published. Scorer Qwen3Guard-Gen-0.6B.
-- Arms (4 Dec): the HEADLINE is affine (one direction, ACE projection form) vs curve; line_point (the calibrated line
-  as a replacement point) vs curve is the secondary path-shape comparison; Holm over the primary set only. Controls:
-  random (median of 10 directions), prompting, unsteered, additive, oracle (ceiling), snap, chord, curve_shuffled
-  (negative), persistence at L+4 / L+8, QA accuracy beside KL. No gradient-optimised line. Matched KL (budgets below
+- Arms (4 Dec, round 3): the HEADLINE is affine vs curve in ONE edit form, both ACE projections from the same
+  reference (affine: the u-coordinate; curve: the top-3 PCA-span coordinates of the training centroids); line_point
+  vs curve_point (both replacement points) is the secondary path-shape comparison; Holm over the primary set only.
+  Bounds and checks of the curve, in its form: oracle (ceiling), snap (better of both neighbours, a best-case bound),
+  chord, curve_shuffled (negative). Controls: random (median of 10 directions, each calibrated to the KL budgets),
+  prompting, unsteered, additive, persistence at L+4 / L+8, QA accuracy beside KL. No gradient-optimised line. The
+  layer rule scores the affine arm. Matched KL (budgets below
   the lambda grid: no verdict); the margin is half the mean behaviour gap between neighbouring training levels on
   unsteered dev data, frozen by the pick; TOST at that margin behind a steerability gate and the months positive
   control (Gate A's months must be "curve better"); cluster bootstrap over base transcripts within templates

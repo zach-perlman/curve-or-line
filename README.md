@@ -18,8 +18,9 @@ The order of runs, gates and what to read at each step: [docs/RUNBOOK.md](docs/R
 ## Layout
 ```
 src/curveline/      library: models, chat (thinking off), hooks (block-output edits in fp32), generate, readouts,
-                    agent (tool loop), sample (vLLM, unsteered only), geometry, steer (arms: affine, line_point,
-                    curve, chord, snap, random), stats, pipeline (stages) with prompts / passes / analysis / report,
+                    agent (tool loop), sample (vLLM, unsteered only), geometry, steer (arms: affine, curve,
+                    curve_point, line_point, chord, snap, random), stats, pipeline (stages) with prompts / passes /
+                    analysis / report,
                     run (job specs, manifests), pages (raw-example pages, explorers), plotting (Plotly)
 src/curveline/tasks budget, lists, confidence, refusal, linepos, months, neutral, qa (held-out QA for capability
                     damage); length and abc are parked

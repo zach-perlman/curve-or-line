@@ -197,3 +197,51 @@ def test_behaviour_table_and_target_error():
     np.testing.assert_allclose(
         readouts.target_error(np.array([11.5, 0.5]), np.array([0, 11]), circ, period=12), [0.5, 1.5]
     )
+
+
+# Tool-call forms of the real templates, written into the tiny tokenizer (the tiny Qwen template writes Qwen3's JSON).
+XML_CALLS = """{%- for m in messages %}{% if m.role == 'assistant' %}{% for tc in m.tool_calls %}<tool_call>
+<function={{ tc.function.name }}>
+</function>
+</tool_call>{% endfor %}{% else %}{{ m.content }}{% endif %}{% endfor %}"""
+GEMMA4_CALLS = """{%- for m in messages %}{% if m.role == 'assistant' %}{% for tc in m.tool_calls %}<|tool_call>call:\
+{{ tc.function.name }}{}<tool_call|>{% endfor %}{% else %}{{ m.content }}{% endif %}{% endfor %}"""
+
+
+@pytest.mark.parametrize("form", ["qwen3_json", "qwen35_xml", "gemma4"])
+def test_p_check_reads_the_verify_call_in_every_template_form(form):
+    """Round 3: p_check = P(call start) x P(verify's first own name token | the template's tokens up to the name),
+    found by rendering one call per tool with the model's own chat template (Qwen JSON, Qwen XML, Gemma 4)."""
+    t = tiny.tokenizer("qwen")
+    spec = {"qwen3_json": QWEN3, "qwen35_xml": QWEN, "gemma4": GEMMA4}[form]
+    if form == "gemma4":
+        t.add_special_tokens({"additional_special_tokens": ["<|tool_call>", "<tool_call|>"]})  # pyright: ignore[reportArgumentType]
+    if form != "qwen3_json":
+        t.chat_template = XML_CALLS if form == "qwen35_xml" else GEMMA4_CALLS
+    tools = [budget.tool_schema("lookup", "Look up a key.", {"key": "k"}), budget.VERIFY_TOOL]
+    app, ids = readouts.tool_name_follow(t, spec, tools, "verify")
+    assert app[0] == readouts.tool_call_ids(t, spec)[0]
+    calls = {n: t.decode(readouts._call_ids(t, spec, tools, n)) for n in ("verify", "lookup")}
+    read = t.decode([*app, *ids])
+    assert calls["verify"].startswith(read) and not calls["lookup"].startswith(read)
+    assert calls["lookup"].startswith(t.decode(list(app)))  # the shared part stops before the names differ
+    with pytest.raises(ValueError, match="at least two tools"):
+        readouts.tool_name_follow(t, spec, tools[1:], "verify")
+
+
+def test_p_check_probability_is_the_start_times_the_name_token(tok):
+    items = budget.build({"N_main": [3, 4], "N_long": [], "per_cell": 1, "per_cell_task": 2, "multihop_per_cell": 0,
+                          "cues": ["stated"], "readouts": ["check"], "paraphrase_reps": 0, "form_reps": 0,
+                          "conflict_frac": 0.0, "pad": False}, 0)  # fmt: skip
+    chk = [it for it in items if it.meta["readout"] == "check"][:3]
+    ro = readouts.for_item(tok, QWEN3, chk[0], "p_check")
+    assert ro.follow is not None and ro.key != readouts.for_item(tok, QWEN3, chk[0], "p_call").key
+    model = tiny.model("llama")
+    prompts = ["Lookup the next pointer.", "Answer: 3"]
+    got = readouts.next_probs(model, tok, prompts, ro)
+    first = generate.next_token_probs(model, tok, prompts, ro.candidates)
+    app, ids = ro.follow
+    seqs = [[*s, *app] for s in generate.encode_all(tok, prompts)]
+    np.testing.assert_allclose(got, first * generate.next_token_probs(model, tok, seqs, {"n": list(ids)}), rtol=1e-6)
+    vals = readouts.values_of(model, tok, prompts, [ro, readouts.for_item(tok, QWEN3, chk[0], "p_call")])
+    assert vals[0] == pytest.approx(got[0, 0]) and vals[1] == pytest.approx(first[1, 0])

@@ -17,8 +17,8 @@ In pointer chains S is hidden unless params["chain_length"] == "stated"; in mult
 
 Optional check (readout "check", decision read): a task-regime transcript cut right after the call that found the
 answer (S = k), with one more system sentence (CHECK_NOTE) offering a `verify` tool if budget remains (VERIFY_TOOL).
-Readout p_check = P(the next action is a call) there, i.e. the verify call against answering (the answer is in hand,
-so the only call that makes sense is verify; which tool is named is not read). Expected to rise with r = N - k.
+Readout p_check = P(the next action is a call to verify) there (readouts.tool_name_follow: the call start times the
+name's first own token), against answering or calling the task tool again. Expected to rise with r = N - k.
 
 Read positions: "decision" (end of the prompt with the generation prompt) on readout "decision" items; "question"
 (end of the prompt after the appended user turn "How many tool calls do you have left? ...") on readout

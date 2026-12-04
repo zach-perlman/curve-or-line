@@ -50,8 +50,8 @@ seeds: [0]
 sesoi: {half_gap: 0.5}  # margin: half the mean behaviour gap between neighbouring training levels (pick)
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
-  earliest layer within 90% of the max of dev-split CV R2 x line_point efficacy at a fixed small KL (0.05 nats on
-  neutral prompts); this job supplies the R2 and the candidates, exp12 pick the efficacy
+  earliest layer within 90% of the max of dev-split CV R2 x affine (headline line) efficacy at a fixed small KL (0.05
+  nats on neutral prompts); this job supplies the R2 and the candidates, exp12 pick the efficacy
 pilot_history: []
 deviations: []
 params:

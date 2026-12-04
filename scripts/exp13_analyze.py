@@ -9,12 +9,15 @@ interpolated between the two lambdas that bracket the budget; a budget below an 
 cluster bootstrap (the steer run's clusters within strata; fewer than 30 clusters: the wider of that and a t interval
 on cluster means) -> stats.decide with the margin (spec sesoi {half_gap: f}: f x the mean behaviour gap between
 neighbouring training levels on unsteered dev rows, frozen by the pick; {points}/{levels}: a fixed SESOI): affine vs
-curve (PRIMARY: the one-direction ACE line against the curve) and line_point vs curve (secondary: does the path
-shape matter), both behind the steerability gate (unsteered error minus the better arm's must exceed the margin, else
+curve (PRIMARY, one edit form: the line's u-coordinate against the curve's PCA-span coordinates, both projections
+from the same reference) and line_point vs curve_point (secondary: does the path shape matter, both replacement
+points), both behind the steerability gate (unsteered error minus the better arm's must exceed the margin, else
 "not steerable"); random (the median of its directions) / unsteered / prompting / additive vs affine and chord /
-snap / curve_shuffled / oracle vs curve as controls (labelled "<y> beats <x>" / "equivalent"); prompting minus the
-best steering arm; QA accuracy per arm beside the KL; Holm across params.family (the primary set); share of pairs
-moved the wrong way; the extrapolation level apart; rows needed for a 90% CI of width 2 x margin per gated comparison.
+snap (the better neighbour, a best-case bound) / curve_shuffled / oracle vs curve as controls (labelled "<y> beats
+<x>" / "equivalent"); prompting minus the best steering arm; each arm's distance to the prompting arm's readout on
+the same row (to_prompting); QA accuracy per arm beside the KL; Holm across params.family (the primary set); share
+of pairs moved the wrong way; the extrapolation level apart; rows needed for a 90% CI of width 2 x margin per gated
+comparison.
 Positive control (params.gate_a, an exp01 run): a "line enough" stands only if that run's months comparison
 (tasks.months.positive_control) is "curve better" at its own margin; otherwise it reads "undetermined: positive
 control not passed" (analysis.positive_control).
@@ -72,15 +75,16 @@ def gate_a_run(pattern: str | None, smoke: bool) -> Path | None:
 def decision_text(a: dict[str, Any], budget: str) -> tuple[str, str]:
     """(result, verdict) lines for the decision card and the gate note: the primary comparison first."""
     cmp = a["by_budget"][budget]["comparisons"]
-    prim, sec = cmp.get("affine_vs_curve", {}), cmp.get("line_point_vs_curve", {})
+    prim, sec = cmp.get("affine_vs_curve", {}), cmp.get("line_point_vs_curve_point", {})
     holm = {h["comparison"]: h for h in a.get("holm", [])}
     result = (
-        f"affine - curve (primary) at {budget}: {report.fmt(prim)}; line_point - curve (secondary): "
+        f"affine - curve (primary) at {budget}: {report.fmt(prim)}; line_point - curve_point (secondary): "
         f"{report.fmt(sec)}; Holm (primary set): "
         + ", ".join(f"{k} line_enough={v['line_enough']} curve_better={v['curve_better']}" for k, v in holm.items())
     )
     verdict = (
-        f"{prim.get('verdict', 'n/a')} (affine vs curve, primary); {sec.get('verdict', 'n/a')} (line_point vs curve)"
+        f"{prim.get('verdict', 'n/a')} (affine vs curve, primary); "
+        f"{sec.get('verdict', 'n/a')} (line_point vs curve_point)"
     )
     return result, verdict
 
@@ -220,6 +224,16 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         (f"moved the wrong way, {arm} (....{arm}.moved_wrong_way)", report.fmt(v["moved_wrong_way"]))
         for arm, v in at_main.items()
     ]
+    numbers += [
+        (
+            f"distance to the prompting arm's readout, same row, {arm} (....{arm}.to_prompting)",
+            report.fmt(v["to_prompting"]),
+        )
+        for arm, v in at_main.items()
+        if v.get("to_prompting")
+    ]
+    if "snap" in at_main and "chosen" in at_main["snap"]:
+        numbers.append(("snap: the better neighbour per target (....snap.chosen)", str(at_main["snap"]["chosen"])))
     numbers += [
         (f"{name} at {main_budget} (heldout.by_budget.{main_budget}.comparisons.{name})", report.fmt(c))
         for name, c in a["by_budget"][main_budget]["comparisons"].items()

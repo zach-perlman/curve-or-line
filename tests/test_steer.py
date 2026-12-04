@@ -255,8 +255,8 @@ def test_leakage_check() -> None:
 
 
 def test_chord_and_snap_targets():
-    """Decision 4 Dec: chord = straight between the two neighbouring training centroids; snap = the nearest training
-    centroid (a tie goes to the lower level)."""
+    """Chord = straight between the two neighbouring training centroids; snap_lo / snap_hi = those two centroids
+    (round 3: both neighbours are run and analysis keeps the better, so every-third splits never tie)."""
     lv = np.repeat([0.0, 2.0, 3.0, 6.0], 10)
     X = np.random.default_rng(0).standard_normal((40, 8)) + np.outer(lv**2, np.eye(8)[0])
     f = steer.fit(X, lv)
@@ -264,18 +264,27 @@ def test_chord_and_snap_targets():
     np.testing.assert_allclose(steer.target(f, "chord", 1.0), 0.5 * c[0.0] + 0.5 * c[2.0])
     np.testing.assert_allclose(steer.target(f, "chord", 4.5), 0.5 * c[3.0] + 0.5 * c[6.0])
     np.testing.assert_allclose(steer.target(f, "chord", 7.0), c[6.0] + (c[6.0] - c[3.0]) / 3)  # the end chord extended
-    np.testing.assert_allclose(steer.target(f, "snap", 1.0), c[0.0])  # tie between 0 and 2: the lower level
-    np.testing.assert_allclose(steer.target(f, "snap", 5.0), c[6.0])
-    assert set(steer.POINT_ARMS) == {"line_point", "curve", "random", "chord", "snap"}
+    np.testing.assert_allclose(steer.target(f, "snap_lo", 1.0), c[0.0])
+    np.testing.assert_allclose(steer.target(f, "snap_hi", 1.0), c[2.0])
+    np.testing.assert_allclose(steer.target(f, "snap_hi", 7.0), c[6.0])  # beyond the range: the end pair
+    assert set(steer.POINTS) == {"line_point", "curve", "random", "chord", "snap_lo", "snap_hi"}
 
 
-def test_curve_proj_moves_only_the_pca_span():
+def test_headline_curve_and_its_bounds_move_only_the_pca_span():
+    """Round 3: the headline curve (and chord, snap) share the affine arm's projection form: only the coordinates in
+    the centroids' PCA span move, to the target point's; curve_point is the replacement form of the same point."""
     lv = np.repeat(np.arange(6.0), 20)
     rng = np.random.default_rng(0)
     X = rng.standard_normal((120, 10)) + np.outer(np.cos(lv), np.eye(10)[0]) + np.outer(np.sin(lv), np.eye(10)[1])
     f = steer.fit(X, lv, k_pca=2)
     h = rng.standard_normal((4, 10))
-    out = steer.arm_fn(f, "curve_proj", 2.5, 1.0)(h)
     P = f.pca.T @ f.pca
-    np.testing.assert_allclose((out - h) @ (np.eye(10) - P), 0, atol=1e-10)  # nothing outside the span moves
-    np.testing.assert_allclose(out @ P, np.broadcast_to(steer.target(f, "curve", 2.5) @ P, (4, 10)), atol=1e-10)
+    for arm in steer.SPAN_ARMS:
+        out = steer.arm_fn(f, arm, 2.5, 1.0)(h)
+        np.testing.assert_allclose((out - h) @ (np.eye(10) - P), 0, atol=1e-10)  # nothing outside the span moves
+        np.testing.assert_allclose(out @ P, np.broadcast_to(steer.target(f, arm, 2.5) @ P, (4, 10)), atol=1e-10)
+    half = steer.arm_fn(f, "curve", 2.5, 0.5)(h)
+    np.testing.assert_allclose(half, h + 0.5 * (steer.arm_fn(f, "curve", 2.5, 1.0)(h) - h), atol=1e-10)
+    point = steer.arm_fn(f, "curve_point", 2.5, 1.0)(h)
+    np.testing.assert_allclose(point, np.broadcast_to(steer.target(f, "curve", 2.5), (4, 10)), atol=1e-10)
+    assert set(steer.ARMS) == {"random", "line_point", "affine", "curve", "curve_point", "chord", "snap"}

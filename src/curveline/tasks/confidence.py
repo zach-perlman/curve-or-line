@@ -350,9 +350,18 @@ def ladder(rec: dict, pool: Sequence[dict], rng: np.random.Generator, rungs: Seq
 
 
 def record_items(rec: dict, pool: Sequence[dict], rng: np.random.Generator, *, rungs: Sequence[str] = RUNGS,
-                 formats: Sequence[str] = ("abstain", "binary"), arm_X: Sequence[int] = ()) -> list[Item]:  # fmt: skip
+                 formats: Sequence[str] = ("abstain", "binary"), arm_X: Sequence[int] = (),
+                 ladder_rungs: Sequence[str] = ()) -> list[Item]:  # fmt: skip
+    """The record's items at `rungs`; with `ladder_rungs`, each item also carries the user prompt of the record at
+    those rungs in its format (gold["ladder"]: rung -> prompt; a graded rung keeps its first grade) for prompt_arm."""
     items = []
-    for v in ladder(rec, pool, rng, rungs):
+    wanted = list(rungs) if not ladder_rungs else [r for r in RUNGS if r in rungs or r in ladder_rungs]
+    variants = ladder(rec, pool, rng, wanted)
+    others: dict[str, dict] = {}
+    for v in variants:
+        if v["rung"] in ladder_rungs:
+            others.setdefault(v["rung"], v)
+    for v in [v for v in variants if v["rung"] in rungs]:
         tag = v["rung"] + (f"-{v['grade']}" if v.get("grade") else "")
         for fmt in formats:
             for X in [None, *arm_X]:
@@ -367,7 +376,9 @@ def record_items(rec: dict, pool: Sequence[dict], rng: np.random.Generator, *, r
                     template=rec["id"], messages=[{"role": "user", "content": content}], levels=levels,
                     level_key="rung", read=["decision"],
                     gold={"answer": rec["answer"], "aliases": rec["aliases"], "context_answer": v.get("context_answer"),
-                          "choices": BINARY_CHOICES if fmt == "binary" else None},
+                          "choices": BINARY_CHOICES if fmt == "binary" else None,
+                          **({"ladder": {r: user_prompt(rec["question"], passage=o.get("passage"), hint=o.get("hint"),
+                                                        fmt=fmt) for r, o in others.items()}} if ladder_rungs else {})},
                     meta={"source": rec["source"], "rung_name": v["rung"], "grade": v.get("grade"), "format": fmt,
                           "control": bool(v.get("control")), "atype": rec["atype"], "prop": rec.get("prop"),
                           "pop_bin": rec.get("pop_bin"), "arm": "prompt" if X is not None else None},
@@ -383,6 +394,7 @@ DEFAULTS: dict = {
     "rungs": list(RUNGS),
     "formats": ["abstain", "binary"],
     "arm_X": [],  # prompting arm thresholds, e.g. [50, 70, 90]
+    "ladder_rungs": [],  # natural-variation harvest: rungs whose prompts each item carries for prompt_arm
 }
 
 
@@ -406,8 +418,24 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
     rng = np.random.default_rng(seed + 1)
     items: list[Item] = []
     for rec in recs:
-        items += record_items(rec, recs, rng, rungs=p["rungs"], formats=p["formats"], arm_X=p["arm_X"])
+        items += record_items(rec, recs, rng, rungs=p["rungs"], formats=p["formats"], arm_X=p["arm_X"],
+                              ladder_rungs=p["ladder_rungs"])  # fmt: skip
     return items
+
+
+def prompt_arm(item: Item, rung: str) -> Item:
+    """Prompting arm of a natural-variation item (one fixed prompt, levels = measured bins): the same question at
+    ladder rung `rung`, from the prompts stored at build time (params.ladder_rungs; the item's own rung is its own
+    prompt). pipeline maps each target bin to a rung (params.prompt_rungs)."""
+    ladder_prompts = {item.meta.get("rung_name"): item.msgs[0]["content"], **(item.gold.get("ladder") or {})}
+    if rung not in ladder_prompts:
+        raise ValueError(
+            f"item {item.id!r} carries no {rung!r} prompt (task_params.ladder_rungs: {sorted(ladder_prompts)})"
+        )
+    return Item(id=f"{item.id}-arm-{rung}", task="confidence", template=item.template,
+                messages=[{"role": "user", "content": ladder_prompts[rung]}], levels=dict(item.levels),
+                level_key=item.level_key, read=list(item.read), gold=dict(item.gold),
+                meta={**item.meta, "arm": "prompt", "arm_rung": rung, "eval_only": True})  # fmt: skip
 
 
 def gate_items(params: dict | None = None, seed: int = 0) -> list[Item]:

@@ -5,12 +5,17 @@ Conventions
 - Candidate sets come from the model's own tokenizer, never from hard-coded ids: the first token of each string, with
   and without a leading space; an id two labels share (a bare space before a digit, say) is dropped from both,
   because it cannot tell them apart. "Stop" readouts use EOS plus the family's end-of-turn tokens (END_OF_TURN) found
-  in the vocabulary; p_call uses the family's tool-call start token (TOOL_CALL). Prefix readouts (p_newline, p_bar)
-  sum every vocabulary entry whose text starts with the prefix (Qwen glues "|" to letters: "|A").
+  in the vocabulary; p_call uses the family's tool-call start token (TOOL_CALL). p_check is P(the next action is a
+  verify call) = P(start) x P(verify's first own name token | the prompt, the start and the template's tokens up to
+  the name), the second factor from one more forward (Readout.follow). The tokens up to the name come from the
+  model's own chat template (tool_name_follow renders one call per tool and keeps the common token prefix), so
+  Qwen's JSON and XML forms and Gemma 4's "call:NAME{" are found the same way; the format tokens between the start
+  and the name are taken as given (probability 1: the template forces them). Prefix readouts (p_newline, p_bar) sum
+  every vocabulary entry whose text starts with the prefix (Qwen glues "|" to letters: "|A").
 - A readout's columns are its labels (next_probs, probs_at). `Readout.value` turns them into one number per row:
   to_level when set (digits: expected answer; months: circular mean index), else the first label's share of all
-  labels (p_end, binary p_abstain), or its plain probability for a one-label readout (p_call, p_newline, p_bar,
-  p_refuse).
+  labels (p_end, binary p_abstain), or its plain probability for a one-label readout (p_call, p_check, p_newline,
+  p_bar, p_refuse).
 - digits: answers "0".."max_n" to "how many ...?". Qwen and Gemma split numbers into digits, so two-digit answers
   need a second forward: next_probs appends each tens digit and reads the next token (P(12) = P("1") P("2" | "1"),
   P(1) = P("1") (1 - P(any digit | "1"))). generate.next_token_probs on a digits readout gives first tokens only.
@@ -75,6 +80,13 @@ class Readout:
     candidates: dict[str, list[int]]  # label -> token ids (summed probability)
     to_level: Callable[[np.ndarray], np.ndarray] | None = None  # probs [n, k] -> achieved level estimate [n]
     max_n: int | None = None  # digits only: columns are the answers 0..max_n (next_probs)
+    # (appended ids, ids): one-label readouts times P(ids | prompt + appended), from a second forward (p_check)
+    follow: tuple[tuple[int, ...], tuple[int, ...]] | None = None
+
+    @property
+    def key(self) -> tuple:
+        """Equal readouts have equal keys (rows group by readout)."""
+        return (self.name, self.max_n, tuple((k, tuple(v)) for k, v in self.candidates.items()), self.follow)
 
     @property
     def labels(self) -> list[str]:
@@ -179,6 +191,35 @@ def tool_call_ids(tok: Any, spec: ModelSpec) -> list[int]:
     return _found(tok, [tool_call_markers(tok, spec)[0]])
 
 
+def _call_ids(tok: Any, spec: ModelSpec, tools: Sequence[dict], name: str) -> list[int]:
+    """Token ids of one call to `name` as the chat template writes it in an assistant turn, from the call start on."""
+    start, _ = tool_call_markers(tok, spec)
+    call = {"type": "function", "function": {"name": name, "arguments": {}}}
+    msgs = [{"role": "user", "content": "x"}, {"role": "assistant", "content": "", "tool_calls": [call]}]
+    text = tok.apply_chat_template(msgs, tools=list(tools), tokenize=False, **spec.chat_kwargs)
+    if start not in text:
+        raise ValueError(f"the {spec.family} chat template writes no {start!r} for an assistant tool call")
+    return _ids(tok, text[text.rindex(start) :])
+
+
+def tool_name_follow(
+    tok: Any, spec: ModelSpec, tools: Sequence[dict], name: str
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """(appended, ids) for P(a call to `name`): appended = the call start and the template's tokens up to the tool
+    names (the longest token prefix the calls to every tool in `tools` share), ids = `name`'s next token there, which
+    no other tool's call has at that position."""
+    names = [t["function"]["name"] for t in tools]
+    if name not in names or len(names) < 2:
+        raise ValueError(f"{name!r} must be one of at least two tools, got {names}")
+    calls = {n: _call_ids(tok, spec, tools, n) for n in names}
+    mine = calls[name]
+    j = min(next((i for i, (a, b) in enumerate(zip(mine, c, strict=False)) if a != b), min(len(mine), len(c)))
+            for n, c in calls.items() if n != name)  # fmt: skip
+    if j >= len(mine) or any(len(c) > j and c[j] == mine[j] for n, c in calls.items() if n != name):
+        raise ValueError(f"the calls to {name!r} and another tool share their first name token: {names}")
+    return tuple(mine[:j]), (mine[j],)
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # Readouts
 # ---------------------------------------------------------------------------------------------------------------
@@ -223,8 +264,12 @@ def for_item(
     decade_cover of the item's N (budget) or K (lists). strict=False: see first_ids (smoke runs only)."""
     if item.task not in TASKS_OF.get(which, ()):
         raise ValueError(f"readout {which!r} is not defined for task {item.task!r} (item {item.id!r})")
-    if which in ("p_call", "p_check"):  # p_check: a call on an optional-check item is the verify call
+    if which == "p_call":
         return Readout(which, {"call": tool_call_ids(tok, spec)})
+    if which == "p_check":  # P(start) x P(verify's name token | start and the template's tokens up to the name)
+        return Readout(
+            which, {"call": tool_call_ids(tok, spec)}, follow=tool_name_follow(tok, spec, item.tools or [], "verify")
+        )
     if which == "digits":
         if max_n is None:
             size = item.levels.get("N", item.levels.get("K"))
@@ -300,9 +345,16 @@ def next_probs(
     bs: int = 8,
 ) -> np.ndarray:
     """[n, len(ro.labels)] probability of each label at the next position (digits: of each answer 0..max_n, with
-    a second forward per tens digit). `edits` as for generate.next_token_probs."""
+    a second forward per tens digit; ro.follow: times P(its ids) after the appended tokens, a second forward). `edits`
+    as for generate.next_token_probs."""
     seqs = generate.encode_all(tok, prompts)
     first = generate.next_token_probs(model, tok, seqs, ro.candidates, edits=edits, bs=bs)
+    if ro.follow is not None:
+        app, ids = ro.follow
+        second = generate.next_token_probs(
+            model, tok, [[*s, *app] for s in seqs], {"name": list(ids)}, edits=_appended(edits, len(app)), bs=bs
+        )
+        return first * second
     if ro.max_n is None:
         return first
     out = np.zeros((len(seqs), ro.max_n + 1))
@@ -353,6 +405,20 @@ def probs_at(
         probs = logits.softmax(-1)
         for j, p in enumerate(want):
             out.append(np.stack([probs[j, : len(p)][:, s].sum(-1).double().numpy() for s in sets], -1))
+    return out
+
+
+def values_of(
+    model: Any, tok: Any, prompts: Sequence[generate.Prompt], ros: Sequence[Readout], *, bs: int = 8
+) -> np.ndarray:
+    """Readout value of each prompt under its own readout (prompts with equal readouts share passes)."""
+    out = np.full(len(prompts), math.nan)
+    groups: dict[tuple, list[int]] = {}
+    for i, ro in enumerate(ros):
+        groups.setdefault(ro.key, []).append(i)
+    for idx in groups.values():
+        ro = ros[idx[0]]
+        out[idx] = ro.value(next_probs(model, tok, [prompts[i] for i in idx], ro, bs=bs))
     return out
 
 

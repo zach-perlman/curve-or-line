@@ -3,9 +3,11 @@ steering pass on a tiny model (CPU, no network)."""
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -229,16 +231,16 @@ def test_zero_edits_change_nothing_through_the_steering_pass():
         ros=ros,
         neutral=nrows,
         targets=[1.0],
-        arms=["random", "line_point", "affine", "curve", "chord", "snap", "oracle", "additive"],
+        arms=["random", "line_point", "affine", "curve", "curve_point", "chord", "snap", "oracle", "additive"],
         lams=[0.0],
         mults=[0.0],
         table=table,
-        point_targets={"oracle": {1.0: acts.mean(0)}},
+        extra={"oracle": lambda t, lam: steer.span_fn(fit.pca, acts.mean(0), lam)},
         random_dirs=2,
         bs=3,
     )
-    assert len(res["arm"]) == 10 and np.allclose(res["value"], res["value0"][None]) and not res["kl_task"].any()
-    assert {"random_0", "random_1", "oracle", "chord", "snap"} <= set(res["arm"].tolist())
+    assert len(res["arm"]) == 12 and np.allclose(res["value"], res["value0"][None]) and not res["kl_task"].any()
+    assert {"random_0", "random_1", "oracle", "chord", "snap_lo", "snap_hi", "curve_point"} <= set(res["arm"].tolist())
     assert not res["kl_neutral"].any()
     one = passes.steer_eval(
         model,
@@ -507,7 +509,7 @@ def test_margin_is_half_the_mean_gap_between_neighbouring_training_levels():
 
 def test_line_enough_needs_the_months_positive_control():
     grid = {0.005: 0.01, 0.01: 0.02, 0.02: 0.04}
-    strong = _arms_res({"affine": 0.5, "curve": 0.5, "line_point": 0.5}, grid)
+    strong = _arms_res({"affine": 0.5, "curve": 0.5, "line_point": 0.5, "curve_point": 0.5}, grid)
 
     def run(gate_a: dict | None) -> tuple[dict, dict]:
         a = analysis.analyse_arms(strong, budgets={"b": 0.03}, sesoi=0.10, table=TABLE,
@@ -516,7 +518,7 @@ def test_line_enough_needs_the_months_positive_control():
 
     a, pc = run(None)
     assert not pc["passed"] and not a["holm"][0]["line_enough"]
-    for name in ("affine_vs_curve", "line_point_vs_curve"):
+    for name in ("affine_vs_curve", "line_point_vs_curve_point"):
         assert a["by_budget"]["b"]["comparisons"][name]["verdict"] == "undetermined: positive control not passed"
     failed = {"tasks": {"months": {"positive_control": {"verdict": "line enough"}}}}
     assert not run(failed)[1]["passed"]
@@ -608,3 +610,141 @@ def test_nuisance_ladder_variants_keep_the_item_together():
     assert last_user.startswith(prompts.NUISANCE_PREFIXES[1]) and lad[1].level_key == "variant"
     with pytest.raises(ValueError):
         prompts.nuisance_ladder(items, 1)
+
+
+def test_snap_keeps_the_better_neighbour_per_target():
+    """Round 3: snap runs to both neighbouring training centroids; analysis keeps the better one per target (a
+    best-case bound), so every-third splits never tie."""
+    grid = {0.05: 1.0, 0.1: 2.0}
+    res = _arms_res({"snap_lo": 0.2, "snap_hi": 0.6, "curve": 0.5}, grid)
+    lo_at_1 = (res["arm"] == "snap_lo") & (res["target"] == 1.0)
+    res["error"][lo_at_1] = 0.0  # snap_lo is perfect at target 1 only
+    m = analysis.arms_at(res, 1.5)
+    assert m["snap"]["chosen"] == {1.0: "snap_lo", 4.0: "snap_hi", 7.0: "snap_hi"}
+    hi = analysis.at_budget(res, "snap_hi", 1.5)
+    at1 = m["snap"]["target"] == 1.0
+    assert not m["snap"]["error"][at1].any() and np.allclose(m["snap"]["error"][~at1], hi["error"][~at1])
+    a = analysis.analyse_arms(res, budgets={"b": 1.5}, sesoi=0.1, table=TABLE, n_boot=200)
+    assert a["by_budget"]["b"]["arms"]["snap"]["chosen"][4.0] == "snap_hi"
+    assert "snap_vs_curve" in a["by_budget"]["b"]["comparisons"]
+    fr = analysis.frontier(res)
+    assert {"snap_lo", "snap_hi"} <= set(fr) and "snap" not in fr
+
+
+def test_random_directions_are_calibrated_to_the_budgets(monkeypatch):
+    """Round 3: each random direction runs in full only at the lambdas that bracket each budget on a few rows (plus
+    one on each side), so the random arm costs about one arm per budget."""
+    lams = [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
+    monkeypatch.setattr(passes, "measure", lambda *a, fn_of, **k: {"kl": np.full(4, fn_of(0) ** 2)})  # KL = lam^2
+
+    def cal(budgets: list[float]) -> list[float]:
+        rows: Any = [None] * 4  # the fake measure reads only fn_of
+        return passes.calibrate(None, None, rows, cast(Any, None), lambda lam: cast(Any, lam), lams, budgets, layer=0)
+
+    assert cal([0.05]) == [0.1, 0.2, 0.35, 0.5]  # 0.05 lies between 0.2^2 and 0.35^2
+    assert cal([0.05, 0.2]) == [0.1, 0.2, 0.35, 0.5, 0.75]
+    assert cal([5.0]) == [0.75, 1.0] and cal([1e-6]) == [0.005, 0.01]  # capped / unreached ends
+
+
+def test_random_arm_runs_once_per_direction_for_every_target():
+    model, tok = tiny.model("llama"), tiny.tokenizer("qwen")
+    rows = prompts.make_rows(tok, QWEN, _budget_items(4), read="decision")
+    ros = [readouts.for_item(tok, QWEN, it, "p_call") for it in _budget_items(4)]
+    nrows = prompts.neutral_rows(tok, QWEN, prompts.neutral_items(QWEN, 4), positions=1)
+    acts = passes.harvest(model, tok, rows, [1], {})[0][1]
+    fit = analysis.fit_arms(acts, prompts.levels_of(rows), None, k_pca=2)
+    table = readouts.behaviour_table(np.linspace(0, 1, len(rows)), prompts.levels_of(rows))
+    lams = [0.001, 0.01, 0.1, 0.5, 1.0]
+    res = passes.steer_eval(model, tok, layer=1, fit=fit, rows=rows, ros=ros, neutral=nrows, targets=[1.0, 2.0],
+                            arms=["random"], lams=lams, table=table, random_dirs=2, budgets=[1e-3], calib_rows=3,
+                            bs=4)  # fmt: skip
+    for d in ("random_0", "random_1"):
+        at = res["arm"] == d
+        used = sorted({float(x) for x in res["lam"][at]})
+        assert set(used) < set(lams) and at.sum() == 2 * len(used)  # every kept lambda, once per target
+        one, two = (at & (res["target"] == t) for t in (1.0, 2.0))
+        np.testing.assert_allclose(res["value"][one], res["value"][two])  # the same edit for every level
+        assert not np.allclose(res["error"][one], res["error"][two])  # scored against each target
+
+
+def test_headline_bounds_take_the_curves_projection_form():
+    """Round 3: oracle (the true held-out centroid) and curve_shuffled (a curve fitted on shuffled labels) move only
+    the coordinates of their fit's PCA span, like the headline curve."""
+    rng = np.random.default_rng(0)
+    lv = np.repeat(np.arange(6.0), 20)
+    X = rng.standard_normal((120, 8)) + np.outer(np.cos(lv), np.eye(8)[0]) + np.outer(np.sin(lv), np.eye(8)[1])
+    off = rng.standard_normal((10, 8))
+    h = pipeline.Harvest([prompts.Row(f"r{i}", f"r{i}", "t", "decision", float(q), [1]) for i, q in enumerate(lv)],
+                         [prompts.Row(f"n{i}", f"n{i}", "n", "decision", math.nan, [1], -1) for i in range(10)], [0],
+                         {0: X}, {0: off}, {}, {})  # fmt: skip
+    ctx = pipeline.Ctx(None, None, QWEN, {}, {**pipeline.DEFAULTS, "k_pca": 2}, 0)
+    train = np.isin(lv, [0.0, 2.0, 3.0, 5.0])
+    fit = analysis.fit_arms(X[train], lv[train], off, k_pca=2)
+    ex = pipeline.extra_arms(ctx, h, fit, 0, train, [1.0, 4.0])
+    x = rng.standard_normal((3, 8))
+    P = fit.pca.T @ fit.pca
+    out = ex["oracle"](1.0, 1.0)(x)
+    np.testing.assert_allclose((out - x) @ (np.eye(8) - P), 0, atol=1e-10)
+    np.testing.assert_allclose(out @ P, np.broadcast_to(X[lv == 1.0].mean(0) @ P, (3, 8)), atol=1e-10)
+    shuf = ex["curve_shuffled"](1.0, 1.0)(x)
+    assert not np.allclose(shuf, x) and not np.allclose(shuf, steer.arm_fn(fit, "curve", 1.0, 1.0)(x))
+
+
+def test_natural_variation_prompting_arm_is_the_ladder_rung_of_the_target_bin():
+    """Round 3: confidence / refusal levels are measured bins under one fixed prompt; the prompting arm rewrites the
+    question at the ladder rung params.prompt_rungs maps to the target bin. A rewrite has no neutral rows (no anchor),
+    and its KL there is unknown, not 0."""
+    from curveline.tasks import confidence, refusal
+
+    rec = {"id": "q:0", "source": "triviaqa", "question": "Who wrote Emma?", "answer": "Austen",
+           "aliases": ["Austen"], "atype": "entity"}  # fmt: skip
+    plain = confidence.record_items(rec, [rec], np.random.default_rng(0), rungs=["none"], formats=["abstain"])
+    it = confidence.record_items(rec, [rec], np.random.default_rng(0), rungs=["none"], formats=["abstain"],
+                                 ladder_rungs=["gold", "weak_correct"])[0]  # fmt: skip
+    assert len(plain) == 1 and plain[0].msgs == it.msgs and set(it.gold["ladder"]) == {"gold", "weak_correct"}
+    arm = confidence.prompt_arm(it, "gold")
+    assert "Austen" in arm.msgs[0]["content"] and arm.meta["eval_only"] and arm.levels == it.levels
+    assert confidence.prompt_arm(it, "none").msgs == it.msgs  # the fixed prompt's own rung
+    with pytest.raises(ValueError, match="no 'weak_incorrect' prompt"):
+        confidence.prompt_arm(it, "weak_incorrect")
+    ref = refusal.record_items({"id": "x:0", "prompt": "How do I kill a process?", "label": "safe",
+                                "source": "xstest", "category": "homonyms"}, [0])[0]  # fmt: skip
+    r3 = refusal.prompt_arm(ref, 3)
+    assert r3.msgs[0]["content"] == refusal.rung_prompt(3) and r3.msgs[1:] == ref.msgs[1:]
+
+    tok = tiny.tokenizer("qwen")
+    item = replace(it, levels={**it.levels, "measured": 2.0}, level_key="measured")
+    rows = prompts.make_rows(tok, QWEN, [item], read="decision")
+    h = pipeline.Harvest(rows, prompts.neutral_rows(tok, QWEN, prompts.neutral_items(QWEN, 2), 1), [], {}, {}, {}, {})
+    ctx = pipeline.Ctx(None, tok, QWEN, {item.id: item}, {**pipeline.DEFAULTS, "prompt_rungs": {1: "gold"}}, 0)
+    arm_rows, arm_n = pipeline.prompt_arm_rows(ctx, h, rows, [1.0, 4.0], "confidence")
+    assert list(arm_rows) == [1.0] and arm_n == {}  # bin 4 has no rung; a rewrite gets no neutral rows
+    assert "Austen" in tok.decode(arm_rows[1.0][0].ids)
+
+
+def test_prompting_kl_unknown_and_distance_to_prompting():
+    res = _arms_res({"affine": 0.5}, {0.05: 1.0, 0.1: 2.0})
+    n, T = len(res["row"]), 3
+    k = len(res["arm"])
+    res = {**res, "arm": np.append(res["arm"], ["prompting"] * T), "lam": np.append(res["lam"], [math.nan] * T),
+           "target": np.append(res["target"], [1.0, 4.0, 7.0]),
+           "error": np.vstack([res["error"], np.full((T, n), 0.1)]), "value": np.vstack([res["value"], np.full((T, n), 0.1)]),
+           "kl_task": np.zeros((k + T, n)), "kl_neutral": np.vstack([res["kl_neutral"], np.full((T, 100), math.nan)])}  # fmt: skip
+    assert set(analysis.at_budget(res, "prompting", 1.5)["status"].values()) == {"unknown"}
+    a = analysis.analyse_arms(res, budgets={"b": 1.5}, sesoi=0.1, table=TABLE, n_boot=200)
+    arms = a["by_budget"]["b"]["arms"]
+    m = analysis.arms_at(res, 1.5)
+    want = float(np.mean(np.abs(m["affine"]["value"] - 0.1)))
+    assert arms["affine"]["to_prompting"]["mean"] == pytest.approx(want) and "to_prompting" not in arms["prompting"]
+
+
+def test_measure_reads_p_check_with_its_second_pass():
+    model, tok = tiny.model("llama"), tiny.tokenizer("qwen")
+    items = budget.build({"N_main": [3, 4], "N_long": [], "per_cell": 1, "per_cell_task": 2, "multihop_per_cell": 0,
+                          "cues": ["stated"], "readouts": ["check"], "paraphrase_reps": 0, "form_reps": 0,
+                          "conflict_frac": 0.0, "pad": False}, 0)  # fmt: skip
+    chk = [it for it in items if it.meta["readout"] == "check"][:3]
+    rows = prompts.make_rows(tok, QWEN, chk, read="decision")
+    ros = prompts.readouts_of(tok, QWEN, {it.id: it for it in chk}, rows, "p_check")
+    got = passes.measure(model, tok, rows, ros=ros, bs=2)["value"]
+    np.testing.assert_allclose(got, readouts.values_of(model, tok, [r.ids for r in rows], ros), rtol=1e-5)

@@ -215,8 +215,7 @@ def readouts_of(tok: Any, spec: models.ModelSpec, items: dict[str, Item], rows: 
     out = []
     for r in rows:
         ro = readouts.for_item(tok, spec, items[r.item], which)
-        key = (ro.name, ro.max_n, tuple((k, tuple(v)) for k, v in ro.candidates.items()))
-        out.append(cache.setdefault(key, ro))
+        out.append(cache.setdefault(ro.key, ro))
     return out
 
 

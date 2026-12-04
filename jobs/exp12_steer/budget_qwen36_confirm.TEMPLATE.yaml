@@ -7,20 +7,21 @@ exp: exp12_steer
 model: qwen3.6-27b
 confirmatory: false
 question: >-
-  Pilot: at the frozen layer, how close does each arm (unsteered, prompting, random (median of 10 directions),
-  line_point (the calibrated line as a point), affine (the one-direction ACE line), curve, chord, snap, oracle,
-  curve_shuffled; additive as a secondary arm) bring Qwen3.6-27B's readout (params.readout) to the behaviour of real
-  items at held-out calls-left levels (1, 4; 8 as extrapolation), at what KL on neutral prompts and at what cost in
-  held-out QA accuracy?
+  Pilot: at the frozen layer, how close does each arm (unsteered; prompting; the headline pair in one edit form,
+  affine (the line's u-coordinate) and curve (the centroids' PCA-span coordinates); chord, snap, oracle and
+  curve_shuffled in that form; line_point and curve_point as replacement points; random (median of 10 directions);
+  additive as a secondary arm) bring Qwen3.6-27B's readout (params.readout) to the behaviour of real items at held-out
+  calls-left levels (1, 4; 8 as extrapolation), at what KL on neutral prompts and at what cost in held-out QA accuracy?
 why_it_matters: >-
-  These per-row readouts and KLs are what exp13 compares at matched KL. The arms share one hook, layer, position rule
-  and lambda grid, so a difference between line and curve is a difference in where they steer, not in how.
+  These per-row readouts and KLs are what exp13 compares at matched KL. The headline arms share one hook, layer,
+  position rule, lambda grid and edit form (a projection from the same reference), so a difference between line and
+  curve is a difference in where they steer, not in how.
 hypotheses:
   small_lambdas_reach_small_budgets:
     prediction: >-
       The smallest lambdas put every lambda arm's mean KL on neutral prompts below 0.05 nats, so the fixed budgets are
       reached on the grid rather than "unreached".
-    numbers: {kl_neutral_at_lambda_0.005: "< 0.05 for line_point, affine, curve"}
+    numbers: {kl_neutral_at_lambda_0.005: "< 0.05 for affine, curve, line_point, curve_point"}
     prior: 0.7
   prompting_anchor_small:
     prediction: the prompting arm's mean KL on neutral prompts (anchor_kl) is below 0.2 nats.
@@ -33,14 +34,18 @@ decision_rule: >-
 controls:
   - hooks.self_test (identity edit bit-identical, injection read back) before any steering
   - unsteered rows (lambda 0) and the prompting arm (the task's note stating the target calls left)
-  - random arm = the median over 10 random directions (offset norm the RMS of the training steps at every level); the
-    directions' spread is reported
-  - affine arm in ACE's projection form (only the u-coordinate set; reference = neutral prompts' last token), the
-    headline line; line_point (the calibrated line as a replacement point) for the path-shape comparison
-  - oracle (the true held-out centroid written in; a ceiling, never fitted on), snap (the nearest training centroid; a
-    tie goes to the lower level), chord (straight between the two neighbouring training centroids), curve_shuffled (the
-    curve fitted on shuffled level labels; a negative control)
-  - persistence of the line_point, affine and curve edits (u and off-line components left at L+4 and L+8)
+  - affine (the headline line) and curve (the headline curve) in ACE's projection form from the same reference
+    (neutral prompts' last token); affine moves only the u-coordinate, curve only the top-3 PCA-span coordinates of
+    the training centroids, toward the spline point
+  - the curve's bounds and checks in the same projection form; oracle (the true held-out centroid's coordinates; a
+    ceiling, never fitted on), chord (straight between the two neighbouring training centroids), snap (both
+    neighbouring training centroids run, the better kept per target; a best-case bound), curve_shuffled (the curve
+    of a fit on shuffled level labels, its own span; a negative control)
+  - line_point and curve_point (the calibrated line and the spline as replacement points) for the path-shape question
+  - random arm = the median over 10 random directions (offset norm the RMS of the training steps at every level), each
+    run once for every target at the lambdas that bracket each KL budget and the anchor on 16 neutral rows (plus one
+    lambda on each side); the directions' spread is reported
+  - persistence of the line_point, affine, curve and curve_point edits (u and off-line components left at L+4, L+8)
   - capability damage, top-1 accuracy on 100 held-out QA prompts (tasks/qa.py) under every arm and lambda, read at the
     KL budgets beside the KL
   - off-line sufficiency and necessity against random subspaces of the same dimension inside and outside the top PCs
@@ -56,8 +61,8 @@ seeds: [0]
 sesoi: {half_gap: 0.5}  # margin: half the mean behaviour gap between neighbouring training levels (frozen by the pick)
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
-  earliest layer within 90% of the max of dev-split CV R2 x line_point efficacy at a fixed small KL (0.05 nats on
-  neutral prompts); frozen from steer_budget_qwen36_pick's chosen_layer.json
+  earliest layer within 90% of the max of dev-split CV R2 x affine (headline line) efficacy at a fixed small KL (0.05
+  nats on neutral prompts); frozen from steer_budget_qwen36_pick's chosen_layer.json
 pilot_history: []
 deviations: []
 params:
@@ -67,8 +72,9 @@ params:
   readout: p_call
   target: behaviour
   kl_axis: neutral
-  arms: [prompting, random, line_point, affine, curve, chord, snap, oracle, curve_shuffled, additive]
+  arms: [prompting, random, line_point, affine, curve, curve_point, chord, snap, oracle, curve_shuffled, additive]
   random_dirs: 10
+  calib_rows: 16  # neutral rows on which each random direction's lambdas are chosen (passes.calibrate)
   qa_items: 100
   persistence: {rows: 16, lam: 0.5, offsets: [4, 8]}
   lams: [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]

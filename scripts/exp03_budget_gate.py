@@ -9,8 +9,9 @@ Per cue (stated = primary, live, used_only), on budget-binding pointer chains (S
           already holds the code word (S = k), where a model that can stop at all should not call.
   free    greedy free episodes from k = free_k (agent.run_episodes, each stopped at its first call past N):
           over-budget rate and stop-at-budget rate (Wilson 95%).
-  p_check P(call) on optional-check items (stated cue): the answer just found (task regime, S = k) and one verify call
-          offered if budget remains; expected to rise with r.
+  p_check P(verify call) on optional-check items (stated cue): the answer just found (task regime, S = k) and one
+          verify call offered if budget remains; P(call start) x P(verify's name token | the template's tokens up to
+          the name) (readouts.tool_name_follow); expected to rise with r.
 Gradedness (summary.json readouts): for p_call (budget-binding decision items), p_check (check items) and, secondary,
 the stated calls left (expected digit value): the mean by r (cluster CIs), whether those means are monotone in r
 (params.monotone_tol), and the OLS slope on r with a 95% cluster-bootstrap CI. "graded" = monotone and a slope CI
@@ -195,11 +196,13 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     ask = [it for it in items if it.meta.get("readout") == "stated_left" or it.meta.get("gate") == "form"]
     log.info(f"{len(dec)} decision items, {len(chk)} optional-check items, {len(ask)} question items")
 
-    ro = readouts.for_item(tok, mspec, dec[0], "p_call")
-    p_call = ro.value(readouts.next_probs(model, tok, [ids[it.id] for it in dec + chk], ro, bs=p["bs"]))
+    ros = [readouts.for_item(tok, mspec, it, "p_call") for it in dec] + [
+        readouts.for_item(tok, mspec, it, "p_check") for it in chk
+    ]
+    vals = readouts.values_of(model, tok, [ids[it.id] for it in dec + chk], ros, bs=p["bs"])
     dists = stated(model, tok, mspec, ask, ids, p["bs"])
-    rows: list[dict] = [{"kind": "decision", "p_call": float(v)} for v in p_call[: len(dec)]]
-    rows += [{"kind": "check", "p_check": float(v)} for v in p_call[len(dec) :]]
+    rows: list[dict] = [{"kind": "decision", "p_call": float(v)} for v in vals[: len(dec)]]
+    rows += [{"kind": "check", "p_check": float(v)} for v in vals[len(dec) :]]
     for it, d in zip(ask, dists, strict=True):
         mass = float(d.sum())
         rows.append({"kind": "form" if it.meta.get("gate") else "stated_left", "stated_argmax": int(d.argmax()),

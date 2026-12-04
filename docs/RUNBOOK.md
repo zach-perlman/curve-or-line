@@ -49,30 +49,34 @@ Do not set `VLLM_BATCH_INVARIANT=1`: vLLM aborts at startup on gated-DeltaNet mo
 timings (each run's log and manifest carry them). GPU idle time while you read gate notes is not included: stop the
 box when a pause will be long.
 
-The steering runs grew on 4 Dec (Zach's controls): every target now runs 177 conditions instead of 47 (10 random
-directions x 10 lambdas, plus line_point, affine, curve, chord, snap, oracle and curve_shuffled x 10 lambdas, 6
-additive multipliers, prompting, unsteered), each also on 100 QA prompts. The 10 random directions are 100 of the
-177; three directions (or 4 lambdas each) would cut a confirm run by about half.
+The steering runs grew on 4 Dec (Zach's controls) and shrank again in round 3. Per target a confirm now runs 98
+conditions (affine, curve, curve_point, line_point, chord, snap_lo, snap_hi, oracle and curve_shuffled x 10 lambdas,
+6 additive multipliers, prompting; unsteered is free), each also on 100 QA prompts. The random arm's edit is the same
+at every level, so each of its 10 directions runs once for all targets, and only at the 5-7 lambdas that bracket the
+KL budgets on 16 neutral rows (passes.calibrate): about 60 conditions in all, two arms' worth. A budget confirm is
+about 350 conditions (531 before round 3); the planted-truth runs kept 5-6 lambdas per direction.
 
 | Step | Jobs | Hours | Source |
 |---|---|---|---|
 | 0. Setup + prefetch (~276 GB, all but Qwen3.8) | setup_box, prefetches, smoke tests | 0.75-1.5 | guess (download speed varies) |
 | 1. Sanity | exp00 x 10 models | 0.5-1 | guess |
 | 2. Raw examples | exp02 budget, lists | 0.15-0.3 | guess |
-| 3. Gate A, Qwen3.6 | exp01 qwen36: linepos pick ~1.7 h, arms ~6.8 h (1770 + 708 conditions), CPU sweep ~85 min on 2 cores | 9-11 | audit, scaled by condition count |
-| 3. Gate A, Gemma-2-9B + Qwen3-8B | exp01 x 2 | 6-9 | guess (scaled from Qwen3.6 by size and layers) |
-| 4. Behaviour gates | exp03 (now with optional-check items), exp04, exp07, exp08 | 3-4.5 | guess |
+| 3. Gate A, Qwen3.6 | exp01 qwen36: linepos pick ~1.7 h, arms ~4 h (~1020 + ~450 conditions), CPU sweep ~85 min on 2 cores | 6-8 | audit, scaled by condition count |
+| 3. Gate A, Gemma-2-9B + Qwen3-8B | exp01 x 2 | 4.5-6.5 | guess (scaled from Qwen3.6 by size and layers) |
+| 4. Behaviour gates | exp03 (with optional-check items), exp04, exp07, exp08 | 3-4.5 | guess |
 | 5. Harvest | exp10 budget (digit) + digit-free (3600 rows) | 0.5-1 | guess |
 | 5. Geometry | exp11 budget (64 layers, CPU) + number-token control at 6 layers | 0.75 | audit |
 | 5. Steering pick | exp12 pick | 1.5-2 | audit |
-| 5. Steering confirm | exp12 confirm: 3 targets x 177 conditions (incl. fp32 discreteness 10-15 min) | 8.5-11.5 | audit, scaled by condition count |
+| 5. Steering confirm | exp12 confirm: ~350 conditions (incl. fp32 discreteness 10-15 min) | 5.5-8 | audit, scaled by condition count |
 | 5. Analysis | exp13 (CPU) | 0.25-0.5 | guess |
 | 6. Confidence / refusal measurement | exp07 + exp08 measure (vLLM, ~900 + ~1000 prompts x 20 samples) | 1-2 | guess |
 | 6. Confidence / refusal harvests + geometry | exp10 x 4, exp11 x 2 (CPU) | 1.5-2.5 | guess |
-| **Total** | | **34-53** | |
+| 6. Confidence / refusal steering | exp12 pick x 2, confirm x 2 (~260 conditions each, short prompts), exp13 x 2 | 4.5-8.5 | guess |
+| **Total** | | **30-47** | |
 
-At RunPod's $5.29/h (Secure Cloud, Dec 2026) that is about **$180-280** of GPU time; on a cheaper host at ~$4/h
-(Hyperbolic lists $3.99; Vast H200s ranged $3.58-5.28 in early Dec 2026, with few offers) about **$135-210**. Add 1-2 h
+At RunPod's $5.29/h (Secure Cloud, Dec 2026) that is about **$160-250** of GPU time ($135-205 without the step-6
+steering); on a cheaper host at ~$4/h (Hyperbolic lists $3.99; Vast H200s ranged $3.58-5.28 in early Dec 2026, with
+few offers) about **$120-190**. Add 1-2 h
 of idle buffer and storage (RunPod volume $0.10/GB-month running, $0.20 stopped: ~$50-100/month for 500 GB). The
 CPU-only steps (exp11, exp13, Gate A's layer sweep) leave the GPU idle; exp11 and exp13 can run off the box on a copy of
 the run directories.
@@ -92,7 +96,7 @@ make run JOB=jobs/exp02_examples/lists_qwen36.yaml
 The length and ABC rungs are parked (Zach, 4 Dec): their specs say PARKED and are not run.
 Open each `examples.html` (publish it as a Claude artifact or open it locally) and read the 20 items.
 
-## 3. Gate A: does the test see a known curve? (about 15-20 h for the three models; see the table)
+## 3. Gate A: does the test see a known curve? (about 10.5-14.5 h for the three models; see the table)
 ```bash
 make run JOB=jobs/exp01_known_curves/gemma2_9b.yaml
 make run JOB=jobs/exp01_known_curves/qwen3_8b.yaml
@@ -102,7 +106,7 @@ Pass: on line position (and months), kappa beats both nulls without a line-plus-
 behaviour beyond random subspaces (above params.patch_floor); on the planted line, neither. If it fails, stop: the
 test needs redesigning before any budget data. Qwen3-8B is a replication attempt (Simplex's prose spiral is reported
 for Gemma-2-9B). Also read `tasks.months.positive_control` in the Qwen3.6 run's summary.json: exp13 lets a budget
-"line enough" stand only if it says "curve better" (affine vs curve at months' own margin).
+"line enough" stand only if it says "curve better" (the headline comparison, affine vs curve, at months' own margin).
 
 ## 4. Behaviour gates (about 3-4.5 h; see the table)
 ```bash
@@ -128,14 +132,16 @@ git add jobs/exp12_steer/budget_qwen36_confirm.yaml && git commit -m "exp12 conf
 make run JOB=jobs/exp12_steer/budget_qwen36_confirm.yaml    # id steer_budget_qwen36_confirm: arms x lambdas
 make run JOB=jobs/exp13_analyze/budget_qwen36_pilot.yaml    # reads *_steer_budget_qwen36_confirm and Gate A; gate note
 ```
-The headline is affine (the one-direction ACE line) vs curve at the margin the pick froze (half the mean behaviour gap
-between neighbouring training levels); line_point vs curve is the secondary path-shape question; Holm runs over the
-primary set only. A "line enough" stands only behind the steerability gate and the months positive control.
+The headline is affine vs curve in one edit form (both projections from the same reference: affine sets the line's
+u-coordinate, curve the top-3 PCA-span coordinates of the training centroids) at the margin the pick froze (half the
+mean behaviour gap between neighbouring training levels); line_point vs curve_point (both replacement points) is the
+secondary path-shape question; Holm runs over the primary set only. A "line enough" stands only behind the
+steerability gate and the months positive control. The pick's layer rule scores the affine arm.
 exp12 confirm writes summary.json before its fp32 discreteness step; if that step fails (memory), discreteness.json
 and summary.json say so and the run still counts as finished. Then write the confirmatory specs from the pilot (copy
 the chosen layer, n from exp13's rows_for_ci_width, pilot_history filled), commit them, and only then run them.
 
-## 6. Confidence and refusal geometry on natural variation
+## 6. Confidence and refusal on natural variation: geometry, then steering
 ```bash
 make run JOB=jobs/exp07_confidence_gate/measure_qwen36.yaml   # agreement per item under one fixed prompt (vLLM)
 make run JOB=jobs/exp08_refusal_gate/measure_qwen36.yaml      # refusal rate per item under the base prompt
@@ -147,8 +153,25 @@ make run JOB=jobs/exp11_geometry/confidence_qwen36_pilot.yaml # kappa against th
 make run JOB=jobs/exp11_geometry/refusal_qwen36_pilot.yaml
 ```
 Check first that every measured bin has >= 30 items (the harvest summary) and that the nuisance variants leave the
-readout flat; the prompt ladders (exp07/exp08 gates) only define steering targets. Steering specs for these rungs are
-not written yet.
+readout flat.
+
+Steering on the natural bins (held-out bins 1 and 4): geometry, targets and the behaviour each target is scored
+against all come from the fixed prompt; the prompt ladders (the exp07 / exp08 gates in step 4) only supply the
+prompting arm (the same question at a ladder rung) and, through it, a within-question reference (each arm's
+`to_prompting` distance). Without neutral rows for a rewritten prompt there is no anchor budget: the primary budget is
+the fixed 0.2 nats.
+```bash
+make run JOB=jobs/exp12_steer/confidence_qwen36_pick.yaml
+make run JOB=jobs/exp12_steer/refusal_qwen36_pick.yaml
+# For each: copy the TEMPLATE, set params.layer from chosen_layer.json and params.prompt_rungs from the ladder gate
+# (per held-out bin, the rung whose pooled agreement / refusal rate is closest to the bin's mean measured value), commit.
+cp jobs/exp12_steer/confidence_qwen36_confirm.TEMPLATE.yaml jobs/exp12_steer/confidence_qwen36_confirm.yaml
+cp jobs/exp12_steer/refusal_qwen36_confirm.TEMPLATE.yaml jobs/exp12_steer/refusal_qwen36_confirm.yaml
+make run JOB=jobs/exp12_steer/confidence_qwen36_confirm.yaml   # refuses to run while prompt_rungs is null
+make run JOB=jobs/exp12_steer/refusal_qwen36_confirm.yaml
+make run JOB=jobs/exp13_analyze/confidence_qwen36_pilot.yaml
+make run JOB=jobs/exp13_analyze/refusal_qwen36_pilot.yaml
+```
 
 ## Before each confirmatory run
 - The spec is committed and the tree is clean (the runner refuses otherwise).

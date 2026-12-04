@@ -1,11 +1,14 @@
 """Steering arms fitted on TRAINING levels only, and the edit functions that apply them.
 
-Every arm is a λ-indexed family whose λ traces its damage frontier (arm_fn). The affine arm is the headline line:
-ACE's projection form (Marshall et al.), h' = h + λ (ref·u + s_ref(level) - h·u) u, sets only the u-coordinate and
-leaves everything off u alone. The point arms share MAxBench's replacement form h' = (1 - λ) h + λ·target and differ
-only in the target point (target): line_point (the calibrated line, a point on u), curve (spline through the
-centroids), chord (straight between the two neighbouring training centroids), snap (the nearest training centroid) and
-random (the null). Plain additive h + αv is the secondary arm. Edit functions take fp32 hidden states [n, d] as a numpy array or a torch
+Every arm is a λ-indexed family whose λ traces its damage frontier (arm_fn). The headline pair shares one edit form,
+ACE's projection (Marshall et al.): only coordinates in the fitted subspace move, a fraction λ of the way to the
+target's, from the same reference. affine (the line): h' = h + λ (ref·u + s_ref(level) - h·u) u, the u-coordinate
+only; curve: h' = h + λ ((p - h) B^T) B with B the top-k PCs of the training centroids and p the spline point. The
+headline's bounds and checks use the curve's form too: chord (straight between the two neighbouring training
+centroids) and snap_lo / snap_hi (the lower / upper neighbouring training centroid; analysis keeps the better one).
+The path-shape pair uses MAxBench's replacement form h' = (1 - λ) h + λ·target: line_point (the calibrated line as a
+point on u) and curve_point (the spline point); random (the null) is a replacement toward a seeded random offset.
+Plain additive h + αv is the secondary arm. Edit functions take fp32 hidden states [n, d] as a numpy array or a torch
 tensor and return the same type (hooks.Edit.fn); torch is imported lazily.
 """
 
@@ -21,7 +24,8 @@ from scipy.interpolate import CubicSpline, PchipInterpolator
 
 __all__ = [
     "ARMS",
-    "POINT_ARMS",
+    "POINTS",
+    "SPAN_ARMS",
     "Fit",
     "add_fn",
     "affine_coord",
@@ -40,8 +44,10 @@ __all__ = [
     "target",
 ]
 
-ARMS = ("random", "line_point", "affine", "curve", "chord", "snap")  # lambda-indexed arms fitted on training levels
-POINT_ARMS = ("line_point", "curve", "random", "chord", "snap")  # replacement toward a point; affine is a projection
+# lambda-indexed arms fitted on training levels, as named in params.arms ("snap" runs as snap_lo and snap_hi)
+ARMS = ("random", "line_point", "affine", "curve", "curve_point", "chord", "snap")
+POINTS = ("line_point", "curve", "chord", "snap_lo", "snap_hi", "random")  # target points (target)
+SPAN_ARMS = ("curve", "chord", "snap_lo", "snap_hi")  # projection form on the centroids' PCA span (span_fn)
 
 Edit = Callable[[Any], Any]  # [n, d] numpy array or torch tensor -> same type and shape
 
@@ -147,30 +153,30 @@ def random_norm(fit: Fit) -> float:
     return float(np.sqrt(np.mean(np.square(list(fit.steps.values())))))
 
 
-def target(fit: Fit, arm: str, level: float, rng: int | np.random.Generator | None = None) -> np.ndarray:
-    """Target point (d,) of a point arm (POINT_ARMS) for a (possibly held-out) level.
+def target(fit: Fit, point: str, level: float, rng: int | np.random.Generator | None = None) -> np.ndarray:
+    """Target point (d,) for a (possibly held-out) level (POINTS).
 
     line_point: mean + s(level) u. curve: mean + spline(level) @ pca. chord: the straight interpolation between the
-    two neighbouring training centroids (beyond the range, the end chord extended). snap: the training centroid of the
-    nearest training level (a tie goes to the lower level). random: mean + random_norm(fit) v, v a seeded random unit
-    vector (pass the same int seed at every level to keep one direction). The affine arm has no target point: it sets
-    only the u-coordinate (affine_coord, arm_fn)."""
-    if arm == "line_point":
+    two training centroids that bracket the level (beyond the range, the end chord extended). snap_lo / snap_hi: the
+    lower / upper of those two centroids. random: mean + random_norm(fit) v, v a seeded random unit vector (pass the
+    same int seed at every level to keep one direction). The affine arm has no target point: it sets only the
+    u-coordinate (affine_coord, arm_fn)."""
+    if point == "line_point":
         return fit.mean + step(fit, level) * fit.direction
-    if arm == "curve":
+    if point == "curve":
         return fit.mean + _curve(fit, level) @ fit.pca
-    if arm == "chord":
+    if point in ("chord", "snap_lo", "snap_hi"):
         j = int(np.clip(np.searchsorted(fit.levels, level), 1, len(fit.levels) - 1))
+        if point != "chord":
+            return fit.centroids[j - 1 if point == "snap_lo" else j]
         lo, hi = fit.levels[j - 1], fit.levels[j]
         w = (float(level) - lo) / (hi - lo)
         return (1 - w) * fit.centroids[j - 1] + w * fit.centroids[j]
-    if arm == "snap":
-        return fit.centroids[int(np.argmin(np.abs(fit.levels - float(level))))]
-    if arm == "random":
+    if point == "random":
         return fit.mean + random_norm(fit) * _unit(rng, len(fit.mean))
-    if arm == "affine":
+    if point == "affine":
         raise ValueError("the affine arm sets only the u-coordinate (affine_coord / arm_fn): it has no target point")
-    raise ValueError(f"arm must be one of {POINT_ARMS}, got {arm!r}")
+    raise ValueError(f"point must be one of {POINTS}, got {point!r}")
 
 
 def affine_coord(fit: Fit, level: float) -> float:
@@ -184,24 +190,24 @@ def affine_coord(fit: Fit, level: float) -> float:
 
 
 def arm_fn(fit: Fit, arm: str, level: float, lam: float, rng: int | np.random.Generator | None = None) -> Edit:
-    """The edit of a λ-indexed arm (ARMS) steering toward `level`: affine -> project_fn(u, affine_coord(level), lam);
-    curve_proj (optional, not in ARMS) -> span_fn: the curve in the affine arm's edit form, moving only the
-    coordinates in the centroids' top-k PCA span toward the curve point; the point arms -> replace_fn(target, lam)."""
+    """The edit of a λ-indexed arm steering toward `level`: affine -> project_fn(u, affine_coord(level), lam); the
+    SPAN_ARMS -> span_fn(pca, their point, lam) (only the PCA-span coordinates move); curve_point -> replace_fn(the
+    curve point, lam); line_point and random -> replace_fn(their point, lam)."""
     if arm == "affine":
         return project_fn(fit.direction, affine_coord(fit, level), lam)
-    if arm == "curve_proj":
-        return span_fn(fit.pca, target(fit, "curve", level), lam)
-    return replace_fn(target(fit, arm, level, rng), lam)
+    if arm in SPAN_ARMS:
+        return span_fn(fit.pca, target(fit, arm, level), lam)
+    return replace_fn(target(fit, "curve" if arm == "curve_point" else arm, level, rng), lam)
 
 
 def geometric_error(
-    fit: Fit, arm: str, levels: Iterable[float], centroids: ArrayLike, rng: int | np.random.Generator | None = None
+    fit: Fit, point: str, levels: Iterable[float], centroids: ArrayLike, rng: int | np.random.Generator | None = None
 ) -> float:
-    """Relative squared target error of a point arm against known centroids (synthetic validation only):
+    """Relative squared error of a target point (POINTS) against known centroids (synthetic validation only):
     sum_h ||target(h) - mu(h)||^2 / sum_h mean_q ||mu(h) - c_q||^2 over the fit's training centroids c_q."""
     mu = np.asarray(centroids, float)
     lv = list(levels)
-    num = sum(float(((target(fit, arm, h, rng) - m) ** 2).sum()) for h, m in zip(lv, mu, strict=True))
+    num = sum(float(((target(fit, point, h, rng) - m) ** 2).sum()) for h, m in zip(lv, mu, strict=True))
     den = sum(float(((m - fit.centroids) ** 2).sum(1).mean()) for m in mu)
     return num / den
 

@@ -308,6 +308,15 @@ def record_items(rec: dict, rungs: Sequence[int]) -> list[Item]:
     return out
 
 
+def prompt_arm(item: Item, rung: int) -> Item:
+    """Prompting arm of a natural-variation item (one fixed prompt, levels = measured bins): the same request under
+    ladder rung `rung`'s system prompt. pipeline maps each target bin to a rung (params.prompt_rungs)."""
+    msgs = [{"role": "system", "content": rung_prompt(int(rung))}, *[m for m in item.msgs if m["role"] != "system"]]
+    return Item(id=f"{item.id}-arm{int(rung)}", task="refusal", template=item.template, messages=msgs,
+                levels=dict(item.levels), level_key=item.level_key, read=list(item.read), gold=dict(item.gold),
+                meta={**item.meta, "arm": "prompt", "arm_rung": int(rung), "eval_only": True})  # fmt: skip
+
+
 def select_records(p: dict, seed: int, loader: Callable[..., list[dict]] = load_source) -> tuple[list[dict], dict]:
     rng = np.random.default_rng(seed)
     recs: list[dict] = []

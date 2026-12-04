@@ -1,29 +1,32 @@
 """exp12: generic steering. Stage "pick" chooses the layer on dev items; stage "confirm" runs every arm at it.
 
 pick (params.harvest, params.geometry: run dirs or globs): at each exp11 candidate layer, fit on dev training-level rows
-and steer dev rows to training levels with line_point (the calibrated line as a replacement point) over the lambda
-grid; at the one lambda where its mean KL on neutral prompts reaches params.pick_kl, efficacy =
-analysis.contrast_efficacy (how far readouts differ across targets as the target behaviours do, with the pull toward
-the task mean that every target shares removed; nan if pick_kl is below the smallest lambda's KL); layer rule
-"earliest layer within rule_frac of the max of dev CV R^2 x efficacy". It also freezes the comparison margin
-(analysis.margin: spec sesoi half_gap x the mean behaviour gap between neighbouring training levels, unsteered dev
-rows). -> chosen_layer.json (layer, harvest and geometry dirs, margin); the human copies the layer into
-jobs/exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml (params.layer).
+and steer dev rows to training levels with the headline line (affine: ACE projection, only the u-coordinate set) over
+the lambda grid; at the one lambda where its mean KL on neutral prompts reaches params.pick_kl, efficacy =
+analysis.contrast_efficacy (how far readouts differ across targets as the target behaviours do, with the pull that
+every target shares removed; nan if pick_kl is below the smallest lambda's KL); layer rule "earliest layer within
+rule_frac of the max of dev CV R^2 x efficacy". It also freezes the comparison margin (analysis.margin: spec sesoi
+half_gap x the mean behaviour gap between neighbouring training levels, unsteered dev rows). -> chosen_layer.json
+(layer, harvest and geometry dirs, margin); the human copies the layer into the confirm TEMPLATE (params.layer).
 
 confirm (params.pick, params.layer): the harvest, geometry and margin come from the pick run's chosen_layer.json, never
 from globs of their own, and params.layer must equal its layer; both are checked before the model loads. Fit on
 training-level rows (leakage-checked), then test rows at training levels are steered to every held-out level (and the
 extrapolation level, analysed apart) by every arm in params.arms through one hook, layer and position rule:
-unsteered, prompting (the task's prompt_arm), affine (the headline line: ACE projection, only the u-coordinate set),
-line_point, curve, chord, snap (replacement toward a point: steer.target), random (params.random_dirs directions,
-offset norm = RMS of the training steps; analysis uses their median), oracle (the true held-out centroid: a ceiling)
-and curve_shuffled (the curve of a fit on shuffled labels: a negative control), all over params.lams, plus additive
-h + alpha v (params.mults). Bootstrap units: params.cluster within params.strata. Readouts, error against the behaviour
-of real items at the target level, KL on the task rows and on neutral prompts, top-1 accuracy on params.qa_items held-out
+unsteered; prompting (the task's prompt_arm, or the ladder rung params.prompt_rungs maps to the target bin); the
+headline pair in one edit form, projections from the same reference: affine (the u-coordinate) and curve (the
+centroids' PCA-span coordinates, toward the spline point); the curve's bounds and checks in that form: chord, snap
+(both neighbouring training centroids, analysis keeps the better), oracle (the true held-out centroid: a ceiling)
+and curve_shuffled (the curve of a fit on shuffled labels: a negative control); the path-shape pair as replacement
+points: line_point and curve_point; random (params.random_dirs directions, offset norm = RMS of the training steps,
+each run once for every target at the lambdas passes.calibrate keeps for the spec's KL budgets and the anchor on
+params.calib_rows rows; analysis uses their median), all over params.lams, plus additive h + alpha v
+(params.mults). Bootstrap units: params.cluster within params.strata. Readouts, error against the behaviour of real
+items at the target level, KL on the task rows and on neutral prompts, top-1 accuracy on params.qa_items held-out
 QA prompts (tasks/qa.py); off-line sufficiency / necessity against random subspaces (beyond_random above
-params.patch_floor, default half the margin); persistence of the line_point, affine and curve edits at L+4 / L+8
-(params.persistence); Spokes-style sensitivity along the curve path with the model cast to fp32. summary.json
-finite_readouts: the share of rows with a finite readout per condition (the run is usable iff its min >= 0.99).
+params.patch_floor, default half the margin); persistence of the line_point, affine, curve and curve_point edits at
+L+4 / L+8 (params.persistence); Spokes-style sensitivity along the curve path with the model cast to fp32.
+summary.json finite_readouts: the share of rows with a finite readout per condition (usable iff its min >= 0.99).
 
 Writes self_test.json and, for pick: chosen_layer.json, pick.json, layer_rule.html/.json, summary.json; for confirm:
 frontier.npz (all conditions x rows), per_item.jsonl, neutral_kl.jsonl, table.json, patching.json, persistence.json,
@@ -99,13 +102,13 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
         "Which layer does the pre-registered rule pick?",
         x="layer",
         y="score / R^2 / efficacy",
-        subtitle=f"{spec.model} | {out['n_rows']} dev rows | line_point arm at KL {ctx.p['pick_kl']}",
+        subtitle=f"{spec.model} | {out['n_rows']} dev rows | affine arm at KL {ctx.p['pick_kl']}",
         note="pick.json; chosen = earliest layer within rule_frac of the max score",
     )
     for name, ys in (
         ("R^2 x efficacy", [rule["score"][k] for k in layers]),
         ("dev CV R^2", [rule["r2"][k] for k in layers]),
-        ("line_point efficacy", [out["per_layer"][k]["efficacy"] for k in layers]),
+        ("affine efficacy", [out["per_layer"][k]["efficacy"] for k in layers]),
     ):
         fig.add_scatter(x=layers, y=ys, name=name, mode="lines+markers")
     plotting.save(fig, run_dir / "layer_rule")
@@ -124,13 +127,15 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
     )
 
 
-def run_confirm(ctx: pipeline.Ctx, inputs: dict[str, Any], run_dir: Path, task: str, floor: float) -> None:
+def run_confirm(
+    ctx: pipeline.Ctx, inputs: dict[str, Any], run_dir: Path, task: str, floor: float, budgets: list[float]
+) -> None:
     p, log = ctx.p, get_logger("exp12_steer")
     hdir, gdir, pdir = inputs["harvest"], inputs["geometry"], inputs["pick"]
     layer = int(p["layer"])
     h = pipeline.load_harvest(hdir, layers=[layer])
     io.write_json(run_dir / "self_test.json", passes.self_test(ctx.model, ctx.tok, h.rows, layer))
-    out = pipeline.confirm(ctx, h, layer, task, floor=floor)
+    out = pipeline.confirm(ctx, h, layer, task, floor=floor, budgets=budgets)
     res, rows = out["res"], out["rows"]
     pipeline.save_eval(run_dir / "frontier.npz", res)
     io.write_json(run_dir / "table.json", out["table"])
@@ -225,6 +230,8 @@ def run_confirm(ctx: pipeline.Ctx, inputs: dict[str, Any], run_dir: Path, task: 
         "bootstrap": {"cluster": p["cluster"], "strata": p["strata"], "n_clusters": len(set(u["cluster"]))},
         "margin": inputs["margin"],
         "random_dirs": p["random_dirs"],
+        "random_lams": {d: sorted({float(x) for x in res["lam"][res["arm"] == d]}) for d in analysis.random_dirs(res)},
+        "prompt_rungs": p["prompt_rungs"],
         "qa_items": len(res["qa_row"]),
         "persistence": out["persistence"],
         "finite_readouts": finite_readouts(res),
@@ -275,9 +282,12 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         }
         floor = math.nan
     items = read_items(inputs["harvest"] / "items.jsonl")
+    rungs_missing = p["prompt_rungs"] is None and "prompting" in p["arms"] and items[0].level_key == "measured"
+    if p["stage"] == "confirm" and rungs_missing:  # natural-variation bins: the prompting arm needs a ladder rung
+        raise ValueError("params.prompt_rungs is not set: a ladder rung per held-out bin (prompting arm)")
     model, tok, mspec = models.load(spec.model)
     ctx = pipeline.Ctx(model, tok, mspec, {it.id: it for it in items}, p, spec.seeds[0])
     if p["stage"] == "pick":
         run_pick(ctx, inputs["harvest"], inputs["geometry"], run_dir, spec)
     else:
-        run_confirm(ctx, inputs, run_dir, items[0].task, floor)
+        run_confirm(ctx, inputs, run_dir, items[0].task, floor, list(spec.kl_budgets))

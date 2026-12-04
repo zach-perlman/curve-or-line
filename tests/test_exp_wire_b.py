@@ -88,7 +88,7 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     chosen = io.read_json(pk / "chosen_layer.json")
     assert chosen["layer"] in cands and io.read_json(pk / "self_test.json")["passed"]
     per = io.read_json(pk / "pick.json")["per_layer"]
-    assert all({"efficacy", "efficacy_lam", "error_reduction"} <= set(v) for v in per.values())
+    assert all({"efficacy", "efficacy_lam", "error_reduction", "error_affine"} <= set(v) for v in per.values())
     template = job("exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml", pick=str(pk))
     assert template.params["layer"] is None and template.params["stage"] == "confirm"
     steer_glob = load_spec(ROOT / "jobs" / "exp13_analyze" / "budget_qwen36_pilot.yaml").params["steer"]
@@ -104,15 +104,18 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert cs["margin"] == chosen["margin"] and cs["margin"]["value"] > 0  # frozen by the pick, carried unchanged
     assert io.read_json(c / "patching.json")["floor"] == pytest.approx(cs["margin"]["value"] / 2)  # patch_floor null
     assert cs["random_dirs"] == 2 and cs["qa_items"] == 4 and "affine" in cs["persistence"]["arms"]
+    assert set(cs["random_lams"]) == {"random_0", "random_1"} and "curve_point" in cs["persistence"]["arms"]
     assert cs["anchor_kl"]["n"] > 0 and set(cs["arms"]) >= {
         "unsteered",
         "prompting",
         "line_point",
         "curve",
         "affine",
+        "curve_point",
         "oracle",
         "chord",
-        "snap",
+        "snap_lo",
+        "snap_hi",
     }
     assert cs["bootstrap"]["cluster"] == "meta.base" and cs["discreteness"]["status"] == "ok"
     assert io.read_json(c / "discreteness.json")["dtype"] == "torch.float32" and (c / "examples.html").exists()
@@ -342,3 +345,29 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
         assert v == per[r["item"]] and r["level"] == min(int(np.searchsorted(lv["bins"], v, "right")) - 1, 2)
     n = run(job("exp10_harvest/confidence_nuisance_qwen36_pilot.yaml", task_params=tp), tmp_path / "n")
     assert {r["level"] for r in io.read_jsonl(n / "rows.jsonl")} == set(map(float, range(7)))
+
+    # Round 3: steering on the natural bins; the prompting arm is the ladder rung mapped to the held-out bin.
+    ladder = job("exp10_harvest/confidence_qwen36_pilot.yaml").params["task_params"]["ladder_rungs"]
+    spread = tmp_path / "m3"  # the fake samples agree alike everywhere: spread the 8 items over the 3 bins
+    spread.mkdir()
+    io.write_json(spread / "done.json", {"status": "ok"})
+    io.write_jsonl(
+        spread / "per_item.jsonl", [{"id": k, "agreement": (0.1, 0.5, 0.9)[i % 3]} for i, k in enumerate(per)]
+    )
+    h = run(job("exp10_harvest/confidence_qwen36_pilot.yaml", task_params={**tp, "ladder_rungs": ladder},
+                levels_from={**lv, "run": str(spread)}), tmp_path / "h2")  # fmt: skip
+    assert all(set(it.gold["ladder"]) == set(ladder) for it in read_items(h / "items.jsonl"))
+    g = run(job("exp11_geometry/confidence_qwen36_pilot.yaml", harvest=str(h), nuisance_floor=str(n)), tmp_path / "g")
+    pk = run(job("exp12_steer/confidence_qwen36_pick.yaml", harvest=str(h), geometry=str(g)), tmp_path / "pick")
+    chosen = io.read_json(pk / "chosen_layer.json")
+    confirm = job("exp12_steer/confidence_qwen36_confirm.TEMPLATE.yaml", pick=str(pk), layer=chosen["layer"])
+    with pytest.raises(ValueError, match="prompt_rungs is not set"):
+        run(confirm, tmp_path / "c0")
+    c = run(confirm.model_copy(update={"params": {**confirm.params, "prompt_rungs": {1: "gold"}}}), tmp_path / "c")
+    cs = io.read_json(c / "summary.json")
+    assert cs["anchor_kl"] is None and cs["heldout_levels"] == [1.0] and cs["extrap_level"] is None
+    a = run(job("exp13_analyze/confidence_qwen36_pilot.yaml", steer=str(c)), tmp_path / "a")
+    s = io.read_json(a / "summary.json")
+    assert s["primary_budget"] == "kl_0.2" and "anchor" not in s["budgets"]
+    arms = s["heldout"]["by_budget"]["kl_0.2"]["arms"]
+    assert set(arms["prompting"]["status"].values()) == {"unknown"} and arms["affine"]["to_prompting"]["n"] > 0

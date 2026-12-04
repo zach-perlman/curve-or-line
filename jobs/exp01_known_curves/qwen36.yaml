@@ -39,7 +39,10 @@ decision_rule: >-
   linepos and over (start month, offset) problems for months; with fewer than 30 clusters the wider of that and a t
   interval on cluster means), and (3) for both planted lines (even, log; real activations with permuted rows plus a line code carrying
   the real between-level variance) the verdict is not "curved" and the same patch test does not pass. Gate A passes iff
-  it passes for every task. Arms at held-out levels are reported, not gated.
+  it passes for every task. Arms at held-out levels are reported, not gated. The months positive control
+  (tasks.months.positive_control) is the headline comparison, affine vs curve (both projections from the same
+  reference: the line's u-coordinate, the curve's top-3 PCA-span coordinates), at the primary budget and the months
+  margin; exp13 lets a "line enough" stand only if it reads "curve better".
 controls:
   - planted even and log-spaced lines in the same real activations (negative control for kappa and for patching)
   - line-null and linear-score null for kappa (1000 draws at the chosen layer)
@@ -61,8 +64,8 @@ seeds: [0]
 sesoi: {half_gap: 0.5}  # margin: half the mean behaviour gap between neighbouring training levels (pick)
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
-  earliest layer within 90% of the max of dev-split CV R2 x line_point efficacy at a fixed small KL (0.05 nats on
-  neutral prompts), among the 6 layers with the highest dev CV R2
+  earliest layer within 90% of the max of dev-split CV R2 x affine (headline line) efficacy at a fixed small KL (0.05
+  nats on neutral prompts), among the 6 layers with the highest dev CV R2
 pilot_history: []
 deviations: []
 params:
@@ -94,7 +97,7 @@ params:
       readout: p_newline
       behaviour_by: next_len
       split: {every: 3, offset: 1, extrap: null, dev_frac: 0.3, dev_by: template}
-      arms: [random, line_point, affine, curve, chord, snap, oracle, curve_shuffled, additive]
+      arms: [random, line_point, affine, curve, curve_point, chord, snap, oracle, curve_shuffled, additive]
     months:
       task_params: {kinds: [raw, chat]}
       read: decision
@@ -119,4 +122,4 @@ params:
         readout: p_newline
         behaviour_by: null
         split: {every: 3, offset: 1, extrap: null, dev_frac: 0.3, dev_by: template}
-        arms: [random, line_point, affine, curve, chord, snap, oracle, curve_shuffled, additive]
+        arms: [random, line_point, affine, curve, curve_point, chord, snap, oracle, curve_shuffled, additive]

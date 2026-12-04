@@ -117,6 +117,7 @@ DEFAULTS: dict[str, Any] = {
         "line_point",
         "affine",
         "curve",
+        "curve_point",
         "chord",
         "snap",
         "oracle",
@@ -124,6 +125,8 @@ DEFAULTS: dict[str, Any] = {
         "additive",
     ],
     "random_dirs": 10,  # the random arm's directions; analysis uses their median
+    "calib_rows": 16,  # rows (of the KL axis) on which each random direction's lambdas are calibrated to the budgets
+    "prompt_rungs": None,  # natural-variation rungs: {target bin: ladder rung} of the prompting arm (else the target)
     "qa_items": 100,  # held-out QA rows for the capability-damage metric (tasks/qa.py); 0: none
     "persistence": {"rows": 16, "lam": 0.5, "offsets": [4, 8]},  # u / off-line part of an edit left at L+4, L+8
     "lams": [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0],
@@ -470,11 +473,11 @@ def pick(
     ctx: Ctx, h: Harvest, r2: dict[int, float], layers: Sequence[int] | None = None, *, margin_factor: float = 0.5
 ) -> dict[str, Any]:
     """Layer pick on DEV items only: per layer, fit on dev training rows, steer dev rows to training levels with the
-    line_point arm; efficacy = contrast_efficacy at params.pick_kl (KL axis params.kl_axis): how far readouts differ
-    across targets as the target behaviours do, with the pull every target shares removed; then layer_rule(R^2,
-    efficacy). The plain error reduction 1 - error / error_unsteered is reported too. Also freezes the comparison
-    margin (analysis.margin on the unsteered dev training rows, `margin_factor` x the mean neighbouring-level gap).
-    Held-out levels and test items are never touched."""
+    headline line (the affine arm); efficacy = contrast_efficacy at params.pick_kl (KL axis params.kl_axis): how far
+    readouts differ across targets as the target behaviours do, with the pull every target shares removed; then
+    layer_rule(R^2, efficacy). The plain error reduction 1 - error / error_unsteered is reported too. Also freezes the
+    comparison margin (analysis.margin on the unsteered dev training rows, `margin_factor` x the mean
+    neighbouring-level gap). Held-out levels and test items are never touched."""
     p = ctx.p
     dev_train = h.split["dev"] & h.split["train"]
     idx, rows, ros = _eval_rows(ctx, h, dev_train, p["n_pick"], ctx.seed)
@@ -494,7 +497,7 @@ def pick(
             ros=ros,
             neutral=neutral,
             targets=h.split["train_levels"],
-            arms=["line_point"],
+            arms=["affine"],
             lams=p["lams"],
             table=table,
             by=None if by is None else by[idx],
@@ -503,8 +506,8 @@ def pick(
             bs=p["bs"],
         )
         res.update(u)
-        line, zero = at_budget(res, "line_point", p["pick_kl"], p["kl_axis"]), at_budget(res, "unsteered", 0.0)
-        eff = contrast_efficacy(res, "line_point", p["pick_kl"], table, axis=p["kl_axis"], period=p["period"])
+        line, zero = at_budget(res, "affine", p["pick_kl"], p["kl_axis"]), at_budget(res, "unsteered", 0.0)
+        eff = contrast_efficacy(res, "affine", p["pick_kl"], table, axis=p["kl_axis"], period=p["period"])
         e_line = mean_ci(line["error"], line["cluster"], strata=line["stratum"], n_boot=p["n_boot"], seed=ctx.seed)
         e_zero = mean_ci(zero["error"], zero["cluster"], strata=zero["stratum"], n_boot=p["n_boot"], seed=ctx.seed)
         reduction = math.nan
@@ -516,7 +519,7 @@ def pick(
             "efficacy_status": eff["status"],
             "error_reduction": reduction,
             "status": line["status"],
-            "error_line": e_line,
+            "error_affine": e_line,
             "error_unsteered": e_zero,
         }
     rule = layer_rule({k: r2[k] for k in per}, {k: v["efficacy"] for k, v in per.items()}, p["rule_frac"])
@@ -535,18 +538,21 @@ def pick(
 def prompt_arm_rows(
     ctx: Ctx, h: Harvest, rows: Sequence[Row], targets: Sequence[float], task: str
 ) -> tuple[dict[float, list[Row]], dict[float, list[Row]]]:
-    """Prompting-arm rows aligned with `rows` (the task's prompt_arm(item, target)), and neutral rows carrying the
-    same added words, per integer target; empty when the task has no prompting arm or the rows are not whole prompts."""
+    """Prompting-arm rows aligned with `rows` (the task's prompt_arm(item, target), or with params.prompt_rungs the
+    ladder rung mapped to the target bin), and neutral rows carrying the same added words, per integer target; empty
+    when the task has no prompting arm or the rows are not whole prompts. A ladder rung rewrites the prompt rather
+    than adding words, so it gets no neutral rows (no anchor budget)."""
     mod = TASKS.get(task)
     if mod is None or not hasattr(mod, "prompt_arm") or any(r.read not in ("decision", "question") for r in rows):
         return {}, {}
     nitems = {it.id: it for it in neutral_items(ctx.spec)}
     decision = [h.neutral[i] for i in h.decision()]
+    rungs = None if ctx.p["prompt_rungs"] is None else {str(k): v for k, v in ctx.p["prompt_rungs"].items()}
     arm, arm_n = {}, {}
     for t in targets:
-        if not float(t).is_integer():
+        if not float(t).is_integer() or (rungs is not None and str(int(t)) not in rungs):
             continue
-        items = [mod.prompt_arm(ctx.items[r.item], int(t)) for r in rows]
+        items = [mod.prompt_arm(ctx.items[r.item], int(t) if rungs is None else rungs[str(int(t))]) for r in rows]
         arm[t] = [
             Row(
                 f"{r.id}+arm{int(t)}",
@@ -560,6 +566,8 @@ def prompt_arm_rows(
             )
             for r, a in zip(rows, items, strict=True)
         ]
+        if rungs is not None:
+            continue
         pre, suf = insertion(ctx.items[rows[0].item], items[0])
         arm_n[t] = [
             Row(
@@ -592,26 +600,31 @@ def qa_rows(ctx: Ctx, n: int) -> tuple[list[Row], list[set[int]]]:
     return make_rows(ctx.tok, ctx.spec, items, read="decision"), gold
 
 
-def point_targets(ctx: Ctx, h: Harvest, layer: int, mask: np.ndarray, targets: Sequence[float]) -> dict[str, dict]:
-    """Targets of the replacement arms that are not fits of the training rows: "oracle" = the TRUE centroid of every
-    harvested row at the target level (a ceiling; those rows are never fitted on) and "curve_shuffled" = the curve arm
-    of a fit on the training rows with their levels shuffled (seeded; a negative control)."""
+def extra_arms(ctx: Ctx, h: Harvest, fit: steer.Fit, layer: int, mask: np.ndarray, targets: Sequence[float]) -> dict:
+    """The headline's bounds that are not fits of the training rows, in the curve's projection form (target, lam) ->
+    edit: "oracle" moves the PCA-span coordinates to those of the TRUE centroid of every harvested row at the target
+    level (a ceiling; those rows are never fitted on), "curve_shuffled" is the curve arm of a fit on the training rows
+    with their levels shuffled (seeded; its own span and spline: a negative control)."""
     lv = h.levels[mask].copy()
     np.random.default_rng(ctx.seed + 99).shuffle(lv)
     shuf = fit_arms(h.acts[layer][mask], lv, h.off(layer), k_pca=ctx.p["k_pca"], seed=ctx.seed)
+    true = {t: h.acts[layer][h.levels == t].mean(0) for t in targets}
     return {
-        "oracle": {t: h.acts[layer][h.levels == t].mean(0) for t in targets},
-        "curve_shuffled": {t: steer.target(shuf, "curve", t) for t in targets},
+        "oracle": lambda t, lam: steer.span_fn(fit.pca, true[t], lam),
+        "curve_shuffled": lambda t, lam: steer.arm_fn(shuf, "curve", t, lam),
     }
 
 
-def confirm(ctx: Ctx, h: Harvest, layer: int, task: str, *, floor: float) -> dict[str, Any]:
+def confirm(
+    ctx: Ctx, h: Harvest, layer: int, task: str, *, floor: float, budgets: Sequence[float] = ()
+) -> dict[str, Any]:
     """Every arm (params.arms) at the frozen layer on TEST rows at training levels, steered to every held-out level
     and the extrapolation level; fit on training-level rows (params.fit_on "all" | "dev"), leakage-checked (the oracle
-    arm's true centroids are its only use of held-out rows); QA accuracy beside the KL (params.qa_items); then off-line
-    patching against random subspaces at the held-out levels (beyond_random above `floor`) and the persistence of
-    the line_point, affine and curve edits (params.persistence). anchor_kl: the prompting arm's KL on neutral prompts
-    at the held-out targets only."""
+    arm's true centroids are its only use of held-out rows); the random directions calibrated to `budgets` (the
+    spec's KL budgets) and the anchor; QA accuracy beside the KL (params.qa_items); then off-line patching against
+    random subspaces at the held-out levels (beyond_random above `floor`) and the persistence of the line_point,
+    affine, curve and curve_point edits (params.persistence). anchor_kl: the prompting arm's KL on neutral prompts at
+    the held-out targets only (None without neutral rows for it)."""
     p = ctx.p
     s = h.split
     fit_mask = s["train"] & (s["dev"] if p["fit_on"] == "dev" else np.ones(len(h.rows), bool))
@@ -643,8 +656,12 @@ def confirm(ctx: Ctx, h: Harvest, layer: int, task: str, *, floor: float) -> dic
         period=p["period"],
         prompt_rows=arm,
         neutral_prompt_rows=arm_n,
-        point_targets=point_targets(ctx, h, layer, fit_mask, targets),
+        extra=extra_arms(ctx, h, fit, layer, fit_mask, targets),
         random_dirs=p["random_dirs"],
+        budgets=budgets,
+        anchor_targets=held,
+        calib_rows=p["calib_rows"],
+        axis=p["kl_axis"],
         qa=qa,
         qa_gold=gold,
         seed=ctx.seed,
@@ -655,7 +672,8 @@ def confirm(ctx: Ctx, h: Harvest, layer: int, task: str, *, floor: float) -> dic
     lasting = None
     if pe and pe["rows"]:
         prow = [rows[i] for i in per_level(levels_of(rows), pe["rows"], ctx.seed, total=True)]
-        fns = {a: steer.arm_fn(fit, a, held[0], pe["lam"]) for a in ("line_point", "affine", "curve") if a in p["arms"]}
+        fns = {a: steer.arm_fn(fit, a, held[0], pe["lam"])
+               for a in ("line_point", "affine", "curve", "curve_point") if a in p["arms"]}  # fmt: skip
         lasting = persistence(ctx.model, ctx.tok, layer=layer, n_layers=models.n_layers(ctx.model), fit=fit,
                               rows=prow, fns=fns, offsets=pe["offsets"], bs=p["bs"])  # fmt: skip
         lasting.update(lam=pe["lam"], target=held[0])
@@ -684,7 +702,7 @@ def confirm(ctx: Ctx, h: Harvest, layer: int, task: str, *, floor: float) -> dic
     kl_p = res["kl_neutral"][(res["arm"] == "prompting") & np.isin(res["target"], held)]
     anchor = (
         mean_ci(kl_p.ravel(), np.tile([r.template for r in neutral], len(kl_p)), n_boot=p["n_boot"], seed=ctx.seed)
-        if len(kl_p)
+        if np.isfinite(kl_p).any()
         else None
     )
     return {

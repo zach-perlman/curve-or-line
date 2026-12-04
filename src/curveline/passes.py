@@ -11,7 +11,7 @@ import numpy as np
 import torch
 
 from curveline import hooks, readouts, steer
-from curveline.analysis import LAMBDA_ARMS, mean_ci
+from curveline.analysis import LAMBDA_ARMS, PARTS, bracket, mean_ci
 from curveline.prompts import Row, levels_of
 from curveline.readouts import Readout
 
@@ -42,17 +42,18 @@ def _pad_id(tok: Any) -> int:
     return tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id
 
 
-def _two_digit(ro: Readout) -> bool:
-    return ro.max_n is not None and ro.max_n > 9
+def _second_pass(ro: Readout) -> bool:
+    """Readouts next_probs completes with a second forward: two-digit answers, and a tool's name after the call."""
+    return (ro.max_n is not None and ro.max_n > 9) or ro.follow is not None
 
 
 def _values(logits: torch.Tensor, ros: Sequence[Readout]) -> np.ndarray:
-    """Readout value of each row from its next-token logits (two-digit answers are left nan for a second pass)."""
+    """Readout value of each row from its next-token logits (second-pass readouts are left nan for next_probs)."""
     p = logits.softmax(-1)
     out = np.full(len(ros), math.nan)
     for idx in _groups(ros):
         ro = ros[idx[0]]
-        if _two_digit(ro):
+        if _second_pass(ro):
             continue
         probs = np.stack([p[idx][:, sorted(set(ids))].sum(-1).double().numpy() for ids in ro.candidates.values()], -1)
         out[idx] = ro.value(probs)
@@ -99,7 +100,7 @@ def measure(
             lp_all = torch.empty((n, lp.shape[-1])) if lp_all is None else lp_all
             lp_all[torch.as_tensor(at)] = lp
     if value is not None and ros is not None:
-        for idx in _groups([ro if _two_digit(ro) else None for ro in ros]):
+        for idx in _groups([ro if _second_pass(ro) else None for ro in ros]):
             sub = [rows[i] for i in idx]
 
             def chunk_edits(local: torch.Tensor, idx: list[int] = idx, sub: list[Row] = sub) -> list[hooks.Edit]:
@@ -132,6 +133,34 @@ def harvest(
     return first["acts"], values
 
 
+def calibrate(
+    model: Any,
+    tok: Any,
+    rows: Sequence[Row],
+    clean: torch.Tensor,
+    fn_at: Callable[[float], EditFn],
+    lams: Sequence[float],
+    budgets: Sequence[float],
+    *,
+    layer: int,
+    bs: int = 8,
+) -> list[float]:
+    """The lambdas of `lams` worth running in full for an edit family: by its mean KL on a few rows (clean: their
+    log-probs), the two that bracket each budget plus one more on each side, so the budget stays bracketed when the
+    full rows' KL differs a little (the smallest two below the grid, the largest two above it)."""
+    kl = []
+    for lam in lams:
+        fn = fn_at(lam)
+        r = measure(model, tok, rows, layer=layer, fn_of=lambda i, fn=fn: fn, clean=clean, bs=bs)
+        kl.append(float(np.mean(r["kl"])))
+    keep: set[int] = set()
+    for b in budgets:
+        _, lo, hi, _ = bracket(kl, b)
+        lo, hi = max(lo, 0), max(hi, 0)  # unreached: lo = hi = -1
+        keep |= set(range(max(0, lo - 1), min(len(lams), hi + 2)))
+    return [lams[i] for i in sorted(keep)]
+
+
 def steer_eval(
     model: Any,
     tok: Any,
@@ -150,8 +179,12 @@ def steer_eval(
     period: float | None = None,
     prompt_rows: dict[float, list[Row]] | None = None,
     neutral_prompt_rows: dict[float, list[Row]] | None = None,
-    point_targets: dict[str, dict[float, np.ndarray]] | None = None,
+    extra: dict[str, Callable[[float, float], EditFn]] | None = None,
     random_dirs: int = 1,
+    budgets: Sequence[float] = (),
+    anchor_targets: Sequence[float] = (),
+    calib_rows: int = 16,
+    axis: str = "neutral",
     qa: Sequence[Row] = (),
     qa_gold: Sequence[set[int]] = (),
     seed: int = 0,
@@ -161,16 +194,18 @@ def steer_eval(
     over conditions C (arm, lam, target) and rows n: value [C, n], error [C, n], kl_task [C, n], kl_neutral [C, m]
     (m neutral rows), acc_qa [C, k] (top-1 correct on k held-out QA rows, edited at their last token like the neutral
     rows; nan for prompting), plus the rows' own level, template and id. "unsteered" is lam 0 at each target; the
-    LAMBDA_ARMS are steer.arm_fn (affine: ACE projection of the u-coordinate; the point arms: replacement toward a
-    target point), "random" runs as random_0 .. random_{random_dirs - 1} (seeds seed + k; analysis takes the median);
-    `point_targets` arms (oracle: the true held-out centroid; curve_shuffled: a curve fitted on shuffled labels) are
-    replacement toward the given point per target; additive uses mults: alpha = mult x (s(target) - s(row level))
-    along the line direction (neutral and QA rows: the rms of that)."""
+    LAMBDA_ARMS are steer.arm_fn ("snap" runs as its PARTS snap_lo and snap_hi); `extra` arms are (target, lam) ->
+    edit (pipeline.extra_arms: oracle, curve_shuffled); additive uses mults: alpha = mult x (s(target) - s(row level))
+    along the line direction (neutral and QA rows: the rms of that). "random" runs as random_0 .. random_{random_dirs
+    - 1} (seeds seed + k; analysis takes the median). Its edit is the same at every level, so each direction runs
+    once and is scored against every target, and only at the lambdas `calibrate` keeps for `budgets` plus the anchor
+    (the prompting arm's mean KL on neutral prompts at `anchor_targets`) on `calib_rows` rows of the `axis` (every
+    lambda when no budget is given)."""
     n = len(rows)
     clean = measure(model, tok, rows, ros=ros, keep=True, bs=bs)
     clean_n = measure(model, tok, neutral, keep=True, bs=bs)["lp"]
     src = levels_of(rows)
-    points = point_targets or {}
+    extra = extra or {}
     out: dict[str, list] = {
         k: [] for k in ("arm", "lam", "target", "value", "error", "kl_task", "kl_neutral", "acc_qa")
     }
@@ -199,16 +234,15 @@ def steer_eval(
             add(name, lam, h, *run(lambda i, fn=fn: fn, fn))
 
     zeros_n, zeros_m = np.zeros(n), np.zeros(len(neutral))
+    prompt_kl: dict[float, float] = {}
     for h in targets:
         add("unsteered", 0.0, h, clean["value"], zeros_n, zeros_m, acc0)
         for arm in arms:
-            if arm == "random":
-                for k in range(random_dirs):
-                    lam_arm(f"random_{k}", lambda lam, k=k, h=h: steer.arm_fn(fit, "random", h, lam, rng=seed + k), h)
-            elif arm in points:
-                lam_arm(arm, lambda lam, t=points[arm][h]: steer.replace_fn(t, lam), h)
-            elif arm in LAMBDA_ARMS or arm == "curve_proj":
-                lam_arm(arm, lambda lam, arm=arm, h=h: steer.arm_fn(fit, arm, h, lam, rng=seed), h)
+            if arm in extra:
+                lam_arm(arm, lambda lam, f=extra[arm], h=h: f(h, lam), h)
+            elif arm in LAMBDA_ARMS and arm != "random":
+                for part in PARTS.get(arm, (arm,)):
+                    lam_arm(part, lambda lam, a=part, h=h: steer.arm_fn(fit, a, h, lam, rng=seed), h)
             elif arm == "additive":
                 shift = {q: steer.step(fit, h) - steer.step(fit, q) for q in set(src.tolist())}
                 rms = math.sqrt(float(np.mean([shift[q] ** 2 for q in src.tolist()])))
@@ -217,10 +251,28 @@ def steer_eval(
                     add(arm, m, h, *run(lambda i, fns=fns: fns[src[i]], steer.add_fn(fit.direction, m * rms)))
             elif arm == "prompting" and prompt_rows is not None and h in prompt_rows:
                 p = measure(model, tok, prompt_rows[h], ros=ros, clean=clean["lp"], bs=bs)
-                kn = zeros_m
+                kn = np.full(len(neutral), math.nan)  # no neutral rows carry this prompt: its KL there is unknown
                 if neutral_prompt_rows is not None and h in neutral_prompt_rows:
                     kn = measure(model, tok, neutral_prompt_rows[h], clean=clean_n, bs=bs)["kl"]
+                    prompt_kl[h] = float(np.mean(kn))
                 add(arm, math.nan, h, p["value"], p["kl"], kn, np.full(len(qa), math.nan))
+    if "random" in arms:
+        anchor = [prompt_kl[h] for h in anchor_targets if h in prompt_kl]
+        goal = [*budgets, *([float(np.mean(anchor))] if anchor else [])]
+        cal = np.unique(np.linspace(0, (len(neutral) if axis == "neutral" else n) - 1, calib_rows).astype(int))
+        cal_rows = [(neutral if axis == "neutral" else rows)[i] for i in cal]
+        cal_clean = (clean_n if axis == "neutral" else clean["lp"])[torch.as_tensor(cal)]
+        for k in range(random_dirs):
+
+            def fn_at(lam: float, k: int = k) -> EditFn:
+                return steer.arm_fn(fit, "random", targets[0], lam, rng=seed + k)  # the same edit at every level
+
+            use = calibrate(model, tok, cal_rows, cal_clean, fn_at, lams, goal, layer=layer, bs=bs) if goal else lams
+            for lam in use:
+                fn = fn_at(lam)
+                got = run(lambda i, fn=fn: fn, fn)
+                for h in targets:
+                    add(f"random_{k}", lam, h, *got)
     res: dict[str, Any] = {k: np.array(v) for k, v in out.items()}
     res.update(
         level=src,

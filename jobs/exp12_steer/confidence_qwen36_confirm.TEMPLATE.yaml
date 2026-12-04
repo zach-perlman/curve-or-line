@@ -1,0 +1,70 @@
+# TEMPLATE: copy to jobs/exp12_steer/confidence_qwen36_confirm.yaml, set params.layer to the pick run's chosen_layer.json
+# "layer" and params.prompt_rungs from the ladder gate (exp07_confidence_gate/qwen36.yaml): for each held-out bin (1, 4), the rung
+# whose pooled agreement (summary.json per_rung.<rung>.agreement.mean) is closest to the bin's mean measured agreement; fill
+# pilot_history, delete this comment, commit, then run it. exp13_analyze/confidence_qwen36_pilot.yaml reads its output.
+id: steer_confidence_qwen36_confirm
+exp: exp12_steer
+model: qwen3.6-27b
+confirmatory: false
+question: >-
+  Pilot: at the frozen layer, how close does each arm bring Qwen3.6-27B's p_abstain to the behaviour of real items
+  in held-out confidence bins 1 and 4 (natural variation under one fixed prompt), at what KL on neutral prompts and at what
+  cost in held-out QA accuracy?
+why_it_matters: >-
+  These per-row readouts and KLs are what exp13 compares at matched KL, as for budgets; the headline pair (affine and
+  curve) shares one edit form.
+hypotheses:
+  small_lambdas_reach_small_budgets:
+    prediction: the smallest lambdas put every lambda arm's mean KL on neutral prompts below 0.05 nats.
+    numbers: {kl_neutral_at_lambda_0.005: "< 0.05 for affine, curve, line_point, curve_point"}
+    prior: 0.7
+decision_rule: >-
+  No decision here: exp13 applies the pre-registered rule to this run. Usable iff self_test.json passed, the leakage
+  check passed and every condition has finite readouts for >= 99% of rows.
+controls:
+  - fit, held-out targets and target behaviour all from the natural-variation bins under the fixed prompt
+  - prompting arm, the same question at the ladder rung mapped to the target bin (params.prompt_rungs; context passage or hint); it rewrites the prompt, so it has no neutral rows and no anchor budget, and each arm's
+    distance to its readout on the same question (to_prompting) is the within-question reference
+  - the same arms, edit forms, random calibration, QA rows, persistence and patching as the budget confirm
+    (jobs/exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml)
+n:
+  test_rows: 300
+  heldout_targets: 2
+  extrapolation_targets: 0
+  lambdas: 10
+  patch_rows: 100
+seeds: [0]
+sesoi: {half_gap: 0.5}
+kl_budgets: [0.05, 0.2]
+layer_rule: >-
+  earliest layer within 90% of the max of dev-split CV R2 x affine (headline line) efficacy at a fixed small KL (0.05
+  nats on neutral prompts); frozen from steer_confidence_qwen36_pick's chosen_layer.json
+pilot_history: []
+deviations: []
+params:
+  stage: confirm
+  pick: results/exp12_steer/*_steer_confidence_qwen36_pick
+  layer: null  # FILL IN from the pick run's chosen_layer.json (checked against it)
+  prompt_rungs: null  # FILL IN {1: rung, 4: rung}, a rung name of the ladder the harvest carries (none, gold, weak_correct, distractors, weak_incorrect); the run refuses while unset
+  readout: p_abstain
+  target: behaviour
+  kl_axis: neutral
+  arms: [prompting, random, line_point, affine, curve, curve_point, chord, snap, oracle, curve_shuffled, additive]
+  random_dirs: 10
+  calib_rows: 16
+  qa_items: 100
+  persistence: {rows: 16, lam: 0.5, offsets: [4, 8]}
+  lams: [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
+  mults: [0.25, 0.5, 1.0, 1.5, 2.0, 3.0]
+  n_eval: 300
+  n_patch: 100
+  n_random: 3
+  patch_floor: null  # PROPOSED 4 Dec, needs Zach's OK: null = half the margin
+  k_pca: 3
+  fit_on: all
+  cluster: template
+  strata: meta.source
+  discreteness: {rows: 8, per_step: 4}
+  n_examples: 8
+  n_boot: 10000
+  bs: 8

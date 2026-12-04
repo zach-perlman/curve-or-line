@@ -4,7 +4,7 @@ Per task in params.tasks (linepos: characters left in a hard-wrapped line, the S
 reported for Gemma-2-9B, so other models are replication attempts;
 months: month arithmetic, a circle), with the same library functions exp10-13 use (curveline.pipeline):
   harvest every layer -> geometry.analyse per layer (reduced nulls) -> dev CV R^2 -> candidates -> layer rule on dev
-  items (line efficacy at params.pick_kl) -> full nulls at the chosen layer -> arms at held-out levels (readouts
+  items (affine efficacy at params.pick_kl) -> full nulls at the chosen layer -> arms at held-out levels (readouts
   p_newline / months) -> off-line sufficiency / necessity against random subspaces -> planted lines (even and log
   spacing) injected into the same real activations (rows permuted) -> geometry.analyse and the same patch test.
 Gate A, per task (gate_a): the known curve's verdict is "curved" (kappa beats the line-null and the linear-score null)
@@ -12,8 +12,9 @@ and not a line plus a hinge at an end level (geometry line_plus_hinge False: the
 "line"), AND its off-line sufficiency patch beats random subspaces inside and outside the top PCs (lower 95% bounds
 above params.patch_floor, default half the task's margin); on each planted line, neither. The margin per task is
 frozen by its pick (spec sesoi {half_gap: f}: f x the mean behaviour gap between neighbouring training levels on
-unsteered dev rows). tasks.<t>.positive_control is the primary comparison (affine vs curve) at the primary budget and
-that margin: exp13 lets a budget "line enough" stand only if months reads "curve better" here. Books for linepos:
+unsteered dev rows). tasks.<t>.positive_control is the primary comparison (affine vs curve, both projections from the
+same reference) at the primary budget and that margin: exp13 lets a budget "line enough" stand only if months reads
+"curve better" here. Books for linepos:
 params.books (Project Gutenberg URLs or local files), cached in params.cache_dir with linepos.strip_gutenberg applied.
 
 Linepos reads whose token runs past the read character (a punctuation token glued to the newline) are dropped and
@@ -144,7 +145,7 @@ def run_task(name: str, ctx: pipeline.Ctx, items: list, tdir: Path, spec: JobSpe
     full, _ = pipeline.sweep(h, [layer], p, ctx.seed, clusters=cl, n_null=p["n_null"], n_boot=p["n_boot_geometry"])
     sesoi = analysis.sesoi_of(spec, chosen["margin"])  # per task: the margin frozen by its pick (readout units)
     floor = pipeline.patch_floor(p, sesoi)
-    out = pipeline.confirm(ctx, h, layer, name, floor=floor)
+    out = pipeline.confirm(ctx, h, layer, name, floor=floor, budgets=spec.kl_budgets)
     budgets = analysis.budgets_of(spec.kl_budgets, out["anchor_kl"])
     held = analysis.subset(out["res"], out["heldout_levels"])
     ana = analysis.analyse_arms(
@@ -334,7 +335,7 @@ def gate_note_text(spec: JobSpec, summary: dict[str, Any], outcome: str) -> str:
             ),
             (
                 "The layer was chosen where the curve looks best.",
-                "layer rule on dev items and training levels only (R^2 x line efficacy), before full nulls.",
+                "layer rule on dev items and training levels only (R^2 x affine efficacy), before full nulls.",
             ),
         ],
     )

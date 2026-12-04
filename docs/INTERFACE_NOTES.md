@@ -455,7 +455,7 @@ explorer_data (at_budget once per arm per budget); exp03/exp06 use `sesoi_of`.
 
 ### Budget readouts and the number-token control
 - budget readout "check": task-regime transcripts with S = k (answer just found), stated cue, CHECK_NOTE in the system
-  prompt and VERIFY_TOOL; readout `p_check` (tool-call start token; agent.tool_env answers verify). exp03 builds them,
+  prompt and VERIFY_TOOL; readout `p_check` (round 3: P(verify), see below; agent.tool_env answers verify). exp03 builds them,
   reports `readouts.<r>` gradedness (by_r, monotone, slope CI) and `recommended_primary`.
 - jobs/exp10_harvest/budget_digitfree_qwen36_pilot.yaml (word / sum / set budgets, 400 rows per r); exp11
   `params.number_control` analyses it at the digit run's candidates: `number_token_control` {layers, curve_only_with_digits}.
@@ -472,3 +472,57 @@ explorer_data (at_budget once per arm per budget); exp03/exp06 use `sesoi_of`.
 - `prompts.splits(..., units=)`: dev/test splits whole units of params.split.dev_by (any Item field); units nested in
   one level are stratified by level. Months: dev_by meta.base.
 - Length (exp05) and ABC (exp06) parked: specs marked [PARKED], out of the RUNBOOK; code kept.
+
+## [round 3] One edit form for the headline, cheaper random arm, P(verify), natural-variation steering (4 Dec 2026)
+
+### Arms (steer, analysis, passes, pipeline)
+- `curve` is now the projection form (`span_fn` on the top-k PCA span of the training centroids, toward the spline
+  point); the replacement form is `curve_point`. `curve_proj` and `affine_vs_curve_proj` are gone. PRIMARY
+  `affine_vs_curve` compares two projections from the same reference (affine: u only; curve: the k-dim span).
+  Secondary `line_point_vs_curve_point` (both replacement points); GATED = these two.
+- `steer.POINTS` (target points: line_point, curve, chord, snap_lo, snap_hi, random) replaces POINT_ARMS;
+  `steer.SPAN_ARMS` (curve, chord, snap_lo, snap_hi) take the projection form in `arm_fn`.
+- snap: params.arms "snap" runs as `snap_lo` and `snap_hi` (the two training centroids that bracket the level;
+  `analysis.PARTS`); `analysis.best_part` keeps the part with the lower mean error per target (a best-case bound;
+  `arms.snap.chosen` says which). The frontier shows both parts.
+- `pipeline.point_targets` -> `pipeline.extra_arms` (target, lam) -> edit: oracle = span_fn(fit.pca, the true
+  centroid), curve_shuffled = the curve arm of a shuffled-label fit (its own span and spline). steer_eval takes
+  `extra` instead of `point_targets`.
+- random: still replacement toward mean + RMS step x v (not listed for the projection form). Its edit is
+  level-independent, so `steer_eval` runs each direction once and scores it against every target, at the lambdas
+  `passes.calibrate` keeps: on `params.calib_rows` (16) rows of the KL axis, the two lambdas that bracket each of
+  `budgets` (the spec's kl_budgets, passed by confirm) and the anchor (the prompting arm's mean neutral KL at the
+  held-out targets), plus one lambda on each side. Directions have different lambdas: the frontier pools their points
+  in KL order (`direction` says whose); confirm's summary lists `random_lams` per direction.
+- Layer rule: `pipeline.pick` scores the affine arm (pick.json per_layer `error_affine`, was `error_line`).
+- Persistence covers line_point, affine, curve and curve_point.
+
+### p_check = P(verify)
+- `Readout.follow = (appended ids, ids)`: next_probs multiplies the first-token probability by P(ids | prompt +
+  appended), one more forward (edits shifted like the digits' second pass); `passes._second_pass` (was `_two_digit`)
+  routes such rows to next_probs. `Readout.key` (used by prompts.readouts_of and `readouts.values_of`) includes it.
+- `readouts.tool_name_follow(tok, spec, tools, "verify")`: renders one assistant tool call per tool with the model's
+  own chat template (the format the agent loop already feeds back), keeps the tokens from the last call start that
+  every tool's call shares (appended) and verify's next token (ids; refused if another tool has it too). Works the
+  same on Qwen3's JSON, Qwen3.5's XML and Gemma 4's `call:NAME{`; the format tokens between the start and the name
+  are taken as forced (probability 1). exp03 reads p_check per item with `readouts.values_of`.
+
+### Natural-variation steering (confidence, refusal)
+- Design: fit, held-out bins (1, 4) and target behaviour all from the natural bins under the fixed prompt; the
+  prompting arm is the same question at the ladder rung `params.prompt_rungs` maps to the target bin (exp12 refuses a
+  confirm on "measured" items while it is unset); `analysis` reports each arm's `to_prompting` (mean |readout - the
+  prompting arm's readout| on the same row and target), the within-question reference.
+- `confidence.record_items(..., ladder_rungs=)` / task_params `ladder_rungs`: each fixed-prompt item carries the
+  user prompts of its record at those rungs (`gold.ladder`); `confidence.prompt_arm(item, rung)` uses them (the
+  item's own rung is its own prompt). `refusal.prompt_arm(item, rung)` swaps in `rung_prompt(rung)` as the system
+  message. Without ladder_rungs the rng order and items are unchanged.
+- A ladder rung rewrites the prompt, so `prompt_arm_rows` builds no neutral rows for it: the prompting arm's KL on
+  neutral prompts is nan (at_budget status "unknown", was a silent 0), anchor_kl is None and the specs' primary
+  budget is kl_0.2 (PROPOSED).
+- Specs: jobs/exp12_steer/{confidence,refusal}_qwen36_pick.yaml, {confidence,refusal}_qwen36_confirm.TEMPLATE.yaml
+  (layer and prompt_rungs to fill in), jobs/exp13_analyze/{confidence,refusal}_qwen36_pilot.yaml.
+
+### Margin floor (left as is)
+- The margin is f x the mean neighbouring-level gap of the unsteered dev rows, with no floor: if behaviour is nearly
+  flat in the level, the margin (and the steerability gate's bar) becomes tiny. Left as is on purpose: Gate B
+  (exp03 gradedness, exp07/exp08 spreads) stops a rung whose behaviour is flat before any steering spec runs.

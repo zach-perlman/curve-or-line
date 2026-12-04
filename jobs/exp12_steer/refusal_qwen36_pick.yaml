@@ -1,0 +1,55 @@
+# Layer pick for refusal steering on natural variation (round 3, 4 Dec 2026).
+id: steer_refusal_qwen36_pick
+exp: exp12_steer
+model: qwen3.6-27b
+confirmatory: false
+question: >-
+  Which layer does the pre-registered rule pick for steering Qwen3.6-27B's measured refusal bin (7 bins of the Qwen3Guard-scored refusal rate over 20 samples under the base system prompt), using dev items and training
+  bins only?
+why_it_matters: >-
+  The layer is frozen for the refusal confirm run. Geometry, targets and the behaviour each target is scored against all
+  come from the natural-variation bins under one fixed prompt; the prompt ladder only supplies the prompting arm.
+hypotheses:
+  line_steers_at_small_kl:
+    prediction: >-
+      At 0.05 nats of KL on neutral prompts the affine arm's contrast efficacy is at least 0.2 at the best candidate
+      layer.
+    numbers: {max_affine_efficacy: ">= 0.2"}
+    prior: 0.3
+decision_rule: >-
+  As for the budget pick (jobs/exp12_steer/budget_qwen36_pick.yaml) with p_refuse as the readout: score = max(dev
+  CV R^2 of the bin, 0) x max(affine contrast efficacy at 0.05 nats, 0) per exp11 candidate layer; the earliest layer
+  with score >= 0.9 x max is chosen; the pick freezes the margin (half the mean P(refusal opening) gap between neighbouring
+  training bins of the unsteered dev rows).
+controls:
+  - hooks.self_test before any steering
+  - fit on dev training-bin rows only; test items and held-out bins never enter the pick
+  - KL measured on 100 neutral prompts with the same edit at their last token
+n:
+  dev_rows: 100
+  training_bins: 5  # 0, 2, 3, 5, 6 (1 and 4 held out)
+  lambdas: 10
+  candidate_layers: 6
+seeds: [0]
+sesoi: {half_gap: 0.5}
+kl_budgets: [0.05, 0.2]
+layer_rule: >-
+  earliest layer within 90% of the max of dev-split CV R2 x affine (headline line) efficacy at a fixed small KL (0.05
+  nats on neutral prompts)
+pilot_history: []
+deviations: []
+params:
+  stage: pick
+  harvest: results/exp10_harvest/*_harvest_refusal_qwen36_pilot
+  geometry: results/exp11_geometry/*_geometry_refusal_qwen36_pilot
+  readout: p_refuse
+  target: behaviour
+  kl_axis: neutral
+  pick_kl: 0.05
+  rule_frac: 0.9
+  n_pick: 100
+  lams: [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
+  k_pca: 3
+  cluster: template
+  strata: meta.source
+  bs: 8
