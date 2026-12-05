@@ -1,0 +1,39 @@
+# E4 (strategy review 3): the headline in miniature. A quick steering sweep on the exploratory budget harvest at its
+# best probe layer: affine vs curve vs 3 random vs prompting, 6 lambdas, held-out r = 1 and 4, 150 rows. Exploratory.
+id: e4_budget_steer_qwen36
+exp: exp12_steer
+model: qwen3.6-27b
+explore: true
+confirmatory: false
+gpu_gb: 70
+question: >-
+  At the best probe layer of the exploratory budget harvest, does anything steer P(call) toward held-out r = 1 and 4
+  before the task KL gets large, and is there a visible gap between the affine and the curve arm?
+why_it_matters: >-
+  Decides whether the budget headline can run as designed and which KL budgets to pre-register (read off this
+  frontier). Exploratory; no claim.
+decision_rule: Exploratory, no decision. Read the frontier and the per-level comparisons; set the confirm's budgets from them.
+seeds: [0]
+sesoi: {half_gap: 0.5}
+kl_budgets: [0.05, 0.2, 0.5]
+layer_rule: the exp11 candidate with the highest dev CV R^2 (params.layer best)
+params:
+  stage: explore
+  harvest: runs/explore/exp10_harvest/*_e2_harvest_budget_qwen36
+  geometry: runs/explore/exp11_geometry/*_e2_geometry_budget_qwen36
+  layer: best
+  readout: p_call
+  target: behaviour
+  kl_axis: task
+  arms: [prompting, random, affine, curve, oracle]
+  random_dirs: 3
+  lams: [0.02, 0.05, 0.1, 0.2, 0.5, 1.0]
+  n_eval: 150
+  n_patch: 60
+  qa_items: 0
+  k_pca: auto
+  cluster: meta.base
+  strata: template
+  discreteness: {rows: 8, per_step: 2, n_random: 1}
+  n_boot: 2000
+  bs: 8

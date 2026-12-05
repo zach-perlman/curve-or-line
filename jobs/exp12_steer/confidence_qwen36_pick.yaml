@@ -1,42 +1,40 @@
-# Layer pick for confidence steering on natural variation (round 3, 4 Dec 2026).
 id: steer_confidence_qwen36_pick
 exp: exp12_steer
 model: qwen3.6-27b
 confirmatory: false
+gpu_gb: 70
 question: >-
-  Which layer does the pre-registered rule pick for steering Qwen3.6-27B's measured confidence bin (7 bins of 20-sample answer agreement under the fixed abstain prompt, no context), using dev items and training
-  bins only?
+  Which layer does the pre-registered rule pick for steering measured confidence: quantile bins of agreement among committed answers over 20 samples under one fixed prompt in Qwen3.6-27B, using dev items and training levels only, and what margins, in-between status, curve dimension, confirm size and snap neighbours does it freeze?
 why_it_matters: >-
-  The layer is frozen for the confidence confirm run. Geometry, targets and the behaviour each target is scored against all
-  come from the natural-variation bins under one fixed prompt; the prompt ladder only supplies the prompting arm.
+  The layer, margins, in-between test and curve dimension are frozen here, before any confirm row is steered, so the held-out comparison of line and curve is untuned.
 hypotheses:
-  line_steers_at_small_kl:
-    prediction: >-
-      At 0.05 nats of KL on neutral prompts the affine arm's contrast efficacy is at least 0.2 at the best candidate
-      layer.
-    numbers: {max_affine_efficacy: ">= 0.2"}
-    prior: 0.3
+  steers_at_small_kl:
+    prediction: the better of the affine and curve arms has contrast efficacy >= 0.2 at 0.05 nats of task KL at the best candidate layer.
+    numbers: {max_efficacy: ">= 0.2"}
+    prior: 0.4
 decision_rule: >-
-  As for the budget pick (jobs/exp12_steer/budget_qwen36_pick.yaml) with p_abstain as the readout: score = max(dev
-  CV R^2 of the bin, 0) x max(affine contrast efficacy at 0.05 nats, 0) per exp11 candidate layer; the earliest layer
-  with score >= 0.9 x max is chosen; the pick freezes the margin (half the mean P(abstain) gap between neighbouring
-  training bins of the unsteered dev rows), the confirm's size (n_eval) and snap's neighbours, as the budget pick
-  does at params.size_kl.
+  Score = max(dev CV R^2, 0) x max(efficacy, 0) per candidate layer, efficacy = the better of the affine and curve
+  arms' contrast efficacy (1 - sum (e - e_row)^2 / sum (b - b_row)^2 over dev rows steered to the training levels) at
+  the one lambda where the mean next-token KL on the task rows reaches 0.05 nats; chosen = the earliest candidate with
+  score >= 0.9 x max (runner-up reported). Frozen in chosen_layer.json before any confirm: the margins (per held-out
+  and extrapolation level, half its behaviour step to the nearest training level in unsteered dev behaviour; pooled = their mean), the in-between
+  test per held-out level (every harvested row's unsteered behaviour: the bracket not flat and both steps above a
+  quarter of the gap), the curve dimension k (1 + the off-line centroid PCs above split-half noise on dev rows, at most
+  7), the confirm size (80% superiority power on the dev affine - curve difference, 300 to every test row) and snap's
+  neighbour per target on dev rows.
 controls:
   - hooks.self_test before any steering
-  - fit on dev training-bin rows only; test items and held-out bins never enter the pick
-  - KL measured on 100 neutral prompts with the same edit at their last token
+  - fit on dev training-level rows only; test items and held-out levels never steered here
 n:
   dev_rows: 100
-  training_bins: 5  # 0, 2, 3, 5, 6 (1 and 4 held out)
-  lambdas: 10
   candidate_layers: 6
+  lambdas: 10
 seeds: [0]
 sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
-  earliest layer within 90% of the max of dev-split CV R2 x affine (headline line) efficacy at a fixed small KL (0.05
-  nats on neutral prompts)
+  among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
+  affine and curve arms' contrast efficacy at 0.05 nats of next-token KL on the task rows; runner-up reported
 pilot_history: []
 deviations: []
 params:
@@ -45,13 +43,13 @@ params:
   geometry: results/exp11_geometry/*_geometry_confidence_qwen36_pilot
   readout: p_abstain
   target: behaviour
-  kl_axis: neutral
+  kl_axis: task
   pick_kl: 0.05
-  size_kl: 0.2  # the confirm's size and the snap neighbours are read at this budget
+  size_kl: 0.2
   rule_frac: 0.9
   n_pick: 100
   lams: [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
-  k_pca: 3
+  k_pca: auto
   cluster: template
   strata: meta.source
   bs: 8

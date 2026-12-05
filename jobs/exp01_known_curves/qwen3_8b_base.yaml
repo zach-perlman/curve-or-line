@@ -1,0 +1,78 @@
+# Optional (review 3, F2/B3): months and line position on Qwen3-8B-Base, the Qwen model in Simplex's code
+# (Qwen/Qwen3-8B-Base). Neither task gates; months adds a second model's positive control.
+id: known_curves_qwen3_8b_base
+exp: exp01_known_curves
+model: qwen3-8b-base
+confirmatory: false
+gpu_gb: 25
+question: >-
+  On Qwen3-8B-Base: is month arithmetic at the answer token curved with an off-line part that matters beyond
+  norm-matched random steps and a curve arm that beats the one-direction arm; and is characters-left in hard-wrapped
+  prose curved at all (Simplex report it in this model only for hex strings)?
+why_it_matters: >-
+  A second model's months control tells whether the positive control is a property of the test or of Qwen3.6; line
+  position here is a replication attempt, not a known result.
+hypotheses:
+  months_curve_better:
+    prediction: months reads "curve better" (affine vs curve, pooled, with its gates) at the primary budget.
+    numbers: {positive_control: "curve better"}
+    prior: 0.6
+  linepos_curved:
+    prediction: r is "curved" at the rule-chosen layer.
+    numbers: {p_curve: "< 0.05"}
+    prior: 0.5
+decision_rule: >-
+  Reported, not gating (gating: false for both tasks): the same checks as Gate A (curved, no hinge, patch beyond
+  random, planted lines straight, planted arc curved) per task, in tasks.<t>.gate_A.
+controls:
+  - planted even and log lines and a planted arc; norm-matched random steps; layer by the rule on dev items
+n:
+  months_problems: 72
+  linepos_rows_per_level: 150
+seeds: [0]
+sesoi: {half_gap: 0.5}
+kl_budgets: [0.05, 0.2]
+layer_rule: >-
+  among the 6 layers with the highest dev CV R^2: the earliest within 90% of the max of R^2 x the better of the affine
+  and curve efficacy at 0.05 nats of KL on the task rows
+pilot_history: []
+deviations: []
+params:
+  books:
+    - https://www.gutenberg.org/cache/epub/1342/pg1342.txt
+    - https://www.gutenberg.org/cache/epub/2701/pg2701.txt
+    - https://www.gutenberg.org/cache/epub/84/pg84.txt
+  cache_dir: data/raw
+  layers: {n: 18}
+  workers: 12
+  n_null: 1000
+  kl_axis: task
+  tasks:
+    months:
+      gating: false
+      task_params: {kinds: [raw]}
+      read: decision
+      level_key: target
+      readouts: [months]
+      readout: months
+      target: level
+      period: 12
+      n_eval: null
+      cluster_by: meta.base
+      cluster: meta.base
+      split: {every: 3, offset: 1, extrap: null, dev_frac: 0.3, dev_by: meta.base}
+      arms: [prompting, random, affine, curve, oracle, oracle_shift]
+    linepos:
+      gating: false
+      task_params: {max_chunks: 40}
+      read: null
+      level_key: r
+      level_range: [0, 30]
+      max_reads: 40
+      per_level: 150
+      cluster_by: template
+      readouts: [p_newline]
+      readout: p_newline
+      behaviour_by: next_len
+      split: {every: 3, offset: 1, extrap: null, dev_frac: 0.3, dev_by: template}
+      arms: [affine, curve, oracle]

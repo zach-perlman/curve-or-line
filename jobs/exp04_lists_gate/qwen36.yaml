@@ -27,6 +27,10 @@ hypotheses:
     prediction: at least 12 of 22 sets keep a condition, covering K = 5, 6, 7, 8, 9, 10, 12
     numbers: {kept_sets_min: 12, kept_K: [5, 6, 7, 8, 9, 10, 12]}
     prior: 0.6
+  primary_any_order:
+    prediction: at least 8 sets with K >= 7 keep an any-order condition, covering K = 7, 8, 9, 12
+    numbers: {primary_sets_min: 8, primary_K: [7, 8, 9, 12]}
+    prior: 0.6
   instructed:
     prediction: instructed "List K X" prompts give exactly K items in most cases for K <= 12
     numbers: {exact_count_min: 0.85}
@@ -34,11 +38,15 @@ hypotheses:
 decision_rule: >-
   Mechanical, from kept_sets.json and summary.json verdict: a (set, order, format) condition is kept iff its greedy
   enumeration is exact (no omission, no extra, no duplicate; nothing deduplicated) and the set's count answer equals
-  K. PASS iff >= 8 sets keep at least one condition and the kept sets cover >= 4 distinct K in 5..12. On PASS the
-  lists harvest (exp10) uses exactly the kept conditions; on FAIL the lists rung stops and the null is reported.
+  K. Roles (review 3): any-order exhaustion and instructed "List K X" lists are primary; canonical and alphabetical
+  orders are the lookup control (the last item's identity gives items left). PASS iff a primary branch passes:
+  exhaustion, >= 8 sets keep an any-order condition and cover >= 4 distinct K in 7..50; or instructed, >= 4 values
+  of K in 7..12 reach an exact-count rate >= 0.8. K starts at 7 because the harvest balances levels with max_left 6
+  (only lists with K > 6, each cut once at items left 0..6). On PASS the lists harvest (exp10) uses exactly the kept
+  conditions (task_params.kept_from) and the passing branch(es); on FAIL the lists rung stops and the null is reported.
 controls:
   - the count question is a separate knowledge check, beside the enumeration (summary.json count_correct)
-  - any-order is the control for a memorised canonical sequence; alphabetical is the control for recall without order
+  - canonical and alphabetical orders are the lookup control for any-order lists (a memorised sequence's last item gives items left)
   - "instructed lists from open pools (List K X) are the control for stopping at K without a closed set"
   - commas vs bullets is the format control (the separator token differs)
 n: {closed_sets: 22, orders: 3, formats: 2, instructed_pools: 8, instructed_K: [3, 12], instructed_reps: 2}
@@ -48,6 +56,7 @@ kl_budgets: []
 layer_rule: "n/a: behaviour only (no steering, no probes)"
 pilot_history: []
 deviations: []
+gpu_gb: 70  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
   orders: [canonical, alphabetical, any]
   formats: [bullets, commas]
@@ -56,6 +65,7 @@ params:
   tokens_per_item: 12
   min_kept_sets: 8
   min_kept_K: 4
-  K_range: [5, 12]
+  K_range: [7, 50]
+  min_instructed_exact: 0.8
   bs: 8
   device: cuda

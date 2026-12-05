@@ -1,0 +1,29 @@
+# E2 (strategy review 3): probe R^2 by layer and centroid PCA on the small exploratory budget harvest (decision read).
+id: e2_geometry_budget_qwen36
+exp: exp11_geometry
+model: qwen3.6-27b
+explore: true
+confirmatory: false
+gpu_gb: 0
+question: >-
+  On the exploratory budget harvest read at the decision token, at which layers is calls left r decodable (dev CV R^2),
+  is the centroid path a line or a bend by kappa with its nulls, and is the code additive in N and k?
+why_it_matters: >-
+  Day-1 exploration: is r maintained at the decision point or computed only when asked (the twin harvest), and is
+  there a bend worth a steering test? Exploratory; no claim.
+decision_rule: Exploratory, no decision. Read sweep R^2, candidate verdicts and the organisation test.
+seeds: [0]
+sesoi: {half_gap: 0.5}
+kl_budgets: [0.05, 0.2]
+layer_rule: n/a (exploratory)
+params:
+  harvest: runs/explore/exp10_harvest/*_e2_harvest_budget_qwen36
+  cluster_by: meta.base
+  whiten: true
+  workers: 12
+  n_null_sweep: 100
+  n_boot_sweep: 50
+  n_null: 300
+  n_boot_geometry: 200
+  n_candidates: 3
+  organisation: {additive: [N, k]}

@@ -2,59 +2,39 @@ id: steer_budget_qwen36_pick
 exp: exp12_steer
 model: qwen3.6-27b
 confirmatory: false
+gpu_gb: 70
 question: >-
-  Which layer does the pre-registered rule pick for steering calls-left r in Qwen3.6-27B (stated-once cue, decision
-  point), using dev items and training levels only?
+  Which layer does the pre-registered rule pick for steering calls left r = N - k (0..8, stated-once cue, decision point) in Qwen3.6-27B, using dev items and training levels only, and what margins, in-between status, curve dimension, confirm size and snap neighbours does it freeze?
 why_it_matters: >-
-  The layer is frozen for every later steering run (pilot confirm, then the confirmatory spec). Choosing it on dev
-  items and training levels, by a rule fixed in advance, keeps the held-out comparison of line and curve untuned.
+  The layer, margins, in-between test and curve dimension are frozen here, before any confirm row is steered, so the held-out comparison of line and curve is untuned.
 hypotheses:
-  line_steers_at_small_kl:
-    prediction: >-
-      At 0.05 nats of KL on neutral prompts the headline line's (affine arm's: ACE projection, only the u-coordinate
-      set) contrast efficacy is at least 0.2 at the best candidate layer: steered readouts differ across training
-      targets by at least a fifth of how the targets' behaviours differ, once whatever every target shares is removed.
-    numbers: {max_affine_efficacy: ">= 0.2"}
+  steers_at_small_kl:
+    prediction: the better of the affine and curve arms has contrast efficacy >= 0.2 at 0.05 nats of task KL at the best candidate layer.
+    numbers: {max_efficacy: ">= 0.2"}
     prior: 0.4
-  rule_picks_mid_depth:
-    prediction: the chosen layer lies in the middle third of the stack.
-    numbers: {chosen_layer_range: [21, 42]}
-    prior: 0.5
 decision_rule: >-
-  Score = max(dev CV R^2 of the level value, 0) x max(efficacy, 0) per candidate layer. Efficacy (contrast efficacy)
-  is read at the one lambda where the affine arm's KL on neutral prompts, averaged over the training targets, reaches
-  0.05 nats: 1 - sum over rows and targets of (e - e_row)^2 / sum of (b - b_row)^2, with b the behaviour of real items
-  at the target (training) level, e the signed error of the steered P(call) against it, and _row the mean over targets
-  within a row. The within-row centring removes everything that moves a row alike for every target, so efficacy
-  measures level-specific steering only. If 0.05 nats lies below the smallest lambda's KL at a layer, its efficacy is
-  undefined (scored 0). Chosen layer = the earliest candidate with score >= 0.9 x max score (chosen_layer.json). If no
-  candidate has positive efficacy, the max-R^2 layer is written with how = "no positive efficacy" and the pilot
-  reports that the affine arm does not steer at small KL. The pick also freezes the comparison margin
-  (chosen_layer.json margin, half the mean behaviour gap between neighbouring training levels of the unsteered dev
-  rows) before any confirm run. At the chosen layer and 0.2 nats (params.size_kl) it also freezes the confirm's size:
-  affine and curve on the dev rows toward training levels give the mean affine - curve error difference d and its
-  per-row SD (for a row averaged over the 2 held-out targets); n_eval = rows for 80% power that d exceeds the margin
-  with the lower 95% bound, i.e. ((1.96 + 0.84) x SD / (d - margin))^2, floored at 300 and capped at every test row at
-  training levels, and the cap when d <= margin. And snap's neighbour per confirm target (held-out and extrapolation
-  levels): snap_lo or snap_hi, whichever has the lower mean error on the dev rows at 0.2 nats (the only use of
-  held-out levels in the pick, as snap's targets). The human copies chosen_layer.json's layer into
-  jobs/exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml (params.layer).
+  Score = max(dev CV R^2, 0) x max(efficacy, 0) per candidate layer, efficacy = the better of the affine and curve
+  arms' contrast efficacy (1 - sum (e - e_row)^2 / sum (b - b_row)^2 over dev rows steered to the training levels) at
+  the one lambda where the mean next-token KL on the task rows reaches 0.05 nats; chosen = the earliest candidate with
+  score >= 0.9 x max (runner-up reported). Frozen in chosen_layer.json before any confirm: the margins (per held-out
+  and extrapolation level, half its behaviour step to the nearest training level in unsteered dev behaviour; pooled = their mean), the in-between
+  test per held-out level (every harvested row's unsteered behaviour: the bracket not flat and both steps above a
+  quarter of the gap), the curve dimension k (1 + the off-line centroid PCs above split-half noise on dev rows, at most
+  7), the confirm size (80% superiority power on the dev affine - curve difference, 300 to every test row) and snap's
+  neighbour per target on dev rows.
 controls:
-  - hooks.self_test (identity edit bit-identical, injection read back) before any steering
-  - unsteered rows at lambda 0 reported next to the affine arm (error reduction), same rows and targets
-  - fit on dev training-level rows only; test items and held-out levels never enter the pick
-  - KL measured on 100 neutral prompts with the same edit at their last token
+  - hooks.self_test before any steering
+  - fit on dev training-level rows only; test items and held-out levels never steered here
 n:
   dev_rows: 100
-  training_targets: 6  # 0, 2, 3, 5, 6, 7
-  lambdas: 10
   candidate_layers: 6
+  lambdas: 10
 seeds: [0]
-sesoi: {half_gap: 0.5}  # margin: half the mean behaviour gap between neighbouring training levels (pick)
+sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
-  earliest layer within 90% of the max of dev-split CV R2 x affine (headline line) efficacy at a fixed small KL (0.05
-  nats on neutral prompts)
+  among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
+  affine and curve arms' contrast efficacy at 0.05 nats of next-token KL on the task rows; runner-up reported
 pilot_history: []
 deviations: []
 params:
@@ -63,13 +43,13 @@ params:
   geometry: results/exp11_geometry/*_geometry_budget_qwen36_pilot
   readout: p_call
   target: behaviour
-  kl_axis: neutral
+  kl_axis: task
   pick_kl: 0.05
-  size_kl: 0.2  # the confirm's size and the snap neighbours are read at this budget
+  size_kl: 0.2
   rule_frac: 0.9
   n_pick: 100
   lams: [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
-  k_pca: 3
+  k_pca: auto
   cluster: meta.base
   strata: template
   bs: 8

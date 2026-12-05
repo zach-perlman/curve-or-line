@@ -10,14 +10,13 @@ from curveline.models import MODELS, blocks, d_model, describe, n_layers, pinned
 
 REPOS = {
     "qwen3.6-27b": "Qwen/Qwen3.6-27B",
-    "qwen3.8-27b": "Qwen/Qwen3.8-27B",
     "gemma-4-31b-it": "google/gemma-4-31B-it",
     "gemma-4-31b": "google/gemma-4-31B",
     "qwen3.5-9b": "Qwen/Qwen3.5-9B",
     "qwen3.5-9b-base": "Qwen/Qwen3.5-9B-Base",
     "qwen3.5-0.8b": "Qwen/Qwen3.5-0.8B",
     "gemma-2-9b": "google/gemma-2-9b",
-    "qwen3-8b": "Qwen/Qwen3-8B",
+    "qwen3-8b-base": "Qwen/Qwen3-8B-Base",
     "qwen3guard-gen-0.6b": "Qwen/Qwen3Guard-Gen-0.6B",
 }
 
@@ -36,13 +35,14 @@ def test_registry_prompting_facts():
         assert s.hybrid == (s.family == "qwen3_5")
     guard = MODELS[models.GUARD]
     assert guard.family == "qwen3" and not guard.base and guard.chat_kwargs == {} and not guard.empty_thought
-    assert MODELS["qwen3.8-27b"].chat_kwargs == {"enable_thinking": False, "preserve_thinking": False}
+    q8 = MODELS["qwen3-8b-base"]  # Simplex's "Qwen3-8B" control: the base checkpoint, raw text, no BOS
+    assert q8.base and not q8.bos and q8.chat_kwargs == {} and q8.family == "qwen3"
     g4, g4b = MODELS["gemma-4-31b-it"], MODELS["gemma-4-31b"]
     assert g4.loader == g4b.loader == "multimodal" and g4.bos and g4b.bos and g4b.base and not g4.base
     assert g4.empty_thought and not g4b.empty_thought and g4.chat_kwargs == {"enable_thinking": False}
     g2 = MODELS["gemma-2-9b"]
     assert g2.base and g2.bos and not g2.system_role
-    assert [k for k, s in MODELS.items() if s.base] == ["gemma-4-31b", "qwen3.5-9b-base", "gemma-2-9b"]
+    assert [k for k, s in MODELS.items() if s.base] == ["gemma-4-31b", "qwen3.5-9b-base", "gemma-2-9b", "qwen3-8b-base"]
 
 
 def test_pinned_reads_revisions(tmp_path, monkeypatch):

@@ -8,14 +8,15 @@ question: >-
   Qwen3.6-27B's activations at the decision point look like at every layer?
 why_it_matters: >-
   The refusal geometry (exp11) is fitted on this natural variation; the prompt ladder only defines steering targets, so
-  a curve here is not an artefact of prompt wording. Its curvature must beat the nuisance ladder's
-  (jobs/exp10_harvest/refusal_nuisance_qwen36_pilot.yaml).
+  a curve here is not an artefact of prompt wording. Its curvature is judged against the line and linear-score
+  nulls and within strata (meta.source, category, and for confidence modal correctness) in exp11; the nuisance-ladder
+  floor was dropped (review 3: a scale-free ratio on a paired ladder sits at 0.78-0.80 whatever the model does).
 decision_rule: >-
   Usable iff every one of the 7 levels has >= 30 rows (summary.json per_level.<level>.rows) and the leakage check
   passed; otherwise merge bins in a new spec before exp11.
 controls:
   - one fixed prompt for every item; levels from a separate measurement run (results/exp08_refusal_gate/*_refusal_measure_qwen36)
-  - the nuisance ladder harvest (behaviour-neutral prompt variants as levels) gives the curvature floor in exp11
+  - "strata per item for exp11, from the same measurement run: source and category"
   - neutral prompts as the whitener reference and the ACE "off" class
 seeds: [0]
 sesoi: {half_gap: 0.5}
@@ -23,6 +24,7 @@ kl_budgets: [0.05, 0.2]
 layer_rule: decided by exp12 pick (not run for refusal yet)
 pilot_history: []
 deviations: []
+gpu_gb: 70  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
   task: refusal
   task_params:

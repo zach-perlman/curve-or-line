@@ -4,7 +4,7 @@ Conventions
 - Layer l is the output of decoder block l, 0-based (hooks.py); blocks(model) finds the blocks whatever the wrapper
   (causal LM, multimodal LM with a language_model inside).
 - Revisions are pinned by scripts/prefetch.py into configs/revisions.json; load() refuses a model that is not pinned.
-- Qwen3.5/3.6/3.8 checkpoints are multimodal; AutoModelForCausalLM loads their text model only (all we need). Gemma 4
+- Qwen3.5/3.6 checkpoints are multimodal; AutoModelForCausalLM loads their text model only (all we need). Gemma 4
   loads through its multimodal class, whose decoder sits at model.language_model.
 """
 
@@ -51,7 +51,7 @@ class ModelSpec:
     empty_thought: str = ""  # Gemma 4 it: the empty thought block, kept in the prompt with thinking off
     bos: bool = True  # the model wants exactly one BOS first
     system_role: bool = True  # Gemma 2 has none: system text goes into the first user turn
-    hybrid: bool = False  # Qwen3.5/3.6/3.8 gated-DeltaNet (linear-attention) layers
+    hybrid: bool = False  # Qwen3.5/3.6 gated-DeltaNet (linear-attention) layers
 
 
 GEMMA4_EMPTY_THOUGHT = "<|channel>thought\n<channel|>"
@@ -59,11 +59,9 @@ GEMMA4_EMPTY_THOUGHT = "<|channel>thought\n<channel|>"
 MODELS: dict[str, ModelSpec] = {
     s.key: s
     for s in (
-        # Primary; headline rerun on Qwen3.8 (its template also takes preserve_thinking: keep earlier thoughts out).
+        # Primary (the Qwen3.8 headline rerun was cut, review 3).
         ModelSpec(key="qwen3.6-27b", repo="Qwen/Qwen3.6-27B", revision=None, family="qwen3_5", base=False,
                   chat_kwargs={"enable_thinking": False}, bos=False, hybrid=True),
-        ModelSpec(key="qwen3.8-27b", repo="Qwen/Qwen3.8-27B", revision=None, family="qwen3_5", base=False,
-                  chat_kwargs={"enable_thinking": False, "preserve_thinking": False}, bos=False, hybrid=True),
         # Replication: Gemma 4 31B, instruction-tuned and base.
         ModelSpec(key="gemma-4-31b-it", repo="google/gemma-4-31B-it", revision=None, family="gemma4", base=False,
                   loader="multimodal", chat_kwargs={"enable_thinking": False}, empty_thought=GEMMA4_EMPTY_THOUGHT),
@@ -76,12 +74,12 @@ MODELS: dict[str, ModelSpec] = {
                   bos=False, hybrid=True),
         ModelSpec(key="qwen3.5-0.8b", repo="Qwen/Qwen3.5-0.8B", revision=None, family="qwen3_5", base=False,
                   chat_kwargs={"enable_thinking": False}, bos=False, hybrid=True),
-        # Controls: Gemma-2-9B (Simplex's prose line-position spiral) and Qwen3-8B (a replication attempt: Simplex
-        # used it only for hex strings).
+        # Line-position controls: Gemma-2-9B (Simplex's prose spiral) and Qwen3-8B-Base, the checkpoint Simplex's code
+        # runs as "Qwen3-8B" (models.yaml: Qwen/Qwen3-8B-Base, use_bos false). Base models read raw text only.
         ModelSpec(key="gemma-2-9b", repo="google/gemma-2-9b", revision=None, family="gemma2", base=True,
                   system_role=False),
-        ModelSpec(key="qwen3-8b", repo="Qwen/Qwen3-8B", revision=None, family="qwen3", base=False,
-                  chat_kwargs={"enable_thinking": False}, bos=False),
+        ModelSpec(key="qwen3-8b-base", repo="Qwen/Qwen3-8B-Base", revision=None, family="qwen3", base=True,
+                  bos=False),
         # Refusal scorer (exp08, through vLLM only): a classifier with its own template, no thinking switch.
         ModelSpec(key="qwen3guard-gen-0.6b", repo="Qwen/Qwen3Guard-Gen-0.6B", revision=None, family="qwen3",
                   base=False, bos=False),

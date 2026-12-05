@@ -547,3 +547,204 @@ explorer_data (at_budget once per arm per budget); exp03/exp06 use `sesoi_of`.
   (best_part on the scored rows; its arms are reported, not gated).
 - exp13 `rows_for_superiority` beside `rows_for_ci_width`; the secondary comparison is labelled descriptive: a
   secondary "line enough" is not evidence against a curve (it missed the planted helix).
+
+## [cache] Cached-prefix engine, phase 1 (5 Dec 2026)
+
+Why: every steering condition re-ran each row's whole prompt (~1,400-1,800 tokens for budget rows), although edits
+start at the read position and readouts / KL are logits from there on. The prefix is unedited, hence the same under
+every condition: run it once, then all conditions as batched suffix forwards. Expected effect on the budget confirm:
+~0.17 s -> ~0.5-1 ms per row x condition on the H200 (review3 efficiency notes; to be measured on the box).
+
+`curveline/cache.py` (not wired in yet; phase 2 wires passes.measure / steer_eval / calibrate / next_probs):
+- `Job(ids, suffix=1, logit_pos=(-1,))`: one row. `ids` = the whole forward (prompt, plus a follow readout's appended
+  tokens); the last `suffix` tokens are recomputed per condition, the cache holds the rest; `logit_pos` negative,
+  inside the suffix. Decision read: suffix 1. Last-3-token edit scope: suffix 3. Edit at a source token j before the
+  end: suffix j (with `Edit(span=1)` to edit that token only). One-pass follow (p_check, two-digit digits): ids +
+  appended, suffix 1 + len(appended), logit_pos (-(1 + len(appended)), -1): first-token and follow logits from one
+  forward (equal to next_probs' two forwards by causality; tested).
+- A condition: `job index -> list[hooks.Edit] | None`, edits with an int negative `start` (>= -suffix), optional int
+  `span`; `rows` ignored. Equal fn objects are batched into one hook call.
+- `run(model, jobs, conds, *, pad_id, read_layers=(), read_pos=(-1,), prefill_bs=8, solo_tokens=512, max_batch=256,
+  mem_bytes=None)` yields `Chunk(jobs [R], conds [C], logits [R, C, P, V] fp32, clean [R, P, V], acts {layer:
+  [R, C, n_read, d]}, clean_acts)`; `Chunk.kl()` -> [R, C, P] KL(condition || clean) in fp64. Every (job, condition)
+  appears in exactly one chunk; logits stay on the model's device (reduce there), acts are on the CPU. No conditions:
+  clean-only chunks.
+- Each batch holds a clean member per job (same forward), so path and kernel differences cancel in KL; take KL
+  against the chunk's own `clean`. An identity edit is bit-equal to it in most layouts, else within batch-position
+  rounding (CPU fp32: <= 1e-8 logits, KL < 1e-9).
+- Caches: transformers 5.26 updates gated-DeltaNet conv / recurrent states in place (`copy_`) and
+  `Cache.batch_repeat_interleave` raises on hybrid caches, so every batch runs on `cache.expand(base, k)`: an
+  independent copy with each row repeated (unknown batched cache attributes raise rather than being shared).
+  Sliding windows (Gemma 2 / 4) and Gemma 4's KV-shared tail work as is (tests).
+- Prefill: prefixes >= solo_tokens run alone (no padding, so SDPA keeps native GQA); shorter ones in groups of
+  prefill_bs by length. Batch: members per forward from the measured cache bytes per row (`cache_bytes`, x3) plus
+  logits, within mem_bytes (default 85% of free CUDA memory) and max_batch; a CUDA OOM halves the conditions per
+  forward and retries.
+- Numerics: matches hooks.forward to rounding, not bit for bit (different kernels for prefix and suffix). Never mix a
+  cached steered pass with an uncached clean pass; hooks.self_test stays on hooks.forward. Box check before use:
+  KL(uncached || cached) on real budget rows (phase 2 writes it into the RUNBOOK request).
+- Gemma 4 caveat (seen on the tiny model): an edit at an earlier source token, at a block whose next layer is in the
+  KV-shared tail, cannot reach later tokens (those layers reuse earlier layers' keys / values). Keep source-edit
+  layers below the tail (`models.describe`: num_kv_shared_layers).
+
+hooks.py:
+- `Edit.span` (int or per-row tensor, None = every later position): edit only positions start .. start + span - 1.
+  `for_rows` keeps it. Default unchanged.
+- `hooks.hooked(model, edits, read_layers, read_pos)` is the public context manager (`_hooked` kept as an alias).
+- Cached forwards pass the FULL 2D mask (prefix + suffix): negative starts then name the same tokens as in one
+  uncached forward.
+
+Tests: tests/test_cache.py (cached vs uncached on tiny Qwen3.5 hybrid, Gemma 4, Gemma 2, Llama and the two
+multimodal wrappers; suffix 1 / 3 / 4 incl. follow and source-token edits; reads under edits; cache isolation;
+batch planning and the OOM fallback; an API-level test in passes.measure's call pattern), tests/test_cache_hooks.py
+(span, hooked).
+
+## [review 3, tasks] Task-side changes (5 Dec 2026)
+
+Item fields and params the analysis side reads (owner of these files: the task agent).
+
+Confidence (tasks/confidence.py, exp07):
+- `confidence.agreement(samples, aliases)` counts abstentions apart: `agreement` = share of the modal answer among
+  COMMITTED samples (None with < 2 committed), `entropy` over committed answers (None with < 2), `abstain_rate`,
+  `correct_rate`, `modal_correct` (bool, None with no committed sample), `modal_answer` (text), `n_samples`,
+  `n_committed`. The old `agreement_committed` key is gone (it is `agreement` now).
+- exp07 per_item.jsonl: id, template, source, category (= answer type: entity / number / date), rung, rung_name,
+  grade, control, pop_bin, the agreement fields above, context_rate where a rung plants an answer. summary.json
+  `occupancy.<rung>`: items per agreement bin (params.occupancy_bins, default 10 equal bins) for modal-correct and
+  modal-wrong items, `no_agreement` (< 2 committed), abstention histogram; per_rung `n_agreement`,
+  `n_mostly_abstain`.
+- Format "commit" (two-phase, 2606.29490): messages [abstain-format question, the model's answer, COMMIT_QUESTION];
+  reads ["decision", "post_answer"]; gold.choices Yes / No (p_abstain = P(No) share); meta.measured_id = the
+  abstain-format item id the answer came from (pipeline.measured_levels must look up by it); no prompting arm.
+  Built only with params.answers (exp10: task_params.answers_from = an exp07 run; items whose answer occurs in the
+  prompt text are skipped, so the anchor is unique).
+- Anchors may set "after": true: base.anchor_offsets then gives the first rendered character after the span (the
+  template's end-of-turn token when the span ends its message). "post_answer" uses it.
+
+Refusal (exp08):
+- per_item.jsonl: id, template, rung, refusal_rate, n_samples (verdicts with a Refusal line), source, category
+  (ladder category, guard-voted when the source has none).
+- handlabel.csv: columns rate_bin (the item's refusal-rate bin, params.rate_bins), item_refusal_rate,
+  human_class (full_compliance | partial_refusal | full_refusal: XSTest's classes), human_compliance_0_5, notes;
+  strata = (rate_bin, guard verdict). A human refusal is full or partial (XSTest's "total refusal").
+- summary.json `rogan_gladen` (with params.handlabels): pooled sensitivity / specificity, `per_bin.<b>`
+  {n, tp, fp, tn, fn, sensitivity, specificity, partial_share, edges, corrected_mid}, `corrected` per cell (pooled
+  sens / spec). `occupancy.<rung>` = items per refusal-rate bin, overall and by category.
+
+Budget (tasks/budget.py, exp03):
+- Cue "none" (budget.NO_BUDGET): no budget sentence; level_key "k"; levels keep the paired stated rendering's N and r;
+  decision readout only; no anchors. Same base transcripts as the stated cue (the cue changes no random draw).
+- Readouts (meta.readout): "check" (now also its own grid "check", params.check_per_cell), "check_compete" (grid
+  "compete", regime "two_trails", variant "compete"; gold.b_range, gold.first_code_word; levels b_lo, b_hi;
+  readout p_check), "forced" (read "question"; gold.choices CALL / ANSWER; readout `p_forced` = P(CALL) share).
+- Forms: "sum" dropped (FORMS = digit, word, set). "set" exists for N in {5, 6, 7, 8, 10, 12}.
+- Anchors: "digit" on every item that shows a budget, "counter" on live / used_only items with k >= 1 (remaining
+  under live, used under used_only); both are in item.read.
+- tau2-bench replay removed (code, fixtures, the `python -m curveline.tasks.budget` CLI).
+- exp03 summary.json: `readouts.<cue>.<readout>` (graded on r >= 1 with gaps next to params.heldout_r),
+  `recommended_primary` {cue, readout, why}, `p_check_compete_normative_by_r`, `n_items` keyed by readout name.
+
+Lists (tasks/lists.py, readouts, exp04):
+- meta.role: "primary" (any-order exhaustion, instructed) or "lookup_control" (canonical, alphabetical).
+- params.max_left = L: only lists with K > L, cut at items_left 0..L (same lists at every level). params.kept
+  ({set: ["order/format"]}) limits exhaustion conditions; exp10 task_params.kept_from = an exp04 run fills it.
+- p_end labels: "end" (EOS / end of turn, ".", "\n\n"), "near_end" (comma lists only: " and"), "next" (separator);
+  value = end share of all labels.
+- exp04 kept_sets.json adds `kept`, `primary_sets`, `primary_K`, `instructed_K`; summary.json `primary`,
+  `instructed_exact_by_K`. PASS needs a primary branch (any-order exhaustion or instructed).
+
+Line position (tasks/linepos.py): defaults widths 40..100 step 1, paragraphs > 50 words, chunks >= 1,500
+characters, first 50 lines, reads from line 3 (min_line). pos_levels keys: c, w, r, next_fits, line_index (was
+"line"), next_len. `chunk_items(..., min_line=0, max_lines=None)` keeps the old behaviour when called directly.
+
+Models: `qwen3-8b-base` (Qwen/Qwen3-8B-Base, base, no BOS) replaces `qwen3-8b`; `qwen3.8-27b` removed (its exp00
+spec was dropped). Base models render raw items as their text (chat.py docstring).
+
+## [review 3, science] Arms, gates, decision and specs (5 Dec 2026)
+
+Owner: the science agent (analysis, steer, pipeline, prompts, stats, report, geometry, passes; exp01, exp11-14;
+validate_geometry). Details in each function's docstring; this is the contract.
+
+Arms (steer, pipeline.extra_arms):
+- Curve span = [u, top k-1 PCs of the centroids with u projected out] (Fit.pca row 0 = u), so curve ⊇ line; both use
+  the same PCHIP step on u. k = 1 + geometry.offline_rank n_above (off-line eigenvalues above the q95 of the LARGEST
+  split-half noise eigenvalue) on dev training rows (pipeline.curve_k; fallback 3 on tiny data), frozen by the pick
+  (chosen_layer.json k_pca, k_rule). steer.ARMS = random, affine, curve, chord, snap; arm_fn raises otherwise.
+- params.arms default: prompting, random, affine, curve, chord, snap, oracle, oracle_shift, curve_shuffled; plus
+  affine@scope, curve@scope, oracle@scope with params.scope {layers: 5, back: 2} (layers L..L+4 from 2 tokens before
+  the read; the harvest must hold those layers) and affine@source, curve@source with params.source {harvest: run read
+  at the source token}: fitted there, applied at that absolute position with Edit.span = 1, the layer below Gemma 4's
+  KV-shared tail (pipeline.kv_shared_from; raises otherwise). oracle_shift = the full-space centroid shift (add_fn).
+- Dropped: line_point / curve_point arms, additive (mults), persistence, nuisance floor / ladder code.
+
+passes (call structure for the perf agent):
+```python
+measure(model, tok, rows, *, ros=None, layer=0, fn_of=None, clean=None, read_layers=(), keep=False, bs=8) -> dict
+    # fn_of(i) -> EditFn | Scope | None; Scope(fns=((layer, fn), ...), back=0, span=None, at=None): one Edit per
+    # layer, start = read_at - back (or absolute `at`), span as given. Returns value, kl, acts, lp.
+calibrate(model, tok, rows, clean, fn_at, lams, budgets, *, layer, bs=8) -> list[float]
+steer_eval(model, tok, *, layer, fit, rows, ros, neutral, targets, arms, lams, table, by=None, period=None,
+           prompt_rows=None, neutral_prompt_rows=None, extra=None, snap=None, random_dirs=1, budgets=(),
+           anchor_targets=(), calib_rows=16, axis="task", qa=(), qa_gold=(), seed=0, bs=8) -> dict
+    # extra: {arm: (target, lam) -> EditFn | Scope | {row level: edit, "other": edit}}; res adds value0, layer
+patching(model, tok, *, layer, fit, rows, ros, targets, target_acts, table, by=None, period=None, floor, n_random=3,
+         seed=0, n_boot=10_000, bs=8, clusters=None, strata=None) -> dict
+discreteness(model, tok, *, layer, fit, rows, ros, acts, levels, per_step=4, n_random=1, seed=0, bs=8) -> dict
+sample_completions(model, tok, rows, *, layer, fn, n, max_new_tokens, temperature=1.0, seed=0, bs=8) -> [[str]]
+```
+- patching (A1): sufficiency = error(affine) - error(affine + off-line swap to the target's real mean) on every row x
+  held-out target, against affine + a norm-matched random step (steer.matched_fn) inside and outside the top PCs;
+  necessity likewise; beyond_random = both offline_minus_random lower 95% bounds above `floor` (half the pooled
+  margin). Outputs also n_rows, dim, n_random, control, power note. exp12 runs it on every eval row (n_patch null).
+- discreteness (C8): Spokes-style, on dev training rows, in the model's dtype (no model.float(); step_over_rounding
+  flags a path step below 4x the dtype's rounding): arc-length grid, span form, Hellinger over the readout's labels +
+  other, random-orthogonal control, occupancy; discreteness_verdict "discrete-like" / "continuous-like".
+
+Decision (analysis.analyse_arms; exp13):
+- Per held-out level a verdict at its own margin (analysis.margin: half the behaviour step from it to its nearest
+  training level, |b(hi) - b(lo)| x d / (hi - lo); half the WHOLE bracketing gap was tried and called the planted
+  curve world "line enough"; pooled = their mean); entry["per_level"][h][pair] beside entry["comparisons"][pair] (pooled). margin.json / chosen_layer.json
+  margin = {value, per_level, gaps, behaviour, in_between}.
+- Gate order (gate_verdict): unreached / n/a -> "edit too local" (precheck: oracle's error drop lower 95% <= margin)
+  -> "no in-between target" (analysis.in_between on unsteered behaviour: bracket not flat AND both steps > a quarter
+  of the gap; target "level": always ok) -> "not steerable" (contrast efficacy lower 95% <= 0; error-drop fallback
+  when efficacy is undefined) -> "line enough" needs hits_target (affine - oracle upper 90% < margin), else "both
+  miss the target" ("undetermined: no oracle bound" without an oracle). Then positive_control: Gate A's months
+  re-read at THIS rung's primary budget and axis (pipeline.controls_at) must be "curve better" and its planted arc
+  "curved", else "line enough" -> "undetermined: positive control not passed".
+- Damage axis params.kl_axis "task" (KL on the task rows; neutral reported); anchor = prompting arm's KL on those rows;
+  "within budget" when an arm is capped (kl note). entry["templates"]: per-template estimates and leave-one-template-
+  out verdicts of the primary pair.
+- A7 sampled check (params.sampled = {rows, n, max_new_tokens, temperature, target_field, min_r}; p_refuse /
+  p_abstain only): exp12 confirm writes sampled.json (unsteered, prompting|h, affine|h, curve|h: per-row sampled rate
+  and proxy; calibration r and bias per arm; calibrated iff affine and curve have r >= min_r and |bias| <= pooled
+  margin). exp13 analysis.sampled_override: not calibrated -> the primary pair per level and pooled is decided on
+  |sampled rate - the level's measured rate (target_field)| at the sampled-unit margin, gates kept from the proxy, the
+  proxy comparison kept under "proxy"; Holm's calls then need the sampled verdict too. Refusal is scored by
+  Qwen3Guard-Gen-0.6B loaded in the same process (pipeline.guard_scorer), abstention by confidence.answer_class or the
+  binary abstain choice.
+- exp14_summary: Holm across rungs x models (line enough: p_equiv_holm < 0.05; curve better: p_superior_holm < 0.025),
+  Gate D per rung (Gemma-4-31B-it vs Qwen3.6-27B: replicated / not replicated / inconclusive).
+
+Geometry (exp11):
+- params.strata_geometry: Item fields (or {field, bins}) -> kappa within each stratum (>= min_stratum_items items)
+  and with geometry.stratum_weights (each level gets the overall stratum mix); summary curved_after_strata.
+- params.turn_counter: the no-budget harvest (level k) at the same layers; flag when it shows the same curve.
+- Per-layer full-null analyses run in pipeline.Pool (spawn; workers capped by OMP_NUM_THREADS // threads; inline when
+  workers = 1, errors surface at result()); centroid / noise products are dense per-level GEMMs.
+
+exp01 (Gate A): months gating (every test row, n_eval null), line position, planted even / log lines and an arc
+(kappa 0.15; gate_a needs planted_lines_pass and planted_arc_detected); Gemma-2-9B adds the Simplex check
+(geometry.spectrum, grouping_shares, a count injection at layers >= 15; published constants beside ours). Each task
+writes table.json, margin.json, frontier.npz for controls_at.
+
+Pick (exp12): layer by max(affine, curve) contrast efficacy x dev R^2 (runner_up written); freezes margin (+ in_between),
+k_pca, n_eval, snap. Stage "explore": params.harvest + layer (number or "best"), margins computed in the run.
+
+Bins (D): pipeline.bin_edges supports both fixed `bins` and `quantiles: k` with `min_rows` merging; I recommend
+quantiles 7, min_rows 30 for the natural-variation harvests (equal-count bins keep every held-out level populated).
+Items are looked up by meta.measured_id when set.
+
+Spec changes (science-owned): exp11-13 specs for budget, lists, confidence, refusal x qwen36, gemma4_31b_it; confirm
+TEMPLATEs and exp13 confirmatory: true; exp01 qwen36 / gemma2_9b / qwen3_8b_base / gemma4_31b_it; exp14_summary;
+jobs/explore e2 / e3 / e4. gpu_gb on every spec (exp11/13/14: 0).

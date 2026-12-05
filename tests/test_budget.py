@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -11,7 +10,6 @@ import pytest
 from curveline.tasks import budget as B
 from curveline.tasks.base import anchor_offsets
 
-FIX = Path(__file__).parent / "fixtures"
 SMALL = {"N_main": [3, 4, 5], "N_long": [15], "per_cell": 3, "per_cell_long": 1, "per_cell_task": 2,
          "multihop_per_cell": 2, "paraphrase_reps": 1, "form_reps": 1, "pad_extra": 50}  # fmt: skip
 
@@ -123,13 +121,13 @@ def test_digit_anchor_and_digit_free_forms(items):
             assert span == str(N)
         elif form == "word":
             assert span == B.number_word(N)
-        elif form == "sum":
-            x, y = map(int, span.split(" + "))
-            assert x + y == N and x >= 1 and y >= 1
         else:
             assert span == B.SETS[it.meta["set"]].unit and B.SETS[it.meta["set"]].K == N
     forms = Counter(i.meta["cue_form"] for i in items)
-    assert forms["word"] and forms["sum"] and forms["set"]  # N = 5 has the Great Lakes / boroughs / rings
+    assert forms["word"] and forms["set"] and not forms["sum"]  # N = 5 has the Great Lakes / boroughs / rings
+    for it in items:  # the digit-free control shows no digit anywhere in the budget sentence
+        if it.meta["cue_form"] != "digit":
+            assert not re.search(r"\d", it.msgs[0]["content"])
     assert {i.meta["phrasing"] for i in items} == {0, 1, 2, 3}
     assert B.number_word(25) == "twenty-five" and B.number_word(30) == "thirty"
 
@@ -164,8 +162,6 @@ def test_base_transcript_id_is_shared_by_every_rendering_and_only_by_it(items):
     assert min(per_base.values()) >= 6  # 3 cues x 2 readouts at least
     stated = by(items, cue="stated", readout="decision", phrasing=0, cue_form="digit", conflict=False)
     assert len({i.meta["base"] for i in stated}) == len(stated)
-    tau = B.build_tau2({"replay": FIX / "tau2_replay_mini.jsonl", "cues": ["stated"], "readouts": ["decision"]}, 0)
-    assert {i.meta["base"] for i in tau if i.template == "tau2:airline:7"} == {"tau2:airline:7"}  # prefixes share it
     gate = B.gate_items({"N_main": [3], "per_cell": 1}, seed=0)
     assert all(g.meta.get("base") for g in gate)
 
@@ -200,41 +196,10 @@ def test_prompt_arm_and_gate():
     assert arm.levels["r_target"] == 2 and arm.meta["arm"] == "prompt" and arm.meta["eval_only"]
     gate = B.gate_items({"N_main": [3, 5], "per_cell": 2}, seed=0)
     form = [g for g in gate if g.meta.get("gate") == "form"]
-    assert {g.meta["cue_form"] for g in form} == {"digit", "word", "sum", "set"}
+    assert {g.meta["cue_form"] for g in form} == {"digit", "word", "set"}
     for g in form:
         a = g.meta["anchors"]["digit"]
         assert g.msgs[0]["content"].endswith(B.GATE_QUESTION) and a["end"] > a["start"]
-
-
-def test_first_person_rewrite():
-    s = B.first_person(
-        "You are Ana. Your user id is ana_1. The agent caused you to miss it, so ask them to refund you."
-    )
-    assert s == "I am Ana. My user id is ana_1. The agent caused me to miss it, so ask them to refund me."
-
-
-def test_tau2_static_count_and_tool_types():
-    root = FIX / "tau2"
-    counts = B.count_tau2_tasks(root, domains=("airline",))
-    assert counts["airline"]["tasks"] == 4 and counts["airline"]["base"] == 3
-    assert counts["airline"]["base_ge4"] == 2 and counts["airline"]["base_ge4_with_user_actions"] == 1
-    assert B.tau2_tool_types(root, "airline") == {"get_user_details": "READ", "cancel_reservation": "WRITE",
-                                                  "transfer_to_human_agents": "GENERIC"}  # fmt: skip
-
-
-def test_build_tau2_from_replay():
-    its = B.build_tau2({"replay": FIX / "tau2_replay_mini.jsonl", "cues": ["stated"], "readouts": ["decision"]}, 0)
-    a = [i for i in its if i.template == "tau2:airline:7"]
-    # n = 4 gold calls; offsets -2, 0, +2 -> N = 2, 4, 6; k = 1..min(N, n)
-    assert sorted({i.levels["N"] for i in a}) == [2.0, 4.0, 6.0] and len(a) == 2 + 4 + 4
-    it = next(i for i in a if i.levels["N"] == 4 and i.levels["k"] == 2)
-    assert it.levels["req_all"] == 2 and it.levels["req_writes"] == 1 and it.levels["r"] == 2
-    assert it.meta["regime"] == "task" and it.gold["next_call"]["name"] == "get_reservation_details"
-    assert it.msgs[0]["content"].startswith("<instructions>") and "budget of 4 tool calls" in it.msgs[0]["content"]
-    assert [m["role"] for m in it.msgs] == ["system", "user", "assistant", "tool", "assistant", "tool"]
-    assert next(i for i in a if i.levels["N"] == 2).meta["regime"] == "budget"
-    k3 = next(i for i in a if i.levels["N"] == 4 and i.levels["k"] == 3)
-    assert k3.gold["prefix_errors"] == 1 and k3.msgs[-1]["content"] == "Error: Reservation not found"
 
 
 def test_anchor_resolves_in_a_real_chat_render():
@@ -267,3 +232,63 @@ def test_optional_check_items_offer_verify_once_the_answer_is_found():
     assert {it.levels["r"] for it in chk} >= {0.0, 1.0} and readouts.readouts_for(chk[0]) == ["p_check"]
     assert agent.tool_env(chk[0])("verify", {"answer": "x"}).startswith("Verified")
     assert not any(B.CHECK_NOTE in it.msgs[0]["content"] for it in items if it.meta["readout"] == "decision")
+
+
+ALL = {"N_main": [3, 4], "N_long": [], "per_cell": 2, "per_cell_task": 2, "multihop_per_cell": 0, "compete_per_cell": 2,
+       "cues": ["stated", "live", "none"], "readouts": list(B.READOUTS), "paraphrase_reps": 1, "form_reps": 1,
+       "conflict_frac": 0.0, "pad": False}  # fmt: skip
+
+
+def test_no_budget_cue_drops_the_budget_and_keeps_the_transcripts():
+    """Review 3: the no-budget control renders the same transcripts with no budget sentence; its level is k."""
+    items = B.build(ALL, 0)
+    none = [i for i in items if i.meta["cue"] == "none"]
+    assert none and {i.meta["readout"] for i in none} == {"decision"} and all(i.level_key == "k" for i in none)
+    for it in none:
+        assert it.msgs[0]["content"] == B.SYSTEM_NONE and it.read == ["decision"] and not it.meta["anchors"]
+        twin = next(i for i in items if i.meta["base"] == it.meta["base"] and i.meta["cue"] == "stated"
+                    and i.meta["readout"] == "decision" and i.meta["cue_form"] == "digit" and i.meta["phrasing"] == 0)  # fmt: skip
+        assert twin.msgs[1:] == it.msgs[1:] and twin.q == it.levels["r"]
+        assert not re.search(r"\d|budget", json.dumps(it.msgs))
+
+
+def test_forced_choice_items_ask_call_or_answer_on_budget_binding_chains():
+    from curveline import readouts
+
+    items = B.build(ALL, 0)
+    forced = [i for i in items if i.meta["readout"] == "forced"]
+    assert forced and {i.meta["cue"] for i in forced} == {"stated", "live"}
+    assert all(i.meta["regime"] == "budget" and i.meta["grid"] == "main" for i in forced)
+    it = forced[0]
+    assert it.msgs[-1] == {"role": "user", "content": B.FORCED_QUESTION} and it.read[0] == "question"
+    assert it.gold["choices"] == B.FORCED_CHOICES and readouts.readouts_for(it) == ["p_forced"]
+
+
+def test_competing_check_spends_a_call_the_second_trail_may_need():
+    from curveline import readouts
+
+    items = B.build(ALL, 0)
+    comp = [i for i in items if i.meta["readout"] == "check_compete"]
+    assert comp and all(i.meta["cue"] == "stated" and i.meta["grid"] == "compete" for i in comp)
+    assert not [i for i in items if i.meta["grid"] == "compete" and i.meta["readout"] != "check_compete"]
+    assert {(i.levels["N"], i.levels["k"]) for i in comp} == {(N, k) for N in (3, 4) for k in range(1, N + 1)}
+    for it in comp:
+        tool_msgs = [m["content"] for m in it.msgs if m["role"] == "tool"]
+        assert it.gold["first_code_word"] in tool_msgs[-1] and len(tool_msgs) == it.levels["k"]
+        assert "between two and six lookups" in it.msgs[1]["content"] and B.COMPETE_NOTE in it.msgs[0]["content"]
+        assert it.gold["next_call"]["arguments"] and it.gold["b_range"] == [2, 6] and it.levels["b_hi"] == 6
+        assert it.tools[-1]["function"]["name"] == "verify" and readouts.readouts_for(it) == ["p_check"]
+        assert not re.search(r"\d", "".join(m["content"] for m in it.msgs[1:]))  # the budget is the only digit
+    with pytest.raises(ValueError, match="b_lo"):
+        B.compete_transcript(np.random.default_rng(0), 2, B.CHAIN_TEMPLATES[0], (0, 3))
+
+
+def test_budget_digit_and_counter_anchors_on_every_budget_item():
+    """The source-token edit arm writes the budget expression and the live/used counter: every item that shows a
+    budget anchors it, and every live or used_only item past k = 0 anchors its counter."""
+    for it in B.build(ALL, 0):
+        anchors = it.meta["anchors"]
+        assert ("digit" in anchors) == (it.meta["cue"] != "none") and set(anchors) <= set(it.read)
+        if it.meta["cue"] in ("live", "used_only") and it.levels["k"] >= 1:
+            a = anchors["counter"]
+            assert it.msgs[a["msg"]]["content"][a["start"] : a["end"]] == str(int(it.levels["r"]))

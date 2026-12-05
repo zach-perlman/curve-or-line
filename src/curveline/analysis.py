@@ -1,5 +1,6 @@
 """CPU analysis: numbers with their n and CI, geometry by layer and the layer rule, arm fits and target behaviour,
-errors at KL budgets on each arm's own lambda grid, paired decisions behind the steerability gate, frontiers."""
+errors at KL budgets on each arm's own lambda grid, paired decisions per held-out level behind the pre-checks and
+gates (edit scope, in-between target, level-specific steering, the line hitting the target), frontiers."""
 
 from __future__ import annotations
 
@@ -15,22 +16,31 @@ import numpy as np
 from curveline import geometry, io, readouts, stats, steer
 
 LAMBDA_ARMS = steer.ARMS  # steer.arm_fn families (random runs as random_0..k, snap as snap_lo / snap_hi)
-EXTRA_ARMS = ("oracle", "curve_shuffled")  # the curve's projection form toward given points (pipeline.extra_arms)
-ARMS = ("unsteered", "prompting", *LAMBDA_ARMS, *EXTRA_ARMS, "additive")
+# pipeline.extra_arms: oracle (the true centroid's span coordinates), oracle_shift (h - mu(row level) + mu(target), the
+# full space), curve_shuffled (negative control), the edit-scope variants (layers L..L+4 x the last 3 tokens) and the
+# source-token arms (the edit at the token that states the quantity, e.g. the budget digit)
+EXTRA_ARMS = ("oracle", "oracle_shift", "curve_shuffled")
+SCOPE_ARMS = ("affine@scope", "curve@scope", "oracle@scope")
+SOURCE_ARMS = ("affine@source", "curve@source")
+ARMS = ("unsteered", "prompting", *LAMBDA_ARMS, *EXTRA_ARMS, *SCOPE_ARMS, *SOURCE_ARMS)
 PRIMARY = ("affine_vs_curve",)  # the headline, one edit form (projection): the line vs the curve; Holm over these only
-GATED = ("affine_vs_curve", "line_point_vs_curve_point")  # "line enough" needs the gate
-STEERING = ("line_point", "affine", "curve", "curve_point", "additive")  # arms the prompting arm is compared with
+GATED = ("affine_vs_curve", "affine@scope_vs_curve@scope", "affine@source_vs_curve@source")  # pairs behind the gates
+BOUND = {"affine_vs_curve": "oracle", "affine@scope_vs_curve@scope": "oracle@scope",
+         "affine@source_vs_curve@source": "oracle"}  # the oracle each gated pair's pre-checks use  # fmt: skip
+STEERING = ("affine", "curve")  # arms the prompting arm is compared with
 COMPARISONS = {
     "affine_vs_curve": ("affine", "curve"),  # primary: line vs curve, both projections from the same reference
-    "line_point_vs_curve_point": ("line_point", "curve_point"),  # secondary: path shape, both replacement points
+    "affine@scope_vs_curve@scope": ("affine@scope", "curve@scope"),  # edit-scope variant (layers x tokens)
+    "affine@source_vs_curve@source": ("affine@source", "curve@source"),  # edited where the quantity is stated
     "random_vs_affine": ("random", "affine"),
     "unsteered_vs_affine": ("unsteered", "affine"),
     "prompting_vs_affine": ("prompting", "affine"),
-    "additive_vs_affine": ("additive", "affine"),
     "chord_vs_curve": ("chord", "curve"),
     "snap_vs_curve": ("snap", "curve"),
     "curve_shuffled_vs_curve": ("curve_shuffled", "curve"),
     "oracle_vs_curve": ("oracle", "curve"),
+    "oracle_shift_vs_oracle": ("oracle_shift", "oracle"),
+    "snap_vs_oracle": ("snap", "oracle"),  # A4's literal in-between rule, reported beside analysis.in_between
 }
 PARTS = {"snap": ("snap_lo", "snap_hi")}  # arms evaluated as parts; analysis keeps the better part per target
 
@@ -139,21 +149,30 @@ def organisation(
     return json.loads(io.dumps(out))
 
 
-def planted_line(acts: np.ndarray, levels: np.ndarray, *, spacing: str, seed: int) -> np.ndarray:
-    """The same real activations with their level structure scrambled (rows permuted) plus a planted line code along a
-    random direction, evenly ("even") or log ("log") spaced in level order, with the real centroids' between-level
-    variance. A curvature test must call it a line."""
-    if spacing not in ("even", "log"):
-        raise ValueError(f"spacing must be 'even' or 'log', got {spacing!r}")
+def planted_line(acts: np.ndarray, levels: np.ndarray, *, spacing: str, seed: int, kappa: float = 0.15) -> np.ndarray:
+    """The same real activations with their level structure scrambled (rows permuted) plus a planted level code with
+    the real centroids' between-level variance, along random directions: a line evenly ("even") or log ("log") spaced
+    in level order (a curvature test must call it a line), or a mild arc ("arc": even positions g plus a quadratic
+    bend b (g^2 - mean) on a second direction, b set so the noise-free kappa equals `kappa`; a sensitive test must
+    call it curved)."""
+    if spacing not in ("even", "log", "arc"):
+        raise ValueError(f"spacing must be 'even', 'log' or 'arc', got {spacing!r}")
     rng = np.random.default_rng(seed)
     X = np.asarray(acts, float)[rng.permutation(len(acts))]
     lv, idx = np.unique(levels, return_inverse=True)
-    pos = np.arange(len(lv), dtype=float) if spacing == "even" else np.log1p(np.arange(len(lv), dtype=float))
+    pos = np.arange(len(lv), dtype=float) if spacing != "log" else np.log1p(np.arange(len(lv), dtype=float))
     g = (pos - pos.mean()) / pos.std()
+    v = rng.standard_normal((2, X.shape[1]))
+    v = np.linalg.qr(v.T)[0].T  # two orthonormal random directions
+    code = np.outer(g, v[0])
+    if spacing == "arc":
+        c2 = g**2 - (g**2).mean()
+        b = math.sqrt(kappa / ((1 - kappa) * float(c2.var())))
+        code = code + b * np.outer(c2, v[1])
     _, M, _ = geometry.level_centroids(acts, levels)
-    amp = math.sqrt(float(((M - M.mean(0)) ** 2).sum(1).mean()))
-    v = rng.standard_normal(X.shape[1])
-    return X + amp * g[idx.ravel()][:, None] * (v / np.linalg.norm(v))[None, :]
+    real = float(((M - M.mean(0)) ** 2).sum(1).mean())
+    code *= math.sqrt(real / float((code**2).sum(1).mean()))
+    return X + code[idx.ravel()]
 
 
 def fit_arms(
@@ -299,13 +318,57 @@ def compare(
     return out
 
 
-def steerability(m: dict[str, dict], arms: Sequence[str], sesoi: float, *, n_boot: int, seed: int) -> dict[str, Any]:
-    """Gate for "line enough": per (target, row) pair, unsteered error minus the error of the better of `arms` (lower
-    mean) at this budget; steerable iff its lower 95% bound (bootstrap, or the wider small-G t interval) exceeds the
-    SESOI. Otherwise both arms sit near the unsteered point and their equivalence says nothing about lines and curves.
-    No unsteered rows: not steerable."""
+def _efficacy(values: np.ndarray, B: np.ndarray, period: float | None) -> tuple[np.ndarray, np.ndarray]:
+    """Per-row numerator and denominator of contrast efficacy from readouts and target behaviours [targets, rows]:
+    sum over targets of (e - e_row)^2 and of (b - b_row)^2, e = readout - b (wrapped with a period), _row = the mean
+    over targets within the row; rows without every target read get nan."""
+    e = values - B
+    if period is not None:
+        e = (e + period / 2) % period - period / 2
+    ok = np.isfinite(e).all(0) & np.isfinite(B).all(0)
+    num = ((e - e.mean(0)) ** 2).sum(0)
+    den = ((B - B.mean(0)) ** 2).sum(0)
+    return np.where(ok, num, np.nan), np.where(ok, den, np.nan)
+
+
+def steerability(
+    m: dict[str, dict],
+    arms: Sequence[str],
+    sesoi: float,
+    *,
+    table: dict,
+    by: np.ndarray | None = None,
+    period: float | None = None,
+    n_boot: int,
+    seed: int,
+) -> dict[str, Any]:
+    """Gate for "line enough": does steering track the held-out targets level by level? Contrast efficacy of each of
+    `arms` at this budget over the targets in `m` (1 - sum (e - e_row)^2 / sum (b - b_row)^2, centred within each row:
+    the pull every target shares cancels; 1 = readouts differ across targets as their behaviours do, 0 = no
+    level-specific effect); steerable iff the better arm's lower 95% bound (cluster bootstrap of the ratio) exceeds 0.
+    Equal target behaviours or a single target leave efficacy undefined: then the gate falls back to the error drop
+    (unsteered error minus the better arm's error, lower 95% bound above the SESOI) and says so. No unsteered rows or
+    no arm: not steerable."""
     if "unsteered" not in m or any(a not in m for a in arms):
-        return {"steerable": False, "note": "no unsteered rows at this budget"}
+        return {"steerable": False, "note": "no unsteered rows or arm at this budget"}
+    T = len(set(m[arms[0]]["target"].tolist()))
+    n = len(m[arms[0]]["target"]) // max(T, 1)
+    eff: dict[str, Any] = {}
+    for a in arms:
+        tg = m[a]["target"]
+        B = target_values(table, tg, None if by is None else np.tile(by, T)).reshape(T, n)
+        num, den = _efficacy(np.asarray(m[a]["value"], float).reshape(T, n), B, period)
+        ok = np.isfinite(num) & np.isfinite(den)
+        if T < 2 or not ok.any() or float(den[ok].sum()) <= 1e-12:
+            continue
+        cl = np.asarray(m[a]["cluster"])[:n][ok]
+        draws = stats.cluster_bootstrap(np.stack([num[ok], den[ok]], 1), cl, lambda v: 1 - v[:, 0].sum() / v[:, 1].sum(),
+                                        n_boot, seed)  # fmt: skip
+        lo, hi = (float(x) for x in np.quantile(draws, [0.025, 0.975]))
+        eff[a] = {"efficacy": 1 - float(num[ok].sum() / den[ok].sum()), "lo": lo, "hi": hi, "n": int(ok.sum())}
+    if eff:
+        best = max(eff, key=lambda a: eff[a]["efficacy"])
+        return {"gate": "contrast efficacy", "best": best, "arms": eff, **eff[best], "steerable": eff[best]["lo"] > 0}
 
     def mean_error(a: str) -> float:
         e = m[a]["error"]
@@ -314,7 +377,8 @@ def steerability(m: dict[str, dict], arms: Sequence[str], sesoi: float, *, n_boo
     best = min(arms, key=mean_error)
     d = m["unsteered"]["error"] - m[best]["error"]
     ci = mean_ci(d, m[best]["cluster"], strata=m[best]["stratum"], level=0.95, n_boot=n_boot, seed=seed)
-    return {**ci, "best": best, "sesoi": sesoi, "steerable": ci["lo"] is not None and ci["lo"] > sesoi}
+    return {**ci, "gate": "error drop (efficacy undefined: one target or equal target behaviours)", "best": best,
+            "sesoi": sesoi, "steerable": ci["lo"] is not None and ci["lo"] > sesoi}  # fmt: skip
 
 
 def contrast_efficacy(
@@ -367,34 +431,131 @@ def worse_share(res: dict[str, Any], m: dict[str, Any], table: dict, period: flo
     return rate_ci(int(np.sum((want * moved < 0) & ok)), int(ok.sum()))
 
 
+def _subset_pairs(v: dict[str, Any], h: float) -> dict[str, Any]:
+    """An at_budget result restricted to the (target, row) pairs of target h (error, value, units, status)."""
+    keep = np.asarray(v["target"]) == h
+    out = dict(v)
+    for k in ("error", "value", "target", "template", "cluster"):
+        out[k] = np.asarray(v[k])[keep]
+    out["stratum"] = None if v.get("stratum") is None else np.asarray(v["stratum"])[keep]
+    out["status"] = {t: st for t, st in v["status"].items() if t == h}
+    out["unreached"] = [t for t in v["unreached"] if t == h]
+    return out
+
+
+def precheck(m: dict[str, dict], bound: str, sesoi: float, *, n_boot: int, seed: int) -> dict[str, Any]:
+    """Edit-scope pre-check (B2): the bound (the true target centroid in the curve's form) must move behaviour toward
+    the target by more than the margin: lower 95% bound of mean(unsteered error - bound's error) > sesoi. If even the
+    true centroid cannot, the edit (one layer, read position on) is too local for line vs curve to mean anything."""
+    if bound not in m or "unsteered" not in m:
+        return {"ok": None, "note": f"no {bound} or unsteered arm"}
+    d = m["unsteered"]["error"] - m[bound]["error"]
+    ci = mean_ci(d, m[bound]["cluster"], strata=m[bound]["stratum"], level=0.95, n_boot=n_boot, seed=seed)
+    return {**ci, "bound": bound, "sesoi": sesoi, "ok": ci["lo"] is not None and ci["lo"] > sesoi}
+
+
+def hits_target(m: dict[str, dict], arm: str, bound: str, sesoi: float, *, n_boot: int, seed: int) -> dict[str, Any]:
+    """Does the line hit the target (A5)? Non-inferiority of `arm` to the bound: the upper 95% (one-sided) bound of
+    mean(arm error - bound error) below the margin. "line enough" without it means both arms miss alike."""
+    if bound not in m or arm not in m:
+        return {"ok": None, "note": f"no {bound} arm"}
+    d = m[arm]["error"] - m[bound]["error"]
+    ci = mean_ci(d, m[arm]["cluster"], strata=m[arm]["stratum"], level=0.90, n_boot=n_boot, seed=seed)
+    return {**ci, "bound": bound, "sesoi": sesoi, "ok": ci["hi"] is not None and ci["hi"] < sesoi}
+
+
+def gate_verdict(
+    c: dict, *, local: bool | None, between: bool | None, steerable: bool | None, hits: bool | None
+) -> str:
+    """The verdict of a gated pair after its pre-checks, in order: unreached / n/a stay; "edit too local" (the bound
+    cannot move behaviour by the margin); "no in-between target" (the held-out level's behaviour is not between its
+    neighbours: analysis.in_between); "not steerable" (no level-specific steering: replaces "line enough" and
+    "undetermined"); "line enough" also needs the line to hit the target ("both miss the target" otherwise; "undetermined:
+    no oracle bound" without the bound). A missing check (None, e.g. no in-between test) does not change the verdict."""
+    v = c.get("verdict", "n/a")
+    if v in ("unreached", "n/a"):
+        return v
+    if local is False:
+        return "edit too local"
+    if between is False:
+        return "no in-between target"
+    if steerable is False and v in ("line enough", "undetermined"):
+        return "not steerable"
+    if v == "line enough" and hits is not True:
+        return "both miss the target" if hits is False else "undetermined: no oracle bound"
+    return v
+
+
+def kl_note(m: dict[str, dict], arms: Sequence[str]) -> str:
+    """ "matched" when every arm's KL equals the budget at every target, else "within budget" (an arm capped at lam 1
+    below the budget used less: the comparison is at most that KL, not matched)."""
+    st = [s for a in arms if a in m for s in m[a]["status"].values()]
+    return "matched" if all(s in ("interpolated", "within") for s in st) else "within budget"
+
+
+def _gated(
+    m: dict[str, dict],
+    name: str,
+    sesoi: float,
+    *,
+    between: bool | None,
+    steer_gate: dict,
+    n_boot: int,
+    seed: int,
+) -> dict[str, Any]:
+    """A gated pair on the pairs in m: paired decision (stats.decide), pre-check, line-hits-target, gated verdict."""
+    x, y = COMPARISONS[name]
+    below = sorted(set(m[x]["unreached"]) | set(m[y]["unreached"]))
+    if below:
+        return {"verdict": "unreached", "unreached_targets": below, "sesoi": sesoi,
+                "note": "the budget is below the smallest lambda's KL at these targets: no verdict"}  # fmt: skip
+    c = compare(m[x]["error"], m[y]["error"], m[x]["cluster"], sesoi, strata=m[x]["stratum"], n_boot=n_boot, seed=seed)
+    pre = precheck(m, BOUND[name], sesoi, n_boot=n_boot, seed=seed)
+    hits = hits_target(m, x, BOUND[name], sesoi, n_boot=n_boot, seed=seed)
+    c.update(raw_verdict=c["verdict"], precheck=pre, hits_target=hits, in_between=between,
+             steerability=steer_gate, kl=kl_note(m, (x, y)))  # fmt: skip
+    c["verdict"] = gate_verdict(c, local=pre["ok"], between=between, steerable=steer_gate.get("steerable"),
+                                hits=hits["ok"])  # fmt: skip
+    return c
+
+
 def analyse_arms(
     res: dict[str, Any],
     *,
     budgets: dict[str, float],
     sesoi: float,
     table: dict,
+    margins: dict[float, float] | None = None,
+    in_between: dict[float, bool | None] | None = None,
     period: float | None = None,
-    axis: str = "neutral",
+    axis: str = "task",
     family: Sequence[tuple[str, str]] = (),
     n_boot: int = 10_000,
     seed: int = 0,
 ) -> dict[str, Any]:
-    """Errors at each KL budget per arm, the paired decisions (affine vs curve, the primary, and line_point vs
-    curve_point, both behind the steerability gate; the rest as controls), the share moved the wrong way, the
-    within-question distance to the prompting arm's readout on the same row and target (to_prompting: the ladder's
-    reference for natural-variation rungs), and Holm across the confirmatory family [(comparison, budget name)]. A
-    comparison with an arm below its lambda grid at the budget is "unreached" (no verdict, not in Holm)."""
-    out: dict[str, Any] = {"budgets": budgets, "sesoi": sesoi, "axis": axis, "by_budget": {}}
+    """Errors at each KL budget per arm and the decisions. Gated pairs (affine vs curve, the primary; its scope and
+    source variants) get a verdict per target level (`per_level`, margin = margins[level], else sesoi) and pooled over
+    the levels (`comparisons`, margin = sesoi), each behind: the edit-scope pre-check (the oracle moves behaviour by
+    the margin), the in-between test (in_between[level], frozen by the pick; pooled: every level), the steerability
+    gate (contrast efficacy over the targets) and, for "line enough", the line hitting the target (affine - oracle
+    within the margin). Other pairs are controls, pooled, labelled "<y> beats <x>" / "equivalent". Also: the share
+    moved the wrong way, the distance to the prompting arm's readout on the same row (to_prompting), the KL note
+    ("matched" / "within budget"), Holm across the family [(comparison, budget name)] on the pooled pairs, and
+    per-template estimates with leave-one-template-out verdicts of the primary pair (template_sensitivity)."""
+    out: dict[str, Any] = {"budgets": budgets, "sesoi": sesoi, "margins": margins or {}, "axis": axis,
+                           "in_between": in_between or {}, "by_budget": {}}  # fmt: skip
     T = len(set(res["target"].tolist()))
     qa_units = np.tile(res.get("qa_row", np.zeros(0)), T)
+    by = res.get("by")
     for bname, b in budgets.items():
         m = arms_at(res, b, axis)
-        entry: dict[str, Any] = {"budget": b, "arms": {}, "comparisons": {}}
+        entry: dict[str, Any] = {"budget": b, "arms": {}, "comparisons": {}, "per_level": {}}
         for a, v in m.items():
             entry["arms"][a] = {
                 "error": mean_ci(v["error"], v["cluster"], strata=v["stratum"], n_boot=n_boot, seed=seed),
                 "reached": v["reached"],
                 "status": v["status"],
+                "kl": "matched" if v["reached"] else "within budget",
                 "lam": v["lam"],
                 "moved_wrong_way": worse_share(res, v, table, period),
                 "qa_accuracy": mean_ci(v["acc_qa"], qa_units, n_boot=n_boot, seed=seed) if len(qa_units) else None,
@@ -411,32 +572,29 @@ def analyse_arms(
                 d = [x for x in v["directions"] if x is not None]
                 entry["arms"][a]["directions"] = {"n": len(v["directions"]), "mean_error": v["directions"],
                                                   **({"min": min(d), "median": float(np.median(d)), "max": max(d)} if d else {})}  # fmt: skip
+        levels = sorted(set(res["target"].tolist()))
         for name, (x, y) in COMPARISONS.items():
             if x not in m or y not in m:
                 continue
-            below = sorted(set(m[x]["unreached"]) | set(m[y]["unreached"]))
-            if below:
-                entry["comparisons"][name] = {
-                    "verdict": "unreached",
-                    "unreached_targets": below,
-                    "note": f"budget {b:.4g} nats is below the smallest lambda's KL at these targets: no verdict",
-                }
+            if name not in GATED:
+                c = compare(m[x]["error"], m[y]["error"], m[x]["cluster"], sesoi, strata=m[x]["stratum"],
+                            n_boot=n_boot, seed=seed) if not (m[x]["unreached"] or m[y]["unreached"]) else {
+                    "verdict": "unreached", "unreached_targets": sorted(set(m[x]["unreached"]) | set(m[y]["unreached"]))}  # fmt: skip
+                c["verdict"] = control_label(c["verdict"], x, y)
+                entry["comparisons"][name] = c
                 continue
-            gate = steerability(m, (x, y), sesoi, n_boot=n_boot, seed=seed) if name in GATED else None
-            entry["comparisons"][name] = compare(
-                m[x]["error"],
-                m[y]["error"],
-                m[x]["cluster"],
-                sesoi,
-                strata=m[x]["stratum"],
-                steerable=None if gate is None else gate["steerable"],
-                n_boot=n_boot,
-                seed=seed,
-            )
-            if gate is not None:
-                entry["comparisons"][name]["steerability"] = gate
-            else:
-                entry["comparisons"][name]["verdict"] = control_label(entry["comparisons"][name]["verdict"], x, y)
+            gate = steerability(m, (x, y), sesoi, table=table, by=by, period=period, n_boot=n_boot, seed=seed)
+            between = None if not in_between else all(in_between.get(h) is not False for h in levels)
+            entry["comparisons"][name] = _gated(m, name, sesoi, between=between, steer_gate=gate, n_boot=n_boot,
+                                                seed=seed)  # fmt: skip
+            for h in levels:
+                sub = {a: _subset_pairs(v, h) for a, v in m.items()}
+                mh = (margins or {}).get(h, sesoi)
+                c = _gated(sub, name, mh, between=(in_between or {}).get(h), steer_gate=gate, n_boot=n_boot, seed=seed)
+                entry["per_level"].setdefault(f"{h:g}", {})[name] = c
+        if "affine" in m and "curve" in m and not (m["affine"]["unreached"] or m["curve"]["unreached"]):
+            entry["templates"] = template_sensitivity(m["affine"], m["curve"], sesoi, n_boot=min(n_boot, 2000),
+                                                      seed=seed)  # fmt: skip
         entry["prompting_minus_best"] = prompting_minus_best(m, n_boot=n_boot, seed=seed)
         out["by_budget"][bname] = entry
     fam = [(c, b) for c, b in family if "p_equiv" in out["by_budget"].get(b, {}).get("comparisons", {}).get(c, {})]
@@ -449,13 +607,32 @@ def analyse_arms(
                 "budget": b,
                 "p_equiv_holm": float(e),
                 "p_superior_holm": float(s),
-                "line_enough": bool(e < 0.05) and x.get("steerable") is not False,
-                "curve_better": bool(s < 0.025),
+                "line_enough": bool(e < 0.05) and x["verdict"] == "line enough",
+                "curve_better": bool(s < 0.025) and x["verdict"] == "curve better",
                 "verdict": x["verdict"],
             }
             for (c, b), e, s, x in zip(fam, eq, sup, cmp, strict=True)
         ]
     return out
+
+
+def template_sensitivity(a: dict[str, Any], b: dict[str, Any], sesoi: float, *, n_boot: int, seed: int) -> dict:
+    """Per-group estimates of mean(error_a - error_b) and the pooled verdict leaving each group out, the group being
+    the stratum (budget: the template) or else the template; skipped with more than 30 groups (e.g. one record per
+    template), where the bootstrap over clusters already carries that variation."""
+    g = np.asarray(b["stratum"] if b.get("stratum") is not None else b["template"])
+    groups = sorted(set(g.tolist()))
+    if len(groups) < 2 or len(groups) > 30:
+        return {"skipped": f"{len(groups)} groups"}
+    d = np.asarray(a["error"], float) - np.asarray(b["error"], float)
+    cl = np.asarray(b["cluster"])
+    per = {str(k): mean_ci(d[g == k], cl[g == k], n_boot=n_boot, seed=seed) for k in groups}
+    loo = {}
+    for k in groups:
+        keep = g != k
+        c = compare(d[keep], np.zeros(int(keep.sum())), cl[keep], sesoi, n_boot=n_boot, seed=seed)
+        loo[str(k)] = {"estimate": c.get("estimate"), "ci90": c.get("ci90"), "verdict": c["verdict"]}
+    return {"group": "stratum" if b.get("stratum") is not None else "template", "per_group": per, "leave_one_out": loo}
 
 
 def random_dirs(res: dict[str, Any]) -> list[str]:
@@ -605,17 +782,93 @@ def sesoi_of(spec: Any, margin: dict | None = None) -> float:
     raise ValueError(f"sesoi needs 'points', 'levels' or 'half_gap', got {dict(spec.sesoi)}")
 
 
-def margin(values: np.ndarray, levels: np.ndarray, train_levels: Sequence[float], factor: float, target: str) -> dict:
-    """The comparison margin of a rung: `factor` x the mean absolute gap in behaviour (behaviour(): the mean
-    unsteered readout, or the level itself for target "level") between neighbouring TRAINING levels, from the rows
-    given (the pick passes unsteered dev rows at training levels). Readout units."""
+def _bracket(lv: Sequence[float], h: float) -> tuple[float, float]:
+    """The two training levels around h (beyond the range: the two nearest on its side)."""
+    lo, hi = [x for x in lv if x < h], [x for x in lv if x > h]
+    if lo and hi:
+        return lo[-1], hi[0]
+    return (lv[-2], lv[-1]) if lo else (lv[0], lv[1])
+
+
+def margin(
+    values: np.ndarray,
+    levels: np.ndarray,
+    train_levels: Sequence[float],
+    factor: float,
+    target: str,
+    targets: Sequence[float] = (),
+) -> dict:
+    """The comparison margins of a rung from the rows given (the pick passes unsteered dev rows), in readout units:
+    per target level h, `factor` x the behaviour step from h to its nearest training level, read off the line through
+    the training levels around it: |b(hi) - b(lo)| x d / (hi - lo), d = h's distance to the nearest training level
+    (behaviour(): the mean unsteered readout, or the level itself for target "level"; beyond the range, the nearest
+    training pair). A held-out h between training levels h - 1 and h + 1 gets factor x half its bracketing gap: with
+    factor 0.5, half a level step, as the pooled rule always was. (factor x the whole bracketing gap is a full step:
+    it called the planted curve world "line enough" with the affine error 6x the curve's.) `value` (the pooled
+    margin) = their mean over the interior targets, or without targets `factor` x the mean neighbouring gap."""
     tab = behaviour(values, levels, None, target)
     b = dict(zip(tab["levels"], tab["mean"], strict=True))
     lv = [float(x) for x in sorted(train_levels) if float(x) in b]
     gaps = [abs(b[y] - b[x]) for x, y in itertools.pairwise(lv)]
-    value = factor * float(np.mean(gaps)) if gaps else None
-    return {"value": value, "factor": factor, "levels": lv, "behaviour": [b[x] for x in lv], "gaps": gaps,
-            "n_rows": int(np.isfinite(np.asarray(values, float)).sum())}  # fmt: skip
+    per = {}
+    for h in targets:
+        lo, hi = _bracket(lv, float(h))
+        d = min(abs(float(h) - x) for x in lv)
+        per[float(h)] = factor * abs(b[hi] - b[lo]) * d / (hi - lo)
+    inner = [v for h, v in per.items() if lv and lv[0] < h < lv[-1]]
+    value = float(np.mean(inner)) if inner else (factor * float(np.mean(gaps)) if gaps else None)
+    return {"value": value, "per_level": per, "factor": factor, "levels": lv, "behaviour": [b[x] for x in lv],
+            "gaps": gaps, "n_rows": int(np.isfinite(np.asarray(values, float)).sum())}  # fmt: skip
+
+
+def in_between(
+    values: np.ndarray,
+    levels: np.ndarray,
+    clusters: np.ndarray,
+    train_levels: Sequence[float],
+    targets: Sequence[float],
+    target: str = "behaviour",
+    *,
+    n_boot: int = 2000,
+    seed: int = 0,
+) -> dict[float, dict[str, Any]]:
+    """Is there an in-between target (A4)? For each interior held-out level h with training neighbours lo < h < hi,
+    from the unsteered rows given (the pick passes every harvested row: unsteered behaviour, no steering outcome):
+    "ok" iff the bracket is not flat (lower 95% bound of the gap b(hi) - b(lo), oriented by its sign, above 0;
+    independent cluster bootstraps per level) AND both behaviour steps lo -> h and h -> hi, oriented the same way,
+    exceed a quarter of the gap. A step at one end (b(h) = b(lo) or b(hi)) or a flat bracket fails: the level then
+    has no behaviour of its own to steer to. (The literal rule, snap - oracle error above the level's margin, is a
+    steering outcome on test rows, so it cannot be frozen by the pick, and it shrinks with per-row noise in absolute
+    errors; it is reported beside this test as the snap_vs_oracle control pair.) target "level" (months): the level
+    is its behaviour, always ok. Beyond the training range: None."""
+    lv = [float(x) for x in sorted(train_levels)]
+    q, v, c = np.asarray(levels, float), np.asarray(values, float), np.asarray(clusters)
+    out: dict[float, dict[str, Any]] = {}
+    for i, h in enumerate(float(t) for t in targets):
+        if not (lv and lv[0] < h < lv[-1]):
+            out[h] = {"ok": None, "note": "outside the training range"}
+            continue
+        lo, hi = _bracket(lv, h)
+        if target == "level":
+            out[h] = {"ok": True, "steps": [h - lo, hi - h], "threshold": (hi - lo) / 4}
+            continue
+        draws = {}
+        for j, x in enumerate((lo, h, hi)):
+            k = (q == x) & np.isfinite(v)
+            if k.sum() < 2:
+                break
+            draws[x] = stats.cluster_bootstrap(v[k], c[k], np.mean, n_boot, seed + 10 * i + j)
+        if len(draws) < 3:
+            out[h] = {"ok": None, "note": "fewer than 2 rows at a level"}
+            continue
+        mean = {x: float(np.mean(v[(q == x) & np.isfinite(v)])) for x in (lo, h, hi)}
+        sign = 1.0 if mean[hi] >= mean[lo] else -1.0
+        steps = [sign * (mean[h] - mean[lo]), sign * (mean[hi] - mean[h])]
+        thr = abs(mean[hi] - mean[lo]) / 4
+        gap_lo = float(np.quantile(sign * (draws[hi] - draws[lo]), 0.025))
+        out[h] = {"ok": bool(gap_lo > 0 and min(steps) > thr), "steps": steps, "threshold": thr,
+                  "gap_lo95": gap_lo, "bracket": [lo, hi]}  # fmt: skip
+    return out
 
 
 def superiority_rows(d: np.ndarray, margin: float, n_targets: int, power: float = 0.8) -> dict[str, Any]:
@@ -636,21 +889,83 @@ def superiority_rows(d: np.ndarray, margin: float, n_targets: int, power: float 
             "from_rows": n}  # fmt: skip
 
 
-def positive_control(a: dict[str, Any], gate_a: dict | None) -> dict[str, Any]:
-    """Downgrade every gated "line enough" (and Holm's line_enough) to "undetermined: positive control not passed"
-    unless the months positive control of the Gate A summary `gate_a` (exp01 tasks.months.positive_control) is
-    "curve better" at its own margin. Returns {passed, verdict, source}; `a` (analyse_arms output) is changed in place."""
-    pc = ((gate_a or {}).get("tasks", {}).get("months") or {}).get("positive_control")
-    passed = bool(pc) and pc.get("verdict") == "curve better"
+def positive_control(a: dict[str, Any], control: dict | None) -> dict[str, Any]:
+    """Downgrade every gated "line enough" (pooled and per level; Holm's line_enough) to "undetermined: positive
+    control not passed" unless `control` (pipeline.controls_at: the Gate A run's months comparison read at this rung's
+    primary budget, and its planted arc) passed. Returns the control with `passed`; `a` is changed in place."""
+    passed = bool(control) and bool(control.get("passed"))
     if not passed:
         for entry in a["by_budget"].values():
-            for name in GATED:
-                c = entry["comparisons"].get(name, {})
-                if c.get("verdict") == "line enough":
-                    c["verdict"] = "undetermined: positive control not passed"
+            blocks = [entry["comparisons"], *entry.get("per_level", {}).values()]
+            for block in blocks:
+                for name in GATED:
+                    c = block.get(name, {})
+                    if c.get("verdict") == "line enough":
+                        c["verdict"] = "undetermined: positive control not passed"
         for h in a.get("holm", []):
             h["line_enough"] = False
-    return {"passed": passed, "verdict": pc.get("verdict") if pc else None, "comparison": pc}
+    return {**(control or {}), "passed": passed}
+
+
+def sampled_override(a: dict[str, Any], sampled: dict | None, budget: str, *, n_boot: int, seed: int) -> dict:
+    """A7: when the first-token proxy is not calibrated against sampled completions (pipeline.sampled_check), the
+    sampled rate decides the primary pair at the primary `budget`: per level, compare |sampled rate - the level's
+    measured rate| of affine vs curve on the same rows (clusters: the rows' clusters) at the sampled-unit margin
+    (analysis.margin on the measured field), pooled at their mean; the pair's gates (edit scope, in-between,
+    steerability, line hits target) stay those of the proxy analysis. The proxy's comparison is kept under "proxy".
+    Calibrated or no check: unchanged. Returns {"applied", "calibrated", "note"}; `a` is changed in place."""
+    if not sampled or sampled.get("error"):
+        return {
+            "applied": False,
+            "note": "no sampled check" if not sampled else f"sampled check failed: {sampled['error']}",
+        }
+    if sampled.get("calibrated"):
+        return {"applied": False, "calibrated": True, "note": "proxy calibrated: the proxy verdicts stand"}
+    entry = a["by_budget"][budget]
+    target, arms = sampled.get("target") or {}, sampled["arms"]
+    cl = np.asarray(sampled.get("clusters") or sampled["rows"])
+    per_margin = {float(k): v for k, v in (sampled.get("margins") or {}).items()}
+    diffs, clusters = [], []
+
+    def decide(c: dict, d_aff: np.ndarray, d_cur: np.ndarray, groups: np.ndarray, sesoi: float | None) -> None:
+        proxy = {k: v for k, v in c.items() if k != "proxy"}
+        if sesoi is None:
+            c.update(verdict="undetermined: proxy not calibrated, no sampled target", proxy=proxy, decided_by="sampled")
+            return
+        s = compare(d_aff, d_cur, groups, sesoi, n_boot=n_boot, seed=seed)
+        s["raw_verdict"] = s["verdict"]
+        pre, hits = c.get("precheck", {}), c.get("hits_target", {})
+        s["verdict"] = gate_verdict(s, local=pre.get("ok"), between=c.get("in_between"),
+                                    steerable=(c.get("steerability") or {}).get("steerable"), hits=hits.get("ok"))  # fmt: skip
+        c.clear()
+        c.update(s, proxy=proxy, decided_by="sampled", sesoi=sesoi)
+
+    for h, block in entry.get("per_level", {}).items():
+        c = block.get("affine_vs_curve")
+        ka, kc = f"affine|{float(h):g}", f"curve|{float(h):g}"
+        if c is None or c.get("verdict") == "unreached" or ka not in arms or kc not in arms:
+            continue
+        t = target.get(float(h), target.get(str(float(h))))
+        if t is None:
+            decide(c, np.zeros(0), np.zeros(0), cl, None)
+            continue
+        ea = np.abs(np.asarray(arms[ka]["rate"], float) - t)
+        ec = np.abs(np.asarray(arms[kc]["rate"], float) - t)
+        decide(c, ea, ec, cl, per_margin.get(float(h)))
+        diffs.append((ea, ec))
+        clusters.append(cl)
+    pooled = entry["comparisons"].get("affine_vs_curve")
+    if pooled is not None and pooled.get("verdict") != "unreached":
+        if diffs:
+            decide(pooled, np.concatenate([d[0] for d in diffs]), np.concatenate([d[1] for d in diffs]),
+                   np.concatenate(clusters), sampled.get("margin"))  # fmt: skip
+        else:
+            decide(pooled, np.zeros(0), np.zeros(0), cl, None)
+    for x in a.get("holm", []):  # Holm keeps the proxy's p-values: a call now needs the sampled verdict too
+        if x["comparison"] == "affine_vs_curve" and x["budget"] == budget and pooled is not None:
+            x.update(verdict=pooled["verdict"], line_enough=x["line_enough"] and pooled["verdict"] == "line enough",
+                     curve_better=x["curve_better"] and pooled["verdict"] == "curve better")  # fmt: skip
+    return {"applied": True, "calibrated": False, "note": "proxy not calibrated: the sampled rate decides"}
 
 
 def budgets_of(kl_budgets: Sequence[float], anchor: dict | None) -> dict[str, float]:

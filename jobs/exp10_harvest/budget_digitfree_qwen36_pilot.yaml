@@ -4,7 +4,8 @@ model: qwen3.6-27b
 confirmatory: false
 question: >-
   Number-token control for the budget harvest: the same stated-once budget-binding transcripts, with the budget
-  written without digits (word "nine", sum "4 + 5", set "one call per planet"): what do Qwen3.6-27B's activations at
+  written without digits (word "nine", set "one call per planet"; the "sum" form "4 + 5" was dropped in review 3: it
+  shows digits): what do Qwen3.6-27B's activations at
   the decision point look like for r = 0..8, so that exp11 can fit the geometry on digit-free forms beside the digit
   form?
 why_it_matters: >-
@@ -35,9 +36,9 @@ controls:
     nine r levels with one N mix; r = 8 needs N >= 9 because k >= 1 at a decision point)
   - dev (30% of items, per level) and test items split before any fit; leakage check on row ids
 n:
-  items_per_level: 400
+  items_per_level: 240
   levels: 9
-  rows: 3600
+  rows: 2160
   neutral_prompts: 100
   neutral_positions: 16
   layers: 64
@@ -49,6 +50,7 @@ layer_rule: >-
   nats on neutral prompts); applied by exp12 stage pick on these rows
 pilot_history: []
 deviations: []
+gpu_gb: 75  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
   task: budget
   task_params:
@@ -60,15 +62,15 @@ params:
     cues: [stated]
     readouts: [decision]
     paraphrase_reps: 0
-    form_reps: 40  # every chain base transcript rendered word / sum / set (forms exist for chains only)
-    forms: [word, sum, set]
+    form_reps: 40  # every chain base transcript rendered word / set (forms exist for chains only)
+    forms: [word, set]
     conflict_frac: 0.0
     arm_targets: []
-  where: {meta.regime: budget, meta.cue: stated, meta.readout: decision, meta.grid: main, meta.cue_form: [word, sum, set]}
+  where: {meta.regime: budget, meta.cue: stated, meta.readout: decision, meta.grid: main, meta.cue_form: [word, set]}
   read: decision
   level_key: r
   level_range: [0, 8]
-  per_level: null  # 400 rows per r (160 word, 160 sum, 80 set), the same N mix at every r
+  per_level: null  # 240 rows per r (160 word over N 9..12, 80 set over N 10 and 12), the same N mix at every r
   layers: all
   readouts: [p_call]
   split: {every: 3, offset: 1, extrap: max, dev_frac: 0.3, dev_by: item}

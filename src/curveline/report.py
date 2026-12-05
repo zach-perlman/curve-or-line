@@ -152,15 +152,22 @@ def explorer_data(
         "patching": {
             "y": "sufficiency: error reduction; necessity: error increase",
             "bars": bars,
-            "note": "A subspace patch counts only beyond random subspaces of the same dimension, inside "
-            "and outside the top activation PCs (Makelov et al.: dormant parallel pathways).",
+            "note": "The off-line swap counts only beyond norm-matched steps along random directions off the span, "
+            "inside and outside the top activation PCs (Makelov et al.: dormant parallel pathways).",
         },
-        "discreteness": None
-        if disc is None or "error" in disc
-        else {k: disc[k] for k in ("t", "sensitivity", "bins", "occupancy")},
+        "discreteness": None if disc is None or "error" in disc else discreteness_panel(disc),
         "decision": decision,
     }
     return json.loads(io.dumps(data))
+
+
+def discreteness_panel(disc: dict[str, Any]) -> dict[str, Any]:
+    """The explorer's discreteness panel {t, sensitivity, bins, occupancy}: sensitivity and occupancy at the midpoints
+    of the arc-length grid (passes.discreteness), plus its verdict."""
+    s = np.asarray(disc["s"], float)
+    mid = ((s[1:] + s[:-1]) / 2).tolist()
+    return {"t": mid, "sensitivity": disc["sensitivity"], "bins": mid, "occupancy": disc["occupancy_hist"],
+            "verdict": disc.get("verdict"), "knots": disc.get("knots")}  # fmt: skip
 
 
 def q95(xs: Sequence[float | None]) -> float | None:

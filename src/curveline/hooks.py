@@ -8,8 +8,12 @@ Conventions
   padding, so use negative positions when a helper (re)pads the batch (generate.py). The prompt is what the first
   forward under the hooks sees; later forwards (decode steps) only add positions.
 - An Edit replaces h with fn(h) at its layer, on its rows, at every position >= start, including positions generated
-  later; fn sees fp32 states [n, d] and its result is cast back to the model's dtype. Padding is never edited. With fn
-  the identity, logits are bit-identical (tests/test_hooks.py).
+  later; with `span` set, only at the `span` positions start .. start + span - 1 (span=1: the start token alone, e.g. an
+  edit at an earlier source token). fn sees fp32 states [n, d] and its result is cast back to the model's dtype. Padding
+  is never edited. With fn the identity, logits are bit-identical (tests/test_hooks.py).
+- Forwards that continue from a KV cache (curveline.cache) pass the FULL 2D mask (prefix + new tokens): the first
+  hooked forward's mask length is then the whole sequence, so negative starts name the same tokens as in one uncached
+  forward, and a block hook that sees only the last s positions knows they are total - s .. total - 1.
 - Reads are fp32 copies of the block output after any edit at that layer. Out tensors are on the CPU.
 - The model must be called with keyword inputs (forward() and HF generate do): the hooks read the 2D attention mask
   to know which absolute positions a block output holds. Without a mask (HF generate drops an all-ones one) there is
@@ -35,6 +39,7 @@ class Edit:
     fn: Callable[[Tensor], Tensor]  # fp32 hidden states [n, d] at the selected positions -> new states [n, d]
     rows: Tensor | None = None  # batch rows to edit, as indices or a bool mask (None = all)
     start: Tensor | int = 0  # first position to edit, per row ([batch]) or for all; negative = from the prompt's end
+    span: Tensor | int | None = None  # positions edited from start, per row or for all (None = every later position)
 
 
 @dataclass
@@ -81,6 +86,18 @@ def _starts(start: Tensor | int, b: int, prompt: int, device: torch.device) -> T
     return absolute(s.expand(b) if s.dim() == 0 else s, prompt)
 
 
+def _positions(e: Edit, pos: Tensor, b: int, prompt: int) -> Tensor:
+    """[b, s] bool: the positions `pos` the edit covers in each row (start on, `span` of them when set)."""
+    first = _starts(e.start, b, prompt, pos.device)[:, None]
+    sel = pos[None, :] >= first
+    if e.span is not None:
+        span = torch.as_tensor(e.span, device=pos.device).long()
+        if bool((span < 1).any()):
+            raise ValueError(f"edit at layer {e.layer}: span must be >= 1, got {e.span}")
+        sel &= pos[None, :] < first + (span.expand(b) if span.dim() == 0 else span)[:, None]
+    return sel
+
+
 def _block_hook(state: _State, layer: int, edits: list[Edit], read_pos: Tensor | None) -> Callable:
     def hook(_module: nn.Module, _args: Any, out: Any) -> Any:
         assert state.mask is not None and state.prompt is not None, "call the hooked model itself, not a submodule"
@@ -92,7 +109,7 @@ def _block_hook(state: _State, layer: int, edits: list[Edit], read_pos: Tensor |
         real = state.mask[:, first:].to(h.device).bool()
         new = None
         for e in edits:
-            sel = real & _rows(e.rows, b, h.device)[:, None] & (pos[None, :] >= _starts(e.start, b, state.prompt, h.device)[:, None])  # fmt: skip
+            sel = real & _rows(e.rows, b, h.device)[:, None] & _positions(e, pos, b, state.prompt)
             if not bool(sel.any()):
                 continue
             new = h.clone() if new is None else new
@@ -115,10 +132,11 @@ def _block_hook(state: _State, layer: int, edits: list[Edit], read_pos: Tensor |
 
 
 @contextmanager
-def _hooked(
+def hooked(
     model: nn.Module, edits: Sequence[Edit], read_layers: Sequence[int] = (), read_pos: Tensor | None = None
 ) -> Iterator[dict[int, Tensor]]:
-    """Install the mask pre-hook and one block-output hook per touched layer; yield the reads (filled on forward)."""
+    """Install the mask pre-hook and one block-output hook per touched layer; yield the reads (filled on forward).
+    read_pos: [batch, n_read] positions (negative = from the end of the first hooked forward's mask)."""
     state = _State()
     layers = blocks(model)
     touched = sorted({e.layer for e in edits} | set(read_layers))
@@ -151,10 +169,13 @@ def _hooked(
             handle.remove()
 
 
+_hooked = hooked  # earlier private name, kept for callers outside this module
+
+
 @contextmanager
 def editing(model: nn.Module, edits: Sequence[Edit]) -> Iterator[None]:
     """Edits active for every forward of `model` inside the block (generate.py runs HF generate in it)."""
-    with _hooked(model, edits):
+    with hooked(model, edits):
         yield
 
 
@@ -187,7 +208,7 @@ def forward(
     want = (want.expand(b, -1) if want.dim() == 1 else want).contiguous().to(device)
     cols = torch.unique(want)  # a tensor (not an int) also keeps Gemma 4 from slicing its KV-shared tail
     position_ids = (mask.long().cumsum(-1) - 1).masked_fill(mask == 0, 1)
-    with _hooked(model, edits, read_layers, read_pos) as acts:
+    with hooked(model, edits, read_layers, read_pos) as acts:
         out = model(input_ids=ids, attention_mask=mask, position_ids=position_ids, logits_to_keep=cols, use_cache=False)
     logits = out.logits.float()[torch.arange(b, device=device)[:, None], torch.searchsorted(cols, want)]
     return Out(logits=(logits if logit_pos is not None else logits[:, 0]).cpu(), acts=dict(acts))
@@ -200,6 +221,7 @@ def for_rows(edits: Sequence[Edit], rows: Tensor) -> list[Edit]:
     out = []
     for e in edits:
         start = e.start[rows] if isinstance(e.start, Tensor) and e.start.dim() > 0 else e.start
+        span = e.span[rows] if isinstance(e.span, Tensor) and e.span.dim() > 0 else e.span
         if bool((torch.as_tensor(start) > 0).any()):
             raise ValueError(f"layer {e.layer}: positive start in a re-padded chunk; use negative positions")
         sub = None
@@ -208,7 +230,7 @@ def for_rows(edits: Sequence[Edit], rows: Tensor) -> list[Edit]:
             sub = torch.isin(rows, members.to(rows.device)).nonzero().flatten()
             if len(sub) == 0:
                 continue
-        out.append(replace(e, rows=sub, start=start))
+        out.append(replace(e, rows=sub, start=start, span=span))
     return out
 
 

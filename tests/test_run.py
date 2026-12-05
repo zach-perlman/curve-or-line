@@ -164,3 +164,44 @@ def test_sesoi_keys_are_checked_at_load(tmp_path):
         path.write_text(yaml.safe_dump({**raw, "sesoi": bad}))
         with pytest.raises(ValueError, match="sesoi"):
             load_spec(path)
+
+
+def test_explore_and_gpu_gb_are_validated():
+    assert JobSpec(**{**SPEC, "explore": True, "gpu_gb": 70}).gpu_gb == 70
+    assert JobSpec(**{**SPEC, "gpu_gb": 0}).gpu_gb == 0 and JobSpec(**SPEC).gpu_gb is None
+    for bad in (-1, 200):
+        with pytest.raises(ValidationError, match="gpu_gb"):
+            JobSpec(**{**SPEC, "gpu_gb": bad})
+    with pytest.raises(ValidationError, match="never confirmatory"):
+        JobSpec(**{**CONFIRMATORY, "explore": True})
+
+
+def test_explore_runs_from_a_dirty_tree_into_runs_explore_and_saves_the_tree(repo):
+    (repo / "scripts" / "exp99_probe.py").write_text(SCRIPT + "\n# edited\n")
+    new = repo / "jobs" / "exp99_probe" / "explore.yaml"
+    new.write_text(yaml.safe_dump({**SPEC, "id": "explore_probe", "explore": True, "gpu_gb": 0}))
+    run_dir = runner.run(new, root=repo)
+    assert run_dir.parent == repo / "runs" / "explore" / "exp99_probe"
+    manifest = json.loads((run_dir / "manifest.json").read_text())
+    assert manifest["explore"] is True and manifest["gpu_gb"] == 0 and manifest["git"]["dirty"] is True
+    assert "exp99_probe.py" in (run_dir / "git_status.txt").read_text()
+    patch = (run_dir / "git_diff.patch").read_text()
+    assert "+# edited" in patch and "explore_probe" in patch  # tracked edits and the untracked spec
+    assert json.loads((run_dir / "done.json").read_text())["gpu_peak_gb"] is None  # no CUDA on CPU
+    git(repo, "checkout", "--", "scripts")
+    new.unlink()
+    assert runner.git_state(repo)["dirty"] is False  # runs/ never dirties the tree
+
+
+def test_gpu_budget_is_exported_for_the_job_and_enforced_under_lanes(repo, monkeypatch):
+    seen: dict = {}
+    script = "import os\n\ndef main(spec, run_dir):\n    (run_dir / 'env.txt').write_text(os.environ.get('CURVELINE_GPU_GB', ''))\n"  # fmt: skip
+    (repo / "scripts" / "exp98_env.py").write_text(script)
+    path = repo / "jobs" / "exp99_probe" / "env.yaml"
+    path.write_text(yaml.safe_dump({**SPEC, "id": "env", "exp": "exp98_env", "explore": True, "gpu_gb": 30}))
+    monkeypatch.delenv(runner.gpu.ENV_GPU_GB, raising=False)
+    monkeypatch.setenv(runner.gpu.ENV_ENFORCE, "1")
+    monkeypatch.setattr(runner.gpu, "cap_torch_memory", lambda gb: seen.setdefault("gb", gb) and 0.2)
+    run_dir = runner.run(path, root=repo)
+    assert (run_dir / "env.txt").read_text() == "30.0" and seen["gb"] == 30
+    assert runner.gpu.ENV_GPU_GB not in runner.os.environ  # restored after the run

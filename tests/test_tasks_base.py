@@ -7,6 +7,8 @@ import pytest
 from curveline.tasks.base import (
     Item,
     anchor_offsets,
+    bin_counts,
+    bin_index,
     heldout_ids,
     prefill_offsets,
     read_items,
@@ -136,3 +138,9 @@ def test_subsample_is_seeded_and_capped():
     a = subsample(items, 4, ["r"], seed=1)
     assert len(a) == 12 and a == subsample(items, 4, ["r"], seed=1)
     assert a != subsample(items, 4, ["r"], seed=2)
+
+
+def test_bin_counts_close_the_last_bin_and_skip_none():
+    edges = [0.0, 0.5, 1.0]
+    assert [bin_index(v, edges) for v in (0.0, 0.49, 0.5, 1.0, 1.2, None)] == [0, 0, 1, 1, None, None]
+    assert bin_counts([0.1, 0.6, 1.0, None, -0.1], edges) == [1, 2]

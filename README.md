@@ -9,11 +9,17 @@ Solo project by Zach Perlman. Status: code written and tested on CPU (tiny rando
 ## Quick start
 ```bash
 uv sync && make check          # ruff, pyright, unit tests (CPU, no network)
-bash infra/setup_box.sh        # on the GPU box (one H200, driver >= 580, 500 GB disk): env, kernels, vLLM venv, prefetch
-make test-model                # real tokenizers and templates (HF_TOKEN in .env; only google/gemma-2-9b is gated)
-make run JOB=jobs/exp00_sanity/qwen36_27b.yaml
+make dryrun                    # step 0 on a cheap CUDA-13 GPU (~$2): setup, tests, vLLM, pins, the lanes runner
+                               # then commit + push configs/revisions.json (the pins)
+make day1                      # on the H200 (driver >= 580, 300 GB disk): setup, then sanity + explore e1-e5 side by
+                               # side through the lanes runner in tmux; it stops when done
+make lanes PLAN=configs/plans/<plan>.yaml   # any plan of jobs (curveline.lanes); ARGS=--skip-done resumes
+make run JOB=jobs/<exp>/<id>.yaml           # one job alone
 ```
-The order of runs, gates and what to read at each step: [docs/RUNBOOK.md](docs/RUNBOOK.md).
+Jobs share the one GPU by their declared `gpu_gb`: a big-model lane (Qwen3.6-27B, Gemma-4-31B-it, one at a time), a
+small-model lane beside it, and a CPU lane for geometry and analysis; models download in the background
+(configs/prefetch.txt) while the first jobs run. The order of runs, gates and what to read at each step:
+[docs/RUNBOOK.md](docs/RUNBOOK.md).
 
 ## Layout
 ```
@@ -21,11 +27,14 @@ src/curveline/      library: models, chat (thinking off), hooks (block-output ed
                     agent (tool loop), sample (vLLM, unsteered only), geometry, steer (arms: affine, curve,
                     curve_point, line_point, chord, snap, random), stats, pipeline (stages) with prompts / passes /
                     analysis / report,
-                    run (job specs, manifests), pages (raw-example pages, explorers), plotting (Plotly)
+                    run (job specs, manifests), lanes + gpu (jobs side by side on one GPU), pages (raw-example
+                    pages, explorers), plotting (Plotly)
 src/curveline/tasks budget, lists, confidence, refusal, linepos, months, neutral, qa (held-out QA for capability
                     damage); length and abc are parked
 scripts/expNN_*.py  one experiment each: main(spec, run_dir)
-jobs/<exp>/*.yaml   pre-registered job specs, committed before the run
+jobs/<exp>/*.yaml   job specs: pre-registered ones are committed before the run; `explore: true` ones run from any
+                    tree into runs/explore/ and are never confirmatory
+configs/            prefetch.txt (download lists per session), plans/ (lanes plans), revisions.json (model pins)
 tests/              CPU tests on tiny models built from configs; `model` tests run on the box
 docs/               SPEC, EXPERIMENTS, RUNBOOK, INTERFACE_NOTES, research report
 VERIFIED.md         claims a human has recomputed (empty until the first gate)
@@ -33,7 +42,8 @@ VERIFIED.md         claims a human has recomputed (empty until the first gate)
 
 ## Rules
 Agents and humans follow [AGENTS.md](AGENTS.md): manifest before every run, results never overwritten, approved
-specs never edited (dated deviations instead), and nothing counts as a result until it is in VERIFIED.md.
+specs never edited (dated deviations instead), and nothing counts as a result until it is in VERIFIED.md. Explore runs
+(runs/explore/) inform the design; only committed, pre-registered runs (results/) back a claim.
 
 ## Licence
 MIT. Datasets keep their own licences (see docs/research_report.md); TheSession, IrishMAN, ABC-Eval and Essen ABC

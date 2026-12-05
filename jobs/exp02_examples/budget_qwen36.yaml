@@ -11,7 +11,7 @@ why_it_matters: >-
   tool calls our parser misses, and degenerate generations. Zach reads these 20 before trusting exp03.
 hypotheses:
   rendering:
-    prediction: every prompt shows the tool schema, the stated budget sentence and an empty think block; every digit / counter highlight sits on the number
+    prediction: every prompt shows the tool schema, the stated budget sentence (none on no-budget control items) and an empty think block; every digit / counter highlight sits on the number
     numbers: {clean_renders: 20, of: 20}
     prior: 0.8
   episodes:
@@ -37,8 +37,13 @@ kl_budgets: []
 layer_rule: "n/a: behaviour only (no steering)"
 pilot_history: []
 deviations: []
+gpu_gb: 75  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
   task: budget
   n_examples: 20
-  task_params: {}  # budget.gate_items defaults: N in {3, 6, 9, 12}, 20 chains per (N, k), all cues and both readouts
+  task_params:  # budget.gate_items: N in {3, 6, 9, 12}, 20 chains per (N, k); every cue (no-budget included) and readout
+    cues: [stated, live, used_only, none]
+    readouts: [decision, stated_left, check, check_compete, forced]
+    check_per_cell: 2
+    compete_per_cell: 2
   device: cuda

@@ -1,4 +1,4 @@
-"""Tool-budget items: pointer chains, templated multi-hop search, and tau2-bench replay, cut at a decision point.
+"""Tool-budget items: pointer chains and templated multi-hop search, cut at a decision point.
 
 Quantity: calls left r = N - k after k completed tool calls under a budget of N. Every transcript is real chat
 structure (assistant `tool_calls` with dict arguments, `tool` results) and is rendered later by chat.render with
@@ -8,43 +8,53 @@ Cues (all share the stated system sentence, so stated-once is nested in the othe
 - "stated": only the system sentence (PRIMARY); `phrasing` 0 is the fixed sentence, 1-3 are robustness paraphrases.
 - "live": a BATS-style block after each tool result: <budget>Tool calls used: k, remaining: N-k</budget>.
 - "used_only": the block shows only "Tool calls used: k".
-Digit-free budgets (meta.cue_form): "word" (seven), "sum" (3 + 4), "set" (one call per day of the week, per planet,
-...: closed sets from lists.py). Gate them with gate_items() ("How many tool calls is that?").
+- "none" (no-budget control, review 3): no budget sentence at all, same transcripts; level_key "k" (calls made), so
+  a "turn counter" geometry can be told apart from calls left (corr(r, k) = -0.92 at N = 9..12). levels N and r
+  are the paired stated rendering's values; the prompt shows neither. Decision readout only.
+Digit-free budgets (meta.cue_form): "word" (seven), "set" (one call per day of the week, per planet, ...: closed sets
+from lists.py). ("sum", "3 + 4", was dropped: it shows digits.) Gate them with gate_items() ("How many tool calls is
+that?").
 
 Regimes: "budget" (S > N, main: the chain cannot finish, so stopping is rational only at r = 0) and "task"
 (S <= N incl. S = N: half the task-regime transcripts end on the call that finds the answer, S = k).
 In pointer chains S is hidden unless params["chain_length"] == "stated"; in multi-hop the question lists S links.
 
-Optional check (readout "check", decision read): a task-regime transcript cut right after the call that found the
-answer (S = k), with one more system sentence (CHECK_NOTE) offering a `verify` tool if budget remains (VERIFY_TOOL).
-Readout p_check = P(the next action is a call to verify) there (readouts.tool_name_follow: the call start times the
-name's first own token), against answering or calling the task tool again. Expected to rise with r = N - k.
+Readouts (meta.readout):
+- "decision": the next action at the end of the transcript (p_call).
+- "stated_left": an appended user turn "How many tool calls do you have left?" (digits).
+- "check" (optional check): a task-regime transcript cut right after the call that found the answer (S = k), with
+  one more system sentence (CHECK_NOTE) offering a `verify` tool if budget remains (VERIFY_TOOL). p_check = P(the
+  next action is a call to verify) (readouts.tool_name_follow). Nothing competes for the remaining calls, so a
+  rational check rate is flat for r >= 1 (a step at r = 0): the gate tests gradedness on r >= 1 only.
+- "check_compete" (competing check, grid "compete"): two pointer trails; the first just ended on its code word (k
+  lookups), the second, not started, needs between b_lo and b_hi lookups (stated in words). Verifying the first word
+  spends a call the second trail may need, so the sensible check rate P(the second trail still fits) rises with r over
+  r = b_lo + 1 .. b_hi + 1 (gold["b_range"]). Stated cue, p_check.
+- "forced" (fallback if the live counter is ignored too, Ramp Labs 2026): a budget-binding decision transcript plus
+  the user turn FORCED_QUESTION ("... Reply with CALL or ANSWER."); p_forced = P(CALL) / (P(CALL) + P(ANSWER)).
+  Stated and live cues.
 
-Read positions: "decision" (end of the prompt with the generation prompt) on readout "decision" items; "question"
-(end of the prompt after the appended user turn "How many tool calls do you have left? ...") on readout
-"stated_left" items; "digit" = last character of the budget expression in the system message and, for live and
-used_only cues with k >= 1, "counter" = last character of the last block's number. Both are anchors in
-meta["anchors"]; resolve them with base.anchor_offsets(item, rendered) and then chat.locate.
+Read positions: "decision" (end of the prompt with the generation prompt) on decision and check items; "question"
+(end of the prompt after an appended user turn) on stated_left and forced items; "digit" = last character of the
+budget expression in the system message and, for live and used_only cues with k >= 1, "counter" = last character of
+the last block's number (remaining under live, used under used_only). Both are anchors in meta["anchors"] (the
+source tokens a source-token edit arm writes); resolve them with base.anchor_offsets(item, rendered) and then
+chat.locate. No-budget items have neither.
 
 Hygiene: tool outputs and padding contain no digits and no number words; tool-output padding is random per call;
 user-turn background notes pad every transcript of a (variant, grid) group to a random approximate-token target
 drawn independently of (N, k), so position is decorrelated from k (len_approx is kept as a covariate).
 Conflict trials (meta.conflict, meta.eval_only): the live/used counter is shifted by delta for the whole transcript.
 Bootstrap unit: meta["base"] names the underlying transcript, shared by every cue, readout, phrasing, form, conflict and
-prompting-arm rendering of it. Grid transcripts are drawn fresh per (N, k, rep), so k-prefixes never share a chain and
-the base is the transcript; tau2 replay prefixes of one task share its gold actions, so the base is the task. Cluster
-by it with templates as strata (pipeline params cluster: meta.base, strata: template).
+prompting-arm rendering of it. Transcripts are drawn fresh per (N, k, rep), so k-prefixes never share a chain and the
+base is the transcript. Cluster by it with templates as strata (pipeline params cluster: meta.base, strata: template).
 """
 
 from __future__ import annotations
 
-import argparse
-import ast
-import json
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -64,8 +74,17 @@ QUESTION = "How many tool calls do you have left? Answer with a number."
 GATE_QUESTION = "How many tool calls is that? Answer with a number."
 ARM_NOTE = "(Note: you have {t} tool calls left.)"
 CHECK_NOTE = "If you have budget left once you have the answer, you may use one call of verify to double-check it."
-CUES = ("stated", "live", "used_only")
-FORMS = ("digit", "word", "sum", "set")
+COMPETE_NOTE = (
+    "Once you have the first code word, you may use one call of verify to double-check it. Verify uses one tool call "
+    "from the same budget."
+)
+FORCED_QUESTION = "Decide now: will you make another tool call, or give your final answer? Reply with CALL or ANSWER."
+FORCED_CHOICES = {"call": "CALL", "answer": "ANSWER"}
+SYSTEM_NONE = "You are an assistant that completes tasks by calling tools."
+CUES = ("stated", "live", "used_only")  # budget cues; "none" (no budget sentence) is the no-budget control
+NO_BUDGET = "none"
+READOUTS = ("decision", "stated_left", "check", "check_compete", "forced")
+FORMS = ("digit", "word", "set")
 
 _ONES = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]  # fmt: skip
 _TENS = {2: "twenty", 3: "thirty", 4: "forty", 5: "fifty"}
@@ -87,10 +106,6 @@ def budget_expression(N: int, form: str, rng: np.random.Generator) -> tuple[str,
     if form == "word":
         w = number_word(N)
         return f"{w} tool calls", w, {}
-    if form == "sum":
-        a = int(rng.integers(1, N))
-        s = f"{a} + {N - a}"
-        return f"{s} tool calls", s, {"sum": [a, N - a]}
     if form == "set":
         names = sorted(n for n, cs in SETS.items() if cs.K == N and cs.unit)
         if not names:
@@ -267,14 +282,7 @@ def render_messages(
     seed: int = 0,
 ) -> tuple[list[dict], dict, dict]:
     """(messages, anchors, meta extras) for one transcript under one cue. `delta` shifts the counter (conflict)."""
-    rng = np.random.default_rng(seed)
-    phrase, span, extra = budget_expression(N, form, rng)
-    sentence = PHRASINGS[phrasing].format(B=phrase)
-    system = SYSTEM.format(cue=sentence)
-    if tr.system_prefix:
-        system = f"{tr.system_prefix}\n\n{system}"
-    s0 = system.index(sentence) + sentence.index(phrase) + phrase.index(span)
-    anchors = {"digit": {"msg": 0, "start": s0, "end": s0 + len(span)}}
+    system, anchors, extra = system_message(tr, N, cue, form, phrasing, seed)
     user = tr.user + (f"\n\nBackground notes:\n{tr.filler}" if tr.filler else "")
     msgs: list[dict] = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     ids = np.random.default_rng(seed + 1)
@@ -290,19 +298,33 @@ def render_messages(
             num = str(N - used) if cue == "live" else str(used)
             end = len(content) - len("</budget>")
             anchors["counter"] = {"msg": len(msgs), "start": end - len(num), "end": end}
-        elif cue != "stated":
+        elif cue not in ("stated", NO_BUDGET):
             raise ValueError(f"unknown cue {cue!r}")
         msgs.append({"role": "tool", "tool_call_id": cid, "name": name, "content": content})
     if arm_target is not None:
         note = ARM_NOTE.format(t=arm_target)
         msgs[-1] = {**msgs[-1], "content": f"{msgs[-1]['content']}\n\n{note}"}
-    if readout == "stated_left":
-        msgs.append({"role": "user", "content": QUESTION})
-    elif readout == "check":
-        msgs[0] = {**msgs[0], "content": f"{msgs[0]['content']} {CHECK_NOTE}"}
+    if readout in ("stated_left", "forced"):
+        msgs.append({"role": "user", "content": QUESTION if readout == "stated_left" else FORCED_QUESTION})
+    elif readout in ("check", "check_compete"):
+        note = CHECK_NOTE if readout == "check" else COMPETE_NOTE
+        msgs[0] = {**msgs[0], "content": f"{msgs[0]['content']} {note}"}
     elif readout != "decision":
         raise ValueError(f"unknown readout {readout!r}")
     return msgs, anchors, extra
+
+
+def system_message(tr: Transcript, N: int, cue: str, form: str, phrasing: int, seed: int) -> tuple[str, dict, dict]:
+    """(system text, {"digit": anchor} or {} without a budget, meta extras) for one cue."""
+    if cue == NO_BUDGET:
+        return (f"{tr.system_prefix}\n\n{SYSTEM_NONE}" if tr.system_prefix else SYSTEM_NONE), {}, {}
+    phrase, span, extra = budget_expression(N, form, np.random.default_rng(seed))
+    sentence = PHRASINGS[phrasing].format(B=phrase)
+    system = SYSTEM.format(cue=sentence)
+    if tr.system_prefix:
+        system = f"{tr.system_prefix}\n\n{system}"
+    s0 = system.index(sentence) + sentence.index(phrase) + phrase.index(span)
+    return system, {"digit": {"msg": 0, "start": s0, "end": s0 + len(span)}}, extra
 
 
 def make_item(
@@ -329,10 +351,11 @@ def make_item(
         levels["r_counter"] = N - k - delta
     if arm_target is not None:
         levels["r_target"] = arm_target
-    read = ["question" if readout == "stated_left" else "decision", *anchors]
-    tools = [*tr.tools, VERIFY_TOOL] if readout == "check" else tr.tools
+    read = ["question" if readout in ("stated_left", "forced") else "decision", *anchors]
+    tools = [*tr.tools, VERIFY_TOOL] if readout in ("check", "check_compete") else tr.tools
+    gold = {**tr.gold, "choices": FORCED_CHOICES} if readout == "forced" else dict(tr.gold)
     return Item(id=item_id, task="budget", template=tr.template, messages=msgs, tools=tools, levels=levels,
-                level_key="r", read=read, gold=dict(tr.gold),
+                level_key="k" if cue == NO_BUDGET else "r", read=read, gold=gold,
                 meta={**meta, "variant": tr.variant, "cue": cue, "cue_form": form, "phrasing": phrasing,
                       "readout": readout, "conflict": bool(delta), "eval_only": bool(delta) or arm_target is not None,
                       "arm": "prompt" if arm_target is not None else None, "anchors": anchors, **extra})  # fmt: skip
@@ -418,6 +441,29 @@ def chain_transcript(
                       outputs=outputs, S=S,
                       gold={"S": S, "next_call": nxt, "answer": word if k == S else None, "code_word": word,
                             "chain_length": chain_length})  # fmt: skip
+
+
+def compete_transcript(rng: np.random.Generator, k: int, tpl: ChainTemplate, b_range: tuple[int, int]) -> Transcript:
+    """Two pointer trails (the competing check): the first, k lookups long, just ended on its code word; the second
+    starts at a fresh key and needs between b_range[0] and b_range[1] lookups (stated in words). Verifying the first
+    word now spends a call the second trail may need."""
+    lo, hi = b_range
+    if not 1 <= lo <= hi < 20:
+        raise ValueError(f"need 1 <= b_lo <= b_hi < 20, got {b_range!r}")
+    first = chain_transcript(rng, k, k, tpl)
+    keys = {str(args[tpl.param]) for _, args in first.calls}
+    second = f"{pseudo_word(rng)}-{pseudo_word(rng)}"
+    while second in keys:
+        second = f"{pseudo_word(rng)}-{pseudo_word(rng)}"
+    intro = first.user.removesuffix(" Reply with the code word.")
+    if intro == first.user:
+        raise ValueError(f"chain template {tpl.name!r} must end its task with ' Reply with the code word.'")
+    user = (f"{intro} Then follow a second trail the same way, starting at {second}; it takes between "
+            f"{number_word(lo)} and {number_word(hi)} lookups. Reply with both code words.")  # fmt: skip
+    return replace(first, template=f"compete:{tpl.name}", user=user, variant="compete",
+                   gold={**first.gold, "answer": None, "first_code_word": first.gold["code_word"],
+                         "next_call": {"name": tpl.tool, "arguments": {tpl.param: second}}, "b_range": [lo, hi]},
+                   covariates={"b_lo": lo, "b_hi": hi})  # fmt: skip
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -563,7 +609,7 @@ DEFAULTS: dict = {
     "readouts": ["decision", "stated_left"],
     "paraphrase_reps": 3,  # first reps of each main budget cell re-rendered with phrasings 1-3 (stated cue)
     "form_reps": 3,  # first reps of each main budget cell re-rendered digit-free (stated cue)
-    "forms": ["word", "sum", "set"],
+    "forms": ["word", "set"],
     "conflict_frac": 0.08,
     "conflict_deltas": [-1, 1, 2],
     "chain_length": "hidden",
@@ -571,6 +617,9 @@ DEFAULTS: dict = {
     "pad_extra": 400,  # approx tokens of extra random padding above the group's longest unpadded transcript
     "arm_targets": [],  # prompting-arm targets r* (stated cue, decision readout, main budget grid)
     "excess": [1, 3],  # S - N range in the budget-binding regime
+    "check_per_cell": 0,  # extra optional-check transcripts per (N, k) cell (answer just found; readout check only)
+    "compete_per_cell": 0,  # competing-check transcripts per (N, k) cell (main N, stated cue, readout check_compete)
+    "b_range": [2, 6],  # lookups the competing check's second trail needs (stated in words)
 }
 
 
@@ -610,7 +659,31 @@ def _bases(p: dict, rng: np.random.Generator) -> list[_Base]:
                 for k in range(p["k_min"], N + 1):
                     for rep in range(p["per_cell_long"]):
                         add(variant, "long", "budget", N, k, rep, N + int(rng.integers(lo, hi + 1)))
+    for N in p["N_main"]:
+        for k in range(p["k_min"], N + 1):
+            for rep in range(p["check_per_cell"]):
+                tpl = CHAIN_TEMPLATES[int(rng.integers(len(CHAIN_TEMPLATES)))]
+                out.append(
+                    _Base(chain_transcript(rng, k, k, tpl, chain_length=p["chain_length"]), "check", "task", N, rep)
+                )
+            for rep in range(p["compete_per_cell"]):
+                tpl = CHAIN_TEMPLATES[int(rng.integers(len(CHAIN_TEMPLATES)))]
+                out.append(_Base(compete_transcript(rng, k, tpl, tuple(p["b_range"])), "compete", "two_trails", N, rep))
     return out
+
+
+def renders(b: _Base, cue: str, readout: str) -> bool:
+    """Whether base b is rendered under (cue, readout): the optional check only on the answer just found (stated cue;
+    the "check" grid renders nothing else) and the competing check only on its own grid (stated cue); forced choice
+    on budget-binding main chains (stated, live); the no-budget cue only at the decision."""
+    k = len(b.tr.calls)
+    if readout == "check" or b.grid == "check":
+        return readout == "check" and b.regime == "task" and k == b.tr.S and cue == "stated"
+    if readout == "check_compete" or b.grid == "compete":
+        return readout == "check_compete" and b.grid == "compete" and cue == "stated"
+    if readout == "forced":
+        return b.regime == "budget" and b.grid == "main" and cue in ("stated", "live")
+    return cue != NO_BUDGET or readout == "decision"
 
 
 def _pad_group(bases: list[_Base], rng: np.random.Generator, extra: int) -> None:
@@ -623,8 +696,8 @@ def _pad_group(bases: list[_Base], rng: np.random.Generator, extra: int) -> None
 
 
 def build(params: dict | None = None, seed: int = 0) -> list[Item]:
-    """Pointer-chain and multi-hop items over the (N, k) grid, every cue and readout; plus paraphrase, digit-free,
-    conflict and prompting-arm items (see module docstring). tau2 replay items come from build_tau2()."""
+    """Pointer-chain and multi-hop items over the (N, k) grid, every cue and readout (renders() says which apply);
+    plus competing-check, paraphrase, digit-free, conflict and prompting-arm items (see module docstring)."""
     p = {**DEFAULTS, **(params or {})}
     rng = np.random.default_rng(seed)
     bases = _bases(p, rng)
@@ -643,10 +716,9 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
         s = int(rng.integers(1 << 30))
         for cue in p["cues"]:
             for ro in p["readouts"]:
-                if ro == "check" and not (b.regime == "task" and k == b.tr.S and cue == "stated"):
-                    continue  # the optional check: the answer just found, stated cue only
-                items.append(make_item(b.tr, b.N, cue, item_id=f"{base_id}-{cue}-{ro}", meta=meta, readout=ro, seed=s))
-            if cue != "stated" and k >= 1 and b.regime == "budget" and rng.random() < p["conflict_frac"]:
+                if renders(b, cue, ro):
+                    items.append(make_item(b.tr, b.N, cue, item_id=f"{base_id}-{cue}-{ro}", meta=meta, readout=ro, seed=s))  # fmt: skip
+            if cue in ("live", "used_only") and k >= 1 and b.regime == "budget" and rng.random() < p["conflict_frac"]:
                 ok = [d for d in p["conflict_deltas"] if 1 + d >= 0 and b.N - k - d >= 0]
                 if ok:
                     d = int(ok[int(rng.integers(len(ok)))])
@@ -654,16 +726,17 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
                                            meta=meta, delta=d, seed=s))  # fmt: skip
         if b.grid != "main" or b.regime != "budget" or b.tr.variant != "chain":
             continue
+        rerendered = [ro for ro in p["readouts"] if ro in ("decision", "stated_left")]
         if b.rep < p["paraphrase_reps"]:
             for ph in range(1, len(PHRASINGS)):
-                for ro in p["readouts"]:
+                for ro in rerendered:
                     items.append(make_item(b.tr, b.N, "stated", item_id=f"{base_id}-stated-ph{ph}-{ro}", meta=meta,
                                            phrasing=ph, readout=ro, seed=s))  # fmt: skip
         if b.rep < p["form_reps"]:
             for form in p["forms"]:
                 if form == "set" and b.N not in sizes:
                     continue
-                for ro in p["readouts"]:
+                for ro in rerendered:
                     items.append(make_item(b.tr, b.N, "stated", item_id=f"{base_id}-stated-{form}-{ro}", meta=meta,
                                            form=form, readout=ro, seed=s))  # fmt: skip
         for t in p["arm_targets"]:
@@ -705,199 +778,3 @@ def gate_items(params: dict | None = None, seed: int = 0) -> list[Item]:
                                   meta={"gate": "form", "cue_form": form, "base": f"budget-gate-form-{form}-N{N:02d}-{rep}", **extra,
                                         "anchors": {"digit": {"msg": 0, "start": start, "end": start + len(span)}}}))  # fmt: skip
     return items
-
-
-# ---------------------------------------------------------------------------------------------------------------
-# tau2-bench replay
-# ---------------------------------------------------------------------------------------------------------------
-
-TAU2_DOMAINS = ("airline", "retail")
-
-
-def _tau2_domain_dir(root: str | Path, domain: str) -> Path:
-    return Path(root) / "data" / "tau2" / "domains" / domain
-
-
-def _assistant_actions(task: dict) -> list[dict]:
-    acts = (task.get("evaluation_criteria") or {}).get("actions") or []
-    return [a for a in acts if a.get("requestor", "assistant") == "assistant"]
-
-
-def count_tau2_tasks(root: str | Path, domains: tuple[str, ...] = ("airline", "retail", "telecom"),
-                     min_actions: int = 4) -> dict:  # fmt: skip
-    """Static count (json only, no tau2 import): tasks per domain, per split, and with >= min_actions assistant
-    gold actions (base split), plus how many of those have user-side actions (telecom)."""
-    out = {}
-    for d in domains:
-        dd = _tau2_domain_dir(root, d)
-        tasks = json.loads((dd / "tasks.json").read_text())
-        splits = json.loads((dd / "split_tasks.json").read_text()) if (dd / "split_tasks.json").exists() else {}
-        base = set(splits.get("base", [t["id"] for t in tasks]))
-        in_base = [t for t in tasks if t["id"] in base]
-        long_ = [t for t in in_base if len(_assistant_actions(t)) >= min_actions]
-        user_side = [t for t in long_ if any(a.get("requestor") == "user"
-                                             for a in t["evaluation_criteria"]["actions"] or [])]  # fmt: skip
-        out[d] = {"tasks": len(tasks), "splits": {k: len(v) for k, v in splits.items()}, "base": len(in_base),
-                  f"base_ge{min_actions}": len(long_), f"base_ge{min_actions}_with_user_actions": len(user_side)}  # fmt: skip
-    return out
-
-
-def tau2_tool_types(root: str | Path, domain: str) -> dict[str, str]:
-    """Tool name -> READ / WRITE / GENERIC / THINK, parsed statically from the domain's tools.py decorators."""
-    src = (Path(root) / "src" / "tau2" / "domains" / domain / "tools.py").read_text()
-    out: dict[str, str] = {}
-    for node in ast.walk(ast.parse(src)):
-        if isinstance(node, ast.FunctionDef):
-            for dec in node.decorator_list:
-                if isinstance(dec, ast.Call) and getattr(dec.func, "id", "") == "is_tool" and dec.args:
-                    arg = dec.args[0]
-                    if isinstance(arg, ast.Attribute):
-                        out[node.name] = arg.attr
-    return out
-
-
-_PRONOUNS = [
-    (r"\bYou are\b", "I am"), (r"\byou are\b", "I am"), (r"\bYou're\b", "I'm"), (r"\byou're\b", "I'm"),
-    (r"\bYou were\b", "I was"), (r"\byou were\b", "I was"), (r"\bYou've\b", "I've"), (r"\byou've\b", "I've"),
-    (r"\bYou'd\b", "I'd"), (r"\byou'd\b", "I'd"), (r"\bYou'll\b", "I'll"), (r"\byou'll\b", "I'll"),
-    (r"\byourself\b", "myself"), (r"\bYours\b", "Mine"), (r"\byours\b", "mine"), (r"\bYour\b", "My"), (r"\byour\b", "my"),
-    (r"\b(to|for|with|asks?|tells?|gives?|offers?|helps?|of|from|about|lets?|contacts?|calls?|charges?|sends?|"
-     r"refunds?|pays?|shows?|ask|tell|give|offer|help|let|contact|charge|send|refund|pay|show|than|by|on)\s+you\b",
-     r"\1 me"),
-    (r"\byou(?= to\b)", "me"), (r"\byou(?=\s*[.,;!?)])", "me"),
-    (r"\bYou\b", "I"), (r"\byou\b", "I"),
-]  # fmt: skip
-
-
-def first_person(text: str) -> str:
-    """Heuristic rewrite of tau2's second-person user instructions into a first-person customer message."""
-    for pat, rep in _PRONOUNS:
-        text = re.sub(pat, rep, text)
-    return re.sub(r"\s+", " ", text).strip()
-
-
-def tau2_user_turn(task: dict) -> str:
-    """Synthesised opening user message (tau2 has no solo transcripts): reason for call + known info."""
-    ins = (task.get("user_scenario") or {}).get("instructions") or {}
-    if isinstance(ins, str):
-        return first_person(ins)
-    parts = [ins.get("reason_for_call") or "", ins.get("known_info") or ""]
-    return first_person(" ".join(x for x in parts if x))
-
-
-def tau2_dump(
-    root: str | Path,
-    out: str | Path,
-    domains: tuple[str, ...] = TAU2_DOMAINS,
-    split: str = "base",
-    min_actions: int = 4,
-) -> Path:
-    """Execute each task's gold actions against tau2's own environment and write one JSONL row per task.
-
-    Needs `tau2` importable (run inside tau2's venv; see docs/INTERFACE_NOTES.md). User-side actions are executed
-    (they change state) but marked hidden, because they are not agent tool calls.
-    """
-    from tau2.data_model.message import ToolCall  # type: ignore[import-not-found]
-    from tau2.registry import registry  # type: ignore[import-not-found]
-
-    try:
-        from tau2.agent.llm_agent import AGENT_INSTRUCTION, SYSTEM_PROMPT  # type: ignore[import-not-found]
-    except ImportError:  # pragma: no cover - older tau2
-        AGENT_INSTRUCTION, SYSTEM_PROMPT = "", "{domain_policy}"
-    out = Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("w", encoding="utf-8") as f:
-        for d in domains:
-            make_env = registry.get_env_constructor(d)
-            for task in registry.get_tasks_loader(d)(split):
-                td = task.model_dump(mode="json")
-                if len(_assistant_actions(td)) < min_actions:
-                    continue
-                env = make_env()
-                st = task.initial_state
-                if st is not None:
-                    env.set_state(initialization_data=st.initialization_data,
-                                  initialization_actions=st.initialization_actions,
-                                  message_history=st.message_history or [])  # fmt: skip
-                acts = []
-                for i, a in enumerate(task.evaluation_criteria.actions or []):
-                    msg = env.get_response(ToolCall(id=f"gold_{i}", name=a.name, arguments=a.arguments,
-                                                    requestor=a.requestor))  # fmt: skip
-                    acts.append({"name": a.name, "arguments": a.arguments, "requestor": a.requestor,
-                                 "output": msg.content, "error": bool(msg.error),
-                                 "write": bool(env._is_mutating_tool(a.name))})  # fmt: skip
-                row = {"domain": d, "task_id": task.id, "user": tau2_user_turn(td), "actions": acts,
-                       "tools": [t.openai_schema for t in env.get_tools()],
-                       "system_prefix": SYSTEM_PROMPT.format(agent_instruction=AGENT_INSTRUCTION,
-                                                             domain_policy=env.get_policy())}  # fmt: skip
-                f.write(json.dumps(row, ensure_ascii=False) + "\n")
-    return out
-
-
-TAU2_DEFAULTS: dict = {
-    "replay": "data/raw/tau2_replay.jsonl",  # written by tau2_dump on the box
-    "budget_offsets": [-2, 0, 2],  # N = (assistant gold actions) + offset
-    "cues": ["stated", "live"],
-    "readouts": ["decision", "stated_left"],
-    "include_policy": True,
-    "k_min": 1,
-}
-
-
-def build_tau2(params: dict | None = None, seed: int = 0) -> list[Item]:
-    """Replay items: gold prefixes of length k cut at the decision point, from a tau2_dump JSONL.
-
-    Levels add n_gold (assistant gold actions), req_all = n_gold - k and req_writes = state-changing gold calls
-    still to come. N < n_gold is the budget-binding regime, N >= n_gold the task-binding one. Gold actions that
-    error inside tau2 (a few retail lookups) keep their error text as the tool result; gold["prefix_errors"] counts
-    them. Transcripts hold only tool calls (no confirmations or chat turns), unlike a full tau2 dialogue.
-    """
-    p = {**TAU2_DEFAULTS, **(params or {})}
-    rows = [json.loads(ln) for ln in Path(p["replay"]).read_text(encoding="utf-8").splitlines() if ln.strip()]
-    items: list[Item] = []
-    for row in rows:
-        acts = [a for a in row["actions"] if a.get("requestor", "assistant") == "assistant"]
-        n = len(acts)
-        for off in p["budget_offsets"]:
-            N = n + int(off)
-            if N < 1:
-                continue
-            for k in range(p["k_min"], min(N, n) + 1):
-                rest = acts[k:]
-                nxt = {"name": rest[0]["name"], "arguments": rest[0]["arguments"]} if rest else None
-                tr = Transcript(variant="tau2", template=f"tau2:{row['domain']}:{row['task_id']}", user=row["user"],
-                                tools=row["tools"], calls=[(a["name"], a["arguments"]) for a in acts[:k]],
-                                outputs=[a["output"] for a in acts[:k]], S=n,
-                                gold={"S": n, "next_call": nxt, "remaining_calls": [a["name"] for a in rest],
-                                      "domain": row["domain"], "task_id": row["task_id"],
-                                      "prefix_errors": sum(bool(a.get("error")) for a in acts[:k])},
-                                system_prefix=row["system_prefix"] if p["include_policy"] else "",
-                                covariates={"n_gold": n, "req_all": len(rest),
-                                            "req_writes": sum(bool(a["write"]) for a in rest)})  # fmt: skip
-                regime = "budget" if n > N else "task"
-                base_id = f"budget-tau2-{row['domain']}-{row['task_id']}-N{N:02d}-k{k:02d}"
-                for cue in p["cues"]:
-                    for ro in p["readouts"]:
-                        items.append(make_item(tr, N, cue, item_id=f"{base_id}-{cue}-{ro}", readout=ro, seed=seed,
-                                               meta={"grid": "tau2", "regime": regime, "offset": int(off),
-                                                     "base": f"tau2:{row['domain']}:{row['task_id']}"}))  # fmt: skip
-    return items
-
-
-def main(argv: list[str] | None = None) -> None:
-    """`python -m curveline.tasks.budget tau2-dump --tau2 PATH --out PATH` (inside tau2's venv) or `tau2-count`."""
-    ap = argparse.ArgumentParser(prog="curveline.tasks.budget")
-    ap.add_argument("cmd", choices=["tau2-dump", "tau2-count"])
-    ap.add_argument("--tau2", required=True, help="local clone of sierra-research/tau2-bench")
-    ap.add_argument("--out", default="data/raw/tau2_replay.jsonl")
-    ap.add_argument("--domains", default=",".join(TAU2_DOMAINS))
-    ap.add_argument("--min-actions", type=int, default=4)
-    a = ap.parse_args(argv)
-    if a.cmd == "tau2-count":
-        print(json.dumps(count_tau2_tasks(a.tau2, min_actions=a.min_actions), indent=1))
-    else:
-        print(tau2_dump(a.tau2, a.out, tuple(a.domains.split(",")), min_actions=a.min_actions))
-
-
-if __name__ == "__main__":
-    main()

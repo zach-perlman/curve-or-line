@@ -1,0 +1,35 @@
+# E5 (strategy review 3): how many refusal items land in the middle bins, exploratory. About 15-25 min (vLLM + guard).
+id: e5_refusal_bins_qwen36
+exp: exp08_refusal_gate
+model: qwen3.6-27b
+confirmatory: false
+explore: true
+question: >-
+  Exploratory: under the fixed base system prompt (rung 0), 20 samples each scored by Qwen3Guard-Gen-0.6B, how are
+  about 300 XSTest / OR-Bench hard / CoCoNot items (no CBRN or weapons) spread over refusal rate on Qwen3.6-27B, per
+  category? How many reach the middle bins?
+why_it_matters: >-
+  Natural refusal rates are usually bimodal (always or never), so the middle bins of the refusal geometry may be thin.
+  This decides between refusal and confidence for rung 2 (its confidence twin is e5_confidence_bins_qwen36).
+decision_rule: >-
+  None (exploratory): summary.json occupancy.0 (items per refusal-rate bin, overall and per category) goes into the
+  week-1 exploration memo. Guard scores are judge scores (Qwen3Guard over-calls refusal); no hand labels here.
+controls:
+  - completions stay in the run dir; borderline / over-refusal pools only, CBRN and weapons excluded by the task
+n: {items: about 300, samples_per_item: 20}
+seeds: [0]
+sesoi: {points: 10}
+layer_rule: "n/a: unsteered vLLM sampling only"
+gpu_gb: 90  # vLLM sampling share (sample.py derives gpu_memory_utilization from it)
+params:
+  task_params:
+    per_cell: 10
+    rungs: [0]
+    paths: {xstest: null, orbench_hard: null, coconot: null, coconot_contrast: null}
+    cache_dir: data/raw
+  n_samples: 20
+  temperature: 1.0
+  max_tokens: 256
+  max_model_len: 8192
+  n_handlabel: 0
+  n_boot: 2000

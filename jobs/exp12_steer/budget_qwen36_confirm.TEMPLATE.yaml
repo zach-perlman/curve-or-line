@@ -1,94 +1,65 @@
-# TEMPLATE: copy to jobs/exp12_steer/budget_qwen36_confirm.yaml, set params.layer to the pick run's
-# chosen_layer.json "layer" (and pilot_history to that run), delete this comment, commit, then run it. The harvest and
-# geometry come from that pick run's chosen_layer.json (params.pick); a layer that differs from it is refused.
-# exp13_analyze/budget_qwen36_pilot.yaml reads results/exp12_steer/*_steer_budget_qwen36_confirm.
+# TEMPLATE: copy to jobs/exp12_steer/budget_qwen36_confirm.yaml, set params.layer to the pick run's chosen_layer.json
+# "layer" (and pilot_history to that run), delete this comment, commit, then run it. Harvest,
+# geometry, margins, k, size and snap neighbours come from that pick run's chosen_layer.json (params.pick).
 id: steer_budget_qwen36_confirm
 exp: exp12_steer
 model: qwen3.6-27b
-confirmatory: false
+confirmatory: true
+gpu_gb: 70
 question: >-
-  Pilot: at the frozen layer, how close does each arm (unsteered; prompting; the headline pair in one edit form,
-  affine (the line's u-coordinate) and curve (the centroids' PCA-span coordinates); chord, snap, oracle and
-  curve_shuffled in that form; line_point and curve_point as replacement points; random (median of 10 directions);
-  additive as a secondary arm) bring Qwen3.6-27B's readout (params.readout) to the behaviour of real items at held-out
-  calls-left levels (1, 4; 8 as extrapolation), at what KL on neutral prompts and at what cost in held-out QA accuracy?
+  At the frozen layer, how close does each arm bring Qwen3.6-27B's readout (p_call) to the behaviour of real items at the held-out levels (1, 4; 8 as extrapolation), at what next-token KL on the task rows, and does the off-line part pass the patch test?
 why_it_matters: >-
-  These per-row readouts and KLs are what exp13 compares at matched KL. The headline arms share one hook, layer,
-  position rule, lambda grid and edit form (a projection from the same reference), so a difference between line and
-  curve is a difference in where they steer, not in how.
+  These per-row readouts and KLs are what exp13 compares per held-out level. The headline arms share one hook, layer, position rule, lambda grid and edit form; the curve's span contains the line's direction, so the two differ only in the off-line coordinates.
 hypotheses:
   small_lambdas_reach_small_budgets:
-    prediction: >-
-      The smallest lambdas put every lambda arm's mean KL on neutral prompts below 0.05 nats, so the fixed budgets are
-      reached on the grid rather than "unreached".
-    numbers: {kl_neutral_at_lambda_0.005: "< 0.05 for affine, curve, line_point, curve_point"}
+    prediction: the smallest lambdas put affine and curve below 0.05 nats of task KL, so the budgets are on the grid.
+    numbers: {kl_task_at_lambda_0.005: "< 0.05"}
     prior: 0.7
-  prompting_anchor_small:
-    prediction: the prompting arm's mean KL on neutral prompts (anchor_kl) is below 0.2 nats.
-    numbers: {anchor_kl_mean: "< 0.2"}
-    prior: 0.6
 decision_rule: >-
-  No decision here: exp13 applies the pre-registered rule to this run. The run is usable iff self_test.json passed,
-  the leakage check passed (fit rows only at training levels, no held-out or extrapolation row in the fit) and every
-  arm x lambda x target condition has finite readouts for >= 99% of rows.
+  No decision here: exp13 applies the pre-registered rule. The run is usable iff self_test.json passed, the leakage check passed and every condition has finite readouts for >= 99% of rows.
 controls:
-  - hooks.self_test (identity edit bit-identical, injection read back) before any steering
   - unsteered rows (lambda 0) and the prompting arm (the task's note stating the target calls left)
-  - affine (the headline line) and curve (the headline curve) in ACE's projection form from the same reference
-    (neutral prompts' last token); affine moves only the u-coordinate, curve only the top-3 PCA-span coordinates of
-    the training centroids, toward the spline point
-  - the curve's bounds and checks in the same projection form; oracle (the true held-out centroid's coordinates; a
-    ceiling, never fitted on), chord (straight between the two neighbouring training centroids), snap (the
-    neighbouring training centroid the pick chose per target on dev rows, chosen_layer.json snap), curve_shuffled
-    (the curve of a fit on shuffled level labels, its own span; a negative control)
-  - line_point and curve_point (the calibrated line and the spline as replacement points) for the path-shape question
-  - random arm = the median over 10 random directions, each affine's edit along a seeded random unit direction (the
-    same reference and step schedule, so random_vs_affine compares like with like), run per target at the lambdas
-    that bracket each KL budget and the anchor on 16 neutral rows (plus one lambda on each side); the directions'
-    spread is reported
-  - persistence of the line_point, affine, curve and curve_point edits (u and off-line components left at L+4, L+8)
-  - capability damage, top-1 accuracy on 100 held-out QA prompts (tasks/qa.py) under every arm and lambda, read at the
-    KL budgets beside the KL
-  - off-line sufficiency and necessity against random subspaces of the same dimension inside and outside the top PCs
-    (beyond_random needs both offline-minus-random lower 95% bounds above patch_floor, PROPOSED, half the margin)
-  - KL on 100 neutral prompts with the same edit at their last token
+  - affine and curve (the headline, one projection form; curve span = [u, off-line centroid PCs], k frozen by the pick)
+  - oracle (the true held-out centroid in the curve's span), oracle_shift (the full-space centroid shift), chord, snap (dev-chosen neighbour), curve_shuffled (negative)
+  - random = median of 10 random directions in affine's form, calibrated to the KL budgets and the anchor
+  - edit-scope variant (params.scope, B2) - affine, curve and oracle at layers L..L+4 on the last 3 tokens
+  - the patch test on every eval row - affine + off-line swap vs affine alone, against norm-matched random steps inside and outside the top PCs; floor = half the pooled margin (PROPOSED)
+  - QA top-1 accuracy (100 held-out prompts) and KL on neutral prompts beside the task KL
+  - Spokes-style discreteness on dev rows in the model's dtype (arc-length grid, span form, Hellinger over the readout's labels + other, random-orthogonal control, occupancy; pre-registered "discrete-like" criterion)
 n:
-  test_rows: "from the pick (chosen_layer.json n_eval): 300 up to every test row at training levels (about 840)"
-  heldout_targets: 2
-  extrapolation_targets: 1
+  test_rows: "from the pick (chosen_layer.json n_eval)"
   lambdas: 10
-  patch_rows: 100
 seeds: [0]
-sesoi: {half_gap: 0.5}  # margin: half the mean behaviour gap between neighbouring training levels (frozen by the pick)
+sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
-  earliest layer within 90% of the max of dev-split CV R2 x affine (headline line) efficacy at a fixed small KL (0.05
-  nats on neutral prompts); frozen from steer_budget_qwen36_pick's chosen_layer.json
+  among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
+  affine and curve arms' contrast efficacy at 0.05 nats of next-token KL on the task rows; runner-up reported; frozen from steer_budget_qwen36_pick's chosen_layer.json
 pilot_history: []
 deviations: []
 params:
   stage: confirm
-  pick: results/exp12_steer/*_steer_budget_qwen36_pick  # harvest + geometry from its chosen_layer.json
-  layer: null  # FILL IN from the pick run's chosen_layer.json before committing (checked against it)
+  pick: results/exp12_steer/*_steer_budget_qwen36_pick
+  layer: null  # FILL IN from the pick run's chosen_layer.json (checked against it)
   readout: p_call
   target: behaviour
-  kl_axis: neutral
-  arms: [prompting, random, line_point, affine, curve, curve_point, chord, snap, oracle, curve_shuffled, additive]
+  kl_axis: task
+  arms: [prompting, random, affine, curve, chord, snap, oracle, oracle_shift, curve_shuffled]
   random_dirs: 10
-  calib_rows: 16  # neutral rows on which each random direction's lambdas are chosen (passes.calibrate)
+  calib_rows: 16
   qa_items: 100
-  persistence: {rows: 16, lam: 0.5, offsets: [4, 8]}
   lams: [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
-  mults: [0.25, 0.5, 1.0, 1.5, 2.0, 3.0]
-  n_eval: null  # from the pick: rows for 80% power that the dev affine - curve difference exceeds the margin, 300..all
-  n_patch: 100
+  n_eval: null  # from the pick
+  n_patch: null  # every eval row
   n_random: 3
-  patch_floor: null  # PROPOSED 4 Dec, needs Zach's OK: null = half the margin; beyond_random needs lo > this
-  k_pca: 3
+  patch_floor: null  # PROPOSED: null = half the pooled margin
+  k_pca: auto  # the pick's frozen k
   fit_on: all
+  scope: {layers: 5, back: 2}
+  source: null  # set {harvest: <an exp10 run of these items read at the budget digit (read: digit)>} to run the source-token arms
   cluster: meta.base
   strata: template
-  discreteness: {rows: 8, per_step: 4}
+  discreteness: {rows: 16, per_step: 4, n_random: 1}
   n_examples: 8
   n_boot: 10000
   bs: 8

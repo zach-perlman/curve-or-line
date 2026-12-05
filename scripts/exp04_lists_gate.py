@@ -5,6 +5,10 @@ open pool an instructed "List K X" per (K, format, rep). Scoring never deduplica
 enumeration is exact iff it has no omission, no extra and no duplicate. A (set, order, format) condition is KEPT iff
 its enumeration is exact and the set's count answer equals K; the forced-cut experiments use kept conditions only.
 Instructed lists are scored on the count (lists.score_instructed: exact iff K items, no duplicate).
+Roles (review 3, lists.role): any-order exhaustion and instructed lists are primary (a count is needed); canonical and
+alphabetical orders are the lookup control. PASS iff either primary branch passes: >= min_kept_sets sets keep an
+any-order condition, covering >= min_kept_K distinct K in K_range (exhaustion), or >= min_kept_K instructed K in
+K_range reach an exact-count rate >= min_instructed_exact (instructed). K_range starts above the harvest's max_left.
 Writes generations.jsonl, kept_sets.json, summary.json, gate_note.md, exact_by_condition.{html,json}.
 """
 
@@ -23,7 +27,7 @@ from curveline.tasks.base import Item
 DEFAULTS: dict[str, Any] = {"sets": None, "orders": ["canonical", "alphabetical", "any"], "formats": ["bullets", "commas"],
                             "instructed_pools": list(lists.POOLS), "instructed_K": list(range(3, 13)), "reps": 2,
                             "tokens_per_item": 12, "bs": 8, "device": "cuda", "min_kept_sets": 8, "min_kept_K": 4,
-                            "K_range": [5, 12]}  # fmt: skip
+                            "K_range": [7, 50], "min_instructed_exact": 0.8}  # fmt: skip
 SMOKE: dict[str, Any] = {"sets": ["days", "great_lakes"], "orders": ["canonical", "any"], "formats": ["bullets"],
                          "instructed_pools": ["fruits"], "instructed_K": [3], "reps": 1, "tokens_per_item": 2, "bs": 4}  # fmt: skip
 
@@ -82,15 +86,27 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     kept_sets = sorted(n for n, s in sets.items() if s["kept"])
     lo, hi = p["K_range"]
     kept_K = sorted({sets[n]["K"] for n in kept_sets if lo <= sets[n]["K"] <= hi})
-    passed = len(kept_sets) >= p["min_kept_sets"] and len(kept_K) >= p["min_kept_K"]
+    primary_sets = sorted(n for n, s in sets.items() if any(k.startswith("any/") for k in s["kept"]))
+    primary_K = sorted({sets[n]["K"] for n in primary_sets if lo <= sets[n]["K"] <= hi})
+    ins = [r for r in rows if r["kind"] == "instructed"]
+    ins_by_K = {K: analysis.rate_ci(sum(r["exact"] for r in ins if r["K"] == K), sum(r["K"] == K for r in ins))
+                for K in sorted({r["K"] for r in ins})}  # fmt: skip
+    ins_K = [K for K, v in ins_by_K.items() if lo <= K <= hi and (v["rate"] or 0) >= p["min_instructed_exact"]]
+    passed_exh = len(primary_sets) >= p["min_kept_sets"] and len(primary_K) >= p["min_kept_K"]
+    passed_ins = len(ins_K) >= p["min_kept_K"]
+    passed = passed_exh or passed_ins
     rule = (f"kept iff exact greedy enumeration (no omission, extra or duplicate) and count answer == K; PASS iff "
-            f">= {p['min_kept_sets']} sets keep a condition and kept sets cover >= {p['min_kept_K']} distinct K in {lo}..{hi}")  # fmt: skip
-    io.write_json(run_dir / "kept_sets.json", {"rule": rule, "sets": sets, "kept_sets": kept_sets, "kept_K": kept_K})
+            f"(exhaustion) >= {p['min_kept_sets']} sets keep an any-order condition covering >= {p['min_kept_K']} "
+            f"distinct K in {lo}..{hi}, or (instructed) >= {p['min_kept_K']} K in {lo}..{hi} have an exact-count rate "
+            f">= {p['min_instructed_exact']}")  # fmt: skip
+    io.write_json(run_dir / "kept_sets.json", {"rule": rule, "sets": sets, "kept_sets": kept_sets, "kept_K": kept_K,
+                                               "kept": {n: sets[n]["kept"] for n in kept_sets},
+                                               "primary_sets": primary_sets, "primary_K": primary_K,
+                                               "instructed_K": ins_K})  # fmt: skip
 
     conds = sorted({(r["order"], r["format"]) for r in enum})
     exact = {f"{o}/{f}": analysis.rate_ci(sum(r["exact"] for r in enum if (r["order"], r["format"]) == (o, f)),
                                           sum((r["order"], r["format"]) == (o, f) for r in enum)) for o, f in conds}  # fmt: skip
-    ins = [r for r in rows if r["kind"] == "instructed"]
     summary = {
         "model": mspec.key, "revision": mspec.revision,
         "exact_enumeration": exact,
@@ -102,6 +118,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                                                        sum(r["format"] == f for r in ins)) for f in p["formats"]},
         "instructed_abs_count_error": analysis.mean_ci([abs(r["count_error"]) for r in ins],
                                                        [r["set"] for r in ins], n_boot=2000, seed=seed),
+        "instructed_exact_by_K": {str(K): v for K, v in ins_by_K.items()},
+        "primary": {"sets": primary_sets, "K": primary_K, "instructed_K": ins_K, "passed_exhaustion": passed_exh,
+                    "passed_instructed": passed_ins},
         "truncated": {"k": sum(r["truncated"] for r in rows), "n": len(rows)},
         "verdict": {"passed": passed, "rule": rule},
     }  # fmt: skip
@@ -130,6 +149,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         ("count answer correct (count_correct)", f(summary["count_correct"])),
         ("kept conditions (kept_conditions)", f(summary["kept_conditions"])),
         ("sets with a kept condition (kept_sets)", f"{len(kept_sets)}/{len(sets)}: {kept_sets}"),
+        ("primary: sets keeping an any-order condition, their K in range (primary.sets / primary.K)",
+         f"{len(primary_sets)}: {primary_sets}; K {primary_K}"),
+        ("primary: instructed K with an exact-count rate in range (primary.instructed_K)", str(ins_K)),
         (f"distinct K among kept sets in {lo}..{hi} (kept_K)", str(kept_K)),
         ("control, instructed lists: exact count (instructed_exact_count)",
          "; ".join(f"{k} {f(v)}" for k, v in summary["instructed_exact_count"].items())),
@@ -143,7 +165,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         ("'Kept' leans on one half of the rule: a famous count recalled without being able to list, or the reverse.",
          f"count right but no exact enumeration: {count_only}; exact enumeration but count wrong: {enum_only} (kept_sets.json)"),
     ]  # fmt: skip
-    result = ("PASS: " if passed else "FAIL: ") + f"{len(kept_sets)} kept sets, distinct K {kept_K}"
+    result = ("PASS: " if passed else "FAIL: ") + (f"exhaustion {'passes' if passed_exh else 'fails'} ({len(primary_sets)} "
+              f"any-order sets, K {primary_K}); instructed {'passes' if passed_ins else 'fails'} (K {ins_K})")  # fmt: skip
     io.atomic_write_text(run_dir / "gate_note.md", report.gate_note(
         spec, title="lists enumeration gate", numbers=numbers, figure=str(run_dir / "exact_by_condition.html"),
         outcome=result, dumbest=dumbest))  # fmt: skip

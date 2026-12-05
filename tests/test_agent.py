@@ -88,8 +88,8 @@ def test_multihop_env_reaches_the_final_entity(items):
     assert first.split(". ")[0].endswith(tuple(budget.TYPE_NOUN.values()))
     env = agent.tool_env(it)
     assert env(it.tools[0]["function"]["name"], {param: next(iter(rest))}) == next(iter(rest.values()))
-    with pytest.raises(ValueError, match="tau2"):
-        agent.tool_env(type(it)(**{**it.__dict__, "meta": {**it.meta, "variant": "tau2"}}))
+    with pytest.raises(ValueError, match="no local tool"):
+        agent.tool_env(type(it)(**{**it.__dict__, "meta": {**it.meta, "variant": "compete"}}))
 
 
 class Scripted:

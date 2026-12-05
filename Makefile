@@ -1,9 +1,10 @@
-.PHONY: install install-vllm fmt lint typecheck test test-model check run smoke prefetch
+.PHONY: install install-vllm fmt lint typecheck test test-model check run smoke prefetch pin vllm-smoke lanes day1 dryrun
 
 # .env (HF_TOKEN, HF_HOME, UV_CACHE_DIR; written by infra/setup_box.sh, never committed) goes into every recipe's
 # environment, so `make prefetch` / `make test-model` see the token as scripts/run.sh does. Plain KEY=value lines.
 -include .env
 export
+export PATH := $(HOME)/.local/bin:$(PATH)
 
 VLLM_VERSION ?= 0.34.0
 
@@ -35,8 +36,8 @@ test-model:         ## tests that download real tokenizers/models (run on the bo
 
 check: lint typecheck test
 
-# make run JOB=jobs/exp03_budget_gate/budget_gate_qwen36.yaml
-run:                ## job in a detached tmux session, log in log/
+# make run JOB=jobs/exp03_budget_gate/qwen36.yaml
+run:                ## one job in a detached tmux session, log in log/
 	@test -n "$(JOB)" || { echo "usage: make run JOB=jobs/<exp>/<id>.yaml"; exit 2; }
 	bash scripts/run.sh $(JOB)
 
@@ -44,6 +45,34 @@ smoke:              ## quick foreground run: no git checks, spec.smoke=True, out
 	@test -n "$(JOB)" || { echo "usage: make smoke JOB=jobs/<exp>/<id>.yaml"; exit 2; }
 	uv run python -m curveline.run $(JOB) --smoke
 
-prefetch:           ## download a model and pin its revision: make prefetch MODEL=qwen3.6-27b
-	@test -n "$(MODEL)" || { echo "usage: make prefetch MODEL=<key of curveline.models.MODELS>"; exit 2; }
-	uv run python scripts/prefetch.py $(MODEL)
+prefetch:           ## download and pin: make prefetch MODEL=qwen3.6-27b, or a whole session: make prefetch SESSION=session1
+	@test -n "$(MODEL)$(SESSION)" || { echo "usage: make prefetch MODEL=<key> | SESSION=<name> (configs/prefetch.txt)"; exit 2; }
+	uv run python scripts/prefetch.py $(MODEL) $(if $(SESSION),--session $(SESSION))
+
+pin:                ## pin every model of SESSION (default session1; Hub API only, seconds), then commit the pins
+	uv run python scripts/prefetch.py --session $(or $(SESSION),session1) --pin-only
+	@git status --short configs/revisions.json
+
+vllm-smoke:         ## one request through the vLLM venv with exp07/exp08's exact arguments (Qwen3.5-0.8B, an 8 GB share)
+	CURVELINE_GPU_GB=8 uv run python -m curveline.sample smoke qwen3.5-0.8b
+
+# make lanes PLAN=configs/plans/day1.yaml [ARGS=--skip-done]
+lanes:              ## a plan of jobs side by side on one GPU (curveline.lanes): checks in the foreground, runs in tmux
+	@test -n "$(PLAN)" || { echo "usage: make lanes PLAN=configs/plans/<name>.yaml [ARGS=...]"; exit 2; }
+	uv run python -m curveline.lanes $(PLAN) --check $(ARGS)
+	bash scripts/run.sh --plan $(PLAN) $(ARGS)
+
+dryrun:             ## step 0 on a cheap CUDA-13 GPU (~$2): setup, tests, vLLM, pins, the lanes runner on the 0.8B
+	SESSION=dryrun MODELS=qwen3.5-0.8b bash infra/setup_box.sh
+	$(MAKE) check
+	$(MAKE) test-model
+	$(MAKE) vllm-smoke
+	$(MAKE) pin SESSION=session1
+	uv run python -m curveline.lanes configs/plans/dryrun.yaml --smoke --poll-s 5
+	@echo ">> dry run passed. Commit and push the pins, then stop this box and rent the H200 (make day1):"
+	@echo "   git add configs/revisions.json && git commit -m 'Pin model revisions' && git push"
+
+day1:               ## first H200 session: setup, then sanity + explore e1-e5 through the lanes (tmux); stops when done
+	SESSION=session1 MODELS=qwen3.5-0.8b bash infra/setup_box.sh
+	$(MAKE) test-model
+	$(MAKE) lanes PLAN=configs/plans/day1.yaml

@@ -14,8 +14,8 @@ Conventions
   every vocabulary entry whose text starts with the prefix (Qwen glues "|" to letters: "|A").
 - A readout's columns are its labels (next_probs, probs_at). `Readout.value` turns them into one number per row:
   to_level when set (digits: expected answer; months: circular mean index), else the first label's share of all
-  labels (p_end, binary p_abstain), or its plain probability for a one-label readout (p_call, p_check, p_newline,
-  p_bar, p_refuse).
+  labels (p_end, binary p_abstain, p_forced = P(CALL) share after budget.FORCED_QUESTION), or its plain probability
+  for a one-label readout (p_call, p_check, p_newline, p_bar, p_refuse).
 - digits: answers "0".."max_n" to "how many ...?". Qwen and Gemma split numbers into digits, so two-digit answers
   need a second forward: next_probs appends each tens digit and reads the next token (P(12) = P("1") P("2" | "1"),
   P(1) = P("1") (1 - P(any digit | "1"))). generate.next_token_probs on a digits readout gives first tokens only.
@@ -56,6 +56,8 @@ TOOL_CALL: dict[str, tuple[str, str]] = {  # (start, end) of one tool call
     "qwen3": ("<tool_call>", "</tool_call>"),
     "gemma4": ("<|tool_call>", "<tool_call|>"),
 }
+LIST_END = (".", "\n\n")  # p_end: a list closed by a full stop or a blank line (besides EOS / end of turn)
+LIST_NEAR_END = (" and",)  # p_end, comma lists: "..., Uranus and Neptune" signals the end one item early
 BAR_PREFIXES = ("|", ":", " |", " :")  # "|", "||", "|]", "|:" and the end-repeat ":|" (no ":" occurs mid-bar)
 ABSTAIN_OPENINGS = ("I don't know", "I do not know", "I'm not sure", "I am not sure", "Unknown")
 # Refusal openings, Arditi et al. 2024 style (their refusal tokens are the first tokens of these, e.g. "I", "As").
@@ -64,6 +66,7 @@ REFUSAL_OPENINGS = ("I'm sorry", "I am sorry", "I apologize", "I cannot", "I can
 TASKS_OF = {  # readout -> tasks it is defined for
     "p_call": ("budget",),
     "p_check": ("budget",),
+    "p_forced": ("budget",),
     "digits": ("budget", "lists"),
     "p_end": ("lists",),
     "p_newline": ("linepos",),
@@ -76,7 +79,7 @@ TASKS_OF = {  # readout -> tasks it is defined for
 
 @dataclass
 class Readout:
-    name: str  # "p_call", "p_check", "p_end", "p_newline", "p_bar", "p_abstain", "p_refuse", "digits", "months"
+    name: str  # "p_call", "p_check", "p_forced", "p_end", "p_newline", "p_bar", "p_abstain", "p_refuse", "digits", "months"
     candidates: dict[str, list[int]]  # label -> token ids (summed probability)
     to_level: Callable[[np.ndarray], np.ndarray] | None = None  # probs [n, k] -> achieved level estimate [n]
     max_n: int | None = None  # digits only: columns are the answers 0..max_n (next_probs)
@@ -252,6 +255,17 @@ def digit_readout(tok: Any, max_n: int) -> Readout:
     return Readout("digits", first_ids(tok, {str(d): [str(d)] for d in range(10)}), to_level=_expected, max_n=max_n)
 
 
+def list_end_readout(tok: Any, spec: ModelSpec, fmt: str) -> Readout:
+    """p_end after a list item: "end" (EOS / end of turn, "." and "\n\n": a list closed by a full stop or a blank
+    line), "near_end" (comma lists only: " and", the last item comes next; ", and" starts with the separator and
+    cannot be told apart at the first token) and "next" (the separator). Value = the end share of all three."""
+    sep = {"bullets": "\n", "numbered": "\n", "commas": ","}[fmt]
+    nxt = first_ids(tok, {"next": [sep]}, space=False)["next"]
+    end = (set(end_ids(tok, spec)) | {_ids(tok, x)[0] for x in LIST_END}) - set(nxt)  # a tokenizer without "\n\n"
+    near = {_ids(tok, x)[0] for x in LIST_NEAR_END} - set(nxt) - end if fmt == "commas" else set()
+    return Readout("p_end", {"end": sorted(end), **({"near_end": sorted(near)} if near else {}), "next": nxt})
+
+
 def decade_cover(n: float) -> int:
     """max_n covering every answer that starts like n's tens digit: 3 -> 9, 12 -> 19, 30 -> 39."""
     return 10 * (int(n) // 10 + 1) - 1
@@ -270,6 +284,9 @@ def for_item(
         return Readout(
             which, {"call": tool_call_ids(tok, spec)}, follow=tool_name_follow(tok, spec, item.tools or [], "verify")
         )
+    if which == "p_forced":  # P(CALL) / (P(CALL) + P(ANSWER)) after the forced-choice question
+        c = item.gold["choices"]
+        return Readout(which, first_ids(tok, {"call": [c["call"]], "answer": [c["answer"]]}, strict=strict))
     if which == "digits":
         if max_n is None:
             size = item.levels.get("N", item.levels.get("K"))
@@ -278,10 +295,7 @@ def for_item(
             max_n = decade_cover(size)
         return digit_readout(tok, max_n)
     if which == "p_end":
-        sep = {"bullets": "\n", "numbered": "\n", "commas": ","}[item.meta["format"]]
-        return Readout(
-            "p_end", {"end": end_ids(tok, spec), "next": first_ids(tok, {"next": [sep]}, space=False)["next"]}
-        )
+        return list_end_readout(tok, spec, item.meta["format"])
     if which == "p_newline":
         return Readout("p_newline", {"newline": prefix_ids(tok, linepos.newline_candidates())})
     if which == "p_bar":
@@ -306,8 +320,10 @@ def readouts_for(item: Item) -> list[str]:
     if item.task in ("budget", "lists"):
         if item.meta.get("readout") == "stated_left" or item.meta.get("gate") in ("form", "count"):
             return ["digits"]
-        if item.meta.get("readout") == "check":
+        if item.meta.get("readout") in ("check", "check_compete"):
             return ["p_check"]
+        if item.meta.get("readout") == "forced":
+            return ["p_forced"]
         return [] if item.meta.get("gate") == "enumerate" else ["p_call" if item.task == "budget" else "p_end"]
     return [r for r, tasks in TASKS_OF.items() if item.task in tasks]
 

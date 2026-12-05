@@ -3,14 +3,15 @@
 Every arm is a λ-indexed family whose λ traces its damage frontier (arm_fn). The headline pair shares one edit form,
 ACE's projection (Marshall et al.): only coordinates in the fitted subspace move, a fraction λ of the way to the
 target's, from the same reference. affine (the line): h' = h + λ (ref·u + s_ref(level) - h·u) u, the u-coordinate
-only; curve: h' = h + λ ((p - h) B^T) B with B the top-k PCs of the training centroids and p the spline point. The
-headline's bounds and checks use the curve's form too: chord (straight between the two neighbouring training
-centroids) and snap_lo / snap_hi (the lower / upper neighbouring training centroid; analysis keeps the better one).
-random (the null for affine) is affine's edit along a seeded random unit direction v: the same reference and step
-schedule, h' = h + λ (ref·v + s_ref(level) - h·v) v. The path-shape pair uses MAxBench's replacement form
-h' = (1 - λ) h + λ·target: line_point (the calibrated line as a point on u) and curve_point (the spline point).
-Plain additive h + αv is the secondary arm. Edit functions take fp32 hidden states [n, d] as a numpy array or a torch
-tensor and return the same type (hooks.Edit.fn); torch is imported lazily.
+only; curve: h' = h + λ ((p - h) B^T) B on the span B = [u, the top k-1 PCs of the centred training centroids with u
+projected out], so the curve's span contains the line's (curve ⊇ line). p has the line's u-coordinate (the same PCHIP
+step) and natural-cubic-spline coordinates off u, so the two headline arms differ ONLY in the off-line coordinates.
+The headline's bounds and checks use the curve's form too: chord (straight between the two neighbouring training
+centroids) and snap_lo / snap_hi (the lower / upper neighbouring training centroid). random (the null for affine) is
+affine's edit along a seeded random unit direction v: the same reference and step schedule. add_fn (h + αv) is the
+shift edit (pipeline's full-space oracle_shift). target() also serves line_point (the calibrated line as a point),
+used by validate_geometry. Edit functions take fp32 hidden states [n, d] as a numpy array or a torch tensor and
+return the same type (hooks.Edit.fn); torch is imported lazily.
 """
 
 from __future__ import annotations
@@ -31,14 +32,15 @@ __all__ = [
     "add_fn",
     "affine_coord",
     "arm_fn",
+    "compose",
     "fit",
     "geometric_error",
     "leakage_check",
+    "matched_fn",
     "offline_basis",
-    "offline_fns",
     "project_fn",
+    "random_direction",
     "random_norm",
-    "random_subspace_fns",
     "ref_step",
     "replace_fn",
     "span_fn",
@@ -47,7 +49,7 @@ __all__ = [
 ]
 
 # lambda-indexed arms fitted on training levels, as named in params.arms ("snap" runs as snap_lo and snap_hi)
-ARMS = ("random", "line_point", "affine", "curve", "curve_point", "chord", "snap")
+ARMS = ("random", "affine", "curve", "chord", "snap")
 # target points (target); the random point is validate_geometry's null, the random ARM is a projection (arm_fn)
 POINTS = ("line_point", "curve", "chord", "snap_lo", "snap_hi", "random")
 SPAN_ARMS = ("curve", "chord", "snap_lo", "snap_hi")  # projection form on the centroids' PCA span (span_fn)
@@ -62,7 +64,7 @@ class Fit:
     levels: np.ndarray  # (L,) sorted training levels
     centroids: np.ndarray  # (L, d) training-level centroids
     direction: np.ndarray  # (d,) unit difference-of-means direction (upper minus lower half of the levels)
-    pca: np.ndarray  # (k, d) orthonormal top-k PCs of the centred centroids
+    pca: np.ndarray  # (k, d) orthonormal span of the curve arm: row 0 = direction, rows 1.. = off-line centroid PCs
     mean: np.ndarray  # (d,) mean of the training centroids: line origin, PCA centre, necessity mean
     steps: dict[float, float]  # level -> (centroid - mean)·direction (calibrated line)
     ref: np.ndarray  # (d,) ACE-style reference point; the affine arm uses only ref·direction
@@ -81,8 +83,9 @@ def fit(
     """Fit all arms on training rows; rows in ref_mask only set the reference point (default: lowest-level centroid).
 
     direction u = mean of the centroids above the median level minus mean of those below (difference of means, Im &
-    Li); steps s_l = (mu_l - mean)·u, one per training level; pca = top-k PCs of the centred centroids; act_pcs = top
-    n_act_pcs PCs of the training rows (for the random-subspace control; seed for the randomized SVD)."""
+    Li); steps s_l = (mu_l - mean)·u, one per training level; pca = the curve's span [u, top k_pca - 1 PCs of the
+    centred centroids with u projected out] (k_pca counts u; fewer rows when the centroids span fewer directions);
+    act_pcs = top n_act_pcs PCs of the training rows (for the random control; seed for the randomized SVD)."""
     from sklearn.utils.extmath import randomized_svd
 
     X = np.asarray(acts, float)
@@ -102,7 +105,8 @@ def fit(
     if norm == 0:
         raise ValueError("upper and lower level halves have the same mean: no difference-of-means direction")
     u = u / norm
-    _, s, Vt = np.linalg.svd(M - mean, full_matrices=False)
+    off = (M - mean) - np.outer((M - mean) @ u, u)  # the centroids with the line direction projected out
+    _, s, Vt = np.linalg.svd(off, full_matrices=False)
     rank = int(np.sum(s > s[0] * 1e-10)) if s[0] > 0 else 0
     ref = X[ref_rows].mean(0) if ref_rows.any() else M[0]
     Xc = X[use] - X[use].mean(0)
@@ -112,7 +116,7 @@ def fit(
         levels=lv,
         centroids=M,
         direction=u,
-        pca=Vt[: max(1, min(k_pca, rank))],
+        pca=np.vstack([u[None, :], Vt[: max(0, min(k_pca - 1, rank))]]),
         mean=mean,
         steps={float(a): float(b) for a, b in zip(lv, (M - mean) @ u, strict=True)},
         ref=ref,
@@ -136,10 +140,15 @@ def step(fit: Fit, level: float) -> float:
 
 
 def _curve(fit: Fit, level: float) -> np.ndarray:
-    """PCA coordinates (k,) at any level: natural cubic spline through the training centroids' coordinates."""
+    """Span coordinates (k,) at any level: the line's step on u (coordinate 0: the same PCHIP as affine and line_point)
+    and a natural cubic spline through the training centroids' off-line coordinates (1..)."""
     lv = fit.levels
-    f = CubicSpline(lv, (fit.centroids - fit.mean) @ fit.pca.T, bc_type="natural")
-    return _linear_extrapolation(f, float(lv[0]), float(lv[-1]), float(level))
+    off = fit.pca[1:]
+    c0 = np.array([step(fit, level)])
+    if len(off) == 0:
+        return c0
+    f = CubicSpline(lv, (fit.centroids - fit.mean) @ off.T, bc_type="natural")
+    return np.concatenate([c0, _linear_extrapolation(f, float(lv[0]), float(lv[-1]), float(level))])
 
 
 def _unit(rng: int | np.random.Generator | None, d: int) -> np.ndarray:
@@ -198,8 +207,7 @@ def ref_step(fit: Fit, level: float) -> float:
 def arm_fn(fit: Fit, arm: str, level: float, lam: float, rng: int | np.random.Generator | None = None) -> Edit:
     """The edit of a λ-indexed arm steering toward `level`: affine -> project_fn(u, affine_coord(level), lam); random
     -> the same along a seeded random unit v, project_fn(v, ref·v + ref_step(level), lam) (affine's reference and step
-    schedule, another direction); the SPAN_ARMS -> span_fn(pca, their point, lam) (only the PCA-span coordinates
-    move); curve_point -> replace_fn(the curve point, lam); line_point -> replace_fn(its point, lam)."""
+    schedule, another direction); the SPAN_ARMS -> span_fn(span, their point, lam) (only the span coordinates move)."""
     if arm == "affine":
         return project_fn(fit.direction, affine_coord(fit, level), lam)
     if arm == "random":
@@ -207,7 +215,7 @@ def arm_fn(fit: Fit, arm: str, level: float, lam: float, rng: int | np.random.Ge
         return project_fn(v, float(fit.ref @ v) + ref_step(fit, level), lam)
     if arm in SPAN_ARMS:
         return span_fn(fit.pca, target(fit, arm, level), lam)
-    return replace_fn(target(fit, "curve" if arm == "curve_point" else arm, level, rng), lam)
+    raise ValueError(f"arm must be one of {ARMS} (snap as snap_lo / snap_hi), got {arm!r}")
 
 
 def geometric_error(
@@ -294,65 +302,64 @@ def add_fn(direction: ArrayLike, alpha: float) -> Edit:
 
 
 def offline_basis(fit: Fit) -> np.ndarray:
-    """Orthonormal basis (k-1, d) of the top-k centroid PCs with the line direction projected out (their intersection
-    with u⊥: the top k-1 right singular vectors of P = V (I - u u^T))."""
-    V, u = fit.pca, fit.direction
-    P = V - np.outer(V @ u, u)
-    return np.linalg.svd(P, full_matrices=False)[2][: len(V) - 1]
+    """Orthonormal basis (k-1, d) of the curve's span off the line: the span's rows after u (all orthogonal to u)."""
+    return fit.pca[1:]
 
 
-def _subspace_fns(B: np.ndarray, mean: np.ndarray, target_acts: ArrayLike) -> tuple[Edit, Edit]:
-    """(sufficiency, necessity) edits on the subspace with orthonormal basis B (k, d)."""
-    t_in = (np.atleast_2d(np.asarray(target_acts, float)) @ B.T) @ B  # component of the real target activations
-    m_in = (mean @ B.T) @ B  # component of the training mean
+def compose(*fns: Edit) -> Edit:
+    """Edit applying fns in order (the first one first)."""
+
+    def fn(h: Any) -> Any:
+        for f in fns:
+            h = f(h)
+        return h
+
+    return fn
+
+
+def matched_fn(basis: ArrayLike, point: ArrayLike, direction: ArrayLike) -> Edit:
+    """Norm-matched control for span_fn(basis, point, 1): h -> h + ||((point - h) B^T)|| w, a step of the size the span
+    edit would take on that row, along the unit vector w instead (Simplex's norm-matched random control)."""
+    B = np.asarray(basis, float)
+    c = np.asarray(point, float)
+    w = np.asarray(direction, float)
     cache: dict[Any, Any] = {}
 
-    def swap(h: Any, comp: np.ndarray, name: str) -> Any:
-        Bt = _like(B, h, cache, "B")
-        return h - (h @ Bt.T) @ Bt + _like(comp, h, cache, name)
+    def fn(h: Any) -> Any:
+        Bt, ct, wt = _like(B, h, cache, "B"), _like(c, h, cache, "c"), _like(w, h, cache, "w")
+        size = (ct - h) @ Bt.T
+        norm = np.linalg.norm(size, axis=-1) if isinstance(h, np.ndarray) else size.norm(dim=-1)
+        return h + norm[..., None] * wt
 
-    def sufficiency(h: Any) -> Any:
-        """h -> h - (h B^T) B + (t B^T) B: swap in the subspace component of a real target activation."""
-        return swap(h, t_in, "t")
-
-    def necessity(h: Any) -> Any:
-        """h -> h - (h B^T) B + (mean B^T) B: replace the subspace component with its training mean."""
-        return swap(h, m_in, "m")
-
-    return sufficiency, necessity
+    return fn
 
 
-def offline_fns(fit: Fit, target_acts: ArrayLike) -> tuple[Edit, Edit]:
-    """(sufficiency, necessity) edits of the off-line component (offline_basis); target_acts (d,) or (n, d) are real
-    activations at the target level, one per edited row or one for all."""
-    return _subspace_fns(offline_basis(fit), fit.mean, target_acts)
-
-
-def random_subspace_fns(
-    fit: Fit, target_acts: ArrayLike, rng: int | np.random.Generator, *, where: str = "outside"
-) -> tuple[Edit, Edit]:
-    """Control for offline_fns: the same edits on a random subspace of the same dimension (k-1), orthogonal to the
-    centroid span, inside the top PCs of the training rows (fit.act_pcs, 'inside') or orthogonal to them too
-    ('outside'); report: a sufficient off-line patch must beat both."""
-    k = len(fit.pca) - 1
+def random_direction(fit: Fit, rng: int | np.random.Generator, where: str = "outside") -> np.ndarray:
+    """Seeded random unit vector (d,) orthogonal to the centroids' span and the curve's span: inside the top activation
+    PCs of the training rows (fit.act_pcs, 'inside': in their intersection with that complement) or orthogonal to them
+    too ('outside'); the patch test's norm-matched control."""
     g = np.random.default_rng(rng)
     _, s, Vt = np.linalg.svd(fit.centroids - fit.mean, full_matrices=False)
-    span = Vt[s > s[0] * 1e-10]  # centroid span (contains u)
+    span = np.linalg.qr(np.vstack([Vt[s > s[0] * 1e-10], fit.pca]).T)[0].T  # orthonormal; contains u
     P = fit.act_pcs
     if where == "inside":  # orthonormal basis of span(P) ∩ span⊥ = P^T null(span P^T)
+        if len(P) == 0:
+            raise ValueError("no activation PCs for an 'inside' direction")
         _, sc, Wt = np.linalg.svd(span @ P.T, full_matrices=True)
         room = Wt[int(np.sum(sc > 1e-10)) :] @ P
-        if len(room) < k:
-            raise ValueError(f"only {len(room)} activation-PC directions outside the centroid span, need {k}")
-        A = g.standard_normal((k, len(room))) @ room
+        if len(room) == 0:
+            raise ValueError("no activation-PC direction outside the centroid span")
+        a = g.standard_normal(len(room)) @ room
     elif where == "outside":
-        Q = np.linalg.qr(np.vstack([span, P]).T)[0].T  # orthonormal, spans the centroid span and the top PCs
-        A = g.standard_normal((k, len(fit.mean)))
-        A = A - (A @ Q.T) @ Q
+        Q = np.linalg.qr(np.vstack([span, P]).T)[0].T
+        a = g.standard_normal(len(fit.mean))
+        a = a - (a @ Q.T) @ Q
     else:
         raise ValueError(f"where must be 'inside' or 'outside', got {where!r}")
-    B = np.linalg.qr(A.T)[0].T if k else A
-    return _subspace_fns(B, fit.mean, target_acts)
+    norm = float(np.linalg.norm(a))
+    if norm < 1e-10:
+        raise ValueError(f"no room for a random direction {where} the activation PCs")
+    return a / norm
 
 
 def leakage_check(

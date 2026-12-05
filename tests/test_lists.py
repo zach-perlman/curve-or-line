@@ -110,3 +110,39 @@ def test_prompt_arm_and_gate(items):
     assert {g.msgs[0]["content"] for g in counts} == {"How many planets are there in the Solar System? Answer with a number.",
                                                           "How many US states are there? Answer with a number."}  # fmt: skip
     assert all(g.prefill == "" for g in gate)
+
+
+def test_roles_any_order_and_instructed_are_primary():
+    """Review 3: in canonical or alphabetical order the last item's identity gives items_left (a lookup control)."""
+    items = L.build({"sets": ["planets", "days"], "formats": ["bullets"], "instructed_pools": ["fruits"],
+                     "instructed_K": [4], "readouts": ["decision"]}, 0)  # fmt: skip
+    for it in items:
+        primary = it.meta["kind"] == "instructed" or it.meta["order"] == "any"
+        assert it.meta["role"] == ("primary" if primary else "lookup_control")
+    assert {it.meta["role"] for it in items} == {"primary", "lookup_control"}
+
+
+def test_balance_gives_every_level_the_same_lists():
+    """max_left = L: only lists with K > L, each cut once at every items_left 0..L, so every level has the same mix
+    of set sizes (without it only the 50 US states reach items_left 40)."""
+    p = {"sets": ["great_lakes", "planets", "months", "us_states"], "orders": ["any"], "n_any": 2,
+         "formats": ["commas"], "instructed_pools": ["fruits", "animals"], "instructed_K": [3, 5, 6, 7],
+         "readouts": ["decision"], "max_left": 5}  # fmt: skip
+    items = L.build(p, 0)
+    assert "great_lakes" not in {it.meta["set"] for it in items}  # K = 5 cannot reach items_left 5 after one item
+    by_level: dict[float, Counter] = {}
+    for it in items:
+        by_level.setdefault(it.levels["items_left"], Counter())[(it.meta["set"], it.levels["K"], it.meta["rep"],
+                                                                 it.meta["order"])] += 1  # fmt: skip
+    assert sorted(by_level) == [0, 1, 2, 3, 4, 5]
+    assert all(c == by_level[0] for c in by_level.values())  # the same lists at every level
+    assert {k[1] for k in by_level[0]} == {6.0, 7.0, 8.0, 12.0, 50.0}  # several set sizes at every level
+    assert all(it.levels["K"] > 5 for it in items)
+
+
+def test_kept_conditions_limit_the_exhaustion_items():
+    kept = {"planets": ["any/commas"], "days": ["canonical/bullets"]}
+    items = L.build({"sets": ["planets", "days", "months"], "kinds": ["exhaustion"], "readouts": ["decision"],
+                     "kept": kept}, 0)  # fmt: skip
+    conds = {(it.meta["set"], f"{it.meta['order']}/{it.meta['format']}") for it in items}
+    assert conds == {("planets", "any/commas"), ("days", "canonical/bullets")}

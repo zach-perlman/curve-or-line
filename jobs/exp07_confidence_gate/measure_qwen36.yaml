@@ -4,7 +4,7 @@ exp: exp07_confidence_gate
 model: qwen3.6-27b
 confirmatory: false
 question: >-
-  Under one fixed prompt, the "no context" rung in the abstain format ("say I don't know if unsure"), what is each item's 20-sample answer agreement? The values bin the items into
+  Under one fixed prompt, the "no context" rung in the abstain format ("say I don't know if unsure"), what is each item's 20-sample agreement among committed answers, abstention rate and modal correctness? The values bin the items into
   confidence levels for the harvest (jobs/exp10_harvest/confidence_qwen36_pilot.yaml, params.levels_from).
 why_it_matters: >-
   The confidence geometry is fitted on natural variation under one prompt, not on the prompt ladder (the ladder only
@@ -21,6 +21,7 @@ kl_budgets: []
 layer_rule: none (unsteered vLLM sampling only)
 pilot_history: []
 deviations: []
+gpu_gb: 90  # vLLM sampling share (sample.py derives gpu_memory_utilization from it)
 params:
   task_params:
     n_per_source: 300

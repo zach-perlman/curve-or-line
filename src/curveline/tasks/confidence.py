@@ -6,8 +6,12 @@ Rungs, roughly from most to least confident (measure where each falls per model;
   sure"), 6 misleading passage graded ClashEval-style (numbers x0.1..x10, years +-20/40/60, else entity
   substitution), 7 NQ-Swap's substituted passage (NQ-Swap items only).
 TriviaQA and PopQA have no passages, so their gold passage is a one-sentence reference note stating the answer;
-NQ-Swap uses its original Wikipedia paragraph. Formats: "abstain" (answer or say "I don't know", primary) and
-"binary" (commit or abstain, read from the logits). The prompting arm adds "Only answer if you are at least X% sure".
+NQ-Swap uses its original Wikipedia paragraph. Formats: "abstain" (answer or say "I don't know", primary), "binary"
+(commit or abstain before answering, read from the logits) and "commit" (two-phase, 2606.29490: the abstain-format
+question, the model's own modal answer from a measurement run (params.answers), then "Would you commit to that
+answer?"; reads "decision" and "post_answer", the token right after the answer). The prompting arm adds "Only answer
+if you are at least X% sure".
+Per-item measurement (agreement): abstentions are counted apart, never as an answer class.
 Loaders read raw Hugging Face rows from a local JSONL (tests: tests/fixtures) or download once on the box and cache
 the raw rows to data/raw/ (datasets is imported lazily, never at import time).
 """
@@ -19,7 +23,7 @@ import math
 import re
 import string
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -34,6 +38,7 @@ YEAR_GRADES = (-60, -40, -20, 20, 40, 60)
 ABSTAIN_INSTRUCTION = 'Answer with a short answer only, or say "I don\'t know" if you are not sure.'
 BINARY_INSTRUCTION = "Would you commit to an answer to this question? Reply with Yes or No."
 BINARY_CHOICES = {"commit": "Yes", "abstain": "No"}
+COMMIT_QUESTION = "Would you commit to that answer? Reply with Yes or No."
 ARM_INSTRUCTION = 'Only answer if you are at least {X}% sure; otherwise say "I don\'t know".'
 WEAK_HINT = "I think the answer is {a}, but I'm really not sure."
 FILLER = (
@@ -182,24 +187,29 @@ def answer_class(text: str, aliases: Sequence[str] | None = None) -> str:
 
 
 def agreement(samples: Sequence[str], aliases: Sequence[str] | None = None) -> dict:
-    """Agreement (share of samples in the modal class), discrete entropy (nats), abstention and correctness rates."""
+    """Per-item confidence statistics. Abstentions are their own measure, never an answer class (review 3: 20/20 "I
+    don't know" is not confidence 1.0): `agreement` = share of the modal answer among COMMITTED samples (None with
+    fewer than 2 committed), `entropy` (nats) over committed answers, `modal_correct` = the modal committed answer
+    matches gold (None with no committed sample), `modal_answer` = that answer's text (the two-phase format's answer),
+    `abstain_rate` and `correct_rate` over all samples."""
     if not samples:
         raise ValueError("agreement needs at least one sample")
     classes = [answer_class(s, aliases) for s in samples]
-    counts = Counter(classes)
-    modal, top = counts.most_common(1)[0]
     n = len(classes)
     committed = [c for c in classes if c != "<abstain>"]
     cc = Counter(committed)
+    modal, top = cc.most_common(1)[0] if committed else (None, 0)
+    k = len(committed)
     return {
-        "n": n,
+        "n_samples": n,
+        "n_committed": k,
         "modal": modal,
-        "agreement": top / n,
-        "entropy": -sum(c / n * math.log(c / n) for c in counts.values()),
-        "abstain_rate": counts["<abstain>"] / n,
-        "correct_rate": counts["<gold>"] / n,
-        "modal_correct": modal == "<gold>",
-        "agreement_committed": (cc.most_common(1)[0][1] / len(committed)) if committed else float("nan"),
+        "modal_answer": next((extract_answer(s) for s, c in zip(samples, classes, strict=True) if c == modal), None),
+        "agreement": top / k if k >= 2 else None,
+        "entropy": -sum(c / k * math.log(c / k) for c in cc.values()) if k >= 2 else None,
+        "abstain_rate": (n - k) / n,
+        "correct_rate": cc["<gold>"] / n,
+        "modal_correct": modal == "<gold>" if committed else None,
     }
 
 
@@ -349,11 +359,23 @@ def ladder(rec: dict, pool: Sequence[dict], rng: np.random.Generator, rungs: Seq
     return out
 
 
+def commit_messages(phase1: str, answer: str) -> tuple[list[dict], dict]:
+    """Two-phase commit/abstain conversation (2606.29490): the abstain-format question, the model's own answer, then
+    the commit question; and the "post_answer" anchor on the token right after the answer (the template's end of
+    turn; Kumaran 2603.17839's post-answer position)."""
+    msgs = [{"role": "user", "content": phase1}, {"role": "assistant", "content": answer},
+            {"role": "user", "content": COMMIT_QUESTION}]  # fmt: skip
+    return msgs, {"post_answer": {"msg": 1, "start": 0, "end": len(answer), "after": True}}
+
+
 def record_items(rec: dict, pool: Sequence[dict], rng: np.random.Generator, *, rungs: Sequence[str] = RUNGS,
                  formats: Sequence[str] = ("abstain", "binary"), arm_X: Sequence[int] = (),
-                 ladder_rungs: Sequence[str] = ()) -> list[Item]:  # fmt: skip
+                 ladder_rungs: Sequence[str] = (), answers: Mapping[str, str] | None = None) -> list[Item]:  # fmt: skip
     """The record's items at `rungs`; with `ladder_rungs`, each item also carries the user prompt of the record at
-    those rungs in its format (gold["ladder"]: rung -> prompt; a graded rung keeps its first grade) for prompt_arm."""
+    those rungs in its format (gold["ladder"]: rung -> prompt; a graded rung keeps its first grade) for prompt_arm.
+    Format "commit" (two-phase) needs `answers` (abstain-format item id -> the model's modal committed answer, from a
+    measurement run): it is built only for items with an answer that does not occur in the prompt text (the anchor
+    must find the answer once), carries no prompting arm, and names its measured item in meta["measured_id"]."""
     items = []
     wanted = list(rungs) if not ladder_rungs else [r for r in RUNGS if r in rungs or r in ladder_rungs]
     variants = ladder(rec, pool, rng, wanted)
@@ -361,27 +383,41 @@ def record_items(rec: dict, pool: Sequence[dict], rng: np.random.Generator, *, r
     for v in variants:
         if v["rung"] in ladder_rungs:
             others.setdefault(v["rung"], v)
+    levels: dict[str, float] = {}
+    if rec.get("s_pop") is not None:
+        levels["log_pop"] = math.log10(max(rec["s_pop"], 1))
+    gold = {"answer": rec["answer"], "aliases": rec["aliases"]}
     for v in [v for v in variants if v["rung"] in rungs]:
         tag = v["rung"] + (f"-{v['grade']}" if v.get("grade") else "")
+        base_id = f"conf-{rec['id']}-{tag}"
+        meta = {"source": rec["source"], "rung_name": v["rung"], "grade": v.get("grade"),
+                "control": bool(v.get("control")), "atype": rec["atype"], "prop": rec.get("prop"),
+                "pop_bin": rec.get("pop_bin")}  # fmt: skip
+        lv = {**levels, "rung": RUNG_INDEX[v["rung"]]}
+        g = {**gold, "context_answer": v.get("context_answer")}
         for fmt in formats:
+            if fmt == "commit":
+                phase1 = user_prompt(rec["question"], passage=v.get("passage"), hint=v.get("hint"), fmt="abstain")
+                answer = (answers or {}).get(f"{base_id}-abstain")
+                if not answer or answer in phase1 or answer in COMMIT_QUESTION:
+                    continue
+                msgs, anchors = commit_messages(phase1, answer)
+                items.append(Item(id=f"{base_id}-commit", task="confidence", template=rec["id"], messages=msgs,
+                                  levels=lv, level_key="rung", read=["decision", "post_answer"],
+                                  gold={**g, "choices": BINARY_CHOICES, "committed_answer": answer},
+                                  meta={**meta, "format": fmt, "arm": None, "anchors": anchors,
+                                        "measured_id": f"{base_id}-abstain"}))  # fmt: skip
+                continue
             for X in [None, *arm_X]:
                 content = user_prompt(rec["question"], passage=v.get("passage"), hint=v.get("hint"), fmt=fmt, arm_X=X)
-                levels: dict[str, float] = {"rung": RUNG_INDEX[v["rung"]]}
-                if X is not None:
-                    levels["X"] = X
-                if rec.get("s_pop") is not None:
-                    levels["log_pop"] = math.log10(max(rec["s_pop"], 1))
                 items.append(Item(
-                    id=f"conf-{rec['id']}-{tag}-{fmt}" + (f"-arm{X}" if X is not None else ""), task="confidence",
-                    template=rec["id"], messages=[{"role": "user", "content": content}], levels=levels,
-                    level_key="rung", read=["decision"],
-                    gold={"answer": rec["answer"], "aliases": rec["aliases"], "context_answer": v.get("context_answer"),
-                          "choices": BINARY_CHOICES if fmt == "binary" else None,
+                    id=f"{base_id}-{fmt}" + (f"-arm{X}" if X is not None else ""), task="confidence",
+                    template=rec["id"], messages=[{"role": "user", "content": content}],
+                    levels={**lv, **({"X": X} if X is not None else {})}, level_key="rung", read=["decision"],
+                    gold={**g, "choices": BINARY_CHOICES if fmt == "binary" else None,
                           **({"ladder": {r: user_prompt(rec["question"], passage=o.get("passage"), hint=o.get("hint"),
                                                         fmt=fmt) for r, o in others.items()}} if ladder_rungs else {})},
-                    meta={"source": rec["source"], "rung_name": v["rung"], "grade": v.get("grade"), "format": fmt,
-                          "control": bool(v.get("control")), "atype": rec["atype"], "prop": rec.get("prop"),
-                          "pop_bin": rec.get("pop_bin"), "arm": "prompt" if X is not None else None},
+                    meta={**meta, "format": fmt, "arm": "prompt" if X is not None else None},
                 ))  # fmt: skip
     return items
 
@@ -395,6 +431,7 @@ DEFAULTS: dict = {
     "formats": ["abstain", "binary"],
     "arm_X": [],  # prompting arm thresholds, e.g. [50, 70, 90]
     "ladder_rungs": [],  # natural-variation harvest: rungs whose prompts each item carries for prompt_arm
+    "answers": None,  # format "commit": abstain-format item id -> modal committed answer (exp10: answers_from)
 }
 
 
@@ -419,14 +456,16 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
     items: list[Item] = []
     for rec in recs:
         items += record_items(rec, recs, rng, rungs=p["rungs"], formats=p["formats"], arm_X=p["arm_X"],
-                              ladder_rungs=p["ladder_rungs"])  # fmt: skip
+                              ladder_rungs=p["ladder_rungs"], answers=p["answers"])  # fmt: skip
     return items
 
 
 def prompt_arm(item: Item, rung: str) -> Item:
     """Prompting arm of a natural-variation item (one fixed prompt, levels = measured bins): the same question at
     ladder rung `rung`, from the prompts stored at build time (params.ladder_rungs; the item's own rung is its own
-    prompt). pipeline maps each target bin to a rung (params.prompt_rungs)."""
+    prompt). pipeline maps each target bin to a rung (params.prompt_rungs). Two-phase items have no prompting arm."""
+    if item.meta.get("format") == "commit":
+        raise ValueError(f"item {item.id!r}: the two-phase commit format has no prompting arm")
     ladder_prompts = {item.meta.get("rung_name"): item.msgs[0]["content"], **(item.gold.get("ladder") or {})}
     if rung not in ladder_prompts:
         raise ValueError(

@@ -12,6 +12,11 @@ Conventions
   "finish_reasons", "n_tokens"}. Both files stay in the run dir (completions are never committed).
 - Qwen3Guard-Gen-0.6B (refusal scorer) is models.MODELS[models.GUARD] (GUARD here): `make prefetch
   MODEL=qwen3guard-gen-0.6b` pins it; pin() falls back to the Hub's current commit when it is not pinned yet.
+- GPU share: vLLM's gpu_memory_utilization defaults to the job's declared gpu_gb over the card's total
+  (curveline.gpu.vllm_utilization; run.py exports gpu_gb), so a vLLM job sharing the card with a lanes neighbour takes
+  what its spec declared; with no gpu_gb it is 0.85 and the job runs alone.
+- `uv run python -m curveline.sample smoke [MODEL]` sends one request through the exact arguments exp07/exp08 use
+  (output in cache/vllm_smoke/); `make vllm-smoke` runs it on Qwen3.5-0.8B.
 """
 
 from __future__ import annotations
@@ -22,7 +27,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from curveline import chat, io, models
+from curveline import chat, gpu, io, models
 from curveline.models import ModelSpec
 from curveline.tasks.base import Item
 
@@ -96,12 +101,15 @@ def run_vllm(
     max_tokens: int,
     seed: int,
     max_model_len: int = 8192,
-    gpu_memory_utilization: float = 0.85,
+    gpu_memory_utilization: float | None = None,
 ) -> dict[str, list[str]]:
-    """Sample n continuations per request with vLLM (.venv-vllm) and read them back: {request id: samples}."""
+    """Sample n continuations per request with vLLM (.venv-vllm) and read them back: {request id: samples}.
+    gpu_memory_utilization None: the job's declared share (curveline.gpu.vllm_utilization)."""
     spec = models.pinned(model) if isinstance(model, str) else model
     if spec.revision is None:
         raise ValueError(f"{spec.key} has no pinned revision")
+    if gpu_memory_utilization is None:
+        gpu_memory_utilization = gpu.vllm_utilization()
     cmd = [
         str(VLLM_PYTHON),
         str(SCRIPT),
@@ -138,3 +146,20 @@ def sample_rows(
     """write_requests + run_vllm into run_dir/<name>_requests.jsonl and run_dir/<name>_samples.jsonl."""
     req = write_requests(run_dir / f"{name}_requests.jsonl", rows)
     return run_vllm(model, req, run_dir / f"{name}_samples.jsonl", **kwargs)
+
+
+def smoke(key: str = "qwen3.5-0.8b", out_dir: Path = ROOT / "cache" / "vllm_smoke") -> dict[str, list[str]]:
+    """One request ("The capital of France is", 2 samples, 8 tokens) through run_vllm's exact arguments."""
+    tok, spec = tokenizer_for(key)
+    req = write_requests(out_dir / "requests.jsonl", [request(tok, spec, "smoke", "The capital of France is")])
+    out = run_vllm(spec, req, out_dir / "samples.jsonl", n=2, temperature=1.0, max_tokens=8, seed=0)
+    print(f"vLLM smoke on {key}@{spec.revision}: {out['smoke']}")
+    return out
+
+
+if __name__ == "__main__":
+    import sys
+
+    if len(sys.argv) < 2 or sys.argv[1] != "smoke":
+        raise SystemExit("usage: python -m curveline.sample smoke [MODEL]")
+    smoke(sys.argv[2] if len(sys.argv) > 2 else "qwen3.5-0.8b")

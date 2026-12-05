@@ -36,13 +36,17 @@ __all__ = [
     "curvature_index",
     "curvature_test",
     "drop_end_levels",
+    "grouping_shares",
     "level_centroids",
     "linear_score_null",
     "noise_moments",
+    "offline_rank",
     "predict_items_per_level",
     "probe_scores",
     "residualise_nuisance",
+    "spectrum",
     "spike_whitener",
+    "stratum_weights",
     "tangent_profile",
 ]
 
@@ -102,13 +106,31 @@ def _item_level_counts(design: _Design, w_item: np.ndarray) -> np.ndarray:
     return counts.reshape(design.J, design.L)
 
 
-def _centroid_rows(design: _Design, w_item: np.ndarray) -> sp.csr_matrix:
-    """Sparse (L, n) matrix A with A @ X = item-weighted level centroids."""
+def _centroid_coef(design: _Design, w_item: np.ndarray) -> np.ndarray:
+    """(n,) weight of each row in its level's item-weighted centroid."""
     w = w_item[design.ii].astype(float)
     W = np.bincount(design.li, weights=w, minlength=design.L)
     if np.any(W <= 0):
         raise ValueError("some level has no (weighted) rows")
-    return sp.csr_matrix((w / W[design.li], (design.li, np.arange(design.N))), shape=(design.L, design.N))
+    return w / W[design.li]
+
+
+def _centroid_rows(design: _Design, w_item: np.ndarray) -> sp.csr_matrix:
+    """Sparse (L, n) matrix A with A @ X = item-weighted level centroids."""
+    c = _centroid_coef(design, w_item)
+    return sp.csr_matrix((c, (design.li, np.arange(design.N))), shape=(design.L, design.N))
+
+
+def _level_sums(design: _Design, C: np.ndarray, X: np.ndarray) -> np.ndarray:
+    """(m, L, d): for each coefficient row C[i] (n,), the per-level sums of C[i, j] X[j] over the level's rows, as one
+    dense GEMM per level (the rows sorted by level; about 7x faster than a sparse (m L, n) product, same sums)."""
+    order = np.argsort(design.li, kind="stable")
+    bounds = np.concatenate([[0], np.cumsum(np.bincount(design.li, minlength=design.L))])
+    out = np.empty((len(C), design.L, X.shape[1]))
+    for lvl in range(design.L):
+        idx = order[bounds[lvl] : bounds[lvl + 1]]
+        out[:, lvl] = C[:, idx] @ X[idx]
+    return out
 
 
 def _stratified_halves(design: _Design, present: np.ndarray) -> Callable[[np.random.Generator], np.ndarray]:
@@ -169,17 +191,16 @@ def _half_scale(a: np.ndarray, h: np.ndarray) -> np.ndarray:
     return np.sqrt(vt / (va + vb))
 
 
-def _noise_rows(design: _Design, w_item: np.ndarray, h: np.ndarray) -> sp.csr_matrix:
-    """Sparse (L, n) matrix R with R @ X = rescaled split-half difference (one realisation of centroid noise)."""
+def _noise_coef(design: _Design, w_item: np.ndarray, h: np.ndarray) -> np.ndarray:
+    """(n,) coefficient of each row in the rescaled split-half difference of its level (one realisation of centroid
+    noise): the level sums of coef * X give it."""
     a = _item_level_counts(design, w_item)
     wa, wb = a[h == 1].sum(0), a[h == -1].sum(0)
     f = _half_scale(a, h)
     w = w_item[design.ii].astype(float)
     hs = h[design.ii]
     li = design.li
-    coef = np.where(hs == 1, w / wa[li], np.where(hs == -1, -w / wb[li], 0.0)) * f[li]
-    keep = coef != 0
-    return sp.csr_matrix((coef[keep], (li[keep], np.flatnonzero(keep))), shape=(design.L, design.N))
+    return np.where(hs == 1, w / wa[li], np.where(hs == -1, -w / wb[li], 0.0)) * f[li]
 
 
 def _nuisance_basis(nuisance: ArrayLike, n_knots: int = 10, degree: int = 3) -> np.ndarray:
@@ -242,10 +263,10 @@ def _centroids_and_noise(
     """Weighted centroids M (L, d) and split-half noise stack E (n_splits, L, d); B = nuisance spline basis or None."""
     if B is not None:
         return _centroids_and_noise_nuisance(X, design, w_item, n_splits, rng, B)
-    rows = [_centroid_rows(design, w_item)]
-    rows += [_noise_rows(design, w_item, _draw_halves(design, w_item, rng)) for _ in range(n_splits)]
-    Y = np.asarray(sp.vstack(rows).tocsr() @ X)
-    return Y[: design.L], Y[design.L :].reshape(n_splits, design.L, X.shape[1])
+    coef = [_centroid_coef(design, w_item)]
+    coef += [_noise_coef(design, w_item, _draw_halves(design, w_item, rng)) for _ in range(n_splits)]
+    Y = _level_sums(design, np.stack(coef), X)
+    return Y[0], Y[1:]
 
 
 def _center(M: np.ndarray) -> np.ndarray:
@@ -615,6 +636,7 @@ def _line_null(
     n_null: int,
     rng: np.random.Generator,
     B: np.ndarray | None,
+    w0: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Line-null: the rank-1 fit (fitted direction u, empirical possibly uneven spacing m) plus fresh split-half noise.
 
@@ -627,7 +649,8 @@ def _line_null(
     s1_obs = float(st["sv"][0, 0] ** 2)
     line_var = max(s1_obs - float(st["noise_total"][0] - st["noise_offline"][0]), 0.0)
     unit = np.outer(st["m"][0], st["u"][0])
-    e_null = _center(_centroids_and_noise(Xt, design, np.ones(design.J), n_null, rng, B)[1])
+    w0 = np.ones(design.J) if w0 is None else w0
+    e_null = _center(_centroids_and_noise(Xt, design, w0, n_null, rng, B)[1])
     chunks = [slice(i, i + _CHUNK) for i in range(0, n_null, _CHUNK)]
 
     def s1(stack: np.ndarray) -> np.ndarray:
@@ -683,12 +706,19 @@ def _permutation_null(
 
 
 def _bootstrap_kappa(
-    X: np.ndarray, design: _Design, n_boot: int, n_splits: int, rng: np.random.Generator, B: np.ndarray | None
+    X: np.ndarray,
+    design: _Design,
+    n_boot: int,
+    n_splits: int,
+    rng: np.random.Generator,
+    B: np.ndarray | None,
+    w0: np.ndarray | None = None,
 ) -> np.ndarray:
-    """κ over item bootstraps; each draw re-estimates the noise with duplicated items kept in the same half."""
+    """κ over item bootstraps (multiplicities times the item weights w0); each draw re-estimates the noise with
+    duplicated items kept in the same half."""
     out = np.empty(n_boot)
     for b in range(n_boot):
-        w = _bootstrap_weights(design, rng)
+        w = _bootstrap_weights(design, rng) * (1.0 if w0 is None else w0)
         out[b] = _curv_stats(*_centroids_and_noise(X, design, w, n_splits, rng, B))["kappa"][0]
     return out
 
@@ -711,6 +741,7 @@ def curvature_test(
     nuisance_knots: int = 10,
     alpha: float = 0.05,
     seed: int = 0,
+    weights: ArrayLike | None = None,
 ) -> Curvature:
     """Line-vs-curve analysis of the level centroids (one-sided tests, p = (1 + #null >= obs) / (1 + #null)).
 
@@ -719,7 +750,10 @@ def curvature_test(
     above pure-noise PC1). p_curve / p_tangent: vs the line-null. p_linear: vs the linear-score null (n_linear_null > 0).
     nuisance (n,) or (n, p): a cubic-spline function of it is regressed out jointly with one-hot(level) INSIDE the
     analysis and refitted within every split half. whitener: from spike_whitener(reference); the tests run in the
-    whitened space, κ, its CI and the tangent profile stay Euclidean. n_perm = n_boot = n_linear_null = 0 is fast."""
+    whitened space, κ, its CI and the tangent profile stay Euclidean. n_perm = n_boot = n_linear_null = 0 is fast.
+    weights (n,): per-row weights (an item gets its rows' mean), e.g. stratum_weights, so every level's centroid has the
+    same stratum mix; they enter the centroids, the noise, the line-null and the bootstrap. The linear-score null is
+    not defined for weighted centroids and is skipped (p_linear nan: the verdict rests on the line-null)."""
     X = np.asarray(acts, float)
     design = _design(levels, clusters)
     if design.L < 3:
@@ -729,16 +763,20 @@ def curvature_test(
     n_spikes = 0 if whitener is None else len(whitener.f)
     rng = np.random.default_rng(seed)
     ones = np.ones(design.J)
+    if weights is not None:
+        wr = np.asarray(weights, float)
+        ones = np.bincount(design.ii, weights=wr, minlength=design.J) / np.bincount(design.ii, minlength=design.J)
+        n_linear_null = 0
 
     M, E = _centroids_and_noise(X, design, ones, n_splits, rng, B)  # point estimates, Euclidean metric
     st0 = _curv_stats(M, E)
     Mt, Et = _centroids_and_noise(Xt, design, ones, n_splits, rng, B) if n_spikes else (M, E)  # test space
     st = _curv_stats(Mt, Et) if n_spikes else st0
-    line = _line_null(Xt, design, Mt, Et, st, n_line_null, rng, B)
+    line = _line_null(Xt, design, Mt, Et, st, n_line_null, rng, B, ones)
     p_structure, perm_total = line["p_signflip"], np.empty(0)
     if n_perm > 0:
         p_structure, perm_total = _permutation_null(Xt, design, float(st["total"][0]), n_perm, perm_scheme, rng, B)
-    boot = _bootstrap_kappa(X, design, n_boot, boot_splits, rng, B) if n_boot > 0 else np.empty(0)
+    boot = _bootstrap_kappa(X, design, n_boot, boot_splits, rng, B, ones) if n_boot > 0 else np.empty(0)
     ci = (math.nan, math.nan)
     if np.any(np.isfinite(boot)):
         lo, hi = np.nanpercentile(boot, [2.5, 97.5])
@@ -1051,6 +1089,7 @@ def analyse(
     n_boot: int = 1000,
     alpha: float = 0.05,
     power_kappas: Sequence[float] = (0.1, 0.2, 0.3),
+    weights: ArrayLike | None = None,
 ) -> dict[str, Any]:
     """Everything the gate note and explorer need for one layer, as plain JSON-able values.
 
@@ -1059,9 +1098,11 @@ def analyse(
     each for the line-null, label permutations and the linear-score null (report: >= 1000). The end-dropped analyses
     (line+hinge rival) use the line-null only. Returns verdict, κ with CI, p-values, nulls, tangent profile (descriptive),
     κ without each end level, line_plus_hinge, n per level, noise moments and items/level for 80% power at
-    power_kappas, plus the centroids on their top 3 PCs."""
+    power_kappas, plus the centroids on their top 3 PCs. weights (n,): per-row weights for the centroids (e.g.
+    stratum_weights; see curvature_test)."""
     X = np.asarray(acts, float)
     lv, cl = np.asarray(levels), np.asarray(clusters)
+    wr = None if weights is None else np.asarray(weights, float)
     nz = None if nuisance is None else np.asarray(nuisance, float)
     whitener = None if reference is None else spike_whitener(reference, seed=seed)
     res = curvature_test(
@@ -1076,6 +1117,7 @@ def analyse(
         n_linear_null=n_null,
         alpha=alpha,
         seed=seed,
+        weights=wr,
     )
     ends: dict[str, Any] = {}
     for name, (lo, hi) in {"low": (1, 0), "high": (0, 1)}.items():
@@ -1094,6 +1136,7 @@ def analyse(
             n_linear_null=0,
             alpha=alpha,
             seed=seed,
+            weights=None if wr is None else wr[keep],
         )
         ends[name] = _summary(r)
     design = _design(lv, cl)
@@ -1148,6 +1191,117 @@ def analyse(
             "seed": seed,
             "nuisance": nz is not None,
             "whitened": whitener is not None,
+            "weighted": wr is not None,
         },
     }
     return _jsonable(out)
+
+
+def stratum_weights(levels: ArrayLike, strata: ArrayLike) -> np.ndarray:
+    """Per-row weights that give every level's centroid the overall stratum mix (strata absent from a level: the mix
+    of the strata it has, renormalised): w = share(s overall) / share(s within the level). With them, a stratum whose
+    share drifts across levels (a source, category or correctness mix) cannot bend the centroids."""
+    lv, st = np.asarray(levels), np.asarray(strata).astype(str)
+    keys, inv = np.unique(st, return_inverse=True)
+    overall = np.bincount(inv.ravel(), minlength=len(keys)) / len(st)
+    w = np.empty(len(st))
+    for x in np.unique(lv):
+        m = lv == x
+        here = np.bincount(inv.ravel()[m], minlength=len(keys))
+        total = overall[here > 0].sum()
+        w[m] = (overall[inv.ravel()[m]] / total) / (here[inv.ravel()[m]] / m.sum())
+    return w
+
+
+def offline_rank(
+    acts: ArrayLike,
+    levels: ArrayLike,
+    clusters: ArrayLike,
+    direction: ArrayLike,
+    *,
+    n_splits: int = 50,
+    q: float = 0.95,
+    seed: int = 0,
+) -> dict[str, Any]:
+    """How many off-line directions of the level centroids rise above centroid noise (the curve arm's dimension rule):
+    the eigenvalues of the centred centroids with `direction` projected out that exceed the q-quantile of the LARGEST
+    eigenvalue of split-half noise draws (Simplex's noise eigenvalues, with the same projection). Comparing rank i with
+    the noise's rank i would count noise as signal: each signal direction pushes the noise eigenvalues one rank down.
+    At most L - 2 (L levels span L - 1 directions, one of them the line's)."""
+    X = np.asarray(acts, float)
+    design = _design(levels, clusters)
+    u = np.asarray(direction, float)
+    u = u / np.linalg.norm(u)
+    M, E = _centroids_and_noise(X, design, np.ones(design.J), n_splits, np.random.default_rng(seed))
+
+    def off(A: np.ndarray) -> np.ndarray:
+        A = _center(A)
+        return A - (A @ u)[..., None] * u
+
+    k = max(design.L - 2, 0)
+    sig = (np.linalg.svd(off(M), compute_uv=False) ** 2)[:k]
+    noise = float(np.quantile((np.linalg.svd(off(E), compute_uv=False) ** 2)[:, 0], q))
+    return {"n_above": int(np.sum(sig > noise)), "signal": sig, "noise": noise, "q": q, "n_splits": n_splits}
+
+
+def spectrum(acts: ArrayLike, levels: ArrayLike, clusters: ArrayLike, *, n_splits: int = 32, seed: int = 0) -> dict:
+    """The level centroids' spectrum at one layer, as Simplex report it (B1 reproduction): raw kappa = 1 - λ1/Σλ of the
+    centred centroids (equal weight per level), noise-corrected kappa (this module's), the top-3 PC share, the PCs whose
+    eigenvalue exceeds the mean same-rank eigenvalue of split-half noise ("above noise"), n95 (PCs for 95% of the
+    variance) and the noise / signal total variance ratio. "Above noise" compares with the mean LARGEST noise
+    eigenvalue (a same-rank comparison counts noise pushed down a rank by the signal)."""
+    X = np.asarray(acts, float)
+    design = _design(levels, clusters)
+    M, E = _centroids_and_noise(X, design, np.ones(design.J), n_splits, np.random.default_rng(seed))
+    lam = np.linalg.svd(_center(M), compute_uv=False) ** 2
+    noise = float(np.mean((np.linalg.svd(_center(E), compute_uv=False) ** 2)[:, 0]))
+    st = _curv_stats(M, E)
+    share = np.cumsum(lam) / lam.sum()
+    return {
+        "kappa_raw": float(1 - lam[0] / lam.sum()),
+        "kappa": float(st["kappa"][0]),
+        "top3_share": float(share[min(2, len(share) - 1)]),
+        "pcs_above_noise": int(np.sum(lam > noise)),
+        "n95": int(np.searchsorted(share, 0.95) + 1),
+        "noise_to_signal": float(st["noise_total"][0] / max(float(st["total"][0]), _TINY)),
+        "levels": len(lam),
+    }
+
+
+def grouping_shares(
+    acts: ArrayLike,
+    w: ArrayLike,
+    c: ArrayLike,
+    *,
+    r_max: float = 40,
+    min_rows: int = 2,
+    n_null: int = 20,
+    seed: int = 0,
+) -> dict:
+    """Simplex's variance decomposition (B1): over the (w, c) cell centroids with r = w - c < r_max and >= min_rows rows
+    (equal weight per cell), the share of their variance explained by grouping the cells by c and by r (each group's
+    mean of cell centroids), with a null from shuffling the c labels across cells (mean of n_null shuffles)."""
+    X, W, C = np.asarray(acts, float), np.asarray(w, float), np.asarray(c, float)
+    keep = r_max > (W - C)
+    cells: dict[tuple[float, float], list[int]] = {}
+    for i in np.flatnonzero(keep):
+        cells.setdefault((float(W[i]), float(C[i])), []).append(int(i))
+    cells = {k: v for k, v in cells.items() if len(v) >= min_rows}
+    if len(cells) < 3:
+        return {"skipped": f"{len(cells)} cells"}
+    keys = list(cells)
+    mu = np.stack([X[cells[k]].mean(0) for k in keys])
+    mu = mu - mu.mean(0)
+    total = float((mu**2).sum())
+
+    def share(labels: np.ndarray) -> float:
+        g = np.zeros_like(mu)
+        for x in np.unique(labels):
+            g[labels == x] = mu[labels == x].mean(0)
+        return float((g**2).sum() / total)
+
+    cl = np.array([k[1] for k in keys])
+    rl = np.array([k[0] - k[1] for k in keys])
+    rng = np.random.default_rng(seed)
+    null = float(np.mean([share(rng.permutation(cl)) for _ in range(n_null)]))
+    return {"by_c": share(cl), "by_r": share(rl), "null_c_shuffled": null, "cells": len(keys)}

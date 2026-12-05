@@ -14,7 +14,9 @@ from curveline.tasks import abc, budget, confidence, linepos, lists, months, ref
 QWEN = MODELS["qwen3.5-0.8b"]
 GEMMA4 = MODELS["gemma-4-31b-it"]
 GEMMA2 = MODELS["gemma-2-9b"]
-QWEN3 = MODELS["qwen3-8b"]
+QWEN3 = replace(
+    MODELS["qwen3-8b-base"], key="qwen3-chat", base=False, chat_kwargs={"enable_thinking": False}
+)  # JSON tool calls
 
 
 @pytest.fixture(scope="module")
@@ -143,8 +145,14 @@ def test_for_item_per_task(tok):
     for fmt, sep in (("bullets", "\n"), ("commas", ",")):
         it = next(i for i in cut if i.meta["format"] == fmt and i.meta["readout"] == "decision")
         ro = readouts.for_item(tok, QWEN, it, "p_end")
-        assert text_of(tok, ro.candidates["next"]) == [sep]
-        assert text_of(tok, ro.candidates["end"]) == ["<|im_end|>"]
+        assert text_of(tok, ro.candidates["next"]) == [sep] and next(iter(ro.candidates)) == "end"
+        ends = text_of(tok, ro.candidates["end"])
+        assert "<|im_end|>" in ends and "." in ends and sep not in ends  # a full stop closes a list too
+        assert ("near_end" in ro.candidates) == (fmt == "commas")  # " and" before the last item of a comma list
+        if fmt == "commas":
+            (near,) = text_of(tok, ro.candidates["near_end"])  # " and" (the toy tokenizer splits it: " an")
+            assert near.startswith(" ") and "and".startswith(near.strip())
+        np.testing.assert_allclose(ro.value(np.eye(len(ro.candidates))), [1.0] + [0.0] * (len(ro.candidates) - 1))
     count = lists.gate_items({"sets": ["us_states"], "instructed_pools": []}, 0)[0]
     assert readouts.readouts_for(count) == ["digits"] and readouts.for_item(tok, QWEN, count, "digits").max_n == 59
 

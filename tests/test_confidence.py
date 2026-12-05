@@ -42,19 +42,48 @@ def test_normalisation_matching_abstention():
     assert C.is_abstain("I don’t know.") and C.is_abstain("I'm not sure, sorry") and not C.is_abstain("Mars")
 
 
-def test_agreement_entropy_and_rates():
+def test_agreement_counts_committed_answers_only():
     samples = ["Mars", "mars.", "The answer is Mars", "Venus", "I don't know"]
     a = C.agreement(samples, aliases=["Mars"])
-    assert a["modal"] == "<gold>" and a["agreement"] == pytest.approx(0.6) and a["modal_correct"]
+    assert a["modal"] == "<gold>" and a["agreement"] == pytest.approx(0.75) and a["modal_correct"] is True
     assert a["abstain_rate"] == pytest.approx(0.2) and a["correct_rate"] == pytest.approx(0.6)
-    p = np.array([0.6, 0.2, 0.2])
+    assert a["n_samples"] == 5 and a["n_committed"] == 4 and a["modal_answer"] == "Mars"
+    p = np.array([0.75, 0.25])
     assert a["entropy"] == pytest.approx(-(p * np.log(p)).sum())
-    assert a["agreement_committed"] == pytest.approx(0.75)
     b = C.agreement(["Lyon", "lyon", "Nice"])  # no aliases: classes are normalised answers
-    assert b["modal"] == "lyon" and b["agreement"] == pytest.approx(2 / 3)
+    assert b["modal"] == "lyon" and b["agreement"] == pytest.approx(2 / 3) and b["modal_correct"] is False
+    # 20/20 "I don't know" is not confidence 1.0: no agreement, no modal answer, abstention 1.0
+    c = C.agreement(["I don't know"] * 19 + ["Mars"], aliases=["Mars"])
+    assert c["agreement"] is None and c["entropy"] is None and c["abstain_rate"] == pytest.approx(0.95)
+    assert c["modal_correct"] is True and c["n_committed"] == 1
+    d = C.agreement(["I don't know"] * 3)
+    assert d["modal"] is None and d["modal_correct"] is None and d["modal_answer"] is None
     assert C.context_rate(["775", "23", "775 episodes"], "775") == pytest.approx(2 / 3)
     with pytest.raises(ValueError):
         C.agreement([])
+
+
+def test_commit_format_reads_after_the_answer():
+    from curveline.tasks.base import anchor_offsets
+
+    plain = C.build({"paths": PATHS, "n_per_source": 2, "rungs": ["none"], "formats": ["abstain"]}, seed=0)
+    answers = {it.id: "Olympus Mons" for it in plain}
+    answers[plain[0].id] = plain[0].msgs[0]["content"].split()[1]  # occurs in the prompt: no commit item
+    items = C.build({"paths": PATHS, "n_per_source": 2, "rungs": ["none"], "formats": ["abstain", "commit"],
+                     "answers": answers}, seed=0)  # fmt: skip
+    commit = [it for it in items if it.meta["format"] == "commit"]
+    assert len(commit) == len(plain) - 1 and plain[0].id not in {c.meta["measured_id"] for c in commit}
+    it = commit[0]
+    assert it.id == it.meta["measured_id"].replace("-abstain", "-commit") and it.read == ["decision", "post_answer"]
+    assert [m["role"] for m in it.msgs] == ["user", "assistant", "user"] and it.msgs[1]["content"] == "Olympus Mons"
+    assert it.msgs[0]["content"] == next(p for p in plain if p.id == it.meta["measured_id"]).msgs[0]["content"]
+    assert it.gold["choices"] == C.BINARY_CHOICES and it.msgs[2]["content"] == C.COMMIT_QUESTION
+    rendered = f"<u>{it.msgs[0]['content']}</u><a>Olympus Mons</a><u>{C.COMMIT_QUESTION}</u>"
+    off = anchor_offsets(it, rendered)["post_answer"]
+    assert rendered[off - 1] == "s" and rendered[off:].startswith("</a>")  # the token right after the answer
+    assert C.build({"paths": PATHS, "n_per_source": 2, "rungs": ["none"], "formats": ["commit"]}, seed=0) == []
+    with pytest.raises(ValueError, match="no prompting arm"):
+        C.prompt_arm(it, "gold")
 
 
 def test_wrong_answers():

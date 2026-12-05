@@ -1,0 +1,68 @@
+# No-budget control harvest (review 3): the budget harvest's transcripts with no budget sentence at all, by calls made k.
+id: harvest_budget_nobudget_qwen36_pilot
+exp: exp10_harvest
+model: qwen3.6-27b
+confirmatory: false
+question: >-
+  With no budget anywhere in the prompt (the system message only says the assistant completes tasks by calling tools),
+  what do Qwen3.6-27B's activations at the decision point look like for calls made k = 1..9 on the same budget-binding
+  transcripts the stated-once harvest reads (same N 9..12 grid, same seeds), at every layer?
+why_it_matters: >-
+  With N in 9..12, calls left and calls made are almost the same variable (corr(r, k) = -0.92), so a curve over r
+  could be a turn counter, which needs no budget at all (counts are known to curve). exp11 compares the r geometry of
+  the stated harvest with the k geometry here: a curve that is just as clear without a budget is a turn counter, not a
+  calls-left code.
+hypotheses:
+  turn_counter:
+    prediction: k is linearly decodable at the decision point without any budget (dev CV R2 >= 0.5 at some layer).
+    numbers: {max_dev_cv_r2_k: ">= 0.5"}
+    prior: 0.7
+decision_rule: >-
+  Usable iff every level k = 1..9 has >= 150 rows (summary.json per_level.<k>.rows) and the leakage check passed;
+  otherwise narrow level_range in a new spec. No verdict here: exp11 reads this harvest beside
+  harvest_budget_qwen36_pilot at the same layers.
+controls:
+  - the same base transcripts as the stated-once harvest (same params and seed; meta.base pairs each row with its stated twin, whose levels.r it keeps)
+  - no budget sentence and no counter, so nothing in the prompt names N or r
+  - k in 1..9 only, so every k has the same N mix (9..12); budget-binding chains and multi-hop trails, as in the stated harvest
+  - neutral prompts as the whitener reference and the ACE "off" class
+n:
+  items_per_level: 200
+  levels: 9
+  rows: 1800
+seeds: [0]
+sesoi: {half_gap: 0.5}
+kl_budgets: [0.05, 0.2]
+layer_rule: "n/a: geometry only (exp11 reads it at the stated harvest's layers)"
+pilot_history: []
+deviations: []
+gpu_gb: 75  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
+params:
+  task: budget
+  task_params:
+    N_main: [9, 10, 11, 12]
+    N_long: []
+    per_cell: 40
+    per_cell_task: 0
+    multihop_per_cell: 10
+    cues: [none]  # the cue changes no draw: the transcripts (and meta.base) match the stated harvest's
+    readouts: [decision]
+    paraphrase_reps: 0
+    form_reps: 0
+    conflict_frac: 0.0
+    arm_targets: []
+  where: {meta.regime: budget, meta.cue: none, meta.readout: decision, meta.grid: main}
+  read: decision
+  level_key: k
+  level_range: [1, 9]
+  per_level: 200
+  layers: all
+  readouts: [p_call]
+  split: {every: 3, offset: 1, extrap: max, dev_frac: 0.3, dev_by: item}
+  cluster: meta.base
+  strata: template
+  neutral_positions: 16
+  bs: 8
+  smoke_params:
+    task_params: {N_main: [5, 6], per_cell: 4, multihop_per_cell: 0, pad: false}
+    level_range: [1, 4]

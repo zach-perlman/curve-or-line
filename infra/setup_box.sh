@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Bootstrap a fresh GPU box (one H200). Idempotent; re-run after restarts.
-#   git clone <repo> && cd curve-or-line && bash infra/setup_box.sh
+# Bootstrap a fresh GPU box (one H200, or a cheap CUDA-13 card for `make dryrun`). Idempotent; re-run after restarts.
+#   git clone <repo> && cd curve-or-line && bash infra/setup_box.sh     (make day1 / make dryrun call it)
 # Clone onto the big disk (RunPod: /workspace, the volume that survives a stop) so the two venvs (~20 GB) do not fill
 # a small container disk.
-# Env knobs: PERSIST (cache root; auto-detected), MODELS (keys to prefetch, default the CPU proxy and the primary),
-# VLLM=0 (skip the vLLM venv), MIN_FREE_GB (disk check, default 350).
+# Env knobs: PERSIST (cache root; auto-detected), SESSION (the download list in configs/prefetch.txt that the disk
+# check sizes for, default session1), MODELS (keys to download now, default the 0.8B: the lanes runner downloads the
+# rest of the session in the background while jobs run; `make prefetch SESSION=session1` downloads it all now),
+# VLLM=0 (skip the vLLM venv), MIN_FREE_GB (disk check; default the session's weights + 30 GB of venvs and caches +
+# a quarter for results, at least 10 GB).
 set -euo pipefail
 
 die() { echo "!! $*" >&2; exit 1; }
@@ -30,28 +33,31 @@ pick_persist() {
 PERSIST="${PERSIST:-$(pick_persist)}"
 export HF_HOME="${HF_HOME:-$PERSIST/hf}"
 export UV_CACHE_DIR="${UV_CACHE_DIR:-$PERSIST/uv-cache}"
-MODELS="${MODELS:-qwen3.5-0.8b qwen3.6-27b}"
+SESSION="${SESSION:-session1}"
+MODELS="${MODELS:-qwen3.5-0.8b}"
 mkdir -p "$HF_HOME" "$UV_CACHE_DIR"
 echo ">> caches under $PERSIST ($(df -h "$PERSIST" | awk 'NR==2 {print $4}') free)"
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv || die "nvidia-smi failed: no GPU driver?"
+echo ">> $(nproc) CPUs, $(free -g | awk '/^Mem:/ {print $2}') GB RAM (CPU stages run beside the GPU jobs)"
 
 # torch 2.15 (cu132, main env) and vLLM 0.34 (torch 2.14, cu130) ship CUDA 13 only: the driver must be R580 or newer.
 driver=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1 | tr -d ' ')
 [ "${driver%%.*}" -ge 580 ] 2>/dev/null \
   || die "NVIDIA driver $driver < 580: torch 2.15 / vLLM 0.34 need CUDA 13. Rent a host with CUDA >= 13.0 (RunPod: a CUDA 13 template; Vast: CUDA filter >= 13.0)"
 
-# Disk: every model in curveline.models.MODELS at once, plus room for results. Snapshots already in $HF_HOME count
-# as available, so a re-run passes.
-min_free_gb="${MIN_FREE_GB:-350}"
+# Disk: every model of SESSION at once (configs/prefetch.txt), plus venvs, caches and results. Snapshots already in
+# $HF_HOME count as available, so a re-run passes.
+session_gb=$(awk -v s="$SESSION" '{sub(/#.*/, "")} NF >= 4 {for (i = 4; i <= NF; i++) if ($i == s) t += $2}
+  END {printf "%.0f", t}' configs/prefetch.txt)
+[ "${session_gb:-0}" -gt 0 ] || die "no session $SESSION in configs/prefetch.txt"
+min_free_gb="${MIN_FREE_GB:-$(awk -v g="$session_gb" 'BEGIN {m = g / 4; if (m < 10) m = 10; printf "%.0f", g + 30 + m}')}"
 free_gb=$(df -P -BG "$PERSIST" | awk 'NR==2 {gsub("G", "", $4); print $4}')
 cached_gb=$(du -s -BG "$HF_HOME" 2>/dev/null | awk '{gsub("G", "", $1); print $1}')
+echo ">> session $SESSION: ${session_gb} GB of weights; disk check ${min_free_gb} GB"
 if [ $((free_gb + ${cached_gb:-0})) -lt "$min_free_gb" ]; then
-  cat >&2 <<'SIZES'
-!! Model weights (safetensors, from the Hub API, Dec 2026), GB:
-     qwen3.6-27b 55.6   qwen3.8-27b 55.6   gemma-4-31b-it 62.5   gemma-4-31b 62.5   gemma-2-9b 37.0 (stored in F32)
-     qwen3.5-9b 19.3    qwen3.5-9b-base 19.3   qwen3-8b 16.4   qwen3.5-0.8b 1.7   qwen3guard-gen-0.6b 1.5
-     all ten: ~331 GB; + venvs and uv cache ~30 GB if they share this disk; + results. Rent 500 GB.
-SIZES
+  echo "!! Session $SESSION (configs/prefetch.txt, GB on disk):" >&2
+  awk -v s="$SESSION" '{sub(/#.*/, "")} NF >= 4 {for (i = 4; i <= NF; i++) if ($i == s) printf "     %-20s %6.1f\n", $1, $2}' \
+    configs/prefetch.txt >&2
   die "$PERSIST has ${free_gb} GB free (+${cached_gb:-0} GB already cached) < ${min_free_gb} GB (MIN_FREE_GB overrides)"
 fi
 
@@ -147,5 +153,5 @@ done
 touch ~/.tmux.conf
 grep -q '^set -g mouse on' ~/.tmux.conf || printf '%s\n' 'set -g mouse on' 'set -g history-limit 50000' >> ~/.tmux.conf
 tmux source-file ~/.tmux.conf 2>/dev/null || true
-echo ">> next: make check && make test-model, then the vLLM smoke test in docs/RUNBOOK.md"
-echo "   (open a new shell or 'source ~/.bashrc' first)"
+echo ">> next: make test-model, then make lanes PLAN=configs/plans/<plan>.yaml (make day1 / make dryrun do this)"
+echo "   (in a new shell, 'source ~/.bashrc' first)"

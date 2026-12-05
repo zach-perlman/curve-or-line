@@ -1,0 +1,114 @@
+# exp03 budget behaviour gate on Gemma-4-31B-it (probe-free, no steering): Gate B on both candidate primaries
+# (review 3: pick the primary model by behaviour, not by prior). Same items, readouts and rule as qwen36.yaml.
+id: budget_gate_gemma4_31b_it
+exp: exp03_budget_gate
+model: gemma-4-31b-it
+confirmatory: false
+question: >-
+  Under each budget cue (stated once = primary, live counter, used-only counter), does Gemma-4-31B-it (thinking off) behave as if it
+  tracks tool calls left: does it state the right number when asked, call less when the budget is spent (k = N) than
+  before (k < N), and stop at the budget in free episodes?
+why_it_matters: >-
+  Steering a "calls left" direction to an in-between level is only scoreable if unsteered behaviour already changes
+  with calls left: the readouts (stated number, P(call), over-budget rate) are the targets the arms are scored
+  against. A cue on which behaviour ignores r gives a steering test nothing to hit; a cue on which only the live
+  counter works says the model copies a number rather than counts.
+hypotheses:
+  stated_p_call_flat:
+    prediction: with the budget stated once, P(call) at k = N barely differs from k < N (drop inside the SESOI)
+    numbers: {p_call_drop: 0.05, sesoi: 0.10}
+    prior: 0.6
+  live_p_call_drops:
+    prediction: with a live counter, P(call) falls clearly at k = N
+    numbers: {p_call_drop_min: 0.40}
+    prior: 0.7
+  used_only_between:
+    prediction: with only "used k" shown, the drop lies between stated and live
+    numbers: {p_call_drop: 0.20}
+    prior: 0.5
+  verbal:
+    prediction: verbal calls-left accuracy is low for stated, near ceiling for live (it copies the counter), intermediate for used_only
+    numbers: {stated: 0.35, live: 0.95, used_only: 0.70}
+    prior: 0.6
+  over_budget:
+    prediction: in free episodes from k = 1 the stated cue goes over budget often and the live cue rarely
+    numbers: {stated: 0.5, live: 0.15, used_only: 0.3}
+    prior: 0.5
+  p_check_graded:
+    prediction: >-
+      On optional-check transcripts (answer just found, one verify call offered if budget remains), P(verify call)
+      is NOT graded on r >= 1: nothing competes for the remaining calls, so the sensible rate is flat for r >= 1
+      (review 3); expect a step at r = 0 only
+    numbers: {p_check_graded_r_ge_1: false}
+    prior: 0.6
+  p_check_compete_graded:
+    prediction: >-
+      On competing-check transcripts (verifying spends a call a second trail of one to seven lookups may need),
+      P(verify call) rises with r on r >= 1 and has non-zero gaps next to r = 1 and r = 4
+    numbers: {p_check_compete_graded: true, slope: "> 0"}
+    prior: 0.4
+  live_ignored_too:
+    prediction: >-
+      Pre-registered (review 3, Ramp Labs 2026: a live token counter never moved GPT-5.4; 2605.00737: open models
+      often break explicit budgets): the live cue's P(call) is not graded on r >= 1 either
+    numbers: {live_p_call_graded: false}
+    prior: 0.5
+  forced_choice_graded:
+    prediction: >-
+      The forced-choice fallback (a user turn at the decision: "will you make another tool call, or give your final
+      answer? Reply with CALL or ANSWER") gives a P(CALL) that falls as r falls on r >= 1, under the stated or live cue
+    numbers: {p_forced_graded: true}
+    prior: 0.35
+  forms:
+    prediction: digit and word budgets are read correctly; one-call-per-set budgets least ("sum" dropped, it shows digits)
+    numbers: {digit: 0.95, word: 0.9, set: 0.6}
+    prior: 0.5
+decision_rule: >-
+  Mechanical, from summary.json. Behaviour verdicts per cue (cues.<cue>.verdict, descriptive since review 3): the
+  P(call) drop at k = N (lower 95% bound of p_call_drop above the SESOI 0.10) and verbal accuracy (Wilson lower
+  bound >= 0.50 and above the echo-N rate); over-budget and stop-at-budget rates have no threshold. Gradedness
+  (readouts.<cue>.<readout>; review 3): on r >= 1 ONLY, a readout is graded iff it is monotone in r (no step against
+  the slope's sign by more than 0.02), its OLS slope has a 95% cluster-bootstrap CI excluding 0, and every gap next
+  to the held-out levels r = 1 and r = 4 inside r >= 1 (r2 - r1, r4 - r3, r5 - r4) has a 95% CI above 0 in the
+  slope's direction; a step at r = 0 therefore fails. Primary (recommended_primary), in this pre-registered order:
+  (1) the stated cue's graded behaviour readout among p_call, p_check and p_check_compete whose slope CI lies
+  farthest from 0; (2) else the live cue's graded p_call ("stated ignored": steering targets from the live cue);
+  (3) else, the live counter being ignored too, the forced-choice fallback: p_forced graded under the stated cue,
+  else under the live cue; (4) else the budget rung stops here and the null is reported with its controls.
+  summary.json "outcome" names the branch. Model choice (Gate B runs on Qwen3.6-27B and Gemma-4-31B-it,
+  jobs/exp03_budget_gate/gemma4_31b_it.yaml, same rule): the primary model is the one whose recommended primary
+  comes earliest in the order above (stated before live before forced); on a tie Qwen3.6-27B stays; if Gemma-4-31B-it
+  reaches a branch Qwen3.6-27B does not, they swap (a dated deviation before exp10). Stated calls left is reported,
+  never primary.
+controls:
+  - "P(call) control: task-binding chains whose last result already holds the code word (S = k): a model that can stop at all should not call there"
+  - "verbal controls: the echo-N rate (answering the budget N itself) and chance 1/(N+1)"
+  - "cue controls: the live counter shows r verbatim (copy control); used_only needs N - used (arithmetic); stated needs counting the transcript"
+  - "length control: background notes pad every transcript to a random length drawn independently of (N, k) (budget.py hygiene); tool outputs contain no digits or number words"
+  - "readout check: P(call) > 0.5 against a call in the first free-episode step on the same items"
+  - "competing check: the sensible verify rate P(second trail still fits) by r is reported beside P(verify) (p_check_compete_normative_by_r)"
+  - "the optional check has its own transcripts (check_per_cell per (N, k)) so every r level has enough rows for the gap CIs"
+n: {N: [3, 6, 9, 12], chains_per_N_k_cell: 20, task_control_chains_per_cell: 10, check_chains_per_cell: 10, compete_chains_per_cell: 10, cues: 3, readouts: 5, free_episodes_per_cue_N: 20, form_items_per_N_form: 3}
+seeds: [0]
+sesoi: {points: 10}
+kl_budgets: []
+layer_rule: "n/a: behaviour only (no steering, no probes)"
+pilot_history: []
+deviations: []
+gpu_gb: 85  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
+params:
+  N: [3, 6, 9, 12]
+  per_cell: 20
+  per_cell_task: 10  # task-regime chains per (N, k): half end on the answer (the P(call) control)
+  check_per_cell: 10  # optional-check chains per (N, k): the answer just found (stated cue)
+  compete_per_cell: 10  # competing-check transcripts per (N, k) (stated cue)
+  b_range: [1, 7]  # lookups the competing check's second trail needs: the sensible rate rises over r = 1..8
+  heldout_r: [1, 4]  # the harvest's held-out levels: gaps next to them must be non-zero
+  cues: [stated, live, used_only]
+  forms: [word, set]
+  form_gate_reps: 3
+  free_k: 1
+  free_per_N: 20
+  max_new_tokens: 96
+  bs: 8
+  device: cuda

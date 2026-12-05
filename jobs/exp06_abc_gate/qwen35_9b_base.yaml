@@ -42,6 +42,7 @@ kl_budgets: []
 layer_rule: "n/a: behaviour only (no steering, no probes)"
 pilot_history: []
 deviations: []
+gpu_gb: 25  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
   tunes_per_meter: 20
   meters: ["2/4", "3/4", "4/4", "6/8", "9/8", "12/8"]

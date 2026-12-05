@@ -38,6 +38,7 @@ kl_budgets: []
 layer_rule: "n/a: behaviour only (no steering)"
 pilot_history: []
 deviations: []
+gpu_gb: 70  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
   task: lists
   n_examples: 20

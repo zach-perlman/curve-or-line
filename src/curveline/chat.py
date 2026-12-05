@@ -9,6 +9,11 @@ Conventions
   returned as they are.
 - Tokenizers never add special tokens here: a chat template writes its own BOS, raw text gets one prepended. With
   spec.bos there is exactly one BOS, first; a BOS anywhere else is an error (a template BOS plus a prepended one).
+- Base checkpoints (spec.base: Gemma-2-9B, Gemma-4-31B, Qwen3.5-9B-Base, Qwen3-8B-Base) read raw text: their task
+  items are raw (linepos, abc, months "raw"; prompts.neutral_items and pipeline.qa_rows convert chat prompts), rendered
+  as item.text with no template and no chat_kwargs; Qwen base checkpoints get no BOS (spec.bos False, as Simplex's
+  use_bos: false for Qwen3-8B-Base). A chat item given to a base model still goes through its template (exp00 records
+  what that looks like); no experiment feeds one.
 - Token positions are indices into encode(...)'s list, BOS included.
 """
 

@@ -38,5 +38,6 @@ kl_budgets: []
 layer_rule: "n/a: no steering; hook self-tests at layers 0, n_layers // 2 and n_layers - 1"
 pilot_history: []
 deviations: []
+gpu_gb: 22  # peak GPU memory, GiB (bf16 weights + short prompts); the lanes runner schedules by it. done.json gpu_peak_gb measures it
 params:
   device: cuda

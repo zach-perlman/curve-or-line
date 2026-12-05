@@ -30,7 +30,7 @@ def test_qwen_render_has_tools_calls_results_thinking_off_and_prefill():
 
 
 def test_chat_kwargs_reach_the_template():
-    text = chat.render(tiny.tokenizer("qwen"), MODELS["qwen3.8-27b"], chat_item())
+    text = chat.render(tiny.tokenizer("qwen"), replace(QWEN, chat_kwargs={"enable_thinking": False, "preserve_thinking": False}), chat_item())  # fmt: skip
     assert text.startswith("[preserve_thinking=False]")
     on = chat.render(tiny.tokenizer("qwen"), replace(QWEN, chat_kwargs={}), chat_item())
     assert "<think>" not in on
@@ -126,7 +126,7 @@ def test_locate_counts_a_prepended_bos():
 
 
 @pytest.mark.model
-@pytest.mark.parametrize("key", ["qwen3.6-27b", "qwen3.8-27b", "gemma-4-31b-it", "qwen3-8b", "qwen3.5-0.8b"])
+@pytest.mark.parametrize("key", ["qwen3.6-27b", "gemma-4-31b-it", "qwen3.5-0.8b"])
 def test_real_chat_templates(key):
     spec = pinned(key)
     tok = tokenizer(spec)
@@ -144,7 +144,7 @@ def test_real_chat_templates(key):
 
 
 @pytest.mark.model
-@pytest.mark.parametrize("key", ["gemma-2-9b", "gemma-4-31b", "qwen3.5-9b-base"])
+@pytest.mark.parametrize("key", ["gemma-2-9b", "gemma-4-31b", "qwen3.5-9b-base", "qwen3-8b-base"])
 def test_real_base_tokenizers(key):
     spec = pinned(key)
     tok = tokenizer(spec)
@@ -156,7 +156,7 @@ def test_real_base_tokenizers(key):
 
 
 @pytest.mark.model
-@pytest.mark.parametrize("key", ["qwen3.6-27b", "qwen3.8-27b", "gemma-4-31b-it", "qwen3-8b"])
+@pytest.mark.parametrize("key", ["qwen3.6-27b", "gemma-4-31b-it"])
 def test_real_templates_name_the_verify_call(key):
     """Round 3: p_check reads verify's first own name token after the template's own call prefix (readouts.py)."""
     from curveline import readouts
@@ -169,3 +169,14 @@ def test_real_templates_name_the_verify_call(key):
     read = tok.decode([*app, *ids])
     assert app[0] == readouts.tool_call_ids(tok, spec)[0] and "ver" in tok.decode(list(ids))
     assert tok.decode(readouts._call_ids(tok, spec, tools, "verify")).startswith(read)
+
+
+def test_qwen3_8b_base_reads_raw_text_without_bos():
+    """Review 3: the line-position control is Qwen/Qwen3-8B-Base (Simplex's checkpoint, use_bos false): raw prose in,
+    no template, no BOS."""
+    spec = MODELS["qwen3-8b-base"]
+    tok = tiny.tokenizer("qwen")
+    item = Item(id="r", task="linepos", template="t", text="It was a bright cold day\nin April")
+    text = chat.render(tok, spec, item)
+    assert text == item.text and spec.base and not spec.chat_kwargs
+    assert chat.encode(tok, spec, text) == tok(text, add_special_tokens=False)["input_ids"]

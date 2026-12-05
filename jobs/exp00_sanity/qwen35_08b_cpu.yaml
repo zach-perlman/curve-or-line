@@ -38,6 +38,7 @@ kl_budgets: []
 layer_rule: "n/a: no steering; hook self-tests at layers 0, n_layers // 2 and n_layers - 1"
 pilot_history: []
 deviations: []
+gpu_gb: 0  # CPU only: the lanes runner hides the GPU
 params:  # CPU smoke path. If flash-linear-attention's triton kernels refuse CPU tensors, use qwen35_08b.yaml
   device: cpu
   dtype: float32

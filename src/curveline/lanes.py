@@ -1,0 +1,543 @@
+"""Run a plan of job specs side by side on one GPU: lanes of jobs, each started only when its memory fits.
+
+    uv run python -m curveline.lanes configs/plans/day1.yaml [--dry-run | --check] [--skip-done] [--smoke]
+    make lanes PLAN=configs/plans/day1.yaml       (the same in a detached tmux session, log in log/)
+
+Plan (YAML; configs/plans/):
+    session: session1      the prefetch list (configs/prefetch.txt), downloaded in the background in file order
+    headroom_gb: 6         memory kept free on the card at all times
+    cpu_threads: 16        BLAS/OpenMP threads for CPU jobs (default: all cores but 4)
+    jobs:                  in priority order; a path, a glob, or {job, after: [ids], needs: [model keys], lane}
+Lanes. Every job goes to one lane; a lane runs one job at a time, the earliest-listed one that is ready.
+    big    models with >= 40 GB of weights (Qwen3.6-27B, Gemma-4-31B): one at a time, so two big models never share
+           the card, and vLLM sampling of a big model runs here too
+    small  the other models (Gemma-2-9B, Qwen3-8B-Base, Qwen3.5-0.8B), beside whatever the big lane runs
+    cpu    gpu_gb: 0 (geometry, analysis): no GPU visible (CUDA_VISIBLE_DEVICES=""), threads capped at cpu_threads
+A job is ready when
+    1. its models are downloaded (spec.model, plus `needs`), when the plan names a session;
+    2. its dependencies finished ok: those in `after`, the plan's exp00 sanity run of its model, and any plan job whose
+       id its params name as a run (a glob such as runs/explore/exp10_harvest/*_<id>);
+    3. for a GPU job, the card has room: nvidia-smi's free memory minus headroom covers its gpu_gb, and the gpu_gb of
+       the running GPU jobs plus its own stays within the card's total minus headroom (a job still loading has not
+       allocated yet, so free memory alone would overbook). A job without gpu_gb takes the whole card.
+What may share the card (an H200 shows ~140 GiB; GiB of bf16 weights in brackets), and why:
+    big + small     Qwen3.6-27B (52) or Gemma-4-31B-it (58) with Gemma-2-9B (17), Qwen3-8B-Base (15) or the 0.8B:
+                    at most ~85 + ~30 + headroom, well inside the card. Small jobs are short (sanity, controls), so
+                    they fill the big job's load time, CPU phases and tokenisation rather than compete for long.
+    not big + big   Qwen3.6 and Gemma-4 together hold 110 GiB of weights before activations, KV caches and two CUDA
+                    contexts, and both are bandwidth-bound: one lane, one at a time.
+    vLLM            sampling a big model runs in the big lane, its gpu_memory_utilization set from the job's gpu_gb
+                    (curveline.gpu), so a small job still fits beside it; the guard (1.5 GiB) runs inside such a job.
+    cpu             geometry and analysis use no GPU at all and run beside everything.
+Sharing pays when one job leaves the card idle; it does not create compute: two decoders on one card split its
+bandwidth. The big wins are the prefix cache (perf) and overlapping downloads, CPU stages and small jobs with GPU work.
+A failed dependency or download skips the jobs that need it; everything else goes on. GPU jobs run with their torch
+allocator capped at gpu_gb (curveline.gpu), so one that outgrows its declaration fails alone. Each job is
+`python -m curveline.run <spec>`; its output goes to log/<stamp>_<plan>/<id>.log, and summary.json plus gpu.tsv
+(memory over time, for calibrating gpu_gb) go to the same folder. The runner ends when every job and download has
+finished: read the gate notes, then stop the box.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime as dt
+import glob
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from curveline import gpu, io
+from curveline.models import revisions
+from curveline.run import JobSpec, check_committed, load_spec, run_base
+
+ROOT = Path(__file__).resolve().parents[2]
+PREFETCH_LIST = ROOT / "configs" / "prefetch.txt"
+BIG_GB = 40.0
+LANES = ("big", "small", "cpu")
+SANITY = "exp00_sanity"
+FINISHED_OK = ("ok", "done")  # "done": skipped by --skip-done because an earlier run finished ok
+PLAN_KEYS = {"session", "headroom_gb", "cpu_threads", "jobs"}
+ENTRY_KEYS = {"job", "after", "needs", "lane"}
+THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")
+
+
+@dataclass(frozen=True)
+class Model:
+    key: str
+    disk_gb: float
+    weights_gb: float
+    sessions: tuple[str, ...]
+
+
+def model_table(path: Path = PREFETCH_LIST) -> dict[str, Model]:
+    """configs/prefetch.txt: key, GB on disk, GB of bf16 weights, sessions; '#' starts a comment."""
+    out: dict[str, Model] = {}
+    for n, raw in enumerate(path.read_text().splitlines(), 1):
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        if len(parts) < 3:
+            raise ValueError(f"{path}:{n}: expected 'key disk_gb weights_gb [sessions...]', got {raw!r}")
+        out[parts[0]] = Model(parts[0], float(parts[1]), float(parts[2]), tuple(parts[3:]))
+    return out
+
+
+def session_models(name: str, path: Path = PREFETCH_LIST) -> list[str]:
+    """The keys of one session, in download order."""
+    keys = [m.key for m in model_table(path).values() if name in m.sessions]
+    if not keys:
+        raise ValueError(f"no session {name!r} in {path}")
+    return keys
+
+
+@dataclass
+class Job:
+    path: Path
+    spec: JobSpec
+    lane: str
+    needs: tuple[str, ...]  # model keys that must be downloaded first
+    after: set[str] = field(default_factory=set)  # ids of plan jobs that must finish ok first
+    state: str = "waiting"  # waiting | running | ok | error | skipped | done
+    note: str = ""
+    proc: Any = None
+    log: Path | None = None
+    started: float | None = None
+    ended: float | None = None
+
+    @property
+    def id(self) -> str:
+        return self.spec.id
+
+    def need_gb(self, card: gpu.Card, headroom_gb: float) -> float:
+        return self.spec.gpu_gb if self.spec.gpu_gb is not None else card.total_gb - headroom_gb
+
+
+@dataclass
+class Plan:
+    path: Path
+    session: str | None
+    downloads: list[str]
+    headroom_gb: float
+    cpu_threads: int
+    jobs: list[Job]
+
+
+def lane_of(spec: JobSpec, table: dict[str, Model]) -> str:
+    if spec.gpu_gb == 0:
+        return "cpu"
+    if spec.model not in table:
+        raise ValueError(f"{spec.id}: model {spec.model} is not in configs/prefetch.txt (its size picks the lane)")
+    return "big" if table[spec.model].weights_gb >= BIG_GB else "small"
+
+
+def strings(obj: Any) -> Iterator[str]:
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, dict):
+        for v in obj.values():
+            yield from strings(v)
+    elif isinstance(obj, list | tuple):
+        for v in obj:
+            yield from strings(v)
+
+
+def references(params: dict[str, Any], ids: list[str]) -> set[str]:
+    """The ids that params name as a run: the whole string, or a path part ending '_<id>' (run dirs are
+    <stamp>_<id>)."""
+    values = list(strings(params))
+    return {i for i in ids if any(re.search(rf"(?:^|[/_*]){re.escape(i)}(?:$|/)", v) for v in values)}
+
+
+def _expand(pattern: str, root: Path) -> list[Path]:
+    if any(c in pattern for c in "*?["):
+        return [Path(p) for p in sorted(glob.glob(str(root / pattern)))]
+    path = root / pattern
+    return [path] if path.is_file() else []
+
+
+def load_plan(path: str | Path, root: Path = ROOT, table: dict[str, Model] | None = None) -> Plan:
+    """Read a plan, expand its globs, place every job in a lane and work out its dependencies."""
+    path = Path(path)
+    raw = yaml.safe_load(path.read_text()) or {}
+    if not isinstance(raw, dict) or set(raw) - PLAN_KEYS or not raw.get("jobs"):
+        raise ValueError(f"{path}: a plan is a mapping of {sorted(PLAN_KEYS)} with a non-empty jobs list")
+    table = model_table(root / "configs" / "prefetch.txt") if table is None else table
+    session = raw.get("session")
+    downloads = session_models(session, root / "configs" / "prefetch.txt") if session else []
+    jobs: list[Job] = []
+    for entry in raw["jobs"]:
+        entry = {"job": entry} if isinstance(entry, str) else dict(entry)
+        if set(entry) - ENTRY_KEYS or "job" not in entry:
+            raise ValueError(f"{path}: a job entry is a path or a mapping of {sorted(ENTRY_KEYS)}, got {entry}")
+        paths = _expand(entry["job"], root)
+        if not paths:
+            raise ValueError(f"{path}: {entry['job']} matches no job spec")
+        for p in paths:
+            spec = load_spec(p)
+            lane = entry.get("lane") or lane_of(spec, table)
+            if lane not in LANES or (lane == "cpu") != (spec.gpu_gb == 0):
+                raise ValueError(f"{spec.id}: lane {lane!r} with gpu_gb {spec.gpu_gb} (cpu lane iff gpu_gb: 0)")
+            needs = [spec.model, *entry.get("needs", [])]
+            jobs.append(Job(p, spec, lane, tuple(dict.fromkeys(needs)), set(entry.get("after", []))))
+    ids = [j.id for j in jobs]
+    if len(ids) != len(set(ids)):
+        raise ValueError(f"{path}: a job id appears twice: {sorted({i for i in ids if ids.count(i) > 1})}")
+    sanity = {j.spec.model: j.id for j in jobs if j.spec.exp == SANITY}
+    for j in jobs:
+        unknown = j.after - set(ids)
+        if unknown:
+            raise ValueError(f"{j.id}: after names jobs not in the plan: {sorted(unknown)}")
+        missing = [k for k in j.needs if k not in table or (session and k not in downloads)]
+        if missing:
+            raise ValueError(f"{j.id}: needs {missing}, which session {session!r} does not download")
+        if j.spec.exp != SANITY and j.spec.model in sanity:
+            j.after.add(sanity[j.spec.model])
+        j.after |= references(j.spec.params, ids) - {j.id}
+        if j.spec.gpu_gb is not None and j.spec.gpu_gb > gpu.MAX_GB - float(raw.get("headroom_gb", 6)):
+            raise ValueError(f"{j.id}: gpu_gb {j.spec.gpu_gb} leaves less than the headroom on the card")
+    _check_acyclic(jobs)
+    threads = int(raw.get("cpu_threads") or max(1, (os.cpu_count() or 2) - 4))
+    return Plan(path, session, downloads, float(raw.get("headroom_gb", 6)), threads, jobs)
+
+
+def _check_acyclic(jobs: list[Job]) -> None:
+    by_id = {j.id: j for j in jobs}
+    state: dict[str, int] = {}
+
+    def visit(i: str, trail: list[str]) -> None:
+        if state.get(i) == 2:
+            return
+        if state.get(i) == 1:
+            raise ValueError(f"dependency cycle: {' -> '.join([*trail, i])}")
+        state[i] = 1
+        for d in sorted(by_id[i].after):
+            visit(d, [*trail, i])
+        state[i] = 2
+
+    for j in jobs:
+        visit(j.id, [])
+
+
+def fits(need_gb: float, running_gb: float, card: gpu.Card, headroom_gb: float) -> bool:
+    """Room for a job: free memory covers it, and declared budgets (running + it) stay within the card."""
+    return card.free_gb - headroom_gb >= need_gb and running_gb + need_gb <= card.total_gb - headroom_gb
+
+
+def finished_ok(spec: JobSpec, root: Path) -> Path | None:
+    """The newest run of spec whose done.json says ok, if any (for --skip-done)."""
+    for d in sorted((run_base(spec, root) / spec.exp).glob(f"*_{spec.id}"), reverse=True):
+        done = d / "done.json"
+        if done.exists() and io.read_json(done).get("status") == "ok":
+            return d
+    return None
+
+
+class Lanes:
+    """The scheduler. Everything that touches the outside (nvidia-smi, processes, the clock) can be replaced."""
+
+    def __init__(
+        self,
+        plan: Plan,
+        root: Path = ROOT,
+        *,
+        log_dir: Path | None = None,
+        smoke: bool = False,
+        prefetch: bool = True,
+        query: Callable[[], gpu.Card | None] = gpu.query,
+        popen: Callable[..., Any] = subprocess.Popen,
+        clock: Callable[[], float] = time.time,
+        out: Callable[[str], None] = print,
+    ) -> None:
+        self.plan, self.root, self.smoke = plan, root, smoke
+        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        self.log_dir = log_dir or root / "log" / f"{stamp}_{plan.path.stem}"
+        self.query, self.popen, self.clock, self._out = query, popen, clock, out
+        fetch = prefetch and bool(plan.downloads)  # without a session, every model is taken as downloaded
+        self.queue = list(plan.downloads) if fetch else []
+        self.downloaded: set[str] = set() if fetch else {k for j in plan.jobs for k in j.needs}
+        self.failed_downloads: set[str] = set()
+        self.fetching: tuple[str, Any] | None = None
+        self.t0 = clock()
+
+    def say(self, msg: str) -> None:
+        self._out(f"[{dt.datetime.now().strftime('%H:%M:%S')}] {msg}")
+
+    # --- preflight -------------------------------------------------------------------------------------------------
+    def preflight(self, skip_done: bool = False) -> None:
+        """Refuse to start what cannot finish: real runs from a dirty tree, GPU jobs without a GPU or too big for it."""
+        problems = []
+        if not self.smoke:
+            for j in self.plan.jobs:
+                if not j.spec.explore:
+                    try:
+                        check_committed(j.path, self.root)
+                    except SystemExit as e:
+                        problems.append(f"{j.id}: {e}")
+        real = [j for j in self.plan.jobs if not j.spec.explore and not self.smoke]
+        unpinned = [k for k in self.plan.downloads if k not in revisions(self.root / "configs" / "revisions.json")]
+        if real and unpinned:  # a download that pins a model mid-plan would dirty the tree under the real runs
+            problems.append(
+                f"pin {unpinned} first: make pin SESSION={self.plan.session}, commit configs/revisions.json"
+            )
+        gpu_jobs = [j for j in self.plan.jobs if j.lane != "cpu"]
+        card = self.query() if gpu_jobs else None
+        if gpu_jobs and card is None:
+            problems.append(f"no GPU (nvidia-smi) for {len(gpu_jobs)} GPU jobs")
+        for j in gpu_jobs:
+            if card is not None and j.need_gb(card, self.plan.headroom_gb) > card.total_gb - self.plan.headroom_gb:
+                problems.append(f"{j.id}: gpu_gb {j.spec.gpu_gb} > {card.total_gb:.0f} GB card minus headroom")
+        if problems:
+            raise SystemExit("cannot start the plan:\n  " + "\n  ".join(problems))
+        if skip_done:
+            for j in self.plan.jobs:
+                prior = finished_ok(j.spec.model_copy(update={"smoke": self.smoke}), self.root)
+                if prior is not None:
+                    j.state, j.note = "done", f"finished earlier: {prior}"
+
+    # --- one scheduling step ---------------------------------------------------------------------------------------
+    def step(self) -> bool:
+        """Advance downloads and jobs once; False when nothing is left to do."""
+        self._advance_downloads()
+        for j in self.plan.jobs:
+            if j.state == "running" and j.proc.poll() is not None:
+                j.ended, rc = self.clock(), j.proc.returncode
+                j.state = "ok" if rc == 0 else "error"
+                j.note = "" if rc == 0 else f"exit {rc}"
+                self.say(f"{j.state:5s} {j.lane:5s} {j.id} ({(j.ended - (j.started or j.ended)) / 60:.1f} min)")
+        self._skip_blocked()
+        busy = any(j.state in ("waiting", "running") and j.lane != "cpu" for j in self.plan.jobs)
+        card = self.query() if busy else None
+        self._record(card)
+        for lane in LANES:
+            if any(j.state == "running" and j.lane == lane for j in self.plan.jobs):
+                continue
+            ready = next((j for j in self.plan.jobs if j.lane == lane and self._ready(j)), None)
+            if ready is None:
+                continue
+            if lane != "cpu":
+                if card is None:
+                    continue
+                running_gb = sum(
+                    j.need_gb(card, self.plan.headroom_gb)
+                    for j in self.plan.jobs
+                    if j.state == "running" and j.lane != "cpu"
+                )
+                if not fits(ready.need_gb(card, self.plan.headroom_gb), running_gb, card, self.plan.headroom_gb):
+                    continue
+            self._launch(ready, card)
+        active = any(j.state in ("waiting", "running") for j in self.plan.jobs)
+        return active or self.fetching is not None or bool(self.queue)
+
+    def _ready(self, j: Job) -> bool:
+        if j.state != "waiting" or not set(j.needs) <= self.downloaded:
+            return False
+        by_id = {x.id: x for x in self.plan.jobs}
+        return all(by_id[d].state in FINISHED_OK for d in j.after)
+
+    def _skip_blocked(self) -> None:
+        changed = True
+        while changed:  # a skip can block the next job down the chain
+            changed = False
+            by_id = {x.id: x for x in self.plan.jobs}
+            for j in self.plan.jobs:
+                if j.state != "waiting":
+                    continue
+                bad = [d for d in sorted(j.after) if by_id[d].state in ("error", "skipped")]
+                lost = [k for k in j.needs if k in self.failed_downloads]
+                if bad or lost:
+                    j.state, j.note = "skipped", f"blocked by {bad + lost}"
+                    self.say(f"skip  {j.lane:5s} {j.id}: {j.note}")
+                    changed = True
+
+    def _advance_downloads(self) -> None:
+        if self.fetching is not None:
+            key, proc = self.fetching
+            if proc.poll() is None:
+                return
+            if proc.returncode == 0:
+                self.downloaded.add(key)
+                self.say(f"model {key} downloaded")
+            else:
+                self.failed_downloads.add(key)
+                self.say(f"model {key} download FAILED (exit {proc.returncode}); see {self.log_dir / 'prefetch.log'}")
+            self.fetching = None
+        if self.queue:
+            key = self.queue.pop(0)
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            with (self.log_dir / "prefetch.log").open("a") as f:
+                cmd = [sys.executable, str(self.root / "scripts" / "prefetch.py"), key]
+                proc = self.popen(cmd, cwd=self.root, stdout=f, stderr=subprocess.STDOUT, env=self._env(None))
+            self.fetching = (key, proc)
+            self.say(f"model {key} downloading")
+
+    def _env(self, j: Job | None) -> dict[str, str]:
+        env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+        if j is None:
+            return env
+        if j.lane == "cpu":
+            env["CUDA_VISIBLE_DEVICES"] = ""
+            env.update(dict.fromkeys(THREAD_VARS, str(self.plan.cpu_threads)))
+        elif j.spec.gpu_gb is not None:
+            env[gpu.ENV_ENFORCE] = "1"
+        return env
+
+    def _launch(self, j: Job, card: gpu.Card | None) -> None:
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        j.log = self.log_dir / f"{j.id}.log"
+        cmd = [sys.executable, "-m", "curveline.run", str(j.path), *(["--smoke"] if self.smoke else [])]
+        with j.log.open("a") as f:
+            j.proc = self.popen(
+                cmd, cwd=self.root, stdout=f, stderr=subprocess.STDOUT, env=self._env(j), start_new_session=True
+            )
+        j.state, j.started = "running", self.clock()
+        mem = "" if card is None else f", gpu_gb {j.spec.gpu_gb}, card free {card.free_gb:.0f}/{card.total_gb:.0f} GB"
+        self.say(f"start {j.lane:5s} {j.id} ({j.spec.model}{mem})")
+
+    def _record(self, card: gpu.Card | None) -> None:
+        if card is None:
+            return
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        tsv = self.log_dir / "gpu.tsv"
+        new = not tsv.exists()
+        running = ",".join(j.id for j in self.plan.jobs if j.state == "running" and j.lane != "cpu")
+        with tsv.open("a") as f:
+            if new:
+                f.write("seconds\tused_gb\tfree_gb\trunning\n")
+            f.write(f"{self.clock() - self.t0:.0f}\t{card.used_gb:.1f}\t{card.free_gb:.1f}\t{running}\n")
+
+    # --- the loop, interruption and the summary ------------------------------------------------------------------
+    def run(self, poll_s: float = 10.0, sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:
+        self.say(f"plan {self.plan.path} -> {self.log_dir}")
+        try:
+            while self.step():
+                sleep(poll_s)
+        except KeyboardInterrupt:
+            self.say("interrupted: stopping running jobs and downloads")
+            self.stop()
+            raise
+        finally:
+            summary = self.summary()
+        self.say("\n" + table(summary))
+        self.say(
+            f"summary: {self.log_dir / 'summary.json'}. Every job has finished: read the gate notes, stop the box."
+        )
+        return summary
+
+    def stop(self, grace_s: float = 30.0) -> None:
+        procs = [j.proc for j in self.plan.jobs if j.state == "running"]
+        if self.fetching is not None:
+            procs.append(self.fetching[1])
+        for p in procs:
+            _signal_group(p, signal.SIGTERM)
+        deadline = self.clock() + grace_s
+        while any(p.poll() is None for p in procs) and self.clock() < deadline:
+            time.sleep(1)
+        for p in procs:
+            if p.poll() is None:
+                _signal_group(p, signal.SIGKILL)
+        for j in self.plan.jobs:
+            if j.state == "running":
+                j.state, j.note = "error", "interrupted"
+
+    def summary(self) -> dict[str, Any]:
+        rows = []
+        for j in self.plan.jobs:
+            run_dir = _run_dir_from_log(j.log)
+            done = run_dir / "done.json" if run_dir else None
+            rows.append(
+                {
+                    "id": j.id,
+                    "lane": j.lane,
+                    "model": j.spec.model,
+                    "state": j.state,
+                    "note": j.note,
+                    "minutes": round((j.ended - j.started) / 60, 1) if j.started and j.ended else None,
+                    "gpu_gb": j.spec.gpu_gb,
+                    "gpu_peak_gb": io.read_json(done).get("gpu_peak_gb") if done and done.exists() else None,
+                    "run_dir": str(run_dir) if run_dir else None,
+                    "log": str(j.log) if j.log else None,
+                }
+            )
+        out = {
+            "plan": str(self.plan.path),
+            "hours": round((self.clock() - self.t0) / 3600, 2),
+            "downloaded": sorted(self.downloaded),
+            "failed_downloads": sorted(self.failed_downloads),
+            "jobs": rows,
+        }
+        io.write_json(self.log_dir / "summary.json", out)
+        return out
+
+
+def table(summary: dict[str, Any]) -> str:
+    lines = [f"{'state':8s} {'lane':5s} {'min':>6s}  id / note"]
+    for r in summary["jobs"]:
+        minutes = "" if r["minutes"] is None else f"{r['minutes']:.1f}"
+        lines.append(f"{r['state']:8s} {r['lane']:5s} {minutes:>6s}  {r['id']} {r['note']}".rstrip())
+    return "\n".join(lines)
+
+
+def _signal_group(proc: Any, sig: int) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError, AttributeError, TypeError):
+        os.killpg(proc.pid, sig)
+
+
+def _run_dir_from_log(log: Path | None) -> Path | None:
+    """The run dir curveline.run logged ("run dir: <path>")."""
+    if log is None or not log.exists():
+        return None
+    found = re.findall(r"run dir: (\S+)", log.read_text(errors="replace"))
+    return Path(found[-1]) if found else None
+
+
+def describe(plan: Plan) -> str:
+    """The plan as the runner will schedule it (--dry-run)."""
+    lines = [f"plan {plan.path}: session {plan.session} ({', '.join(plan.downloads) or 'no downloads'}), headroom "
+             f"{plan.headroom_gb:g} GB, cpu_threads {plan.cpu_threads}"]  # fmt: skip
+    for lane in LANES:
+        lines.append(f"{lane}:")
+        for j in (j for j in plan.jobs if j.lane == lane):
+            gb = "whole card (no gpu_gb)" if j.spec.gpu_gb is None else f"{j.spec.gpu_gb:g} GB"
+            mode = "explore" if j.spec.explore else "results"
+            lines.append(f"  {j.id:40s} {j.spec.model:16s} {gb:>22s}  {mode:7s} after {sorted(j.after) or '-'}")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(prog="python -m curveline.lanes", description=(__doc__ or "").split("\n\n")[0])
+    ap.add_argument("plan", type=Path, help="configs/plans/<name>.yaml")
+    ap.add_argument("--dry-run", action="store_true", help="print the lanes and dependencies; run nothing")
+    ap.add_argument("--check", action="store_true", help="--dry-run plus the preflight checks (git, pins, GPU)")
+    ap.add_argument("--skip-done", action="store_true", help="skip jobs whose newest run finished ok")
+    ap.add_argument("--smoke", action="store_true", help="run every job with --smoke (cache/smoke/, no git checks)")
+    ap.add_argument("--no-prefetch", action="store_true", help="assume every model is already downloaded")
+    ap.add_argument("--poll-s", type=float, default=10.0)
+    args = ap.parse_args(argv)
+    plan = load_plan(args.plan)
+    print(describe(plan))
+    if args.dry_run:
+        return
+    lanes = Lanes(plan, smoke=args.smoke, prefetch=not args.no_prefetch)
+    lanes.preflight(skip_done=args.skip_done)
+    if args.check:
+        print("preflight ok")
+        return
+    summary = lanes.run(poll_s=args.poll_s)
+    if any(r["state"] in ("error", "skipped") for r in summary["jobs"]) or summary["failed_downloads"]:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

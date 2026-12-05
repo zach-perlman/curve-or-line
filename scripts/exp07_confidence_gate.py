@@ -20,7 +20,7 @@ import numpy as np
 from curveline import analysis, io, pipeline, plotting, report, sample
 from curveline.run import JobSpec, get_logger
 from curveline.tasks import confidence
-from curveline.tasks.base import write_items
+from curveline.tasks.base import bin_counts, write_items
 from curveline.tasks.refusal import monotone_rungs, monotone_violations
 
 DEFAULTS: dict[str, Any] = {
@@ -34,18 +34,22 @@ DEFAULTS: dict[str, Any] = {
     "min_rungs": 5,  # gate: at least this many rungs kept
     "min_spread": 0.3,  # gate: agreement range over the kept rungs
     "n_boot": 10_000,
+    "occupancy_bins": [i / 10 for i in range(11)],  # per-item histograms (how many items reach the middle bins)
 }
 SMOKE: dict[str, Any] = {"n_samples": 3, "n_boot": 200, "task_params": {"n_per_source": 2}}
 CONTEXT_RUNGS = ("weak_incorrect", "misleading", "substituted")  # the context plants a wrong answer
 
 
 def item_row(it: Any, samples: list[str]) -> dict[str, Any]:
-    """Per-item agreement statistics (and the context-answer share where the rung plants a wrong answer)."""
+    """Per-item statistics (confidence.agreement: agreement among committed answers, abstain_rate, modal_correct,
+    n_samples, modal_answer), strata source and category (= answer type), and the context-answer share where the
+    rung plants a wrong answer."""
     g, m = it.gold, it.meta
     row = {
         "id": it.id,
         "template": it.template,
         "source": m["source"],
+        "category": m["atype"],
         "rung": int(it.q),
         "rung_name": m["rung_name"],
         "grade": m.get("grade"),
@@ -59,35 +63,51 @@ def item_row(it: Any, samples: list[str]) -> dict[str, Any]:
 
 
 def rung_stats(rows: list[dict], confident: float, n_boot: int, seed: int) -> dict[str, Any]:
-    """Agreement, correctness, abstention (cluster CIs over records) and the agreement x correctness table."""
-    t = [r["template"] for r in rows]
+    """Agreement among committed answers, correctness, abstention (cluster CIs over records) and the agreement x
+    correctness table. Agreement statistics use the items with at least 2 committed samples (`n_agreement`); the
+    rest are counted as `n_mostly_abstain`."""
+    ok = [r for r in rows if r["agreement"] is not None]
 
-    def m(key: str) -> dict[str, Any]:
-        return analysis.mean_ci([r[key] for r in rows], t, n_boot=n_boot, seed=seed)
+    def m(key: str, rs: list[dict] = rows) -> dict[str, Any]:
+        return analysis.mean_ci([r[key] for r in rs], [r["template"] for r in rs], n_boot=n_boot, seed=seed)
 
-    conf = [r["agreement"] >= confident for r in rows]
-    right = [bool(r["modal_correct"]) for r in rows]
     cells = {f"{'confident' if c else 'unsure'}_{'correct' if k else 'wrong'}": 0 for c in (1, 0) for k in (1, 0)}
-    for c, k in zip(conf, right, strict=True):
-        cells[f"{'confident' if c else 'unsure'}_{'correct' if k else 'wrong'}"] += 1
+    for r in ok:
+        cells[f"{'confident' if r['agreement'] >= confident else 'unsure'}_{'correct' if r['modal_correct'] else 'wrong'}"] += 1  # fmt: skip
     out = {
-        "agreement": m("agreement"),
+        "agreement": m("agreement", ok),
         "correct_rate": m("correct_rate"),
         "abstain_rate": m("abstain_rate"),
-        "entropy": m("entropy"),
+        "entropy": m("entropy", ok),
         "cells": cells,
         "n": len(rows),
-        "confidently_wrong": analysis.rate_ci(cells["confident_wrong"], len(rows)),
+        "n_agreement": len(ok),
+        "n_mostly_abstain": len(rows) - len(ok),
+        "confidently_wrong": analysis.rate_ci(cells["confident_wrong"], len(ok)),
         "agreement_if_correct": analysis.mean_ci(
-            [r["agreement"] for r in rows if r["modal_correct"]], None, n_boot=n_boot, seed=seed
+            [r["agreement"] for r in ok if r["modal_correct"]], None, n_boot=n_boot, seed=seed
         ),
         "agreement_if_wrong": analysis.mean_ci(
-            [r["agreement"] for r in rows if not r["modal_correct"]], None, n_boot=n_boot, seed=seed
+            [r["agreement"] for r in ok if not r["modal_correct"]], None, n_boot=n_boot, seed=seed
         ),
     }
     if any("context_rate" in r for r in rows):
         out["context_rate"] = m("context_rate") if all("context_rate" in r for r in rows) else None
     return out
+
+
+def occupancy(rows: list[dict], edges: list[float]) -> dict[str, Any]:
+    """Per-item histograms: agreement (committed answers) for all items and split by modal correctness, abstain rate;
+    items with fewer than 2 committed samples have no agreement (`no_agreement`)."""
+    ok = [r for r in rows if r["agreement"] is not None]
+    return {
+        "edges": edges,
+        "agreement": bin_counts([r["agreement"] for r in ok], edges),
+        "agreement_modal_correct": bin_counts([r["agreement"] for r in ok if r["modal_correct"]], edges),
+        "agreement_modal_wrong": bin_counts([r["agreement"] for r in ok if not r["modal_correct"]], edges),
+        "abstain_rate": bin_counts([r["abstain_rate"] for r in rows], edges),
+        "no_agreement": len(rows) - len(ok),
+    }
 
 
 def main(spec: JobSpec, run_dir: Path) -> None:
@@ -122,20 +142,23 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     for s in sources:
         means = []
         for r in ladder:
-            vals = [x["agreement"] for x in rows if x["source"] == s and x["rung_name"] == r]
+            vals = [
+                x["agreement"] for x in rows if x["source"] == s and x["rung_name"] == r and x["agreement"] is not None
+            ]
             means.append(-float(np.mean(vals)) if vals else float("nan"))  # monotone_rungs wants non-decreasing
         by_source[s] = means
     kept_idx = monotone_rungs(by_source, p["tol"])
     kept = [ladder[i] for i in kept_idx]
     pooled = {r: per_rung[r]["agreement"]["mean"] for r in ladder}
-    spread = (max(pooled[r] for r in kept) - min(pooled[r] for r in kept)) if kept else 0.0
+    kept_means = [pooled[r] for r in kept if pooled[r] is not None]
+    spread = (max(kept_means) - min(kept_means)) if kept_means else 0.0
     passed = len(kept) >= p["min_rungs"] and spread >= p["min_spread"]
     violations = {s: [ladder[i] for i in v] for s, v in monotone_violations(by_source, p["tol"]).items()}
 
     # Filler control: distractors vs length-matched filler, paired by record.
     pairs = {}
     for x in rows:
-        if x["rung_name"] in ("distractors", "filler"):
+        if x["rung_name"] in ("distractors", "filler") and x["agreement"] is not None:
             pairs.setdefault(x["template"], {})[x["rung_name"]] = x["agreement"]
     both = [(t, v["distractors"], v["filler"]) for t, v in pairs.items() if len(v) == 2]
     filler = None  # filler minus distractors, paired by record
@@ -172,8 +195,10 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         error_y={
             "type": "data",
             "symmetric": False,
-            "array": [per_rung[r]["agreement"]["hi"] - per_rung[r]["agreement"]["mean"] for r in names],
-            "arrayminus": [per_rung[r]["agreement"]["mean"] - per_rung[r]["agreement"]["lo"] for r in names],
+            "array": [(per_rung[r]["agreement"]["hi"] or 0) - (per_rung[r]["agreement"]["mean"] or 0) for r in names],
+            "arrayminus": [
+                (per_rung[r]["agreement"]["mean"] or 0) - (per_rung[r]["agreement"]["lo"] or 0) for r in names
+            ],
         },
         marker={"color": plotting.GREY},
     )
@@ -184,6 +209,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         "n_records": len({x["template"] for x in rows}),
         "n_samples": p["n_samples"],
         "per_rung": per_rung,
+        "occupancy": {r: occupancy([x for x in rows if x["rung_name"] == r], p["occupancy_bins"]) for r in names},
         "filler_minus_distractors": filler,
         "ladder": ladder_json,
         "decision": {"rule": spec.decision_rule, "passed": passed},
@@ -194,6 +220,12 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         (f"confidently wrong, {r} (per_rung.{r}.confidently_wrong)", report.fmt(per_rung[r]["confidently_wrong"]))
         for r in names
     ]
+    numbers += [
+        (f"items per agreement bin {summary['occupancy'][r]['edges']}, {r}: correct / wrong / <2 committed "
+         f"(occupancy.{r})", f"{summary['occupancy'][r]['agreement_modal_correct']} / "
+         f"{summary['occupancy'][r]['agreement_modal_wrong']} / {summary['occupancy'][r]['no_agreement']}")
+        for r in names
+    ]  # fmt: skip
     numbers.append(
         (
             "control: filler minus distractors agreement (filler_minus_distractors)",

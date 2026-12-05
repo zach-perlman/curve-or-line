@@ -1,0 +1,61 @@
+# Lists harvest, lookup control (review 3): canonical and alphabetical exhaustion, the same balanced levels.
+id: harvest_lists_lookup_qwen36_pilot
+exp: exp10_harvest
+model: qwen3.6-27b
+confirmatory: false
+question: >-
+  The lookup control for the lists harvest: right after item e of a closed set listed in canonical or alphabetical
+  order (prefilled; conditions exp04 kept), where the last item's identity tells items left, what do Qwen3.6-27B's
+  activations look like for items left 0..6, at every layer?
+why_it_matters: >-
+  In a memorised sequence the boundary is a lookup ("Neptune is last"), not a count. If the primary (any-order,
+  instructed) geometry looks like this one, the countdown reading is in doubt; if they differ, the count is real.
+hypotheses:
+  lookup_decodable:
+    prediction: items left is decodable here at least as well as in the primary harvest (identity carries it)
+    numbers: {max_dev_cv_r2: ">= primary"}
+    prior: 0.6
+decision_rule: >-
+  Usable iff exp04 passed, every level 0..6 has >= 30 rows (summary.json per_level.<left>.rows) and the leakage check
+  passed; otherwise widen the pools or reps in a new spec. lookup_decodable is read off exp11 beside the primary run.
+controls:
+  - "balance: only lists with K > 6 (sets: 7, 8, 9, 10, 12 and 50 items; instructed K 7..12), each cut once at every items-left level 0..6"
+  - only the (set, order, format) conditions exp04 kept (task_params.kept_from); the primary harvest is jobs/exp10_harvest/lists_qwen36_pilot.yaml
+  - p_end counts ".", "\n\n" and end of turn as ending and, in comma lists, " and" as near-end (readouts.list_end_readout)
+  - the top level (6) set aside as extrapolation, then 1 and 4 held out of all fitting
+  - neutral prompts as the whitener reference and the ACE "off" class
+n:
+  rows_per_level: about 30-40 (one per kept canonical / alphabetical condition with K > 6)
+  levels: 7
+seeds: [0]
+sesoi: {half_gap: 0.5}
+kl_budgets: [0.05, 0.2]
+layer_rule: decided by exp12 pick (not run for lists yet)
+pilot_history: []
+deviations: []
+gpu_gb: 70  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
+params:
+  task: lists
+  task_params:
+    kinds: [exhaustion]
+    orders: [canonical, alphabetical]
+    formats: [bullets, commas]
+    n_any: 3
+    instructed_K: [7, 8, 9, 10, 11, 12]
+    instructed_reps: 1
+    readouts: [decision]
+    max_left: 6
+    kept_from: results/exp04_lists_gate/*_lists_gate_qwen36
+  where: {meta.role: lookup_control, meta.readout: decision}
+  read: decision
+  level_key: items_left
+  level_range: [0, 6]
+  layers: all
+  readouts: [p_end]
+  split: {every: 3, offset: 1, extrap: max, dev_frac: 0.3, dev_by: item}
+  cluster: template  # the closed set or open pool
+  strata: meta.order
+  neutral_positions: 16
+  bs: 8
+  smoke_params:
+    task_params: {sets: [days, planets], formats: [bullets], kept_from: null}

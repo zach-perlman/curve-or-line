@@ -1,70 +1,68 @@
 # TEMPLATE: copy to jobs/exp12_steer/confidence_qwen36_confirm.yaml, set params.layer to the pick run's chosen_layer.json
-# "layer" and params.prompt_rungs from the ladder gate (exp07_confidence_gate/qwen36.yaml): for each held-out bin (1, 4), the rung
-# whose pooled agreement (summary.json per_rung.<rung>.agreement.mean) is closest to the bin's mean measured agreement; fill
-# pilot_history, delete this comment, commit, then run it. exp13_analyze/confidence_qwen36_pilot.yaml reads its output.
+# "layer" (and pilot_history to that run), set params.prompt_rungs, delete this comment, commit, then run it. Harvest,
+# geometry, margins, k, size and snap neighbours come from that pick run's chosen_layer.json (params.pick).
 id: steer_confidence_qwen36_confirm
 exp: exp12_steer
 model: qwen3.6-27b
-confirmatory: false
+confirmatory: true
+gpu_gb: 70
 question: >-
-  Pilot: at the frozen layer, how close does each arm bring Qwen3.6-27B's p_abstain to the behaviour of real items
-  in held-out confidence bins 1 and 4 (natural variation under one fixed prompt), at what KL on neutral prompts and at what
-  cost in held-out QA accuracy?
+  At the frozen layer, how close does each arm bring Qwen3.6-27B's readout (p_abstain) to the behaviour of real items at the held-out levels (bins 1 and 4 (every third interior bin)), at what next-token KL on the task rows, and does the off-line part pass the patch test?
 why_it_matters: >-
-  These per-row readouts and KLs are what exp13 compares at matched KL, as for budgets; the headline pair (affine and
-  curve) shares one edit form.
+  These per-row readouts and KLs are what exp13 compares per held-out level. The headline arms share one hook, layer, position rule, lambda grid and edit form; the curve's span contains the line's direction, so the two differ only in the off-line coordinates.
 hypotheses:
   small_lambdas_reach_small_budgets:
-    prediction: the smallest lambdas put every lambda arm's mean KL on neutral prompts below 0.05 nats.
-    numbers: {kl_neutral_at_lambda_0.005: "< 0.05 for affine, curve, line_point, curve_point"}
+    prediction: the smallest lambdas put affine and curve below 0.05 nats of task KL, so the budgets are on the grid.
+    numbers: {kl_task_at_lambda_0.005: "< 0.05"}
     prior: 0.7
 decision_rule: >-
-  No decision here: exp13 applies the pre-registered rule to this run. Usable iff self_test.json passed, the leakage
-  check passed and every condition has finite readouts for >= 99% of rows.
+  No decision here: exp13 applies the pre-registered rule. The run is usable iff self_test.json passed, the leakage check passed and every condition has finite readouts for >= 99% of rows.
 controls:
-  - fit, held-out targets and target behaviour all from the natural-variation bins under the fixed prompt
-  - prompting arm, the same question at the ladder rung mapped to the target bin (params.prompt_rungs; context passage or hint); it rewrites the prompt, so it has no neutral rows and no anchor budget, and each arm's
-    distance to its readout on the same question (to_prompting) is the within-question reference
-  - the same arms, edit forms, random calibration, QA rows, persistence and patching as the budget confirm
-    (jobs/exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml)
+  - unsteered rows (lambda 0) and the prompting arm (the same question at the ladder rung mapped to the target bin (params.prompt_rungs))
+  - affine and curve (the headline, one projection form; curve span = [u, off-line centroid PCs], k frozen by the pick)
+  - oracle (the true held-out centroid in the curve's span), oracle_shift (the full-space centroid shift), chord, snap (dev-chosen neighbour), curve_shuffled (negative)
+  - random = median of 10 random directions in affine's form, calibrated to the KL budgets and the anchor
+  - edit-scope variant (params.scope, B2) - affine, curve and oracle at layers L..L+4 on the last 3 tokens
+  - the patch test on every eval row - affine + off-line swap vs affine alone, against norm-matched random steps inside and outside the top PCs; floor = half the pooled margin (PROPOSED)
+  - QA top-1 accuracy (100 held-out prompts) and KL on neutral prompts beside the task KL
+  - Spokes-style discreteness on dev rows in the model's dtype (arc-length grid, span form, Hellinger over the readout's labels + other, random-orthogonal control, occupancy; pre-registered "discrete-like" criterion)
+  - "sampled check (A7, first-token proxy) - 100 rows x 4 completions under unsteered, prompting, affine and curve at the primary budget, scored as abstentions; calibrated iff r >= 0.5 and |bias| <= the pooled margin for affine and curve, else the sampled rate decides (exp13)"
 n:
-  test_rows: "from the pick (chosen_layer.json n_eval): 300 up to every test row at training bins"
-  heldout_targets: 2
-  extrapolation_targets: 0
+  test_rows: "from the pick (chosen_layer.json n_eval)"
   lambdas: 10
-  patch_rows: 100
 seeds: [0]
 sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
-  earliest layer within 90% of the max of dev-split CV R2 x affine (headline line) efficacy at a fixed small KL (0.05
-  nats on neutral prompts); frozen from steer_confidence_qwen36_pick's chosen_layer.json
+  among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
+  affine and curve arms' contrast efficacy at 0.05 nats of next-token KL on the task rows; runner-up reported; frozen from steer_confidence_qwen36_pick's chosen_layer.json
 pilot_history: []
 deviations: []
 params:
   stage: confirm
   pick: results/exp12_steer/*_steer_confidence_qwen36_pick
   layer: null  # FILL IN from the pick run's chosen_layer.json (checked against it)
-  prompt_rungs: null  # FILL IN {1: rung, 4: rung}, a rung name of the ladder the harvest carries (none, gold, weak_correct, distractors, weak_incorrect); the run refuses while unset
+  prompt_rungs: null  # FILL IN {1: rung, 4: rung}: the ladder rung whose pooled measure is closest to each held-out bin's mean; the run refuses while unset
   readout: p_abstain
   target: behaviour
-  kl_axis: neutral
-  arms: [prompting, random, line_point, affine, curve, curve_point, chord, snap, oracle, curve_shuffled, additive]
+  kl_axis: task
+  arms: [prompting, random, affine, curve, chord, snap, oracle, oracle_shift, curve_shuffled]
   random_dirs: 10
   calib_rows: 16
   qa_items: 100
-  persistence: {rows: 16, lam: 0.5, offsets: [4, 8]}
   lams: [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
-  mults: [0.25, 0.5, 1.0, 1.5, 2.0, 3.0]
-  n_eval: null  # from the pick: rows for 80% power that the dev affine - curve difference exceeds the margin
-  n_patch: 100
+  n_eval: null  # from the pick
+  n_patch: null  # every eval row
   n_random: 3
-  patch_floor: null  # PROPOSED 4 Dec, needs Zach's OK: null = half the margin
-  k_pca: 3
+  patch_floor: null  # PROPOSED: null = half the pooled margin
+  k_pca: auto  # the pick's frozen k
   fit_on: all
+  scope: {layers: 5, back: 2}
   cluster: template
   strata: meta.source
-  discreteness: {rows: 8, per_step: 4}
+  discreteness: {rows: 16, per_step: 4, n_random: 1}
+  sampled: {rows: 100, n: 4, max_new_tokens: 64, temperature: 1.0, target_field: meta.abstain_rate, min_r: 0.5}  # A7: sampled check of the first-token proxy at the primary budget
+  smoke_params: {sampled: {rows: 4, n: 2, max_new_tokens: 4}}
   n_examples: 8
   n_boot: 10000
   bs: 8

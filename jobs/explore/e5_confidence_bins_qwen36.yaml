@@ -1,0 +1,35 @@
+# E5 (strategy review 3): how many confidence items land in the middle bins, exploratory. About 10-15 min (vLLM).
+id: e5_confidence_bins_qwen36
+exp: exp07_confidence_gate
+model: qwen3.6-27b
+confirmatory: false
+explore: true
+question: >-
+  Exploratory: under the fixed "no context" abstain prompt, 20 samples each, how are 300 TriviaQA / PopQA / NQ-Swap
+  items spread over agreement among committed answers (split by modal correctness) and over abstention rate on
+  Qwen3.6-27B? How many reach the middle bins, and how many never commit twice?
+why_it_matters: >-
+  The confidence geometry bins items by natural variation under one prompt; if the middle bins stay nearly empty
+  (or the model mostly abstains) the rung cannot run at the planned n. This decides between confidence and refusal for
+  rung 2 (its refusal twin is e5_refusal_bins_qwen36).
+decision_rule: >-
+  None (exploratory): summary.json occupancy.none (items per agreement bin for modal-correct and modal-wrong items,
+  items with < 2 committed samples, abstention histogram) goes into the week-1 exploration memo.
+controls:
+  - abstentions are their own measure, never an answer class (confidence.agreement)
+n: {items: 300, samples_per_item: 20}
+seeds: [0]
+sesoi: {points: 10}
+layer_rule: "n/a: unsteered vLLM sampling only"
+gpu_gb: 90  # vLLM sampling share (sample.py derives gpu_memory_utilization from it)
+params:
+  task_params:
+    n_per_source: 100
+    rungs: [none]
+    paths: {triviaqa: null, popqa: null, nqswap: null}
+    cache_dir: data/raw
+  n_samples: 20
+  temperature: 1.0
+  max_tokens: 32
+  max_model_len: 8192
+  n_boot: 2000

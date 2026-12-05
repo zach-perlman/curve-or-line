@@ -1,14 +1,21 @@
-"""Job runner: one committed YAML job spec in, one never-overwritten run directory out.
+"""Job runner: one YAML job spec in, one never-overwritten run directory out.
 
     uv run python -m curveline.run jobs/<exp>/<id>.yaml [--smoke]
 
-Run dir: results/<exp>/<YYYYmmdd-HHMMSS>_<id>/ (smoke runs: cache/smoke/<exp>/...), created with exist_ok=False.
+Run dir: <base>/<exp>/<YYYYmmdd-HHMMSS>_<id>/, created with exist_ok=False, where <base> is
+    results/        a real run: refuses a dirty tree (results/, runs/, cache/ and log/ aside) and an uncommitted spec
+    runs/explore/   a spec with `explore: true` (never confirmatory): runs from a dirty tree or an uncommitted spec, and
+                    then saves git_status.txt and git_diff.patch (tracked changes plus untracked source files) beside
+                    the manifest so the run can be rebuilt
+    cache/smoke/    --smoke: no git checks, spec.smoke set (scripts shrink their n)
+Files:
     manifest.json  written BEFORE the experiment starts: spec, spec sha256, git sha + dirty flag, model key + revision,
-                   package versions, host, argv, start time
-    done.json      written after it ends: end time, seconds, status ("ok" | "error") and the error
+                   package versions, host, argv, start time, explore, gpu_gb
+    done.json      written after it ends: end time, seconds, status ("ok" | "error"), the error, and gpu_peak_gb (the
+                   torch allocator's peak, when the job used CUDA itself; calibrates gpu_gb)
     ...            whatever scripts/<exp>.py:main(spec, run_dir) writes
-A real run refuses a dirty tree (results/, cache/ and log/ aside) and a spec that is not committed; --smoke skips both
-checks, sets spec.smoke (scripts shrink their n) and writes under cache/smoke/.
+gpu_gb (GiB; 0 = CPU only) is the job's peak GPU memory. run.py exports it for sample.run_vllm (vLLM's share of the
+card) and, under the lanes runner (curveline.lanes), caps the job's torch allocator at it (curveline.gpu).
 """
 
 from __future__ import annotations
@@ -17,6 +24,7 @@ import argparse
 import datetime as dt
 import importlib.util
 import logging
+import os
 import platform
 import random
 import re
@@ -33,10 +41,12 @@ import numpy as np
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from curveline import io
+from curveline import gpu, io
 from curveline.models import MODELS, pinned
 
-UNTRACKED_OUTPUTS = ("results", "cache", "log")  # never make a tree dirty: earlier runs' outputs live here
+UNTRACKED_OUTPUTS = ("results", "runs", "cache", "log")  # never make a tree dirty: earlier runs' outputs live here
+SNAPSHOT_DIRS = ("src", "scripts", "jobs", "configs", "tests", "infra")  # untracked files saved by dirty explore runs
+SNAPSHOT_MAX_BYTES = 1_000_000
 PACKAGES = (
     "torch",
     "transformers",
@@ -88,6 +98,8 @@ class JobSpec(BaseModel):
     pilot_history: list[Any] = Field(default_factory=list)
     deviations: list[Deviation] = Field(default_factory=list)
     params: dict[str, Any] = Field(default_factory=dict)
+    explore: bool = False  # exploratory: runs/explore/, dirty tree allowed (and saved), never confirmatory
+    gpu_gb: float | None = None  # peak GPU memory in GiB (0 = CPU only); None = unknown, so it runs alone in lanes
     smoke: bool = False  # set by the runner (--smoke), never in the YAML
 
     @field_validator("id")
@@ -128,12 +140,21 @@ class JobSpec(BaseModel):
             raise ValueError("at least one seed")
         return v
 
+    @field_validator("gpu_gb")
+    @classmethod
+    def _gpu_gb(cls, v: float | None) -> float | None:
+        if v is not None and not 0 <= v <= gpu.MAX_GB:
+            raise ValueError(f"gpu_gb is the job's peak GPU memory in GiB, 0 (CPU only) to {gpu.MAX_GB}, got {v}")
+        return v
+
     @model_validator(mode="after")
     def _confirmatory(self) -> JobSpec:
         needed = ("hypotheses", "decision_rule", "controls", "n", "sesoi", "kl_budgets", "layer_rule")
         missing = [k for k in needed if not getattr(self, k)]
         if self.confirmatory and missing:
             raise ValueError(f"a confirmatory job needs {missing}")
+        if self.confirmatory and self.explore:
+            raise ValueError("an explore job is never confirmatory: set confirmatory: false or drop explore: true")
         return self
 
 
@@ -170,7 +191,7 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def git_state(root: Path) -> dict[str, Any]:
-    """HEAD sha and whether the tree differs from it (untracked files included; results/, cache/, log/ ignored)."""
+    """HEAD sha and whether the tree differs from it (untracked files included; UNTRACKED_OUTPUTS ignored)."""
     excludes = [f":(exclude){d}" for d in UNTRACKED_OUTPUTS]
     status = _git(root, "status", "--porcelain", "--", ".", *excludes).stdout.strip()
     return {"sha": _git(root, "rev-parse", "HEAD").stdout.strip(), "dirty": bool(status), "status": status}
@@ -187,6 +208,19 @@ def check_committed(spec_path: Path, root: Path) -> None:
         raise SystemExit(f"the git tree is dirty; commit or stash first (or use --smoke):\n{state['status']}")
 
 
+def save_tree_state(root: Path, run_dir: Path, state: dict[str, Any]) -> None:
+    """For a run from a dirty tree: git status, and a patch of the tracked changes against HEAD plus every untracked
+    source file (SNAPSHOT_DIRS, under SNAPSHOT_MAX_BYTES), so `git apply` on the recorded sha rebuilds the tree."""
+    io.atomic_write_text(run_dir / "git_status.txt", state["status"] + "\n")
+    excludes = [f":(exclude){d}" for d in UNTRACKED_OUTPUTS]
+    parts = [_git(root, "diff", "--binary", "HEAD", "--", ".", *excludes).stdout]
+    untracked = _git(root, "ls-files", "--others", "--exclude-standard", "--", *SNAPSHOT_DIRS).stdout.split()
+    for rel in untracked:
+        if (root / rel).is_file() and (root / rel).stat().st_size <= SNAPSHOT_MAX_BYTES:
+            parts.append(_git(root, "diff", "--binary", "--no-index", "--", "/dev/null", rel).stdout)
+    io.atomic_write_text(run_dir / "git_diff.patch", "".join(parts))
+
+
 def package_versions() -> dict[str, Any]:
     out: dict[str, Any] = {}
     for name in PACKAGES:
@@ -197,8 +231,14 @@ def package_versions() -> dict[str, Any]:
     import torch
 
     out["torch_cuda"] = torch.version.cuda
-    out["gpu"] = torch.cuda.get_device_name(0) if torch.cuda.is_available() else None
+    card = gpu.query() if torch.cuda.is_available() else None  # nvidia-smi: no CUDA context in this process
+    out["gpu"] = card.name if card is not None else None
     return out
+
+
+def run_base(spec: JobSpec, root: Path) -> Path:
+    """Where a spec's runs go: cache/smoke/ (--smoke), runs/explore/ (explore: true) or results/."""
+    return root / ("cache/smoke" if spec.smoke else "runs/explore" if spec.explore else "results")
 
 
 def load_main(exp: str, root: Path) -> Callable[[JobSpec, Path], Any]:
@@ -218,20 +258,24 @@ def load_main(exp: str, root: Path) -> Callable[[JobSpec, Path], Any]:
 def start_run(spec: JobSpec, spec_path: Path, root: Path) -> Path:
     """Create the run dir (never an existing one) and write manifest.json into it."""
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    base = root / ("cache/smoke" if spec.smoke else "results") / spec.exp
-    run_dir = base / f"{stamp}_{spec.id}"
+    run_dir = run_base(spec, root) / spec.exp / f"{stamp}_{spec.id}"
     run_dir.mkdir(parents=True, exist_ok=False)  # runs are written once
     model = pinned(spec.model)
+    state = git_state(root)
+    if state["dirty"] and (spec.explore or spec.smoke):
+        save_tree_state(root, run_dir, state)
     io.write_json(
         run_dir / "manifest.json",
         {
             "id": spec.id,
             "exp": spec.exp,
             "smoke": spec.smoke,
+            "explore": spec.explore,
+            "gpu_gb": spec.gpu_gb,
             "spec": spec.model_dump(mode="json"),
             "spec_path": str(spec_path),
             "spec_sha256": io.sha256(spec_path),
-            "git": {k: v for k, v in git_state(root).items() if k != "status"},
+            "git": {k: v for k, v in state.items() if k != "status"},
             "model": {"key": model.key, "repo": model.repo, "revision": model.revision, "dtype": model.dtype},
             "packages": package_versions(),
             "host": platform.node(),
@@ -251,12 +295,14 @@ def run(spec_path: str | Path, *, smoke: bool = False, root: Path | None = None)
     spec = load_spec(spec_path)
     if smoke:
         spec = spec.model_copy(update={"smoke": True})
-    else:
+    elif not spec.explore:
         check_committed(spec_path, root)
     main = load_main(spec.exp, root)
     run_dir = start_run(spec, spec_path, root)
     log = get_logger(spec.exp)
     log.info(f"run dir: {run_dir}")
+    budget_before = os.environ.get(gpu.ENV_GPU_GB)
+    use_gpu_budget(spec, log)
     seed_everything(spec.seeds[0])
     t0, status, error = time.time(), "ok", None
     try:
@@ -265,6 +311,10 @@ def run(spec_path: str | Path, *, smoke: bool = False, root: Path | None = None)
         status, error = "error", "".join(traceback.format_exception(e))
         raise
     finally:
+        if budget_before is None:  # one job per process on the box; tests run several
+            os.environ.pop(gpu.ENV_GPU_GB, None)
+        else:
+            os.environ[gpu.ENV_GPU_GB] = budget_before
         io.write_json(
             run_dir / "done.json",
             {
@@ -272,14 +322,41 @@ def run(spec_path: str | Path, *, smoke: bool = False, root: Path | None = None)
                 "seconds": round(time.time() - t0, 1),
                 "status": status,
                 "error": error,
+                "gpu_peak_gb": gpu_peak_gb(),
             },
         )
         log.info(f"{status} in {time.time() - t0:.0f}s -> {run_dir}")
     return run_dir
 
 
+def use_gpu_budget(spec: JobSpec, log: logging.Logger) -> None:
+    """Export spec.gpu_gb for sample.run_vllm and, under the lanes runner (gpu.ENV_ENFORCE=1), cap the torch allocator
+    at it, so a job past its declaration fails alone instead of starving a neighbour."""
+    if spec.gpu_gb is None:
+        os.environ.pop(gpu.ENV_GPU_GB, None)
+        return
+    os.environ[gpu.ENV_GPU_GB] = str(spec.gpu_gb)
+    if os.environ.get(gpu.ENV_ENFORCE) == "1" and spec.gpu_gb > 0:
+        fraction = gpu.cap_torch_memory(spec.gpu_gb)
+        if fraction is None:
+            log.warning("torch has no lazy CUDA hook: gpu_gb is not enforced for this job")
+        else:
+            log.info(f"torch allocator capped at {fraction:.3f} of the card (gpu_gb {spec.gpu_gb})")
+
+
+def gpu_peak_gb() -> float | None:
+    """The torch allocator's peak reserved memory (GiB) in this process, or None if it never used CUDA."""
+    import torch
+
+    if not torch.cuda.is_initialized():
+        return None
+    return round(torch.cuda.max_memory_reserved() / 2**30 + gpu.CONTEXT_GB, 2)
+
+
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="python -m curveline.run", description="Run one committed job spec.")
+    parser = argparse.ArgumentParser(
+        prog="python -m curveline.run", description="Run one job spec (committed unless explore: true)."
+    )
     parser.add_argument("spec", type=Path, help="jobs/<exp>/<id>.yaml")
     parser.add_argument("--smoke", action="store_true", help="quick run: no git checks, spec.smoke=True, cache/smoke/")
     args = parser.parse_args(argv)

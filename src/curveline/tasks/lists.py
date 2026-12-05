@@ -1,10 +1,17 @@
 """List-end items: closed sets the model can enumerate, forced cuts after e items, and enumeration scoring.
 
 Quantity: items_left = K - e at the boundary right after item e (the prefill ends on the item text, before the
-separator, so the next token chooses between the separator and the end of the turn). Conditions cross
-order {canonical, alphabetical, any} with format {bullets, commas} (numbered is optional, meta only) and kind
-{exhaustion ("List all the planets..."), instructed ("List 5 US states...")}. Canonical order only exists for sets
-with a natural order (`ordered`); for sets whose natural order is alphabetical only "alphabetical" is built.
+separator, so the next token chooses between the separator and the end of the turn; readouts.p_end also counts "."
+and "\n\n" as ending and, in comma lists, " and" as near-end). Conditions cross order {canonical, alphabetical, any}
+with format {bullets, commas} (numbered is optional, meta only) and kind {exhaustion ("List all the planets..."),
+instructed ("List 5 US states...")}. Canonical order only exists for sets with a natural order (`ordered`); for sets
+whose natural order is alphabetical only "alphabetical" is built.
+Roles (meta.role, review 3): in canonical or alphabetical order items_left is fixed by which item came last in a
+memorised sequence (a lookup), so those are the "lookup_control"; any-order exhaustion (a random order prefilled)
+and instructed lists ("List K X", a random subset) need a count: "primary".
+Balance (params.max_left = L): only lists with K > L, cut at items_left = 0..L, so every level draws one cut from
+every list, i.e. the same mix of set sizes and sets at every level (without it only big sets reach high levels).
+params.kept ({set: ["order/format", ...]}, exp04's kept_sets.json) limits exhaustion items to the kept conditions.
 Scoring never deduplicates: omissions, extras and duplicates are reported separately.
 """
 
@@ -173,7 +180,20 @@ DEFAULTS: dict = {
     "instructed_reps": 1,  # random subsets per (pool, K, order, format)
     "e_min": 1,
     "readouts": ["decision", "stated_left"],
+    "max_left": None,  # balance: only lists with K > max_left, cut at items_left 0..max_left
+    "kept": None,  # {set: ["order/format", ...]}: exhaustion conditions to build (exp04 kept_sets.json)
 }
+
+
+def balanced(K: int, max_left: int | None) -> bool:
+    """Whether a list of K items reaches every level 0..max_left (balance; always without max_left)."""
+    return max_left is None or max_left < K
+
+
+def role(kind: str, order: str) -> str:
+    """ "primary" (any-order exhaustion, instructed lists: a count is needed) or "lookup_control" (canonical or
+    alphabetical exhaustion: the last item's identity gives items_left)."""
+    return "primary" if kind == "instructed" or order == "any" else "lookup_control"
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -329,11 +349,13 @@ def _cut_items(
     readouts: list[str],
     gold: dict,
     meta: dict,
+    max_left: int | None = None,
 ) -> list[Item]:
     K = len(order_list)
     text, ends = format_list(order_list, fmt)
     out = []
-    for e in range(e_min, K + 1):
+    lo = e_min if max_left is None else max(e_min, K - max_left)
+    for e in range(lo, K + 1):
         prefill = text[: ends[e - 1]] if e else ""
         lv: dict[str, float] = {"items_left": K - e, "K": K, "e": e}
         g = {**gold, "K": K, "order_list": order_list, "remaining": order_list[e:]}
@@ -363,21 +385,24 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
         for name in p["sets"]:
             cs = SETS[name]
             for order in p["orders"]:
-                if order == "canonical" and not cs.ordered:
+                if (order == "canonical" and not cs.ordered) or not balanced(cs.K, p["max_left"]):
                     continue
                 reps = p["n_any"] if order == "any" else 1
                 for rep in range(reps):
                     lst = ordered_members(cs.members, order, rng)
                     for fmt in p["formats"]:
+                        if p["kept"] is not None and f"{order}/{fmt}" not in p["kept"].get(name, []):
+                            continue
                         items += _cut_items(
                             base_id=f"lists-exh-{name}-{order}{rep}-{fmt}", template=name,
                             user=user_prompt(cs.ask, order, fmt, cs), order_list=lst, fmt=fmt, e_min=p["e_min"],
                             readouts=p["readouts"], gold={"members": list(cs.members), "aliases": cs.aliases},
-                            meta={"kind": "exhaustion", "set": name, "order": order, "rep": rep},
+                            meta={"kind": "exhaustion", "set": name, "order": order, "rep": rep,
+                                  "role": role("exhaustion", order)}, max_left=p["max_left"],
                         )  # fmt: skip
     if "instructed" in p["kinds"]:
         for pool in p["instructed_pools"]:
-            for K in p["instructed_K"]:
+            for K in [K for K in p["instructed_K"] if balanced(K, p["max_left"])]:
                 for order in ("alphabetical", "any"):
                     for rep in range(p["instructed_reps"]):
                         members = [POOLS[pool][i] for i in rng.choice(len(POOLS[pool]), K, replace=False)]
@@ -388,7 +413,8 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
                                 template=f"pool:{pool}", user=user_prompt(f"List {K} {pool}", order, fmt),
                                 order_list=lst, fmt=fmt, e_min=p["e_min"], readouts=p["readouts"],
                                 gold={"members": list(POOLS[pool]), "aliases": {}},
-                                meta={"kind": "instructed", "set": pool, "order": order, "rep": rep},
+                                meta={"kind": "instructed", "set": pool, "order": order, "rep": rep,
+                                      "role": role("instructed", order)}, max_left=p["max_left"],
                             )  # fmt: skip
     return items
 

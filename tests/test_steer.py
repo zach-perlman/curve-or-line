@@ -132,7 +132,7 @@ def test_affine_arm_moves_only_the_u_coordinate_and_costs_neutral_rows_what_the_
     train = np.isin(lv, [0, 2, 3, 5, 6])
     ref = np.r_[np.zeros(train.sum(), bool), np.ones(100, bool)]
     f = steer.fit(np.vstack([task[train], neut]), np.r_[lv[train], np.full(100, np.nan)], ref_mask=ref)
-    affine, line = steer.arm_fn(f, "affine", 4.0, 1.0), steer.arm_fn(f, "line_point", 4.0, 1.0)
+    affine, line = steer.arm_fn(f, "affine", 4.0, 1.0), steer.replace_fn(steer.target(f, "line_point", 4.0), 1.0)
     u = f.direction
     for rows in (neut, task[lv == 2]):
         da, dl = affine(rows) - rows, line(rows) - rows
@@ -191,13 +191,15 @@ def test_edits_on_torch_keep_type_and_dtype() -> None:
     assert torch.allclose(steer.add_fn(np.ones(4), 2.0)(h), h + 2.0)
     X, q = _line_data(np.arange(6), d=6)
     f = steer.fit(X + np.random.default_rng(0).normal(size=X.shape), q)
-    suff, nec = steer.offline_fns(f, X[0])
+    off = steer.offline_basis(f)
     hn = np.random.default_rng(1).normal(size=(5, 6)).astype(np.float32)
-    assert np.allclose(suff(torch.from_numpy(hn)).numpy(), suff(hn), atol=1e-5)
-    assert np.allclose(nec(torch.from_numpy(hn)).numpy(), nec(hn), atol=1e-5)
+    for fn in (steer.span_fn(off, X[0], 1.0), steer.matched_fn(off, X[0], np.eye(6)[0]),
+               steer.compose(steer.arm_fn(f, "affine", 2.5, 1.0), steer.span_fn(off, X[0], 1.0))):  # fmt: skip
+        assert np.allclose(fn(torch.from_numpy(hn)).numpy(), fn(hn), atol=1e-5)
 
 
-def test_offline_fns_swap_only_the_offline_component() -> None:
+def test_curve_span_contains_the_line_and_the_offline_basis_is_its_rest() -> None:
+    """C1: span = [u, off-line centroid PCs]; offline_basis = the rows after u; the swap moves only those coordinates."""
     rng = np.random.default_rng(0)
     X = rng.normal(size=(600, 12))
     q = np.repeat(np.arange(6.0), 100)
@@ -205,44 +207,42 @@ def test_offline_fns_swap_only_the_offline_component() -> None:
     X[:, 1] += 2 * np.sin(q)
     X[:, 2] += 2 * np.cos(q)
     f = steer.fit(X, q, k_pca=3)
+    assert np.allclose(f.pca[0], f.direction) and np.allclose(f.pca @ f.pca.T, np.eye(3), atol=1e-10)
     B = steer.offline_basis(f)
-    assert B.shape == (2, 12)
-    assert np.allclose(B @ B.T, np.eye(2), atol=1e-10)
-    assert np.allclose(B @ f.direction, 0, atol=1e-10)
-    assert np.allclose(B - (B @ f.pca.T) @ f.pca, 0, atol=1e-10)  # inside the top-k centroid PCs
+    assert B.shape == (2, 12) and np.allclose(B @ f.direction, 0, atol=1e-10)
     target_acts = X[q == 5][:4]
-    suff, nec = steer.offline_fns(f, target_acts)
     h = X[q == 0][:4]
-    hs, hn = suff(h), nec(h)
+    hs = steer.span_fn(B, target_acts, 1.0)(h)
     assert np.allclose(hs @ B.T, target_acts @ B.T)
-    assert np.allclose(hn @ B.T, np.broadcast_to(f.mean @ B.T, (4, 2)))
-    for edited in (hs, hn):  # nothing outside the subspace moves
-        delta = edited - h
-        assert np.allclose(delta - (delta @ B.T) @ B, 0, atol=1e-10)
+    delta = hs - h
+    assert np.allclose(delta - (delta @ B.T) @ B, 0, atol=1e-10)  # nothing outside the off-line subspace moves
+    a, c = steer.arm_fn(f, "affine", 2.5, 1.0)(h), steer.arm_fn(f, "curve", 2.5, 1.0)(h)
+    assert np.allclose(a @ f.direction, c @ f.direction)  # the two headline arms agree on u: they differ off the line
+    line_only = steer.fit(X, q, k_pca=1)
+    assert line_only.pca.shape == (1, 12) and len(steer.offline_basis(line_only)) == 0
 
 
 @pytest.mark.parametrize("where", ["inside", "outside"])
-def test_random_subspace_control_has_the_same_dimension(where: str) -> None:
+def test_norm_matched_random_control(where: str) -> None:
+    """A1's control: a step of the off-line swap's size per row, along a seeded random direction off both spans."""
     rng = np.random.default_rng(0)
     X = rng.normal(size=(400, 80)) * np.linspace(3, 0.5, 80)
     q = np.repeat(np.arange(8.0), 50)
     X[:, 0] += q
     X[:, 5] += (q - 3.5) ** 2 / 4
     f = steer.fit(X, q, n_act_pcs=20)
-    target_acts = X[q == 7][:3]
+    off, t = steer.offline_basis(f), X[q == 7][:3].mean(0)
     h = X[q == 0][:3]
-    suff, nec = steer.random_subspace_fns(f, target_acts, rng=1, where=where)
-    delta = suff(h) - h
-    s = np.linalg.svd(np.vstack([suff(h) - h, nec(h) - h]), compute_uv=False)
-    rank = int(np.sum(s > 1e-8 * s[0]))
-    assert rank <= len(steer.offline_basis(f))
+    w = steer.random_direction(f, 1, where)
     _, sc, Vc = np.linalg.svd(f.centroids - f.mean, full_matrices=False)
     span = Vc[sc > 1e-10 * sc[0]]
-    assert np.allclose(delta @ span.T, 0, atol=1e-8)  # orthogonal to the centroid span
-    inside = np.linalg.norm(delta @ f.act_pcs.T) / np.linalg.norm(delta)
-    assert inside == pytest.approx(1.0 if where == "inside" else 0.0, abs=1e-6)
-    a, _ = steer.random_subspace_fns(f, target_acts, rng=1, where=where)
-    assert np.array_equal(a(h), suff(h))  # seeded
+    assert np.allclose(w @ span.T, 0, atol=1e-8) and np.allclose(f.pca @ w, 0, atol=1e-8)
+    assert np.linalg.norm(f.act_pcs @ w) == pytest.approx(1.0 if where == "inside" else 0.0, abs=1e-6)
+    moved = steer.matched_fn(off, t, w)(h) - h
+    swap = steer.span_fn(off, t, 1.0)(h) - h
+    assert np.allclose(np.linalg.norm(moved, axis=1), np.linalg.norm(swap, axis=1))  # norm-matched per row
+    assert np.allclose(moved - np.outer(moved @ w, w), 0, atol=1e-10)  # along w only
+    assert np.array_equal(steer.random_direction(f, 1, where), w)  # seeded
 
 
 def test_leakage_check() -> None:
@@ -272,7 +272,7 @@ def test_chord_and_snap_targets():
 
 def test_headline_curve_and_its_bounds_move_only_the_pca_span():
     """Round 3: the headline curve (and chord, snap) share the affine arm's projection form: only the coordinates in
-    the centroids' PCA span move, to the target point's; curve_point is the replacement form of the same point."""
+    the curve's span move, to the target point's; the replacement-form pair is gone (review 3)."""
     lv = np.repeat(np.arange(6.0), 20)
     rng = np.random.default_rng(0)
     X = rng.standard_normal((120, 10)) + np.outer(np.cos(lv), np.eye(10)[0]) + np.outer(np.sin(lv), np.eye(10)[1])
@@ -285,9 +285,9 @@ def test_headline_curve_and_its_bounds_move_only_the_pca_span():
         np.testing.assert_allclose(out @ P, np.broadcast_to(steer.target(f, arm, 2.5) @ P, (4, 10)), atol=1e-10)
     half = steer.arm_fn(f, "curve", 2.5, 0.5)(h)
     np.testing.assert_allclose(half, h + 0.5 * (steer.arm_fn(f, "curve", 2.5, 1.0)(h) - h), atol=1e-10)
-    point = steer.arm_fn(f, "curve_point", 2.5, 1.0)(h)
-    np.testing.assert_allclose(point, np.broadcast_to(steer.target(f, "curve", 2.5), (4, 10)), atol=1e-10)
-    assert set(steer.ARMS) == {"random", "line_point", "affine", "curve", "curve_point", "chord", "snap"}
+    with pytest.raises(ValueError):
+        steer.arm_fn(f, "curve_point", 2.5, 1.0)
+    assert set(steer.ARMS) == {"random", "affine", "curve", "chord", "snap"}
 
 
 def test_random_arm_is_affines_edit_along_a_random_direction():

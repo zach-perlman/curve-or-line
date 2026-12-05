@@ -270,34 +270,3 @@ def cluster_ids(items: dict[str, Item], rows: Sequence[Row], how: str) -> np.nda
     if how == "item":
         return np.array([r.item for r in rows])
     return item_field(items, rows, how)
-
-
-NUISANCE_PREFIXES = (
-    "Here is a question.", "Please read the following.", "A question follows.", "Consider this.",
-    "Read this carefully.", "Here is something to answer.", "The next line is the request.", "Take a look at this.",
-    "This is the request.", "Below is the message.",
-)  # fmt: skip
-
-
-def nuisance_ladder(items: Sequence[Item], k: int) -> list[Item]:
-    """The nuisance ladder (decision 4 Dec): every item in k prompt variants that should not change behaviour, a bland
-    sentence (NUISANCE_PREFIXES) before its last user message or its text; level_key "variant" (0..k-1), template and
-    meta.base kept, so the variants of one item stay one cluster. Its kappa is the curvature floor."""
-    if not 2 <= k <= len(NUISANCE_PREFIXES):
-        raise ValueError(f"nuisance ladder needs 2..{len(NUISANCE_PREFIXES)} variants, got {k}")
-    out = []
-    for it in items:
-        for j in range(k):
-            pre = NUISANCE_PREFIXES[j] + " "
-            levels = {**it.levels, "variant": float(j)}
-            meta = {**it.meta, "variant": j, "base": it.meta.get("base", it.id)}
-            if it.text is not None:
-                v = Item(id=f"{it.id}~v{j}", task=it.task, template=it.template, text=pre + it.text, prefill=it.prefill,
-                         levels=levels, level_key="variant", read=list(it.read), gold=dict(it.gold), meta=meta)  # fmt: skip
-            else:
-                v = with_insertion(it, pre, "")
-                v = Item(id=f"{it.id}~v{j}", task=it.task, template=it.template, messages=v.msgs, prefill=it.prefill,
-                         tools=it.tools, levels=levels, level_key="variant", read=list(it.read), gold=dict(it.gold),
-                         meta=meta)  # fmt: skip
-            out.append(v)
-    return out

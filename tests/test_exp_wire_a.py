@@ -108,8 +108,13 @@ def test_exp03_budget_gate(tmp_path, fake_load):
         assert c["verbal"]["n"] > 0 and c["p_call_k_eq_N"]["n"] > 0 and c["p_call_drop"]["n_a"] > 0
         assert c["free_over_budget"]["n"] == 2 and set(c["verdict"]) == {"p_call_usable", "verbal_usable"}
     assert s["forms"]["word"]["n"] == 2 and s["outcome"]
-    assert s["n_items"]["check"] > 0 and set(s["readouts"]) == {"p_call", "p_check", "stated_left"}
+    assert s["n_items"]["p_check"] > 0 and s["n_items"]["p_check_compete"] > 0 and s["n_items"]["p_forced"] > 0
+    assert set(s["readouts"]) == {"stated", "live", "used_only"}
+    assert set(s["readouts"]["stated"]) == {"p_call", "p_check", "p_check_compete", "p_forced", "stated_left"}
+    assert set(s["readouts"]["live"]) == {"p_call", "p_forced", "stated_left"}
+    assert set(s["readouts"]["used_only"]) == {"p_call", "stated_left"}
     assert "readout" in s["recommended_primary"] and "why" in s["recommended_primary"]
+    assert s["p_check_compete_normative_by_r"] and (run_dir / "readouts_by_r.html").exists()
     eps = io.read_jsonl(run_dir / "episodes.jsonl")
     assert len(eps) == 6 and all(e["messages"] for e in eps)
     note = (run_dir / "gate_note.md").read_text()
@@ -126,6 +131,8 @@ def test_exp04_lists_gate(tmp_path, fake_load):
     }
     assert s["count_correct"]["n"] == 2 and s["kept_conditions"]["n"] == 4 and s["verdict"]["passed"] is False
     assert len(io.read_jsonl(run_dir / "generations.jsonl")) == 2 + 4 + 1
+    assert set(s["primary"]) == {"sets", "K", "instructed_K", "passed_exhaustion", "passed_instructed"}
+    assert set(kept) >= {"kept", "primary_sets", "instructed_K"} and set(s["instructed_exact_by_K"]) == {"3"}
     assert "Three dumbest ways" in (run_dir / "gate_note.md").read_text()
 
 
@@ -160,21 +167,39 @@ def test_parked_rungs_are_marked_and_out_of_the_run_order():
         rel = str(path.relative_to(ROOT / "jobs"))
         parked = rel.startswith(PARKED)
         assert ("[PARKED]" in load_spec(path).question) == parked, rel
+        if load_spec(path).explore:  # exploratory jobs run from configs/plans, not the runbook's order
+            continue
         assert (f"JOB=jobs/{rel}" in runbook) != parked or "TEMPLATE" in rel or rel.startswith("exp00_sanity"), rel
 
 
 def test_gradedness_and_the_recommended_readout():
-    """Decision 4 Dec: exp03 reports how graded each readout is in r and recommends the primary."""
+    """Review 3: exp03 grades readouts on r >= 1 only and needs a gap next to each held-out level, so a step at
+    r = 0 fails; the primary follows the pre-registered order stated -> live -> forced choice -> stop."""
     spec = importlib.util.spec_from_file_location("exp03", ROOT / "scripts" / "exp03_budget_gate.py")
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    p = {"n_boot": 300, "monotone_tol": 0.02}
-    rows = [{"r": r, "template": f"t{j % 4}", "rise": 0.1 * r + 0.01 * (j % 3), "step": float(r > 0), "flat": 0.5}
-            for r in range(6) for j in range(12)]  # fmt: skip
-    rise, step, flat = (mod.gradedness(rows, k, p, 0) for k in ("rise", "step", "flat"))
-    assert rise["graded"] and rise["slope"]["lo"] > 0.09 and rise["monotone"]
-    assert step["monotone"] and not flat["graded"]
-    pick = mod.recommend({"p_call": step, "p_check": rise})
-    assert pick["readout"] == "p_check"  # its slope CI lies farther from 0
-    assert mod.recommend({"p_call": flat, "p_check": flat})["readout"] is None
+    p = {"n_boot": 300, "monotone_tol": 0.02, "heldout_r": [1, 4]}
+    rows = [{"r": r, "template": f"t{j % 4}", "rise": 0.1 * r + 0.01 * (j % 3), "step": float(r > 0), "flat": 0.5,
+             "fall": 1 - 0.1 * r + 0.01 * (j % 3), "kink": float(min(r, 3))}
+            for r in range(7) for j in range(12)]  # fmt: skip
+    rise, step, flat, fall, kink = (mod.gradedness(rows, k, p, 0) for k in ("rise", "step", "flat", "fall", "kink"))
+    assert (
+        rise["graded"]
+        and rise["slope"]["lo"] > 0.09
+        and rise["monotone"]
+        and set(rise["gaps"]) == {"2-1", "4-3", "5-4"}
+    )
+    assert fall["graded"] and fall["slope"]["hi"] < 0  # a falling readout's gaps point down
+    assert step["monotone"] and not step["graded"] and "0" not in step["by_r"]  # the step at r = 0 is not seen
+    assert not flat["graded"] and not kink["graded"] and not kink["gaps_ok"]  # flat from r = 3: no gap at r = 4
+    none = {"p_call": flat}
+    pick = mod.recommend({"stated": {"p_call": step, "p_check": rise}, "live": none})
+    assert pick == {**pick, "cue": "stated", "readout": "p_check"}
+    assert mod.recommend({"stated": {"p_call": flat, "p_check": rise, "p_check_compete": rise}})["cue"] == "stated"
+    assert mod.recommend({"stated": none, "live": {"p_call": rise}})["cue"] == "live"
+    fb = mod.recommend({"stated": {**none, "p_forced": flat}, "live": {**none, "p_forced": rise}})
+    assert (fb["cue"], fb["readout"]) == ("live", "p_forced") and "fallback" in mod.outcome(fb)
+    stop = mod.recommend({"stated": none, "live": none})
+    assert stop["readout"] is None and "stops" in mod.outcome(stop)
+    assert mod.compete_normative([1, 2, 4, 8, 9], [1, 7]) == {"1": 0.0, "2": 1 / 7, "4": 3 / 7, "8": 1.0, "9": 1.0}

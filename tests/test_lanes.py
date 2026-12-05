@@ -1,0 +1,344 @@
+"""curveline.lanes (plans, lanes, GPU admission, downloads, failures), curveline.gpu and vLLM's share of the card.
+
+The scheduler runs against a fake world: a clock, fake processes with set durations and exit codes, and a fake
+nvidia-smi whose used memory is the declared gpu_gb of the running jobs."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from curveline import gpu, io, lanes, sample
+from curveline.lanes import Lanes, fits, load_plan, model_table, references, session_models
+
+ROOT = Path(__file__).resolve().parents[1]
+TABLE = """\
+# key            disk  weights  sessions
+qwen3.5-0.8b      1.7   1.7     s1
+qwen3.6-27b      55.6  55.6     s1   # big
+gemma-2-9b       37.0  18.5     s1
+qwen3guard-gen-0.6b 1.5 1.5     s1
+gemma-4-31b-it   62.5  62.5     other
+"""
+
+
+def spec(id: str, model: str, gpu_gb: float | None, exp: str = "exp00_sanity", **extra: Any) -> dict:
+    d = {"id": id, "exp": exp, "model": model, "question": "q?", "why_it_matters": "w", **extra}
+    return d if gpu_gb is None else {**d, "gpu_gb": gpu_gb}
+
+
+SPECS = {
+    "jobs/exp00_sanity/small.yaml": spec("sanity_small", "qwen3.5-0.8b", 4),
+    "jobs/exp00_sanity/big.yaml": spec("sanity_big", "qwen3.6-27b", 62),
+    "jobs/exp00_sanity/g2.yaml": spec("sanity_g2", "gemma-2-9b", 22),
+    "jobs/explore/e1_budget.yaml": spec("e1_budget", "qwen3.6-27b", 70, "exp03_budget_gate", explore=True),
+    "jobs/explore/e2_harvest.yaml": spec("e2_harvest", "qwen3.6-27b", 64, "exp10_harvest", explore=True),
+    "jobs/explore/e2_probe.yaml": spec(
+        "e2_probe", "qwen3.6-27b", 0, "exp11_geometry", explore=True,
+        params={"harvest": "runs/explore/exp10_harvest/*_e2_harvest"},
+    ),
+}  # fmt: skip
+JOBS = [
+    "jobs/exp00_sanity/small.yaml",
+    "jobs/exp00_sanity/big.yaml",
+    "jobs/exp00_sanity/g2.yaml",
+    "jobs/explore/e1_*.yaml",
+    "jobs/explore/e2_*.yaml",
+]
+
+
+def write(path: Path, obj: Any) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(obj if isinstance(obj, str) else yaml.safe_dump(obj))
+    return path
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    write(tmp_path / "configs" / "prefetch.txt", TABLE)
+    for rel, d in SPECS.items():
+        write(tmp_path / rel, d)
+    return tmp_path
+
+
+def make_plan(root: Path, jobs: list | None = None, **kw: Any) -> Path:
+    return write(root / "configs" / "plans" / "p.yaml", {"session": "s1", "jobs": jobs or JOBS, **kw})
+
+
+class Proc:
+    def __init__(self, world: World, end: float, code: int, gb: float) -> None:
+        self.world, self.end, self.code, self.gb, self.pid = world, end, code, gb, None
+        self.returncode: int | None = None
+
+    def poll(self) -> int | None:
+        if self.returncode is None and self.world.t >= self.end:
+            self.returncode = self.code
+        return self.returncode
+
+
+class World:
+    """Fake clock, processes and nvidia-smi. Durations and exit codes by job id or model key."""
+
+    def __init__(self, durations: dict[str, float], codes: dict[str, int] | None = None, total: float = 140.0):
+        self.t, self.total, self.durations, self.codes = 0.0, total, durations, codes or {}
+        self.started: list[tuple[float, str, dict[str, str]]] = []
+        self.procs: list[Proc] = []
+
+    def clock(self) -> float:
+        return self.t
+
+    def popen(self, cmd: list[str], **kw: Any) -> Proc:
+        if cmd[1].endswith("prefetch.py"):
+            name, gb = cmd[-1], 0.0
+        else:
+            path = next(c for c in cmd if c.endswith(".yaml"))
+            d = yaml.safe_load(Path(path).read_text())
+            name, gb = d["id"], float(d.get("gpu_gb") or 0)
+        self.started.append((self.t, name, kw["env"]))
+        proc = Proc(self, self.t + self.durations.get(name, 1), self.codes.get(name, 0), gb)
+        self.procs.append(proc)
+        return proc
+
+    def query(self) -> gpu.Card:
+        used = sum(p.gb for p in self.procs if p.poll() is None)
+        return gpu.Card("H200", self.total, self.total - used, used)
+
+    def start(self, name: str) -> float:
+        return next(t for t, n, _ in self.started if n == name)
+
+    def env(self, name: str) -> dict[str, str]:
+        return next(e for _, n, e in self.started if n == name)
+
+
+def simulate(root: Path, world: World, plan: Path | None = None, **kw: Any) -> tuple[Lanes, dict]:
+    runner = Lanes(
+        load_plan(plan or make_plan(root), root),
+        root,
+        log_dir=root / "log" / "t",
+        smoke=True,  # no git checks in these trees
+        query=world.query,
+        popen=world.popen,
+        clock=world.clock,
+        out=lambda msg: None,
+        **kw,
+    )
+    for _ in range(1000):
+        if not runner.step():
+            break
+        world.t += 1
+    return runner, runner.summary()
+
+
+def states(summary: dict) -> dict[str, str]:
+    return {r["id"]: r["state"] for r in summary["jobs"]}
+
+
+def test_the_repo_prefetch_list_and_plans_load():
+    table = model_table(ROOT / "configs" / "prefetch.txt")
+    s1 = session_models("session1", ROOT / "configs" / "prefetch.txt")
+    assert s1[0] == "qwen3.5-0.8b" and "qwen3.6-27b" in s1 and "gemma-4-31b-it" in s1 and "qwen3-8b-base" in s1
+    assert "qwen3.8-27b" not in table and not {"qwen3.5-9b", "gemma-4-31b"} & set(s1)
+    assert round(sum(table[k].disk_gb for k in s1)) <= 180
+    for name in ("dryrun", "day1"):
+        raw = yaml.safe_load((ROOT / "configs" / "plans" / f"{name}.yaml").read_text())
+        assert set(raw) <= lanes.PLAN_KEYS and raw["session"] in ("dryrun", "session1")
+    assert load_plan(ROOT / "configs" / "plans" / "dryrun.yaml", ROOT).jobs[1].lane == "cpu"
+
+
+def test_plan_lanes_and_dependencies(root):
+    plan = load_plan(make_plan(root), root)
+    by = {j.id: j for j in plan.jobs}
+    assert [j.id for j in plan.jobs] == [
+        "sanity_small",
+        "sanity_big",
+        "sanity_g2",
+        "e1_budget",
+        "e2_harvest",
+        "e2_probe",
+    ]
+    assert {i: j.lane for i, j in by.items()} == {
+        "sanity_small": "small", "sanity_big": "big", "sanity_g2": "small",
+        "e1_budget": "big", "e2_harvest": "big", "e2_probe": "cpu",
+    }  # fmt: skip
+    assert by["e1_budget"].after == {"sanity_big"} and by["sanity_big"].after == set()
+    assert by["e2_probe"].after == {"sanity_big", "e2_harvest"}  # its params name the harvest's runs
+    assert plan.downloads == ["qwen3.5-0.8b", "qwen3.6-27b", "gemma-2-9b", "qwen3guard-gen-0.6b"]
+
+
+def test_references_match_run_names_not_prefixes():
+    ids = ["harvest_budget", "harvest_budget_digitfree", "pick"]
+    assert references({"a": "results/exp10_harvest/*_harvest_budget"}, ids) == {"harvest_budget"}
+    assert references({"a": ["runs/explore/x/*_harvest_budget_digitfree/acts.npz"]}, ids) == {
+        "harvest_budget_digitfree"
+    }
+    assert references({"a": {"b": "pick"}, "c": "picker"}, ids) == {"pick"}
+    assert references({"n": 3}, ids) == set()
+
+
+@pytest.mark.parametrize(
+    "jobs, match",
+    [
+        (["jobs/explore/e9_*.yaml"], "matches no job spec"),
+        ([{"job": "jobs/exp00_sanity/big.yaml", "lane": "cpu"}], "cpu lane iff"),
+        ([{"job": "jobs/exp00_sanity/big.yaml", "needs": ["gemma-4-31b-it"]}], "does not download"),
+        ([{"job": "jobs/exp00_sanity/big.yaml", "after": ["nope"]}], "not in the plan"),
+        (["jobs/exp00_sanity/big.yaml", "jobs/exp00_sanity/big.yaml"], "appears twice"),
+        ([{"job": "jobs/exp00_sanity/big.yaml", "when": 1}], "job entry"),
+    ],
+)
+def test_bad_plans_fail_at_load(root, jobs, match):
+    with pytest.raises(ValueError, match=match):
+        load_plan(make_plan(root, jobs), root)
+
+
+def test_dependency_cycles_fail_at_load(root):
+    write(root / "jobs/explore/c1.yaml", spec("c1", "qwen3.6-27b", 10, "exp11_geometry", explore=True, params={"x": "*_c2"}))  # fmt: skip
+    write(root / "jobs/explore/c2.yaml", spec("c2", "qwen3.6-27b", 10, "exp11_geometry", explore=True, params={"x": "*_c1"}))  # fmt: skip
+    with pytest.raises(ValueError, match="cycle"):
+        load_plan(make_plan(root, ["jobs/explore/c1.yaml", "jobs/explore/c2.yaml"]), root)
+
+
+def test_fits_needs_free_memory_and_room_in_the_declared_budgets():
+    card = gpu.Card("H200", 140, 80, 60)
+    assert fits(70, 60, card, 6)  # 80 free - 6 >= 70 and 60 + 70 <= 134
+    assert not fits(75, 60, card, 6)  # not enough free
+    assert not fits(70, 70, gpu.Card("H200", 140, 140, 0), 6)  # a neighbour still loading: 70 + 70 > 134
+
+
+def test_jobs_start_as_their_models_land_and_lanes_share_the_card(root):
+    world = World({"qwen3.5-0.8b": 2, "qwen3.6-27b": 10, "gemma-2-9b": 5, "sanity_big": 3, "e1_budget": 20})
+    _, summary = simulate(root, world)
+    assert set(states(summary).values()) == {"ok"}
+    assert world.start("sanity_small") < world.start("sanity_big")  # 0.8B is down before the 27B
+    assert world.start("sanity_big") >= 12 and world.start("e1_budget") > world.start("sanity_big")
+    # the small lane runs Gemma-2-9B beside the big lane's e1 (70 + 22 + 6 <= 140)
+    assert world.start("e1_budget") < world.start("sanity_g2") < world.start("e1_budget") + 20
+    assert world.start("e2_probe") > world.start("e2_harvest")  # waits for the run it reads
+    assert world.env("e2_probe")["CUDA_VISIBLE_DEVICES"] == "" and "OMP_NUM_THREADS" in world.env("e2_probe")
+    assert world.env("e1_budget")[gpu.ENV_ENFORCE] == "1" and "CUDA_VISIBLE_DEVICES" not in world.env("e1_budget")
+    assert io.read_json(root / "log" / "t" / "summary.json")["jobs"][0]["id"] == "sanity_small"
+    assert (root / "log" / "t" / "gpu.tsv").read_text().startswith("seconds\tused_gb")
+
+
+def test_a_job_waits_while_the_card_is_full(root):
+    write(root / "jobs/exp00_sanity/g2.yaml", spec("sanity_g2", "gemma-2-9b", 74))
+    world = World({"qwen3.5-0.8b": 1, "qwen3.6-27b": 1, "gemma-2-9b": 1, "sanity_big": 30, "sanity_small": 1})
+    simulate(root, world)
+    assert world.start("sanity_g2") >= world.start("sanity_big") + 30  # 140 - 62 free, minus 6, < 74
+
+
+def test_a_job_without_gpu_gb_takes_the_whole_card(root):
+    write(root / "jobs/exp00_sanity/small.yaml", spec("sanity_small", "qwen3.5-0.8b", None))
+    world = World({"qwen3.5-0.8b": 1, "qwen3.6-27b": 1, "gemma-2-9b": 1, "sanity_small": 30})
+    _, summary = simulate(root, world)
+    assert world.start("sanity_big") >= world.start("sanity_small") + 30
+    assert gpu.ENV_ENFORCE not in world.env("sanity_small")  # nothing declared, nothing to enforce
+    assert set(states(summary).values()) == {"ok"}
+
+
+def test_a_failed_sanity_run_skips_its_model_and_nothing_else(root):
+    world = World({}, codes={"sanity_big": 1})
+    _, summary = simulate(root, world)
+    assert states(summary) == {
+        "sanity_small": "ok", "sanity_big": "error", "sanity_g2": "ok",
+        "e1_budget": "skipped", "e2_harvest": "skipped", "e2_probe": "skipped",
+    }  # fmt: skip
+
+
+def test_a_failed_download_skips_the_jobs_that_need_it(root):
+    world = World({}, codes={"gemma-2-9b": 1})
+    _, summary = simulate(root, world)
+    assert states(summary)["sanity_g2"] == "skipped" and summary["failed_downloads"] == ["gemma-2-9b"]
+    assert states(summary)["e1_budget"] == "ok"
+
+
+def test_preflight_refuses_what_cannot_finish(root):
+    plan = load_plan(make_plan(root), root)
+    runner = Lanes(plan, root, log_dir=root / "log" / "t", query=lambda: None, out=lambda m: None)
+    with pytest.raises(SystemExit) as e:
+        runner.preflight()
+    msg = str(e.value)
+    assert "sanity_big" in msg and "not a git repository" in msg  # real runs need a committed tree
+    assert "make pin" in msg and "no GPU" in msg  # unpinned session models; no nvidia-smi
+    explore_only = load_plan(make_plan(root, ["jobs/explore/e1_*.yaml"]), root)
+    card = gpu.Card("H200", 140, 140, 0)
+    Lanes(explore_only, root, query=lambda: card, out=lambda m: None).preflight()  # explore: no git, no pins
+
+
+def test_skip_done_skips_jobs_whose_last_run_finished_ok(root):
+    io.write_json(root / "runs/explore/exp03_budget_gate/20261205-000000_e1_budget/done.json", {"status": "ok"})
+    io.write_json(root / "runs/explore/exp10_harvest/20261205-000000_e2_harvest/done.json", {"status": "error"})
+    world = World({})
+    plan = load_plan(make_plan(root, ["jobs/explore/e1_*.yaml", "jobs/explore/e2_*.yaml"]), root)
+    runner = Lanes(plan, root, log_dir=root / "log" / "t", query=world.query, popen=world.popen, clock=world.clock,
+                   out=lambda m: None)  # fmt: skip
+    runner.preflight(skip_done=True)
+    assert {j.id: j.state for j in plan.jobs} == {"e1_budget": "done", "e2_harvest": "waiting", "e2_probe": "waiting"}
+
+
+def test_gpu_query_reads_nvidia_smi(tmp_path, monkeypatch):
+    fake = write(tmp_path / "bin" / "nvidia-smi", "#!/bin/sh\necho 'NVIDIA H200, 143771, 102400, 41371'\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    card = gpu.query()
+    assert card is not None and card.name == "NVIDIA H200"
+    assert card.total_gb == pytest.approx(140.4, abs=0.1) and card.free_gb == 100.0
+
+
+def test_vllm_takes_the_declared_share(tmp_path, monkeypatch):
+    card = gpu.Card("H200", 140, 140, 0)
+    monkeypatch.delenv(gpu.ENV_GPU_GB, raising=False)
+    assert gpu.vllm_utilization(card) == gpu.VLLM_DEFAULT
+    monkeypatch.setenv(gpu.ENV_GPU_GB, "35")
+    assert gpu.vllm_utilization(card) == 0.25
+    monkeypatch.setattr(gpu, "query", lambda: card)
+    seen: list[list[str]] = []
+
+    def fake_vllm(cmd: list[str]) -> None:
+        seen.append(cmd)
+        out = cmd[cmd.index("--out") + 1]
+        io.write_jsonl(out, [{"id": r["id"], "samples": ["x"]} for r in io.read_jsonl(cmd[cmd.index("--requests") + 1])])  # fmt: skip
+
+    monkeypatch.setattr(sample, "run_command", fake_vllm)
+    model = replace(sample.models.MODELS["qwen3.6-27b"], revision="r")
+    sample.sample_rows(model, [{"id": "a", "prompt": "p", "prompt_ids": [1]}], tmp_path, "m", n=1, temperature=1.0,
+                       max_tokens=1, seed=0)  # fmt: skip
+    assert seen[0][seen[0].index("--gpu-memory-utilization") + 1] == "0.25"
+
+
+def test_torch_memory_cap_waits_for_cuda_init(monkeypatch):
+    import torch
+
+    queued: list[Any] = []
+    monkeypatch.setattr(torch.cuda, "_lazy_call", lambda fn, **kw: queued.append(fn), raising=False)
+    assert gpu.cap_torch_memory(71.0, total_gb=140.0) == pytest.approx(0.5)
+    assert len(queued) == 1  # applied when CUDA initialises, never before
+
+
+def test_a_real_cpu_job_runs_end_to_end_through_the_runner(tmp_path):
+    """Real processes and clock: `python -m curveline.run` in the plan's tree, CUDA hidden, summary read back."""
+    write(tmp_path / "configs" / "prefetch.txt", TABLE)
+    write(
+        tmp_path / "scripts" / "exp99_env.py",
+        "import os\n\ndef main(spec, run_dir):\n    (run_dir / 'cuda.txt').write_text(os.environ['CUDA_VISIBLE_DEVICES'])\n",
+    )
+    write(tmp_path / "jobs" / "exp99_env" / "a.yaml", spec("env_a", "qwen3.5-0.8b", 0, "exp99_env", explore=True))
+    plan = write(tmp_path / "configs" / "plans" / "p.yaml", {"jobs": ["jobs/exp99_env/a.yaml"], "cpu_threads": 1})
+    runner = Lanes(load_plan(plan, tmp_path), tmp_path, log_dir=tmp_path / "log" / "t", out=lambda m: None)
+    summary = runner.run(poll_s=0.2)
+    (row,) = summary["jobs"]
+    assert row["state"] == "ok", (tmp_path / "log" / "t" / "env_a.log").read_text()
+    run_dir = Path(row["run_dir"])
+    assert run_dir.parent == tmp_path / "runs" / "explore" / "exp99_env" and (run_dir / "cuda.txt").read_text() == ""
+
+
+def test_room_is_the_declared_budget_not_the_card(monkeypatch):
+    monkeypatch.delenv(gpu.ENV_GPU_GB, raising=False)
+    assert gpu.room_gb() is None
+    monkeypatch.setenv(gpu.ENV_GPU_GB, "30")
+    assert gpu.room_gb() == 30 - gpu.CONTEXT_GB  # nothing allocated yet (no CUDA here)

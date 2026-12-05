@@ -53,6 +53,7 @@ layer_rule: >-
   nats on neutral prompts); applied by exp12 stage pick on these rows
 pilot_history: []
 deviations: []
+gpu_gb: 75  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
   task: budget
   task_params:

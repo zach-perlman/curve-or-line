@@ -46,6 +46,7 @@ kl_budgets: []
 layer_rule: none (unsteered vLLM sampling only; no layer is chosen in this gate)
 pilot_history: []
 deviations: []
+gpu_gb: 90  # vLLM sampling share (sample.py derives gpu_memory_utilization from it)
 params:
   task_params:
     per_cell: 20

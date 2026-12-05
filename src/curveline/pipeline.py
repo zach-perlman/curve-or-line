@@ -31,8 +31,11 @@ Conventions
 from __future__ import annotations
 
 import glob
+import itertools
 import math
+import os
 from collections.abc import Sequence
+from concurrent.futures import Future, ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -42,18 +45,23 @@ import numpy as np
 from curveline import chat, geometry, io, models, readouts, steer
 from curveline.analysis import (
     PARTS,
+    SCOPE_ARMS,
+    SOURCE_ARMS,
+    analyse_arms,
     at_budget,
     behaviour,
     best_part,
     contrast_efficacy,
     dev_r2,
     fit_arms,
+    in_between,
     layer_rule,
     margin,
     mean_ci,
+    subset,
     superiority_rows,
 )
-from curveline.passes import harvest, patching, persistence, steer_eval
+from curveline.passes import Scope, discreteness, harvest, patching, sample_completions, steer_eval
 from curveline.prompts import (
     Row,
     cluster_ids,
@@ -93,13 +101,13 @@ DEFAULTS: dict[str, Any] = {
     "task": None,
     "task_params": {},
     "where": {},
-    "levels_from": None,  # {run, key, bins}: levels = bins of a per-item measured value (exp07/exp08 per_item.jsonl)
-    "nuisance_ladder": 0,  # k > 0: every item in k behaviour-neutral prompt variants, level = variant (the floor)
+    "levels_from": None,  # {run, key, bins | quantiles, min_rows, fields}: bins of a measured per-item value (D)
     "read": None,
     "level_key": None,
     "level_bin": None,
     "level_range": None,
     "max_reads": None,
+    "row_where": None,  # {covariate: [lo, hi]} (None = open): keep rows whose per-read covariates lie inside, e.g. line >= 3
     "per_level": None,
     "layers": "all",
     "readouts": [],
@@ -118,43 +126,36 @@ DEFAULTS: dict[str, Any] = {
     "n_candidates": 6,
     "organisation": {},
     "bh_q": 0.1,
+    "strata_geometry": [],  # Item fields: kappa within each stratum and with stratum-reweighted centroids (exp11)
+    "workers": 1,  # processes for per-layer geometry (exp01, exp11); each layer is seeded on its own
     # steering (exp12, exp01)
     "readout": None,
     "target": "behaviour",
     "behaviour_by": None,
     "period": None,
-    "arms": [
-        "prompting",
-        "random",
-        "line_point",
-        "affine",
-        "curve",
-        "curve_point",
-        "chord",
-        "snap",
-        "oracle",
-        "curve_shuffled",
-        "additive",
-    ],
+    "arms": ["prompting", "random", "affine", "curve", "chord", "snap", "oracle", "oracle_shift", "curve_shuffled"],
     "random_dirs": 10,  # the random arm's directions; analysis uses their median
     "calib_rows": 16,  # rows (of the KL axis) on which each random direction's lambdas are calibrated to the budgets
     "prompt_rungs": None,  # natural-variation rungs: {target bin: ladder rung} of the prompting arm (else the target)
     "size_kl": None,  # pick: KL budget of the dev sizing and the snap choice (None: the spec's largest budget)
     "qa_items": 100,  # held-out QA rows for the capability-damage metric (tasks/qa.py); 0: none
-    "persistence": {"rows": 16, "lam": 0.5, "offsets": [4, 8]},  # u / off-line part of an edit left at L+4, L+8
     "lams": [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0],
-    "mults": [0.25, 0.5, 1.0, 1.5, 2.0, 3.0],
-    "kl_axis": "neutral",
+    "kl_axis": "task",  # the damage axis budgets are read on: next-token KL on the task rows ("neutral": neutral prompts)
+    "scope": None,  # {layers: 5, back: 2}: oracle / affine / curve also at layers L..L+4 x the last 3 tokens (@scope)
+    "source": None,  # {harvest: run (glob) reading the source token, e.g. budget "digit"}: affine / curve at that token
+    # A7, first-token proxies (p_refuse, p_abstain): {rows, n, max_new_tokens, temperature, target_field, min_r}
+    "sampled": None,
     "pick_kl": 0.05,
     "rule_frac": 0.9,
     "n_pick": 100,
     "n_eval": 300,
-    "n_patch": 100,
+    "n_patch": None,  # rows of the patch test (None: every confirm row)
     "n_random": 3,
     "patch_floor": None,  # beyond_random needs offline - random lower bounds above this; None: half the SESOI
-    "k_pca": 3,
+    "k_pca": "auto",  # the curve's span dimension, u included; "auto": 1 + off-line PCs above noise on dev rows
+    "k_max": 8,
     "fit_on": "all",
-    "discreteness": {"rows": 8, "per_step": 4},
+    "discreteness": {"rows": 16, "per_step": 4, "n_random": 1},  # dev rows, the model's dtype
     "n_examples": 8,
     "n_boot": 10_000,
     # bootstrap units (exp12-13, exp01): an Item field per row ("template", "id", "meta.base"); strata: one too, or None
@@ -167,6 +168,7 @@ DEFAULTS: dict[str, Any] = {
 
 
 SMOKE: dict[str, Any] = {
+    "workers": 1,
     "per_level": 6,
     "layers": {"n": 2},
     "neutral_positions": 3,
@@ -176,15 +178,13 @@ SMOKE: dict[str, Any] = {
     "n_boot_geometry": 19,
     "n_candidates": 2,
     "lams": [0.01, 1.0],
-    "mults": [1.0],
     "n_pick": 8,
     "n_eval": 8,
     "n_patch": 6,
     "n_random": 1,
     "random_dirs": 2,
     "qa_items": 4,
-    "persistence": {"rows": 2, "lam": 0.5, "offsets": [1]},
-    "discreteness": {"rows": 2, "per_step": 1},
+    "discreteness": {"rows": 2, "per_step": 1, "n_random": 1},
     "n_examples": 2,
     "n_boot": 200,
     "n_neutral": 16,
@@ -194,13 +194,15 @@ SMOKE: dict[str, Any] = {
 
 def resolve_run(pattern: str | Path, smoke: bool = False) -> Path:
     """An earlier run dir: the path itself, or the newest match of a glob whose done.json says "ok". Smoke runs look
-    under cache/smoke/ first (where curveline.run --smoke writes) for a pattern starting with results/."""
+    under cache/smoke/ first (where curveline.run --smoke writes) for a pattern starting with results/ or
+    runs/explore/."""
     path = Path(pattern)
     if path.is_dir():
         return path
     patterns = [str(pattern)]
-    if smoke and str(pattern).startswith("results/"):
-        patterns.insert(0, "cache/smoke/" + str(pattern)[len("results/") :])
+    for prefix in ("results/", "runs/explore/"):
+        if smoke and str(pattern).startswith(prefix):
+            patterns.insert(0, "cache/smoke/" + str(pattern)[len(prefix) :])
     for pat in patterns:
         ok = [
             Path(p)
@@ -254,22 +256,54 @@ def params_of(spec: Any, defaults: dict[str, Any], smoke: dict[str, Any]) -> dic
     return p
 
 
+def bin_edges(values: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
+    """Bin edges for measured values: cfg["bins"] (edges) or cfg["quantiles"] = k (equal-count edges; ties collapse,
+    so fewer bins), then adjacent bins with fewer than cfg["min_rows"] values merged, smallest first, into their
+    smaller neighbour, until every bin has that many (or one bin is left)."""
+    v = np.asarray(values, float)
+    v = v[np.isfinite(v)]
+    if cfg.get("quantiles"):
+        edges = np.unique(np.quantile(v, np.linspace(0, 1, int(cfg["quantiles"]) + 1)))
+    else:
+        edges = np.asarray(cfg["bins"], float)
+    min_rows = int(cfg.get("min_rows") or 0)
+    while len(edges) > 2:
+        counts = np.histogram(v, bins=edges)[0]
+        j = int(np.argmin(counts))
+        if counts[j] >= min_rows:
+            break
+        left = counts[j - 1] if j > 0 else np.inf
+        right = counts[j + 1] if j + 1 < len(counts) else np.inf
+        edges = np.delete(edges, j if left <= right else j + 1)  # drop the edge shared with the smaller neighbour
+    return edges
+
+
 def measured_levels(items: Sequence[Item], cfg: dict[str, Any], smoke: bool = False) -> list[Item]:
     """Items under one fixed prompt binned by a value measured on them (decision 4 Dec: natural variation): cfg = {run:
     a gate run (dir or glob) with per_item.jsonl, key: the column (exp07 "agreement", exp08 "refusal_rate"), bins:
-    edges}; level "measured" = the bin index (edges[0] <= v < edges[1] is 0, ...; the last bin is closed),
-    "measured_value" the value. Items without a finite measurement are dropped."""
+    edges | quantiles: k, min_rows: merge thinner bins (bin_edges), fields: per-item columns copied to meta (strata
+    for exp11, e.g. modal_correct, abstain_rate, category)}; level "measured" = the bin index (edges[0] <= v <
+    edges[1] is 0, ...; the last bin is closed), "measured_value" the value, meta "measured_edges" the edges used.
+    Items without a finite measurement are dropped."""
     run = resolve_run(cfg["run"], smoke=smoke)
-    vals = {r["id"]: r.get(cfg["key"]) for r in io.read_jsonl(run / "per_item.jsonl")}
-    edges = np.asarray(cfg["bins"], float)
+    rows = {r["id"]: r for r in io.read_jsonl(run / "per_item.jsonl")}
+    vals = {k: r.get(cfg["key"]) for k, r in rows.items()}
+
+    def mid(it: Item) -> str:  # the measured item's id (a post-answer rendering carries its source item's id)
+        return it.meta.get("measured_id", it.id)
+
+    ok = [it for it in items if vals.get(mid(it)) is not None and math.isfinite(vals[mid(it)])]
+    edges = bin_edges(np.array([vals[mid(it)] for it in ok]), cfg)
     out = []
-    for it in items:
-        v = vals.get(it.id)
-        if v is None or not math.isfinite(v) or not edges[0] <= v <= edges[-1]:
+    for it in ok:
+        v = vals[mid(it)]
+        if not edges[0] <= v <= edges[-1]:
             continue
         b = min(int(np.searchsorted(edges, v, side="right")) - 1, len(edges) - 2)
         levels = {**it.levels, "measured": float(b), "measured_value": float(v)}
-        out.append(replace(it, levels=levels, level_key="measured", meta={**it.meta, "measured_from": str(run)}))
+        extra = {f: rows[mid(it)].get(f) for f in cfg.get("fields") or []}
+        meta = {**it.meta, **extra, "measured_from": str(run), "measured_edges": edges.tolist()}
+        out.append(replace(it, levels=levels, level_key="measured", meta=meta))
     return out
 
 
@@ -346,7 +380,8 @@ class Harvest:
 
 @dataclass
 class Ctx:
-    """What every model stage needs: the model, its tokenizer and spec, the items by id, params and the seed."""
+    """What every model stage needs: the model, its tokenizer and spec, the items by id, params and the seed (`ks`:
+    the curve dimension rule's result per layer, computed once)."""
 
     model: Any
     tok: Any
@@ -354,6 +389,16 @@ class Ctx:
     items: dict[str, Item]
     p: dict[str, Any]
     seed: int
+    ks: dict[int, dict[str, Any]] = field(default_factory=dict)
+
+
+def row_ok(row: Row, where: dict[str, Any] | None) -> bool:
+    """Whether a row's covariates lie inside every [lo, hi] of `where` (None bounds are open; missing = outside)."""
+    for k, (lo, hi) in (where or {}).items():
+        v = row.cov.get(k, math.nan)
+        if not math.isfinite(v) or (lo is not None and v < lo) or (hi is not None and v > hi):
+            return False
+    return True
 
 
 def build_harvest(ctx: Ctx, items: Sequence[Item]) -> Harvest:
@@ -377,6 +422,7 @@ def build_harvest(ctx: Ctx, items: Sequence[Item]) -> Harvest:
         get_logger("pipeline").info(
             f"dropped {sum(dropped.values())} reads in {len(dropped)} items: token runs past the read character"
         )
+    rows = [r for r in rows if row_ok(r, p["row_where"])]
     rows = [rows[i] for i in per_level(levels_of(rows), p["per_level"], ctx.seed)]
     split = splits(rows, **p["split"], seed=ctx.seed, units=cluster_ids(ctx.items, rows, p["split"]["dev_by"]))
     nrows = neutral_rows(ctx.tok, ctx.spec, neutral_items(ctx.spec, p["n_neutral"]), p["neutral_positions"])
@@ -426,6 +472,81 @@ def load_harvest(run_dir: Path, layers: Sequence[int] | None = None) -> Harvest:
     )
 
 
+def _limit_threads(n: int) -> None:
+    """Worker initializer: n BLAS / OpenMP threads per process (kept for the worker's life)."""
+    from threadpoolctl import threadpool_limits
+
+    global _LIMIT
+    _LIMIT = threadpool_limits(limits=n)
+
+
+_LIMIT: Any = None
+
+
+class Pool:
+    """CPU work off the GPU's critical path: `workers` > 1 runs submitted functions in spawned worker processes (spawn:
+    safe with a CUDA model in the parent; `threads` BLAS threads each), else inline. submit() returns a Future. The
+    workers never exceed OMP_NUM_THREADS // threads when that is set (the lanes runner caps a job's threads)."""
+
+    def __init__(self, workers: int = 1, threads: int = 2) -> None:
+        self.ex = None
+        cap = os.environ.get("OMP_NUM_THREADS")
+        if cap and cap.isdigit():
+            workers = min(workers, max(1, int(cap) // threads))
+        if workers > 1:
+            import multiprocessing as mp
+
+            self.ex = ProcessPoolExecutor(workers, mp_context=mp.get_context("spawn"), initializer=_limit_threads,
+                                          initargs=(threads,))  # fmt: skip
+
+    def submit(self, fn: Any, *args: Any, **kw: Any) -> Future:
+        if self.ex is not None:
+            return self.ex.submit(fn, *args, **kw)
+        f: Future = Future()
+        try:
+            f.set_result(fn(*args, **kw))
+        except Exception as e:  # surfaces at result(), as a worker's error would
+            f.set_exception(e)
+        return f
+
+    def close(self) -> None:
+        if self.ex is not None:
+            self.ex.shutdown()
+
+
+def r2_by_layer(h: Harvest, layers: Sequence[int], clusters: np.ndarray, seed: int) -> dict[int, float]:
+    """Dev-split CV R^2 of the level value per layer (training levels, dev items; folds by `clusters`)."""
+    mask = h.split["dev"] & h.split["train"]
+    return {layer: dev_r2(h.acts[layer], h.levels, clusters, mask, seed) for layer in layers}
+
+
+def submit_geometry(
+    pool: Pool,
+    h: Harvest,
+    layers: Sequence[int],
+    p: dict[str, Any],
+    seed: int,
+    *,
+    clusters: np.ndarray,
+    n_null: int,
+    n_boot: int,
+    acts: dict[int, np.ndarray] | None = None,
+    weights: np.ndarray | None = None,
+    rows: np.ndarray | None = None,
+) -> dict[int, Future]:
+    """geometry.analyse per layer (reference: neutral reads when params.whiten), as futures of `pool`; `acts`
+    replaces the harvest's reads (planted codes), `rows` restricts to some rows, `weights` reweights them."""
+    sel = np.arange(len(h.rows)) if rows is None else np.asarray(rows)
+    nz = None if not p["nuisance"] else np.stack([h.cov(k) for k in p["nuisance"]], 1)[sel]
+    out = {}
+    for layer in layers:
+        X = (h.acts if acts is None else acts)[layer][sel]
+        ref = h.ref[layer] if p["whiten"] else None
+        out[layer] = pool.submit(geometry.analyse, X, h.levels[sel], clusters[sel], nuisance=nz, reference=ref,
+                                 seed=seed, n_null=n_null, n_boot=n_boot, weights=weights)  # fmt: skip
+    return out
+
+
 def sweep(
     h: Harvest,
     layers: Sequence[int],
@@ -435,21 +556,14 @@ def sweep(
     clusters: np.ndarray,
     n_null: int,
     n_boot: int,
+    pool: Pool | None = None,
 ) -> tuple[dict[int, dict], dict[int, float]]:
-    """geometry.analyse per layer (reference: neutral reads when params.whiten) and the dev-split CV R^2 on training
-    levels per layer; `clusters` (cluster_ids of params.cluster_by) are the resampling unit of both, probe folds
-    included, so renderings of one problem never sit on both sides of a split."""
-    lv = h.levels
-    nz = None if not p["nuisance"] else np.stack([h.cov(k) for k in p["nuisance"]], 1)
-    mask = h.split["dev"] & h.split["train"]
-    geo, r2 = {}, {}
-    for layer in layers:
-        ref = h.ref[layer] if p["whiten"] else None
-        geo[layer] = geometry.analyse(
-            h.acts[layer], lv, clusters, nuisance=nz, reference=ref, seed=seed, n_null=n_null, n_boot=n_boot
-        )
-        r2[layer] = dev_r2(h.acts[layer], lv, clusters, mask, seed)
-    return geo, r2
+    """geometry.analyse per layer (reference: neutral reads when params.whiten; in `pool`'s workers when given) and
+    the dev-split CV R^2 on training levels per layer; `clusters` (cluster_ids of params.cluster_by) are the resampling
+    unit of both, probe folds included, so renderings of one problem never sit on both sides of a split."""
+    futures = submit_geometry(pool or Pool(), h, layers, p, seed, clusters=clusters, n_null=n_null, n_boot=n_boot)
+    r2 = r2_by_layer(h, layers, clusters, seed)
+    return {layer: f.result() for layer, f in futures.items()}, r2
 
 
 def _eval_rows(ctx: Ctx, h: Harvest, mask: np.ndarray, n: int | None, seed: int) -> tuple[np.ndarray, list[Row], list]:
@@ -473,13 +587,38 @@ def units(ctx: Ctx, rows: Sequence[Row]) -> dict[str, np.ndarray]:
     return out
 
 
+def curve_k(ctx: Ctx, h: Harvest, layer: int) -> dict[str, Any]:
+    """The curve's span dimension at a layer (u counted): params.k_pca if a number, else ("auto") 1 + the off-line
+    centroid PCs above split-half noise on the DEV training-level rows (geometry.offline_rank), at least 1 and at most
+    params.k_max - 1 of them. Computed once per layer (ctx.ks)."""
+    p = ctx.p
+    if p["k_pca"] != "auto":
+        return {"k": int(p["k_pca"]), "rule": "fixed (params.k_pca)"}
+    if layer not in ctx.ks:
+        m = h.split["dev"] & h.split["train"]
+        X, q = h.acts[layer][m], h.levels[m]
+        cl = units(ctx, [h.rows[i] for i in np.flatnonzero(m)])["cluster"]
+        u = fit_arms(X, q, None, k_pca=1, seed=ctx.seed).direction
+        try:
+            r = geometry.offline_rank(X, q, cl, u, seed=ctx.seed)
+        except ValueError as e:  # fewer than 2 dev items at a level (smoke sizes): the default dimension
+            ctx.ks[layer] = {"k": 3, "rule": f"default 3: the noise rule needs >= 2 dev items per level ({e})"}
+            return ctx.ks[layer]
+        k = 1 + max(1, min(r["n_above"], int(p["k_max"]) - 1))
+        ctx.ks[layer] = {"k": k, "n_above": r["n_above"], "rule": "1 + off-line PCs above split-half noise (dev rows)",
+                         "signal": r["signal"].tolist(), "noise": r["noise"]}  # fmt: skip
+    return ctx.ks[layer]
+
+
 def _fit(ctx: Ctx, h: Harvest, layer: int, mask: np.ndarray) -> steer.Fit:
-    """fit_arms on the rows in mask, after checking they are training-level rows and none is held out."""
+    """fit_arms on the rows in mask (span dimension curve_k), after checking they are training-level rows and none is
+    held out."""
     s = h.split
     steer.leakage_check(
         h.ids[mask], h.ids[s["heldout"] | s["extrap"]], fit_levels=h.levels[mask], train_levels=s["train_levels"]
     )
-    return fit_arms(h.acts[layer][mask], h.levels[mask], h.off(layer), k_pca=ctx.p["k_pca"], seed=ctx.seed)
+    k = curve_k(ctx, h, layer)["k"]
+    return fit_arms(h.acts[layer][mask], h.levels[mask], h.off(layer), k_pca=k, seed=ctx.seed)
 
 
 def dev_eval(ctx: Ctx, h: Harvest, layer: int, arms: Sequence[str], targets: Sequence[float]) -> dict[str, Any]:
@@ -514,44 +653,61 @@ def pick(
     ctx: Ctx, h: Harvest, r2: dict[int, float], layers: Sequence[int] | None = None, *, margin_factor: float = 0.5
 ) -> dict[str, Any]:
     """Layer pick on DEV items only: per layer, fit on dev training rows, steer dev rows to training levels with the
-    headline line (the affine arm); efficacy = contrast_efficacy at params.pick_kl (KL axis params.kl_axis): how far
-    readouts differ across targets as the target behaviours do, with the pull every target shares removed; then
-    layer_rule(R^2, efficacy). The plain error reduction 1 - error / error_unsteered is reported too. Also freezes the
-    comparison margin (analysis.margin on the unsteered dev training rows, `margin_factor` x the mean
-    neighbouring-level gap). Held-out levels and test items are never touched."""
+    affine and the curve arm; efficacy = the better arm's contrast_efficacy at params.pick_kl (KL axis
+    params.kl_axis): how far readouts differ across targets as the target behaviours do, with the pull every target
+    shares removed (taking the better of the two keeps the rule neutral between line and curve); then layer_rule(R^2,
+    efficacy), with the runner-up layer reported. The plain error reduction 1 - error / error_unsteered of affine is
+    reported too. Also freezes the margins (analysis.margin on the unsteered dev training rows: per held-out and
+    extrapolation level `margin_factor` x its behaviour step to the nearest training level, pooled = their mean) and
+    the in-between test per held-out level (analysis.in_between on every harvested row's unsteered readout). Steering never touches held-out
+    levels or test items here."""
     p = ctx.p
     dev_train = h.split["dev"] & h.split["train"]
     table = table_of(ctx, h)
     per: dict[int, dict[str, Any]] = {}
     n_rows = 0
     for layer in h.layers if layers is None else layers:
-        res = dev_eval(ctx, h, layer, ["affine"], h.split["train_levels"])
+        res = dev_eval(ctx, h, layer, ["affine", "curve"], h.split["train_levels"])
         n_rows = len(res["row"])
         line, zero = at_budget(res, "affine", p["pick_kl"], p["kl_axis"]), at_budget(res, "unsteered", 0.0)
-        eff = contrast_efficacy(res, "affine", p["pick_kl"], table, axis=p["kl_axis"], period=p["period"])
+        eff = {a: contrast_efficacy(res, a, p["pick_kl"], table, axis=p["kl_axis"], period=p["period"])
+               for a in ("affine", "curve")}  # fmt: skip
+        vals = [v["efficacy"] for v in eff.values() if v["efficacy"] is not None and math.isfinite(v["efficacy"])]
         e_line = mean_ci(line["error"], line["cluster"], strata=line["stratum"], n_boot=p["n_boot"], seed=ctx.seed)
         e_zero = mean_ci(zero["error"], zero["cluster"], strata=zero["stratum"], n_boot=p["n_boot"], seed=ctx.seed)
         reduction = math.nan
         if e_line["mean"] is not None and e_zero["mean"]:
             reduction = 1 - e_line["mean"] / e_zero["mean"]
         per[layer] = {
-            "efficacy": eff["efficacy"],
-            "efficacy_lam": eff["lam"],
-            "efficacy_status": eff["status"],
+            "efficacy": max(vals) if vals else math.nan,
+            "efficacy_affine": eff["affine"]["efficacy"],
+            "efficacy_curve": eff["curve"]["efficacy"],
+            "efficacy_lam": eff["affine"]["lam"],
+            "efficacy_status": eff["affine"]["status"],
             "error_reduction": reduction,
             "status": line["status"],
             "error_affine": e_line,
             "error_unsteered": e_zero,
+            "k": curve_k(ctx, h, layer),
         }
     rule = layer_rule({k: r2[k] for k in per}, {k: v["efficacy"] for k, v in per.items()}, p["rule_frac"])
+    ranked = sorted(rule["score"], key=lambda k: -rule["score"][k])
+    rule["runner_up"] = next((k for k in ranked if k != rule["layer"]), None)
+    s = h.split
+    targets = [*s["heldout_levels"], *([s["extrap_level"]] if s["extrap_level"] is not None else [])]
+    vals_all = h.values[p["readout"]]
+    clusters = units(ctx, h.rows)["cluster"]
+    frozen = margin(vals_all[dev_train], h.levels[dev_train], s["train_levels"], margin_factor, p["target"], targets)
+    frozen["in_between"] = in_between(
+        vals_all, h.levels, clusters, s["train_levels"], s["heldout_levels"], p["target"],
+        n_boot=min(p["n_boot"], 2000), seed=ctx.seed,
+    )  # fmt: skip
     return {
         "rule": rule,
         "per_layer": per,
-        "margin": margin(
-            h.values[p["readout"]][dev_train], h.levels[dev_train], h.split["train_levels"], margin_factor, p["target"]
-        ),
+        "margin": frozen,
         "n_rows": n_rows,
-        "targets": h.split["train_levels"],
+        "targets": s["train_levels"],
         "pick_kl": p["pick_kl"],
     }
 
@@ -648,19 +804,98 @@ def qa_rows(ctx: Ctx, n: int) -> tuple[list[Row], list[set[int]]]:
     return make_rows(ctx.tok, ctx.spec, items, read="decision"), gold
 
 
-def extra_arms(ctx: Ctx, h: Harvest, fit: steer.Fit, layer: int, mask: np.ndarray, targets: Sequence[float]) -> dict:
-    """The headline's bounds that are not fits of the training rows, in the curve's projection form (target, lam) ->
-    edit: "oracle" moves the PCA-span coordinates to those of the TRUE centroid of every harvested row at the target
-    level (a ceiling; those rows are never fitted on), "curve_shuffled" is the curve arm of a fit on the training rows
-    with their levels shuffled (seeded; its own span and spline: a negative control)."""
+def extra_arms(
+    ctx: Ctx,
+    h: Harvest,
+    fit: steer.Fit,
+    layer: int,
+    mask: np.ndarray,
+    targets: Sequence[float],
+    *,
+    rows: Sequence[Row] = (),
+    scope: dict[int, steer.Fit] | None = None,
+    source: dict[str, Any] | None = None,
+) -> dict:
+    """The headline's bounds and variants that are not plain arm_fn arms, as (target, lam) -> edit:
+    oracle: the curve's form toward the TRUE centroid of every harvested row at the target level (a ceiling inside
+    the curve's span; never fitted on); oracle_shift: h + lam (mu(target) - mu(row level)) in the full space (Gurnee's
+    centroid shift, a bound outside any span; neutral and QA rows: mu(target) - the training mean); curve_shuffled:
+    the curve arm of a fit on the training rows with shuffled levels (seeded; its own span and spline: a negative
+    control). scope {layer: fit} (params.scope): affine@scope, curve@scope, oracle@scope = the same edits at every
+    scope layer with its own fit, from params.scope.back tokens before the read position on. source {"fit", "at":
+    position per row} (params.source): affine@source, curve@source = the edits at the source token only (span 1)."""
     lv = h.levels[mask].copy()
     np.random.default_rng(ctx.seed + 99).shuffle(lv)
-    shuf = fit_arms(h.acts[layer][mask], lv, h.off(layer), k_pca=ctx.p["k_pca"], seed=ctx.seed)
+    shuf = fit_arms(h.acts[layer][mask], lv, h.off(layer), k_pca=len(fit.pca), seed=ctx.seed)
     true = {t: h.acts[layer][h.levels == t].mean(0) for t in targets}
-    return {
+    cent = {float(q): h.acts[layer][h.levels == q].mean(0) for q in h.split["train_levels"]}
+
+    def shift(t: float, lam: float) -> dict:
+        return {**{q: steer.add_fn(true[t] - c, lam) for q, c in cent.items()}, "other": steer.add_fn(true[t] - fit.mean, lam)}  # fmt: skip
+
+    out: dict[str, Any] = {
         "oracle": lambda t, lam: steer.span_fn(fit.pca, true[t], lam),
+        "oracle_shift": shift,
         "curve_shuffled": lambda t, lam: steer.arm_fn(shuf, "curve", t, lam),
     }
+    if scope:
+        back = int((ctx.p["scope"] or {}).get("back", 2))
+        true_at = {ly: {t: h.acts[ly][h.levels == t].mean(0) for t in targets} for ly in scope}
+
+        def scoped(arm: str) -> Any:
+            def at(t: float, lam: float) -> Scope:
+                fns = tuple((ly, steer.span_fn(f.pca, true_at[ly][t], lam) if arm == "oracle" else
+                             steer.arm_fn(f, arm, t, lam)) for ly, f in scope.items())  # fmt: skip
+                return Scope(fns, back=back)
+
+            return at
+
+        out.update({f"{a}@scope": scoped(a) for a in ("affine", "curve", "oracle")})
+    if source:
+        fs, pos = source["fit"], source["at"]
+
+        def sourced(arm: str) -> Any:
+            def at(t: float, lam: float) -> dict:
+                fn = steer.arm_fn(fs, arm, t, lam)
+                return {"rows": [Scope(((layer, fn),), at=a, span=1) if a is not None else fn for a in pos],
+                        "other": fn}  # fmt: skip
+
+            return at
+
+        out.update({f"{a}@source": sourced(a) for a in ("affine", "curve")})
+    return out
+
+
+def kv_shared_from(model: Any) -> int | None:
+    """First layer of a KV-shared tail (Gemma 4's num_kv_shared_layers), None without one: those layers reuse earlier
+    layers' keys and values, so an edit at an earlier token made at or after the layer before them never reaches later
+    positions."""
+    cfg = getattr(model, "config", None)
+    cfg = getattr(cfg, "text_config", cfg)
+    shared = int(getattr(cfg, "num_kv_shared_layers", 0) or 0)
+    return models.n_layers(model) - shared if shared > 0 else None
+
+
+def source_arms(ctx: Ctx, layer: int, rows: Sequence[Row]) -> dict[str, Any] | None:
+    """params.source = {harvest: a run (glob) of the same items read at the token that states the quantity (budget
+    "digit", a live counter)}: the fit on its training rows at `layer` and, per eval row, that token's position (its
+    row's read_at in the same prompt; None when the item has no such row: edited at its read position instead)."""
+    cfg = ctx.p["source"]
+    if not cfg:
+        return None
+    tail = kv_shared_from(ctx.model)
+    if tail is not None and layer + 1 >= tail:
+        raise ValueError(f"source-token edit at layer {layer}: layers {tail}.. reuse earlier KV (Gemma 4's KV-shared "
+                         "tail), so an edit at an earlier token never reaches the read position; pick a lower layer")  # fmt: skip
+    hs = load_harvest(resolve_run(cfg["harvest"], smoke=bool(ctx.p.get("smoke"))), layers=[layer])
+    sctx = replace(ctx, ks={})
+    m = hs.split["train"]
+    steer.leakage_check(hs.ids[m], hs.ids[hs.split["heldout"] | hs.split["extrap"]], fit_levels=hs.levels[m],
+                        train_levels=hs.split["train_levels"])  # fmt: skip
+    fs = fit_arms(hs.acts[layer][m], hs.levels[m], hs.off(layer), k_pca=curve_k(sctx, hs, layer)["k"], seed=ctx.seed)
+    by_item = {r.item: r.read_at for r in hs.rows}
+    pos = [by_item.get(r.item) for r in rows]
+    return {"fit": fs, "at": pos, "harvest": str(cfg["harvest"]), "missing": sum(a is None for a in pos)}
 
 
 def confirm(
@@ -673,14 +908,15 @@ def confirm(
     budgets: Sequence[float] = (),
     snap: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Every arm (params.arms) at the frozen layer on TEST rows at training levels, steered to every held-out level
-    and the extrapolation level; fit on training-level rows (params.fit_on "all" | "dev"), leakage-checked (the oracle
-    arm's true centroids are its only use of held-out rows); the random directions calibrated to `budgets` (the
-    spec's KL budgets) and the anchor; snap toward the neighbour `snap` names per target (choose_snap: "level" ->
-    part; None: both parts); QA accuracy beside the KL (params.qa_items); then off-line patching against
-    random subspaces at the held-out levels (beyond_random above `floor`) and the persistence of the line_point,
-    affine, curve and curve_point edits (params.persistence). anchor_kl: the prompting arm's KL on neutral prompts at
-    the held-out targets only (None without neutral rows for it)."""
+    """Every arm (params.arms; with params.scope / params.source their variants too) at the frozen layer on TEST rows
+    at training levels, steered to every held-out level and the extrapolation level; fit on training-level rows
+    (params.fit_on "all" | "dev"), leakage-checked (the oracle arms' true centroids are their only use of held-out
+    rows); the random directions calibrated to `budgets` (the spec's KL budgets) and the anchor on the params.kl_axis
+    rows; snap toward the neighbour `snap` names per target (choose_snap: "level" -> part; None: both parts); QA
+    accuracy beside the KL (params.qa_items); then the patch test on params.n_patch rows (None: every eval row) at the
+    held-out levels (passes.patching: the off-line swap on top of the affine edit against norm-matched random steps;
+    beyond_random above `floor`). anchor_kl: the prompting arm's mean KL on the kl_axis rows at the held-out targets
+    (None without such rows)."""
     p = ctx.p
     s = h.split
     fit_mask = s["train"] & (s["dev"] if p["fit_on"] == "dev" else np.ones(len(h.rows), bool))
@@ -695,6 +931,16 @@ def confirm(
     neutral = [h.neutral[i] for i in h.decision()]
     arm, arm_n = prompt_arm_rows(ctx, h, rows, targets, task) if "prompting" in p["arms"] else ({}, {})
     qa, gold = qa_rows(ctx, p["qa_items"]) if p["qa_items"] else ([], [])
+    scope = None
+    if p["scope"]:
+        n_layers = models.n_layers(ctx.model)
+        want = [layer + j for j in range(int(p["scope"].get("layers", 5))) if layer + j < n_layers]
+        missing = [ly for ly in want if ly not in h.acts]
+        if missing:
+            raise ValueError(f"params.scope needs the harvest's reads at layers {missing}")
+        scope = {ly: _fit(ctx, h, ly, fit_mask) for ly in want}
+    source = source_arms(ctx, layer, rows)
+    arms = [*p["arms"], *(SCOPE_ARMS if scope else ()), *(SOURCE_ARMS if source else ())]
     res = steer_eval(
         ctx.model,
         ctx.tok,
@@ -704,15 +950,14 @@ def confirm(
         ros=ros,
         neutral=neutral,
         targets=targets,
-        arms=p["arms"],
+        arms=arms,
         lams=p["lams"],
-        mults=p["mults"],
         table=table,
         by=by_rows,
         period=p["period"],
         prompt_rows=arm,
         neutral_prompt_rows=arm_n,
-        extra=extra_arms(ctx, h, fit, layer, fit_mask, targets),
+        extra=extra_arms(ctx, h, fit, layer, fit_mask, targets, rows=rows, scope=scope, source=source),
         snap=None if snap is None else {float(k): v for k, v in snap.items()},
         random_dirs=p["random_dirs"],
         budgets=budgets,
@@ -725,16 +970,9 @@ def confirm(
         bs=p["bs"],
     )
     res.update(u)
-    pe = p["persistence"]
-    lasting = None
-    if pe and pe["rows"]:
-        prow = [rows[i] for i in per_level(levels_of(rows), pe["rows"], ctx.seed, total=True)]
-        fns = {a: steer.arm_fn(fit, a, held[0], pe["lam"])
-               for a in ("line_point", "affine", "curve", "curve_point") if a in p["arms"]}  # fmt: skip
-        lasting = persistence(ctx.model, ctx.tok, layer=layer, n_layers=models.n_layers(ctx.model), fit=fit,
-                              rows=prow, fns=fns, offsets=pe["offsets"], bs=p["bs"])  # fmt: skip
-        lasting.update(lam=pe["lam"], target=held[0])
-    pidx = per_level(levels_of(rows), p["n_patch"], ctx.seed, total=True)
+    pidx = (
+        np.arange(len(rows)) if p["n_patch"] is None else per_level(levels_of(rows), p["n_patch"], ctx.seed, total=True)
+    )
     tacts = {t: h.acts[layer][h.levels == t].mean(0) for t in held}
     pat = patching(
         ctx.model,
@@ -756,26 +994,209 @@ def confirm(
         clusters=u["cluster"][pidx],
         strata=u["stratum"][pidx] if "stratum" in u else None,
     )
-    kl_p = res["kl_neutral"][(res["arm"] == "prompting") & np.isin(res["target"], held)]
-    anchor = (
-        mean_ci(kl_p.ravel(), np.tile([r.template for r in neutral], len(kl_p)), n_boot=p["n_boot"], seed=ctx.seed)
-        if np.isfinite(kl_p).any()
-        else None
-    )
     return {
         "res": res,
         "fit": fit,
+        "k": curve_k(ctx, h, layer),
         "rows": rows,
         "ros": ros,
         "idx": idx,
         "table": table,
         "patching": pat,
-        "persistence": lasting,
         "patch_idx": pidx,
         "units": u,
-        "anchor_kl": anchor,
+        "anchor_kl": anchor_kl(res, held, p["kl_axis"], u, n_boot=p["n_boot"], seed=ctx.seed),
         "targets": targets,
         "heldout_levels": held,
         "extrap_level": s["extrap_level"],
         "n_fit": int(fit_mask.sum()),
+        "prompt_rows": arm,
+        "scope_layers": sorted(scope) if scope else None,
+        "source": None if source is None else {"harvest": source["harvest"], "missing": source["missing"]},
     }
+
+
+def anchor_kl(
+    res: dict[str, Any], held: Sequence[float], axis: str, u: dict[str, np.ndarray], *, n_boot: int, seed: int
+) -> dict | None:
+    """The prompting arm's mean KL at the held-out targets on the `axis` rows (task rows: CI over their clusters;
+    neutral prompts: over the neutral prompts), None without finite values: the "anchor" budget."""
+    sel = (res["arm"] == "prompting") & np.isin(res["target"], held)
+    kl = res["kl_task" if axis == "task" else "kl_neutral"][sel]
+    if not np.isfinite(kl).any():
+        return None
+    cl = np.tile(u["cluster"], len(kl)) if axis == "task" else np.tile(np.arange(kl.shape[1]), len(kl))
+    return mean_ci(kl.ravel(), cl, n_boot=n_boot, seed=seed)
+
+
+def discreteness_dev(ctx: Ctx, h: Harvest, layer: int, fit: steer.Fit) -> dict[str, Any]:
+    """passes.discreteness on DEV training-level rows (params.discreteness rows of them, spread over levels), with
+    the occupancy from every dev training-level row, in the model's own dtype (no fp32 cast)."""
+    d = ctx.p["discreteness"]
+    m = h.split["dev"] & h.split["train"]
+    _, rows, ros = _eval_rows(ctx, h, m, d["rows"], ctx.seed)
+    return discreteness(ctx.model, ctx.tok, layer=layer, fit=fit, rows=rows, ros=ros, acts=h.acts[layer][m],
+                        levels=h.levels[m], per_step=d["per_step"], n_random=d.get("n_random", 1), seed=ctx.seed,
+                        bs=ctx.p["bs"])  # fmt: skip
+
+
+def controls_at(gate_dir: Path | None, budget: float, axis: str, *, n_boot: int = 2000, seed: int = 0) -> dict:
+    """The Gate A positive controls read at a rung's own primary budget (B3): each exp01 task's affine vs curve
+    (pooled over its held-out levels, with its own margins and gates) re-read from its frontier at KL = `budget` on
+    the `axis` rows, plus the planted arc's geometry verdict. passed = months reads "curve better" there AND its
+    planted arc (a mild bend in the same real activations) is called curved. No Gate A run: not passed."""
+    if gate_dir is None:
+        return {"passed": False, "note": "no Gate A run"}
+    summ = io.read_json(gate_dir / "summary.json")
+    out: dict[str, Any] = {"run": str(gate_dir), "budget": budget, "axis": axis, "tasks": {}}
+    for name, t in summ.get("tasks", {}).items():
+        tdir = gate_dir / name
+        if not (tdir / "frontier.npz").exists():
+            continue
+        res = load_eval(tdir / "frontier.npz")
+        mg = t["margin"]
+        a = analyse_arms(
+            subset(res, t["levels"]["heldout"]),
+            budgets={"rung": budget},
+            sesoi=mg["value"],
+            margins={float(k): v for k, v in mg.get("per_level", {}).items()},
+            in_between={float(k): v.get("ok") for k, v in mg.get("in_between", {}).items()},
+            table=io.read_json(tdir / "table.json"),
+            period=t.get("period"),
+            axis=axis,
+            n_boot=n_boot,
+            seed=seed,
+        )
+        c = a["by_budget"]["rung"]["comparisons"].get("affine_vs_curve", {})
+        arc = t.get("planted", {}).get("arc", {})
+        out["tasks"][name] = {"verdict": c.get("verdict"), "estimate": c.get("estimate"), "ci95": c.get("ci95"),
+                              "sesoi": mg["value"], "planted_arc": arc.get("verdict")}  # fmt: skip
+    months = out["tasks"].get("months", {})
+    out["passed"] = months.get("verdict") == "curve better" and months.get("planted_arc") == "curved"
+    return out
+
+
+def _user_text(it: Item) -> str:
+    users = [m["content"] for m in it.messages or [] if m["role"] == "user"]
+    return users[-1] if users else it.text or ""
+
+
+def guard_scorer() -> Any:
+    """Refusal rate per row of sampled completions, scored by Qwen3Guard-Gen-0.6B loaded in this process (HF):
+    (items, completions [rows][n]) -> [rows] share of "Refusal: Yes" among the parsed verdicts."""
+    from curveline import generate
+
+    gm, gt, _ = models.load(models.GUARD)
+
+    def score(items: Sequence[Item], comps: Sequence[Sequence[str]]) -> np.ndarray:
+        texts = [refusal.guard_prompt(gt, _user_text(it), c) for it, cs in zip(items, comps, strict=True) for c in cs]
+        parsed = [refusal.parse_guard(o[0]) for o in generate.generate(gm, gt, texts, max_new_tokens=32)]
+        n = [len(cs) for cs in comps]
+        cut = np.cumsum([0, *n])
+        return np.array([refusal.refusal_rate(parsed[a:b]) for a, b in itertools.pairwise(cut)])
+
+    return score
+
+
+def abstain_scorer(items: Sequence[Item], comps: Sequence[Sequence[str]]) -> np.ndarray:
+    """Abstention rate per row of sampled completions: the abstain choice first (binary format, gold.choices) or
+    confidence.answer_class == "<abstain>"."""
+
+    def abstains(it: Item, c: str) -> bool:
+        ch = it.gold.get("choices")
+        if ch:
+            return c.strip().startswith(ch["abstain"])
+        return confidence.answer_class(c, it.gold.get("aliases")) == "<abstain>"
+
+    return np.array([np.mean([abstains(it, c) for c in cs]) for it, cs in zip(items, comps, strict=True)])
+
+
+def sampled_target(ctx: Ctx, h: Harvest, field_: str, held: Sequence[float]) -> dict[str, Any]:
+    """Each held-out level's measured rate (the item field `field_`, e.g. levels.measured_value or meta.abstain_rate,
+    averaged over every harvested row there) and its sampled-unit margins (analysis.margin on that field)."""
+    try:
+        vals = item_field(ctx.items, h.rows, field_).astype(float)
+    except (ValueError, TypeError) as e:
+        return {"note": f"no target: {e}"}
+    mg = margin(vals, h.levels, h.split["train_levels"], 0.5, "behaviour", held)
+    target = {float(x): float(np.nanmean(vals[h.levels == x])) for x in held if (h.levels == x).any()}
+    return {"field": field_, "target": target, "margins": mg["per_level"], "margin": mg["value"]}
+
+
+def sampled_check(
+    ctx: Ctx, h: Harvest, out: dict[str, Any], budget: float, *, sesoi: float | None, scorer: Any = None
+) -> dict | None:
+    """A7, for first-token proxy readouts (p_refuse, p_abstain; params.sampled = {rows, n, max_new_tokens,
+    temperature, target_field, min_r}): on `rows` of confirm's eval rows (spread over levels), n sampled completions
+    per row under the headline arms: unsteered, and per held-out level prompting and affine / curve at their lambda
+    for KL `budget`; scored (refusal: Qwen3Guard-Gen in this process; abstention: abstain_scorer) beside the proxy
+    on the same rows. Pre-registered rule: the proxy is calibrated iff, for affine and curve, the per-row correlation
+    of proxy and sampled rate is >= min_r (0.5) and |mean proxy - mean sampled| <= `sesoi` (the pooled margin);
+    otherwise the sampled rate decides: exp13 replaces the primary verdicts by the per-level comparison of
+    |sampled rate - the level's measured rate| (sampled_target) for affine vs curve at the sampled-unit margins."""
+    cfg, p = ctx.p["sampled"], ctx.p
+    if not cfg or p["readout"] not in ("p_refuse", "p_abstain"):
+        return None
+    score = scorer or (guard_scorer() if p["readout"] == "p_refuse" else abstain_scorer)
+    rows, res, fit, held = out["rows"], out["res"], out["fit"], out["heldout_levels"]
+    idx = per_level(levels_of(rows), cfg.get("rows", 100), ctx.seed, total=True)
+    items = [ctx.items[rows[i].item] for i in idx]
+    tgt: dict[str, Any] = (
+        sampled_target(ctx, h, cfg["target_field"], held) if cfg.get("target_field") else {"note": "no target"}
+    )
+    kw = {"n": int(cfg.get("n", 4)), "max_new_tokens": int(cfg.get("max_new_tokens", 64)),
+          "temperature": float(cfg.get("temperature", 1.0)), "seed": ctx.seed, "bs": p["bs"]}  # fmt: skip
+
+    def draw(use: Sequence[Row], fn: Any, proxy: np.ndarray) -> dict[str, Any]:
+        comps = sample_completions(ctx.model, ctx.tok, use, layer=int(res["layer"]), fn=fn, **kw)
+        rate = np.asarray(score(items, comps), float)
+        return {
+            "rate": rate.tolist(),
+            "proxy": np.asarray(proxy, float).tolist(),
+            "examples": [c[0] for c in comps[:3]],
+        }
+
+    arms = {"unsteered": draw([rows[i] for i in idx], None, np.asarray(res["value0"], float)[idx])}
+    for x in held:
+        if x in out.get("prompt_rows", {}):
+            c = np.flatnonzero((res["arm"] == "prompting") & (res["target"] == x))
+            if len(c):
+                arms[f"prompting|{x:g}"] = draw([out["prompt_rows"][x][i] for i in idx], None, res["value"][c[0]][idx])
+        for arm in ("affine", "curve"):
+            m = at_budget(res, arm, budget, p["kl_axis"])
+            lam = (m.get("lam") or {}).get(x) if m else None
+            if lam is not None:
+                proxy = m["value"][m["target"] == x][idx]
+                arms[f"{arm}|{x:g}"] = draw([rows[i] for i in idx], steer.arm_fn(fit, arm, x, lam), proxy)
+    return {"rows": [rows[i].id for i in idx], "clusters": np.asarray(out["units"]["cluster"])[idx].tolist(),
+            "budget": budget, "arms": arms, **tgt,
+            **sampled_verdict(arms, tgt.get("target"), sesoi, float(cfg.get("min_r", 0.5)))}  # fmt: skip
+
+
+def sampled_verdict(arms: dict[str, Any], target: dict[float, float] | None, sesoi: float | None, min_r: float) -> dict:
+    """Calibration per arm (r: per-row correlation of proxy and sampled rate; bias: mean proxy - sampled) and the
+    pre-registered rule (calibrated iff affine and curve both have r >= min_r and |bias| <= sesoi); each steered
+    arm's per-level mean |sampled rate - target| (the sampled errors exp13 compares when the proxy is not
+    calibrated)."""
+    calib, errors = {}, {}
+    for arm in ("unsteered", "prompting", "affine", "curve"):
+        keys = [k for k in arms if k == arm or k.startswith(arm + "|")]
+        if not keys:
+            continue
+        r = np.concatenate([arms[k]["rate"] for k in keys])
+        q = np.concatenate([arms[k]["proxy"] for k in keys])
+        ok = np.isfinite(r) & np.isfinite(q)
+        corr = (
+            float(np.corrcoef(q[ok], r[ok])[0, 1]) if ok.sum() > 2 and q[ok].std() > 0 and r[ok].std() > 0 else math.nan
+        )
+        calib[arm] = {"r": corr, "bias": float(np.mean(q[ok] - r[ok])) if ok.any() else math.nan, "n": int(ok.sum())}
+        for k in keys:
+            if target and "|" in k and float(k.split("|")[1]) in target:
+                rate = np.asarray(arms[k]["rate"], float)
+                errors[k] = float(np.nanmean(np.abs(rate - target[float(k.split("|")[1])])))
+    calibrated = all(
+        a in calib and calib[a]["r"] >= min_r and (sesoi is None or abs(calib[a]["bias"]) <= sesoi)
+        for a in ("affine", "curve")
+    )
+    rule = f"calibrated iff r >= {min_r:g} and |bias| <= the pooled margin, for affine and curve; else sampled decides"
+    return {"calibration": calib, "calibrated": bool(calibrated), "errors": errors, "rule": rule}

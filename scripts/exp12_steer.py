@@ -1,42 +1,40 @@
-"""exp12: generic steering. Stage "pick" chooses the layer on dev items; stage "confirm" runs every arm at it.
+"""exp12: generic steering. Stage "pick" chooses the layer on dev items; stage "confirm" runs every arm at it; stage
+"explore" (exploratory specs, jobs/explore/) is a quick confirm at a given layer with the margins computed on the spot.
 
 pick (params.harvest, params.geometry: run dirs or globs): at each exp11 candidate layer, fit on dev training-level rows
-and steer dev rows to training levels with the headline line (affine: ACE projection, only the u-coordinate set) over
-the lambda grid; at the one lambda where its mean KL on neutral prompts reaches params.pick_kl, efficacy =
-analysis.contrast_efficacy (how far readouts differ across targets as the target behaviours do, with the pull that
-every target shares removed; nan if pick_kl is below the smallest lambda's KL); layer rule "earliest layer within
-rule_frac of the max of dev CV R^2 x efficacy". It also freezes the comparison margin (analysis.margin: spec sesoi
-half_gap x the mean behaviour gap between neighbouring training levels, unsteered dev rows), and at the chosen layer,
-at params.size_kl (default the spec's largest KL budget), the confirm's size (pipeline.size_confirm: rows for 80% power
-to show the dev affine - curve difference exceeds the margin, in [params.n_eval, all test rows]) and snap's
-neighbour per confirm target (pipeline.choose_snap, on dev rows). -> chosen_layer.json (layer, harvest and geometry
-dirs, margin, n_eval, sizing, snap); the human copies the layer into the confirm TEMPLATE (params.layer).
+(the curve's span dimension by the noise rule, pipeline.curve_k) and steer dev rows to training levels with the affine
+and the curve arm over the lambda grid; at the one lambda where the mean KL on the params.kl_axis rows (task prompts by
+default) reaches params.pick_kl, efficacy = the better arm's analysis.contrast_efficacy (neutral between line and
+curve); layer rule "earliest layer within rule_frac of the max of dev CV R^2 x efficacy", runner-up reported. It also
+freezes the margins (analysis.margin: per held-out / extrapolation level, spec sesoi half_gap x its behaviour step
+to the nearest training level on unsteered dev rows; pooled = their mean), the in-between test per held-out level
+(analysis.in_between), the curve
+dimension k, and at the chosen layer, at params.size_kl (default the spec's largest KL budget), the confirm's size
+(pipeline.size_confirm) and snap's neighbour per confirm target (pipeline.choose_snap, on dev rows). ->
+chosen_layer.json; the human copies the layer into the confirm TEMPLATE (params.layer).
 
-confirm (params.pick, params.layer): the harvest, geometry, margin, size (params.n_eval null) and snap neighbours come
-from the pick run's chosen_layer.json, never from globs of their own, and params.layer must equal its layer; all are
-checked before the model loads. Fit on
-training-level rows (leakage-checked), then test rows at training levels are steered to every held-out level (and the
-extrapolation level, analysed apart) by every arm in params.arms through one hook, layer and position rule:
-unsteered; prompting (the task's prompt_arm, or the ladder rung params.prompt_rungs maps to the target bin); the
-headline pair in one edit form, projections from the same reference: affine (the u-coordinate) and curve (the
-centroids' PCA-span coordinates, toward the spline point); the curve's bounds and checks in that form: chord, snap
-(the neighbouring training centroid the pick chose on dev rows), oracle (the true held-out centroid: a ceiling)
-and curve_shuffled (the curve of a fit on shuffled labels: a negative control); the path-shape pair as replacement
-points: line_point and curve_point; random (params.random_dirs directions, each affine's edit along a random unit
-direction, run per target at the lambdas passes.calibrate keeps for the spec's KL budgets and the anchor on
-params.calib_rows rows; analysis uses their median), all over params.lams, plus additive h + alpha v
-(params.mults). Bootstrap units: params.cluster within params.strata. Readouts, error against the behaviour of real
-items at the target level, KL on the task rows and on neutral prompts, top-1 accuracy on params.qa_items held-out
-QA prompts (tasks/qa.py); off-line sufficiency / necessity against random subspaces (beyond_random above
-params.patch_floor, default half the margin); persistence of the line_point, affine, curve and curve_point edits at
-L+4 / L+8 (params.persistence); Spokes-style sensitivity along the curve path with the model cast to fp32.
-summary.json finite_readouts: the share of rows with a finite readout per condition (usable iff its min >= 0.99).
+confirm (params.pick, params.layer): the harvest, geometry, margins, k, size (params.n_eval null) and snap neighbours
+come from the pick run's chosen_layer.json, never from globs of their own, and params.layer must equal its layer; all
+are checked before the model loads. Fit on training-level rows (leakage-checked), then test rows at training levels
+are steered to every held-out level (and the extrapolation level, analysed apart) by every arm in params.arms through
+one hook, layer and position rule: unsteered; prompting (the task's prompt_arm, or the ladder rung params.prompt_rungs
+maps to the target bin); the headline pair in one edit form, projections from the same reference: affine (the
+u-coordinate) and curve (the span [u, off-line centroid PCs], toward the spline point: curve contains line); chord,
+snap (the dev-chosen neighbour), oracle (the true held-out centroid in the curve's span: a ceiling), oracle_shift (the
+full-space centroid shift) and curve_shuffled (negative control); random (params.random_dirs directions, each
+affine's edit along a random unit direction, run per target at the lambdas passes.calibrate keeps for the spec's KL
+budgets and the anchor); with params.scope the edit-scope variants (affine / curve / oracle at layers L..L+4 x the
+last 3 tokens) and with params.source the source-token variants. Readouts, error against the behaviour of real items
+at the target level, KL on the task rows and on neutral prompts, top-1 accuracy on params.qa_items held-out QA prompts
+(tasks/qa.py); the patch test on every eval row (passes.patching: off-line swap on top of the affine edit against
+norm-matched random steps; beyond_random above params.patch_floor, default half the pooled margin). Then the
+Spokes-style discreteness test on DEV rows in the model's own dtype (pipeline.discreteness_dev; its failure is
+recorded, never fatal). summary.json finite_readouts: the share of rows with a finite readout per condition (usable
+iff its min >= 0.99).
 
-Writes self_test.json and, for pick: chosen_layer.json, pick.json, layer_rule.html/.json, summary.json; for confirm:
-frontier.npz (all conditions x rows), per_item.jsonl, neutral_kl.jsonl, table.json, patching.json, persistence.json,
+Writes self_test.json and, for pick: chosen_layer.json, pick.json, layer_rule.html/.json, summary.json; for confirm /
+explore: frontier.npz (all conditions x rows), per_item.jsonl, neutral_kl.jsonl, table.json, patching.json,
 examples.jsonl + examples.html (fixed-seed rows, chosen before any result), summary.json, then discreteness.json.
-summary.json is written BEFORE the fp32 discreteness step (the model cast can run out of memory); that step's error,
-if any, goes to discreteness.json and summary.json and never fails the run.
 """
 
 from __future__ import annotations
@@ -47,11 +45,12 @@ from typing import Any
 
 import numpy as np
 
-from curveline import analysis, io, models, pages, passes, pipeline, plotting, prompts, report
+from curveline import analysis, io, models, pages, passes, pipeline, plotting, report
 from curveline.run import JobSpec, get_logger
 from curveline.tasks.base import read_items
 
 DEFAULTS = {"stage": "pick", "harvest": None, "geometry": None, "layer": None, "pick": None}
+STAGES = ("pick", "confirm", "explore")
 
 
 def confirm_inputs(p: dict) -> dict[str, Any]:
@@ -72,7 +71,8 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
     if p["n_eval"] is None and chosen.get("n_eval") is None:
         raise ValueError(f"params.n_eval is null but {pdir}/chosen_layer.json froze no n_eval")
     return {"harvest": Path(chosen["harvest"]), "geometry": Path(chosen["geometry"]), "pick": pdir,
-            "margin": chosen.get("margin"), "n_eval": chosen.get("n_eval"), "snap": chosen.get("snap")}  # fmt: skip
+            "margin": chosen.get("margin"), "n_eval": chosen.get("n_eval"), "snap": chosen.get("snap"),
+            "k_pca": chosen.get("k_pca")}  # fmt: skip
 
 
 def finite_readouts(res: dict) -> dict:
@@ -96,15 +96,19 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
     size = pipeline.size_confirm(ctx, h, rule["layer"], kl=kl, margin_value=out["margin"]["value"])
     snap = pipeline.choose_snap(ctx, h, rule["layer"], kl=kl)
     out.update(sizing=size, snap=snap)
+    k = pipeline.curve_k(ctx, h, rule["layer"])
     io.write_json(
         run_dir / "chosen_layer.json",
         {
             "layer": rule["layer"],
+            "runner_up": rule["runner_up"],  # the next-best layer by the same score (a sensitivity check)
             "how": rule["how"],
             "rule": spec.layer_rule,
             "harvest": str(hdir),
             "geometry": str(gdir),
-            "margin": out["margin"],  # frozen here, before any confirm: the comparison margin (analysis.margin)
+            "margin": out["margin"],  # frozen before any confirm: margins per level, pooled value, in-between test
+            "k_pca": k["k"],  # the curve's span dimension (u included), by the noise rule on dev rows
+            "k_rule": k,
             "n_eval": size["n_eval"],  # rows for 80% power on the dev difference, in [params.n_eval, all test rows]
             "sizing": size,
             "snap": snap,  # snap's neighbour per confirm target, chosen on dev rows
@@ -116,13 +120,15 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
         "Which layer does the pre-registered rule pick?",
         x="layer",
         y="score / R^2 / efficacy",
-        subtitle=f"{spec.model} | {out['n_rows']} dev rows | affine arm at KL {ctx.p['pick_kl']}",
+        subtitle=f"{spec.model} | {out['n_rows']} dev rows | better of affine / curve at KL {ctx.p['pick_kl']}",
         note="pick.json; chosen = earliest layer within rule_frac of the max score",
     )
     for name, ys in (
         ("R^2 x efficacy", [rule["score"][k] for k in layers]),
         ("dev CV R^2", [rule["r2"][k] for k in layers]),
-        ("affine efficacy", [out["per_layer"][k]["efficacy"] for k in layers]),
+        ("efficacy (better arm)", [out["per_layer"][k]["efficacy"] for k in layers]),
+        ("affine efficacy", [out["per_layer"][k]["efficacy_affine"] for k in layers]),
+        ("curve efficacy", [out["per_layer"][k]["efficacy_curve"] for k in layers]),
     ):
         fig.add_scatter(x=layers, y=ys, name=name, mode="lines+markers")
     plotting.save(fig, run_dir / "layer_rule")
@@ -131,7 +137,9 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
         {
             "stage": "pick",
             "chosen_layer": rule["layer"],
+            "runner_up": rule["runner_up"],
             "how": rule["how"],
+            "k_pca": k,
             "per_layer": out["per_layer"],
             "n_rows": out["n_rows"],
             "margin": out["margin"],
@@ -150,14 +158,23 @@ def run_confirm(
     p, log = ctx.p, get_logger("exp12_steer")
     hdir, gdir, pdir = inputs["harvest"], inputs["geometry"], inputs["pick"]
     layer = int(p["layer"])
-    h = pipeline.load_harvest(hdir, layers=[layer])
+    scope = [layer + j for j in range(int(p["scope"].get("layers", 5)))] if p["scope"] else []
+    have = set(io.read_json(hdir / "harvest.json")["layers"])
+    h = pipeline.load_harvest(hdir, layers=sorted(ly for ly in {layer, *scope} if ly in have))
     io.write_json(run_dir / "self_test.json", passes.self_test(ctx.model, ctx.tok, h.rows, layer))
+    if inputs.get("margin") is None:  # explore: the margins and k from this harvest's dev rows, here
+        fr = pipeline.margin(h.values[p["readout"]][h.split["dev"] & h.split["train"]],
+                             h.levels[h.split["dev"] & h.split["train"]], h.split["train_levels"], 0.5, p["target"],
+                             [*h.split["heldout_levels"], *([h.split["extrap_level"]] if h.split["extrap_level"] is not None else [])])  # fmt: skip
+        fr["in_between"] = pipeline.in_between(h.values[p["readout"]], h.levels, pipeline.units(ctx, h.rows)["cluster"],
+                                               h.split["train_levels"], h.split["heldout_levels"], p["target"])  # fmt: skip
+        inputs["margin"] = fr
+        floor = pipeline.patch_floor(p, fr["value"])
     out = pipeline.confirm(ctx, h, layer, task, floor=floor, budgets=budgets, snap=inputs["snap"])
     res, rows = out["res"], out["rows"]
     pipeline.save_eval(run_dir / "frontier.npz", res)
     io.write_json(run_dir / "table.json", out["table"])
     io.write_json(run_dir / "patching.json", out["patching"])
-    io.write_json(run_dir / "persistence.json", out["persistence"])
     io.write_jsonl(
         run_dir / "per_item.jsonl",
         (
@@ -221,12 +238,13 @@ def run_confirm(
     T = len(out["targets"])
     u = out["units"]
     summary = {
-        "stage": "confirm",
+        "stage": p["stage"],
+        "confirmatory": bool(p.get("confirmatory_spec")),
         "layer": layer,
         "task": task,
         "harvest": str(hdir),
-        "geometry": str(gdir),
-        "pick": str(pdir),
+        "geometry": str(gdir) if gdir else None,
+        "pick": str(pdir) if pdir else None,
         "n_fit_rows": out["n_fit"],
         "n_eval_rows": len(rows),
         "n_eval_templates": len(set(res["template"])),
@@ -234,9 +252,9 @@ def run_confirm(
         "heldout_levels": out["heldout_levels"],
         "extrap_level": out["extrap_level"],
         "anchor_kl": out["anchor_kl"],
+        "kl_axis": p["kl_axis"],
         "arms": sorted(set(res["arm"].tolist())),
         "lams": p["lams"],
-        "mults": p["mults"],
         "unsteered_error": analysis.mean_ci(
             res["error"][res["arm"] == "unsteered"].ravel(),
             np.tile(u["cluster"], T),
@@ -248,60 +266,89 @@ def run_confirm(
         "margin": inputs["margin"],
         "n_eval": p["n_eval"],
         "snap": inputs["snap"],
+        "k": out["k"],
+        "scope_layers": out["scope_layers"],
+        "source": out["source"],
         "random_dirs": p["random_dirs"],
         "random_lams": {d: sorted({float(x) for x in res["lam"][res["arm"] == d]}) for d in analysis.random_dirs(res)},
         "prompt_rungs": p["prompt_rungs"],
         "qa_items": len(res["qa_row"]),
-        "persistence": out["persistence"],
         "finite_readouts": finite_readouts(res),
         "patching": out["patching"],
         "discreteness": {"status": "pending"},
         "fit": {"levels": out["fit"].levels, "k_pca": len(out["fit"].pca)},
         "leakage_check": {"passed": True},
-        "kl_axis": p["kl_axis"],
     }
-    io.write_json(run_dir / "summary.json", summary)  # before the fp32 step: a failure there cannot lose the run
-    log.info(f"confirm at layer {layer}: {len(rows)} rows x {len(res['arm'])} conditions")
-    d = p["discreteness"]
+    io.write_json(run_dir / "summary.json", summary)  # before discreteness: its failure cannot lose the run
+    log.info(f"{p['stage']} at layer {layer}: {len(rows)} rows x {len(res['arm'])} conditions")
     try:
-        ctx.model.float()  # fp32 from the hooked layer on (bf16 rounding dominates finite differences)
-        di = prompts.per_level(prompts.levels_of(rows), d["rows"], ctx.seed, total=True)
-        disc = passes.discreteness(
-            ctx.model,
-            ctx.tok,
-            layer=layer,
-            fit=out["fit"],
-            rows=[rows[i] for i in di],
-            ros=[out["ros"][i] for i in di],
-            acts=h.acts[layer],
-            per_step=d["per_step"],
-            bs=p["bs"],
-        )
-        summary["discreteness"] = {"status": "ok", "dtype": disc["dtype"], "n_rows": disc["n_rows"]}
+        disc = pipeline.discreteness_dev(ctx, h, layer, out["fit"])
+        summary["discreteness"] = {k: disc[k] for k in ("verdict", "dtype", "n_rows", "step_over_rounding")}
+        summary["discreteness"]["status"] = "ok"
     except Exception as e:  # recorded, never fatal: the steering results are already on disk
         log.warning(f"discreteness step failed: {type(e).__name__}: {e}")
         disc = {"error": f"{type(e).__name__}: {e}"}
         summary["discreteness"] = {"status": "error", "error": disc["error"]}
     io.write_json(run_dir / "discreteness.json", disc)
+    if p["sampled"]:
+        summary["sampled"] = sampled(ctx, h, out, budgets, inputs["margin"], run_dir)
     io.write_json(run_dir / "summary.json", summary)
+
+
+def sampled(ctx: pipeline.Ctx, h: pipeline.Harvest, out: dict, budgets: list[float], mg: dict, run_dir: Path) -> dict:
+    """A7: the sampled check of a first-token proxy (pipeline.sampled_check) at the primary budget, to sampled.json;
+    a failure is recorded (exp13 then keeps the proxy verdicts and says the check is missing), never fatal."""
+    named = analysis.budgets_of(budgets, out["anchor_kl"])
+    name = analysis.primary(named, ctx.p["primary_budget"])
+    try:
+        samp = pipeline.sampled_check(ctx, h, out, named[name], sesoi=mg.get("value")) or {"note": "not a proxy"}
+    except Exception as e:  # recorded, never fatal
+        get_logger("exp12_steer").warning(f"sampled check failed: {type(e).__name__}: {e}")
+        samp = {"error": f"{type(e).__name__}: {e}"}
+    samp["budget_name"] = name
+    io.write_json(run_dir / "sampled.json", samp)
+    return {k: samp.get(k) for k in ("budget_name", "budget", "calibrated", "calibration", "errors", "error", "note")}
+
+
+def explore_inputs(p: dict) -> dict[str, Any]:
+    """Stage explore: params.harvest and params.layer (a number, or "best" = the exp11 candidate with the highest dev
+    CV R^2 from params.geometry); margins, k and snap are computed in the run from its dev rows (no pick)."""
+    smoke = bool(p.get("smoke"))
+    hdir = pipeline.resolve_run(p["harvest"], smoke)
+    gdir = pipeline.resolve_run(p["geometry"], smoke) if p["geometry"] else None
+    if p["layer"] == "best":
+        if gdir is None:
+            raise ValueError('params.layer "best" needs params.geometry (an exp11 run)')
+        r2 = io.read_json(gdir / "candidates.json")["r2"]
+        p["layer"] = int(max(r2, key=lambda k: -math.inf if r2[k] is None else r2[k]))
+    if p["layer"] is None:
+        raise ValueError("stage explore needs params.layer (a number or 'best')")
+    if p["n_eval"] is None:
+        p["n_eval"] = 200
+    return {"harvest": hdir, "geometry": gdir, "pick": None, "margin": None, "snap": None, "k_pca": None}
 
 
 def main(spec: JobSpec, run_dir: Path) -> None:
     p = pipeline.params_of(spec, {**pipeline.DEFAULTS, **DEFAULTS}, pipeline.SMOKE)
-    if p["stage"] not in ("pick", "confirm"):
-        raise ValueError(f"params.stage must be 'pick' or 'confirm', got {p['stage']!r}")
+    if p["stage"] not in STAGES:
+        raise ValueError(f"params.stage must be one of {STAGES}, got {p['stage']!r}")
+    p["confirmatory_spec"] = spec.confirmatory
+    floor = math.nan
     if p["stage"] == "confirm":
         inputs = confirm_inputs(p)  # every check before the model loads
         floor = pipeline.patch_floor(p, analysis.sesoi_of(spec, inputs["margin"]))
         if p["n_eval"] is None:  # the size the pick froze (chosen_layer.json n_eval)
             p["n_eval"] = inputs["n_eval"]
+        if p["k_pca"] == "auto" and inputs["k_pca"] is not None:  # the dimension the pick froze
+            p["k_pca"] = int(inputs["k_pca"])
+    elif p["stage"] == "explore":
+        inputs = explore_inputs(p)
     else:
         smoke = bool(p.get("smoke"))
         inputs = {
             "harvest": pipeline.resolve_run(p["harvest"], smoke),
             "geometry": pipeline.resolve_run(p["geometry"], smoke),
         }
-        floor = math.nan
     items = read_items(inputs["harvest"] / "items.jsonl")
     rungs_missing = p["prompt_rungs"] is None and "prompting" in p["arms"] and items[0].level_key == "measured"
     if p["stage"] == "confirm" and rungs_missing:  # natural-variation bins: the prompting arm needs a ladder rung

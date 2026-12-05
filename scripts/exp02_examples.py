@@ -123,7 +123,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     log.info(f"{task}: {len(chosen)} of {len(pool)} pool items (seed {seed})")
     model, tok, mspec = models.load(spec.model, device=p["device"])
 
-    agentic = [it for it in chosen if it.task == "budget" and it.meta.get("readout") == "decision"]
+    agentic = [it for it in chosen if it.task == "budget" and it.meta.get("readout") == "decision"
+               and it.meta.get("cue") != budget.NO_BUDGET]  # no budget shown: nothing to go over  # fmt: skip
     eps = {}
     if agentic:
         steps = max(int(it.levels["N"] - it.levels["k"]) for it in agentic) + p["max_steps_extra"]

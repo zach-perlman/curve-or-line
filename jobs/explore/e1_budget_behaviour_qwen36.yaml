@@ -1,0 +1,41 @@
+# E1 (strategy review 3): cut-down Gate B on Qwen3.6-27B, exploratory. About 30-45 min on one H200.
+id: e1_budget_behaviour_qwen36
+exp: exp03_budget_gate
+model: qwen3.6-27b
+confirmatory: false
+explore: true
+question: >-
+  Exploratory, before Gate B is frozen: under the stated and live cues (N = 6, 9, 12, every k), is any readout graded
+  in calls left on r >= 1 (P(call), P(verify) on the plain and the competing check, the forced choice, the stated
+  number), and how do they look by r on Qwen3.6-27B?
+why_it_matters: >-
+  The plan's priors say stated-once budgets barely move behaviour and the plain optional check may be a step at r = 0.
+  This finds out on day 1, on both candidate primaries (the Gemma-4-31B-it twin is e1_budget_behaviour_gemma4), so the
+  primary model, cue and readout are chosen from behaviour before anything is pre-registered.
+decision_rule: >-
+  None (exploratory): summary.json readouts.<cue>.<readout> and readouts_by_r.html go into the week-1 exploration memo;
+  the frozen Gate B is jobs/exp03_budget_gate/qwen36.yaml.
+controls:
+  - the gate's own controls (answer-in-hand P(call), echo-N, the competing check's sensible rate), at small n
+n: {N: [6, 9, 12], chains_per_N_k_cell: 10, task_control_chains_per_cell: 4, check_chains_per_cell: 6, compete_chains_per_cell: 6, cues: 2, free_episodes_per_cue_N: 5}
+seeds: [0]
+sesoi: {points: 10}
+layer_rule: "n/a: behaviour only"
+gpu_gb: 75  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
+params:
+  N: [6, 9, 12]
+  per_cell: 10
+  per_cell_task: 4
+  check_per_cell: 6
+  compete_per_cell: 6
+  b_range: [1, 7]
+  heldout_r: [1, 4]
+  cues: [stated, live]
+  forms: [word]
+  form_gate_reps: 2
+  free_k: 1
+  free_per_N: 5
+  max_new_tokens: 96
+  bs: 8
+  n_boot: 2000
+  device: cuda

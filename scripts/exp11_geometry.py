@@ -11,10 +11,17 @@ names the discoveries (the smallest attainable p is 1 / (n_null_sweep + 1)); the
 Controls on other harvests, analysed at THIS run's candidate layers with full nulls (summary.json):
 - params.number_control (a digit-free budget harvest, jobs/exp10_harvest/budget_digitfree_*): number_token_control
   {layers: {L: verdict and kappa with digits / without}, curve_only_with_digits} (decision 4 Dec, Zach).
-- params.nuisance_floor (a nuisance-ladder harvest: prompt variants that do not change behaviour, as many as the
-  levels; its level is the variant): kappa_floor {layers: {L: kappa, kappa_floor, beats_floor}}; beats_floor = this
-  run's kappa CI lies above the nuisance kappa, and verdict_vs_floor is "curved" only then (clusters: the source
-  item, params.cluster_by of the ladder = "template").
+- params.turn_counter (the no-budget harvest: the same transcripts without a budget, level = calls made k):
+  turn_counter {layers: {L: verdicts and kappas}, flag}; flag = at some candidate layer both are "curved" and the
+  no-budget kappa reaches this run's kappa CI: the curve may count tool turns rather than calls left.
+Composition (params.strata_geometry: Item fields such as meta.source, meta.category, meta.modal_correct, or {field,
+bins} to bucket a numeric one such as meta.abstain_rate): per field,
+the stratum mix per level, kappa within each stratum (its rows, levels with >= params.min_stratum_items items, at least
+3 levels) and kappa with stratum-reweighted centroids (geometry.stratum_weights: every level gets the overall mix; the
+line-null only); curved_after_strata = "curved" in the full analysis AND with reweighted centroids for every field.
+(The nuisance-ladder floor is gone: kappa is a scale-free ratio, so a paired ladder of bland prefixes sits at
+0.78-0.80 whatever the model does, and no real curve could beat it; review 3.)
+params.workers > 1 runs the per-layer analyses in worker processes (pipeline.Pool).
 
 Writes geometry.json, candidates.json (layers + R^2, read by exp12 pick), geometry_panel.json (explorer panel),
 kappa_by_layer.html/.json, summary.json.
@@ -25,7 +32,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from curveline import analysis, io, pipeline, plotting, prompts, report, stats
+import numpy as np
+
+from curveline import analysis, geometry, io, pipeline, plotting, prompts, report, stats
 from curveline.run import JobSpec, get_logger
 from curveline.tasks.base import read_items
 
@@ -62,17 +71,66 @@ def number_token_control(full: dict[int, dict], ctrl: dict[int, dict], run: str)
     return {"harvest": run, "layers": layers, "curve_only_with_digits": only, "note": note}
 
 
-def kappa_floor(full: dict[int, dict], floor: dict[int, dict], run: str) -> dict[str, Any]:
-    """The nuisance ladder's kappa at each layer is the floor this run's kappa must beat (its CI above it)."""
-    layers = {}
-    for k in full:
-        lo, f = full[k]["kappa_ci"][0], floor[k]["kappa"]
-        beats = lo is not None and f is not None and lo > f
-        layers[str(k)] = {"kappa": full[k]["kappa"], "kappa_ci": full[k]["kappa_ci"], "kappa_floor": f,
-                          "beats_floor": beats,
-                          "verdict_vs_floor": "curved" if full[k]["verdict"] == "curved" and beats else
-                          ("curved below the nuisance floor" if full[k]["verdict"] == "curved" else full[k]["verdict"])}  # fmt: skip
-    return {"harvest": run, "layers": layers}
+def turn_counter(full: dict[int, dict], ctrl: dict[int, dict], run: str) -> dict[str, Any]:
+    """This run beside the no-budget harvest (level = calls made) at the same layers: flag a curve the turn count
+    alone already shows (both curved, the no-budget kappa at least this run's kappa CI low end)."""
+    layers = {
+        str(k): {"budget": full[k]["verdict"], "no_budget": ctrl[k]["verdict"], "kappa_budget": full[k]["kappa"],
+                 "kappa_ci_budget": full[k]["kappa_ci"], "kappa_no_budget": ctrl[k]["kappa"]}
+        for k in full
+    }  # fmt: skip
+
+    def same(v: dict) -> bool:
+        lo, kn = v["kappa_ci_budget"][0], v["kappa_no_budget"]
+        return v["budget"] == v["no_budget"] == "curved" and lo is not None and kn is not None and kn >= lo
+
+    flag = any(same(v) for v in layers.values())
+    note = "the no-budget turn count shows the same curve: it may count tool turns, not calls left" if flag else ""
+    return {"harvest": run, "layers": layers, "flag": flag, "note": note}
+
+
+def strata(h: Any, items: dict, layers: list[int], p: dict, seed: int, cl: Any, pool: pipeline.Pool) -> dict:
+    """Composition per params.strata_geometry field: mix per level, kappa within strata and with reweighted
+    centroids at `layers` (full nulls; reweighted: line-null only)."""
+    out: dict[str, Any] = {}
+    lv = h.levels
+    for entry in p["strata_geometry"]:
+        field, bins = (entry["field"], entry.get("bins")) if isinstance(entry, dict) else (entry, None)
+        try:
+            st = prompts.item_field(items, h.rows, field)
+        except ValueError as e:
+            out[field] = {"skipped": str(e)}
+            continue
+        if bins is not None:  # a numeric field (e.g. abstain_rate) bucketed: label = the bucket's lower edge
+            edges = np.asarray(bins, float)
+            idx = np.clip(np.searchsorted(edges, st.astype(float), side="right") - 1, 0, len(edges) - 2)
+            st = np.array([f">={edges[i]:g}" for i in idx])
+        mix = {f"{x:g}": {v: float(np.mean(st[lv == x] == v)) for v in sorted(set(st.tolist()))} for x in np.unique(lv)}
+        kw = {"clusters": cl, "n_null": p["n_null"], "n_boot": p["n_boot_geometry"]}
+        rew = pipeline.submit_geometry(pool, h, layers, p, seed, weights=geometry.stratum_weights(lv, st), **kw)
+        within: dict[str, Any] = {}
+        for v in sorted(set(st.tolist())):
+            m = st == v
+            ok = [x for x in np.unique(lv[m]) if len(set(cl[m & (lv == x)].tolist())) >= p["min_stratum_items"]]
+            if len(ok) < 3:
+                within[v] = {"skipped": f"{len(ok)} levels with >= {p['min_stratum_items']} items"}
+                continue
+            within[v] = pipeline.submit_geometry(
+                pool, h, layers, p, seed, rows=np.flatnonzero(m & np.isin(lv, ok)), **kw
+            )
+        out[field] = {
+            "mix": mix,
+            "reweighted": {str(k): brief(f.result()) for k, f in rew.items()},
+            "within": {
+                v: d if "skipped" in d else {str(k): brief(f.result()) for k, f in d.items()} for v, d in within.items()
+            },
+        }
+    return out
+
+
+def brief(r: dict[str, Any]) -> dict[str, Any]:
+    """The verdict-bearing part of a geometry.analyse result."""
+    return {k: r[k] for k in ("verdict", "kappa", "kappa_ci", "p", "n_rows", "n_items", "items_per_level")}
 
 
 def short(r: dict[str, Any], r2: float, n_null: int) -> dict[str, Any]:
@@ -96,18 +154,20 @@ def short(r: dict[str, Any], r2: float, n_null: int) -> dict[str, Any]:
 
 def main(spec: JobSpec, run_dir: Path) -> None:
     log = get_logger(spec.exp)
-    p = pipeline.params_of(
-        spec, {**pipeline.DEFAULTS, "harvest": None, "number_control": None, "nuisance_floor": None}, pipeline.SMOKE
-    )
+    extra = {"harvest": None, "number_control": None, "turn_counter": None, "min_stratum_items": 8}
+    p = pipeline.params_of(spec, {**pipeline.DEFAULTS, **extra}, pipeline.SMOKE)
     seed = spec.seeds[0]
     hdir = pipeline.resolve_run(p["harvest"], smoke=bool(p.get("smoke")))
     h = pipeline.load_harvest(hdir)
     log.info(f"harvest {hdir}: {len(h.rows)} rows, layers {h.layers}")
     items = {it.id: it for it in read_items(hdir / "items.jsonl")}
     cl = prompts.cluster_ids(items, h.rows, p["cluster_by"])  # params.cluster_by: "item", "row" or an Item field
-    geo, r2 = pipeline.sweep(h, h.layers, p, seed, clusters=cl, n_null=p["n_null_sweep"], n_boot=p["n_boot_sweep"])
+    pool = pipeline.Pool(int(p["workers"]))
+    geo, r2 = pipeline.sweep(
+        h, h.layers, p, seed, clusters=cl, n_null=p["n_null_sweep"], n_boot=p["n_boot_sweep"], pool=pool
+    )
     cands = analysis.candidates(r2, p["n_candidates"])
-    full, _ = pipeline.sweep(h, cands, p, seed, clusters=cl, n_null=p["n_null"], n_boot=p["n_boot_geometry"])
+    full, _ = pipeline.sweep(h, cands, p, seed, clusters=cl, n_null=p["n_null"], n_boot=p["n_boot_geometry"], pool=pool)
     keys = {k for ks in p["organisation"].values() for k in ks}
     org = (
         {
@@ -123,9 +183,18 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     if p["number_control"]:
         run, ctrl = at_layers(p["number_control"], cands, p, seed, p["cluster_by"])
         controls["number_token_control"] = number_token_control(full, ctrl, run)
-    if p["nuisance_floor"]:
-        run, floor = at_layers(p["nuisance_floor"], cands, p, seed, "template")
-        controls["kappa_floor"] = kappa_floor(full, floor, run)
+    if p["turn_counter"]:
+        run, ctrl = at_layers(p["turn_counter"], cands, p, seed, p["cluster_by"])
+        controls["turn_counter"] = turn_counter(full, ctrl, run)
+    if p["strata_geometry"]:
+        comp = strata(h, items, cands, p, seed, cl, pool)
+        controls["strata"] = comp
+        controls["curved_after_strata"] = {
+            str(k): full[k]["verdict"] == "curved"
+            and all(d["reweighted"][str(k)]["verdict"] == "curved" for d in comp.values() if "reweighted" in d)
+            for k in cands
+        }
+    pool.close()
     io.write_json(run_dir / "geometry.json", {"sweep": geo, "candidates": full, "organisation": org})
     io.write_json(run_dir / "candidates.json", {"layers": cands, "r2": r2, "harvest": str(hdir)})
     io.write_json(

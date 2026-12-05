@@ -32,7 +32,7 @@ def test_wrap_is_greedy_and_reads_are_consistent():
             nxt = text[r["pos"] + 1]
             assert text[r["pos"]].isalnum() and nxt == (" " if r["next_fits"] else "\n")
             assert r["c"] == r["pos"] + 1 - (text.rfind("\n", 0, r["pos"]) + 1) and r["r"] == w - r["c"]
-            assert r["line"] == text.count("\n", 0, r["pos"])
+            assert r["line_index"] == text.count("\n", 0, r["pos"])
     text, reads = LP.wrap("tiny averyveryverylongword end", 8)
     assert text == "tiny\naveryveryverylongword\nend" and reads[1]["r"] < 0
 
@@ -71,3 +71,19 @@ def _word_ends(text: str, words: list[str]) -> list[int]:
         k = text.index(word, k) + len(word)
         out.append(k)
     return out
+
+
+def test_simplex_corpus_rules_skip_three_lines_and_cap_fifty():
+    """Review 3, after Simplex: reads start on line 3 and stop after line 49; widths 40..100 in steps of 1 reach
+    every r in 0..30 with c >= 10."""
+    assert LP.DEFAULTS["widths"] == list(range(40, 101)) and LP.DEFAULTS["min_line"] == 3
+    assert all(w - r >= 10 for w in LP.DEFAULTS["widths"] for r in range(31))
+    para = " ".join(LP.paragraphs(LP.strip_gutenberg(FIX.read_text())))
+    full = LP.chunk_items(para, [20], "t")[0]
+    cut = LP.chunk_items(para, [20], "t", min_line=3, max_lines=6)[0]
+    lines = cut.gold["pos_levels"]["line_index"]
+    assert min(lines) == 3 and max(lines) == 5 and cut.text.count("\n") == 5 and full.text.startswith(cut.text)
+    assert set(cut.gold["pos_levels"]) == {"c", "w", "r", "next_fits", "line_index", "next_len"}
+    for name, c, r in zip(cut.read, cut.gold["pos_levels"]["c"], cut.gold["pos_levels"]["r"], strict=True):
+        assert c + r == 20 and cut.text[cut.markers[name]].isalnum()
+    assert LP.chunk_items("one two three", [20], "t", min_line=3) == []  # no line past the skipped ones

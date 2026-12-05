@@ -130,7 +130,9 @@ def heldout_ids(items: Iterable[Item], heldout: Iterable[float], key: str | None
 
 
 def anchor_offsets(item: Item, rendered: str) -> dict[str, int]:
-    """Rendered-text char offset of the LAST character of each anchor span in item.meta["anchors"].
+    """Rendered-text char offset of the LAST character of each anchor span in item.meta["anchors"], or, for an anchor
+    with "after": true, of the first rendered character after the span (the template's end-of-turn token when the
+    span ends its message: confidence's "post_answer" read, Kumaran 2603.17839 / 2606.29490).
 
     The message content is located verbatim in the rendered text (chat templates copy content; Gemma trims it, so
     tasks never put leading/trailing whitespace in content). Falls back to a unique window of +-40 characters around
@@ -138,7 +140,7 @@ def anchor_offsets(item: Item, rendered: str) -> dict[str, int]:
     """
     out: dict[str, int] = {}
     if item.messages is None:
-        return {name: a["end"] - 1 for name, a in item.meta.get("anchors", {}).items()}
+        return {name: a["end"] - 1 + bool(a.get("after")) for name, a in item.meta.get("anchors", {}).items()}
     for name, a in item.meta.get("anchors", {}).items():
         content = item.messages[a["msg"]]["content"]
         line_lo = content.rfind("\n", 0, a["start"]) + 1
@@ -149,7 +151,7 @@ def anchor_offsets(item: Item, rendered: str) -> dict[str, int]:
             w = content[lo:hi]
             pos = rendered.find(w) if w else -1
             if pos >= 0 and rendered.find(w, pos + 1) < 0:
-                out[name] = pos + (a["end"] - lo) - 1
+                out[name] = pos + (a["end"] - lo) - 1 + bool(a.get("after"))
                 break
         else:
             raise ValueError(f"anchor {name!r} of {item.id!r} not found uniquely in the rendered text")
@@ -162,6 +164,23 @@ def prefill_offsets(rendered: str, prefill: str, positions: Sequence[int]) -> li
         raise ValueError("rendered text does not end with the prefill")
     start = len(rendered) - len(prefill)
     return [start + p for p in positions]
+
+
+def bin_index(v: float | None, edges: Sequence[float]) -> int | None:
+    """Bin of v for ascending edges (edges[i] <= v < edges[i+1]; the last bin is closed); None outside or for None."""
+    if v is None or not edges[0] <= v <= edges[-1]:
+        return None
+    return min(next(i for i in range(len(edges) - 1, -1, -1) if v >= edges[i]), len(edges) - 2)
+
+
+def bin_counts(values: Iterable[float | None], edges: Sequence[float]) -> list[int]:
+    """Items per bin (bin_index); None and out-of-range values are not counted."""
+    out = [0] * (len(edges) - 1)
+    for v in values:
+        b = bin_index(v, edges)
+        if b is not None:
+            out[b] += 1
+    return out
 
 
 def subsample(items: Sequence[Item], per_cell: int, cell_keys: Sequence[str], seed: int) -> list[Item]:

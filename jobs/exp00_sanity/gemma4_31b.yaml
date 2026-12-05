@@ -1,4 +1,5 @@
 # exp00 sanity for gemma-4-31b: replication model (base).
+# PARKED (review 3, 5 Dec): only the parked length/ABC rungs use this model; it is in no session of configs/prefetch.txt.
 id: sanity_gemma4_31b
 exp: exp00_sanity
 model: gemma-4-31b
@@ -38,5 +39,6 @@ kl_budgets: []
 layer_rule: "n/a: no steering; hook self-tests at layers 0, n_layers // 2 and n_layers - 1"
 pilot_history: []
 deviations: []
+gpu_gb: 68  # peak GPU memory, GiB (bf16 weights + short prompts); the lanes runner schedules by it. done.json gpu_peak_gb measures it
 params:
   device: cuda

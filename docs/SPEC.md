@@ -104,10 +104,10 @@ class ModelSpec:
     empty_thought: str = ""   # Gemma 4 it: the empty thought block the template emits with thinking off
     bos: bool = True
     system_role: bool = True  # Gemma 2 has none: system text goes into the first user turn
-    hybrid: bool = False      # Qwen3.5/3.6/3.8 gated-DeltaNet layers
-MODELS: dict[str, ModelSpec]  # qwen3.6-27b (primary), qwen3.8-27b (headline rerun), gemma-4-31b-it, gemma-4-31b,
+    hybrid: bool = False      # Qwen3.5/3.6 gated-DeltaNet layers
+MODELS: dict[str, ModelSpec]  # qwen3.6-27b (primary), gemma-4-31b-it (replication, every rung), gemma-4-31b,
                               # qwen3.5-9b, qwen3.5-9b-base, qwen3.5-0.8b (CPU tests), gemma-2-9b (base control),
-                              # qwen3-8b (control)
+                              # qwen3-8b-base (control), qwen3guard-gen-0.6b (refusal scorer, never steered)
 def load(key: str, device="cuda", dtype=None) -> tuple[model, tok, ModelSpec]
 def blocks(model) -> list[nn.Module]      # the decoder layers, whatever the wrapper path
 def n_layers(model) -> int; d_model(model) -> int
@@ -120,8 +120,10 @@ class Edit:
     layer: int
     fn: Callable[[Tensor], Tensor]   # maps fp32 hidden states [n, d] (selected positions) to new states [n, d]
     rows: Tensor | None = None       # batch rows to edit (None = all)
-    start: Tensor | int = 0          # per-row first position to edit; every position >= start is edited,
-                                     # including positions generated later (prompt + decode, per Yap 2603.16335)
+    start: Tensor | int = 0          # per-row first position to edit (negative: from the prompt's end); every
+                                     # position >= start is edited, including positions generated later (prompt +
+                                     # decode, per Yap 2603.16335)
+    span: Tensor | int | None = None # positions edited from start (None: every later position; 1: one token)
 @dataclass
 class Out:
     logits: Tensor                   # [batch, vocab] at each row's last position (fp32)
@@ -149,25 +151,34 @@ class Fit:                     # everything the arms need, fitted on training it
     levels: np.ndarray; centroids: np.ndarray; direction: np.ndarray; pca: np.ndarray; mean: np.ndarray
     steps: dict[float, float]  # level -> step along `direction` (calibrated line)
     ref: np.ndarray            # ACE-style reference point (e.g. mean of the "off" class); affine uses ref·direction
-def fit(acts: np.ndarray, levels: np.ndarray, *, k_pca=3, ref_mask=None) -> Fit
+    # pca = the curve's span: row 0 is u itself, then the top k-1 PCs of the centroids with u projected out, so the
+    # curve's span contains the line's direction (curve ⊇ line) and the two differ only off u
+def fit(acts: np.ndarray, levels: np.ndarray, *, k_pca: int, ref_mask=None) -> Fit
+    # k_pca: frozen by the pick (pipeline.curve_k: 1 + the off-line PCs above the largest split-half noise
+    # eigenvalue on dev rows, geometry.offline_rank; at most k_max)
 def target(fit: Fit, point: str, level: float, rng=None) -> np.ndarray   # target points (POINTS)
-    # line_point: mean + step(level)*direction (the calibrated line as a point; steps interpolated monotonically)
-    # curve: point on natural cubic spline through PCA-space centroids
+    # curve: mean + span coordinates [step(level), natural spline of the off-line coordinates] @ pca (the u
+    #   coordinate uses the same PCHIP step as affine, so curve and affine agree on u at every level)
     # chord: straight between the two neighbouring training centroids; snap_lo / snap_hi: those two centroids
-    # random: mean + RMS(training steps) * random unit direction (validate_geometry's null point only)
+    # line_point: mean + step(level) u (validation and tests only); random: validate_geometry's null point only
+ARMS = ("random", "affine", "curve", "chord", "snap")
 def arm_fn(fit, arm, level, lam, rng=None) -> Callable    # every arm as a lambda-indexed edit. The HEADLINE pair
     # shares ACE's projection form, a fraction lam of the way from the same reference: affine (the line) moves only
-    # the u-coordinate, h' = h + lam (ref·u + step'(level) - h·u) u; curve moves only the top-k PCA-span coordinates
-    # of the training centroids, h' = h + lam ((p - h) B^T) B (span_fn), p the spline point. chord, snap_lo and
-    # snap_hi use the curve's form (the pick chooses the snap neighbour per target on dev rows). random is affine's
-    # edit along a seeded random unit v (same reference and step schedule). The path-shape pair is replacement toward
-    # a point, replace_fn(target, lam): line_point and curve_point.
-# Not fitted: oracle (the true held-out centroid's span coordinates, a ceiling) and curve_shuffled (the curve of a fit
-# on shuffled labels, its own span, a negative control), in the curve's form, from pipeline.extra_arms.
+    # the u-coordinate, h' = h + lam (ref·u + step'(level) - h·u) u; curve moves only the span coordinates,
+    # h' = h + lam ((p - h) B^T) B (span_fn), p the curve point. chord, snap_lo and snap_hi use the curve's form (the
+    # pick chooses the snap neighbour per target on dev rows). random is affine's edit along a seeded random unit v
+    # (same reference and step schedule). Anything else raises.
+# Not fitted (pipeline.extra_arms): oracle (the true held-out centroid's span coordinates, a ceiling in the curve's
+# form), oracle_shift (the full-space centroid shift h + lam (mu_target - mu_row level), add_fn: what any edit at
+# this layer and position can do), curve_shuffled (the curve of a fit on shuffled labels, its own span, a negative
+# control); with params.scope the @scope variants, with params.source the @source variants.
 def replace_fn(target: np.ndarray, lam: float) -> Callable   # h' = (1 - lam) h + lam * target
-def add_fn(direction: np.ndarray, alpha: float) -> Callable  # secondary additive arm h + alpha v
-def offline_fns(fit, target_acts) -> tuple[Callable, Callable]   # sufficiency swap / necessity mean-ablation of the
-                                                                  # off-line component (top PCs minus the line)
+def add_fn(direction: np.ndarray, alpha: float) -> Callable  # h' = h + alpha v (oracle_shift, scope / Simplex edits)
+def offline_basis(fit) -> np.ndarray                         # the span minus u (pca[1:]): the patch test's subspace
+def compose(*fns) -> Callable; matched_fn(basis, point, direction) -> Callable  # patch test: the off-line swap, and
+                                                             # a random step of the same norm along `direction`
+def random_direction(fit, rng, where="inside" | "outside") -> np.ndarray  # unit, orthogonal to u, inside / outside
+                                                             # the top-k PCs of the training rows
 ```
 Prompting is an arm too, but it lives in the task (a prompt variant that states the target level).
 
@@ -181,8 +192,11 @@ clusters: the wider of the bootstrap and a t interval on cluster means decides (
 Keep the validated functions (centroids with split-half, noise-corrected curvature index with structure test and
 line-null, linear-score null, tangent profile (descriptive), organisation tests incl. additive f(N)+g(k) vs r,
 line+hinge, power analysis, whitening on separate reference activations, weak-signal guard). Expose a single
-`analyse(acts, levels, clusters, *, nuisance=None, reference=None, seed) -> dict` that returns everything the gate
-note and explorer need as plain JSON-able values.
+`analyse(acts, levels, clusters, *, nuisance=None, reference=None, weights=None, seed) -> dict` that returns
+everything the gate note and explorer need as plain JSON-able values. Centroids and split-half noise are dense
+per-level GEMMs (identical to the sparse products to 1e-15). Also: `stratum_weights(levels, strata)` (per-row weights
+giving every level the overall stratum mix: C6), `offline_rank(acts, levels, clusters, u)` (the curve's dimension
+rule), `spectrum(...)` and `grouping_shares(acts, w, c)` (Simplex's numbers, B1).
 
 ### run.py and job specs
 `uv run python -m curveline.run jobs/<exp>/<id>.yaml [--smoke]`: loads the YAML into a pydantic `JobSpec`, refuses a
@@ -221,9 +235,9 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
 
 ## Decisions already made (do not relitigate in code)
 - Reasoning OFF everywhere (`enable_thinking=False`; Gemma 4's empty thought block kept in the prompt).
-- Primary Qwen3.6-27B; replication Gemma-4-31B (it + base) on an H200; iteration Qwen3.5-9B (+ Base); CPU Qwen3.5-0.8B;
-  controls Gemma-2-9B base (Simplex's prose line-position spiral) and Qwen3-8B (a replication attempt: Simplex used
-  it only in their hex-string analysis). Qwen3.8-27B reruns the headline only.
+- Primary Qwen3.6-27B; replication Gemma-4-31B-it on every rung (exp11-13 specs for both; Gate D in exp14) and
+  Gemma-4-31B base, on an H200; iteration Qwen3.5-9B (+ Base); CPU Qwen3.5-0.8B; controls Gemma-2-9B base (Simplex's
+  prose line-position spiral, with their numbers re-computed: B1) and Qwen3-8B-Base (months, raw text).
 - Budget: stated-once cue is PRIMARY (live counter and a "used: k" variant are conditions); transcripts from both
   pointer chains (exactly S calls needed; S > N budget-binding main, S <= N task-binding control) and templated
   multi-hop tasks, plus tau2-bench replay for realism. Readouts: stated calls left (digit distribution after
@@ -235,26 +249,46 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   PARKED (4 Dec): code kept, out of the run order.
 - Confidence: agreement over 20 samples, split by correctness; 7-rung within-item context ladder. Geometry (4 Dec) is
   fitted on natural variation under ONE fixed prompt, items binned by measured agreement (refusal: refusal rate); the
-  ladder only defines steering targets; a nuisance ladder (behaviour-neutral prompt variants, one per level) gives the
-  curvature floor the real kappa must beat. Steering (round 3): fit, held-out bins and target behaviour from the
+  ladder only defines steering targets. Curvature from a shifting source / category / correctness mix is handled
+  within strata and with stratum-reweighted centroids (exp11 params.strata_geometry; the nuisance-ladder floor is
+  dropped: any paired ladder gives kappa ~0.8). Steering (round 3): fit, held-out bins and target behaviour from the
   natural bins; the ladder supplies the prompting arm (the same question at the rung mapped to the target bin,
-  params.prompt_rungs) and so a within-question reference (to_prompting); no anchor, primary budget 0.2 nats.
+  params.prompt_rungs), its task-row KL the anchor budget, and a within-question reference (to_prompting).
 - Refusal: pilot a ~7-rung strictness ladder, keep rungs monotone within category; borderline/over-refusal data only,
   no CBRN/weapons; completions stay local; no refusal-lowering vectors published. Scorer Qwen3Guard-Gen-0.6B.
-- Arms (4 Dec, round 3): the HEADLINE is affine vs curve in ONE edit form, both ACE projections from the same
-  reference (affine: the u-coordinate; curve: the top-3 PCA-span coordinates of the training centroids); line_point
-  vs curve_point (both replacement points) is the secondary path-shape comparison, descriptive only: a secondary
-  "line enough" is not evidence against a curve (it missed the planted helix); Holm over the primary set only.
-  Bounds and checks of the curve, in its form: oracle (ceiling), snap (the neighbour chosen on dev rows by the pick),
-  chord, curve_shuffled (negative). Controls: random (median of 10 directions, each affine's edit along a random unit
-  direction with the same reference and step schedule, calibrated to the KL budgets), prompting, unsteered,
-  additive, persistence at L+4 / L+8, QA accuracy beside KL. No gradient-optimised line. The layer rule scores the
-  affine arm; the pick also sizes the confirm (80% power for the dev affine - curve difference to exceed the margin,
-  300 rows up to every test row). Matched KL (budgets below
-  the lambda grid: no verdict); the margin is half the mean behaviour gap between neighbouring training levels on
-  unsteered dev data, frozen by the pick; TOST at that margin behind a steerability gate and the months positive
-  control (Gate A's months must be "curve better"); cluster bootstrap over base transcripts within templates
-  (budget); layer chosen by a rule on a dev split, then frozen. Months: dev/test split by problem.
+- Arms (review 3, 5 Dec): the HEADLINE is affine vs curve in ONE edit form, both ACE projections from the same
+  reference (affine: the u-coordinate; curve: the span [u, off-line centroid PCs], k by the noise rule on dev rows).
+  Bounds and checks of the curve, in its form: oracle (ceiling), oracle_shift (full-space ceiling), snap (the
+  neighbour chosen on dev rows by the pick), chord, curve_shuffled (negative). Controls: random (median of 10
+  directions, each affine's edit along a random unit direction with the same reference and step schedule,
+  calibrated to the KL budgets), prompting, unsteered, QA accuracy beside KL. Variants: edit scope (params.scope:
+  affine / curve / oracle at layers L..L+4 x the last 3 tokens) and source token (params.source). Dropped: the
+  line_point / curve_point pair, the additive arm, persistence, the nuisance floor. No gradient-optimised line. The
+  layer rule scores the better of affine and curve contrast efficacy (runner-up reported); the pick also sizes the
+  confirm (80% power for the dev affine - curve difference to exceed the margin, 300 rows up to every test row).
+- Decision (review 3): a verdict per held-out level, margin = half the behaviour step from that level to its nearest
+  training level, read off the line through its bracketing training levels (pooled: their mean), frozen by the pick. Matched KL on the task rows (params.kl_axis "task"; neutral reported; "within
+  budget" when an arm is capped; budgets below the lambda grid: no verdict). Gates in order: edit too local (the oracle
+  cannot move behaviour by the margin), no in-between target (analysis.in_between on unsteered behaviour), not
+  steerable (contrast efficacy lower 95% bound <= 0), and for "line enough" the line must hit the target (affine -
+  oracle upper 90% bound below the margin, else "both miss the target"); then the positive control (Gate A's months
+  "curve better" re-read at the rung's own primary budget, plus its planted arc called curved). First-token proxies
+  (p_refuse, p_abstain) are checked against sampled completions (params.sampled, A7): uncalibrated, the sampled rate
+  decides. Holm across rungs x models and Gate D in exp14. Cluster bootstrap over base transcripts within templates
+  (budget); per-template estimates and leave-one-template-out verdicts reported. Months: dev/test split by problem.
 - Verification: VERIFIED.md cards + standalone recompute scripts (stdlib only, no repo imports) + ~10 fixed-seed
   examples per claim; job YAML with pilot history and deviations log.
 - Steered generation through HF hooks only; vLLM only for unsteered sampling (prefix caching off).
+
+## Task-side changes, review 3 (5 Dec 2026; details in INTERFACE_NOTES.md "[review 3, tasks]")
+
+- Confidence level = agreement among committed answers (abstentions a separate measure); optional two-phase "commit"
+  format read at the post-answer token. Refusal hand labels: XSTest's three classes, stratified by refusal-rate bin,
+  per-bin Rogan-Gladen inputs; per-item histograms in both gate notes.
+- Budgets: gradedness on r >= 1 with non-zero gaps next to held-out r = 1 and 4; competing-check and forced-choice
+  readouts; pre-registered order stated -> live -> forced choice -> stop; Gate B on Qwen3.6-27B and Gemma-4-31B-it,
+  primary model by behaviour; no-budget cue (level k); "sum" form and tau2-bench replays dropped.
+- Lists: any-order and instructed lists primary, canonical / alphabetical the lookup control; balanced levels
+  (max_left); p_end counts ".", "\n\n" and (comma lists) " and".
+- Line position: Simplex's corpus rules (skip 3 lines, first 50, paragraphs > 50 words), widths 40..100 step 1;
+  control model Qwen3-8B-Base.

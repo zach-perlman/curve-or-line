@@ -2,12 +2,15 @@
 
 params (curveline.pipeline.DEFAULTS): task, task_params (the task's build params), where (item filter), read,
 level_key, level_bin, level_range, max_reads, per_level, levels_from (confidence / refusal: bins of a measured per-item
-value under one fixed prompt), nuisance_ladder (k behaviour-neutral prompt variants as levels), layers ("all" | list |
-{"n": k}), readouts (names from
+value under one fixed prompt), layers ("all" | list | {"n": k}), readouts (names from
 curveline.readouts), split (every, offset, extrap, dev_frac, dev_by), neutral_positions, bs. One hooked forward per row
 reads every layer at the row's read position and the unsteered readouts at its last token; neutral prompts
 (tasks/neutral.py) are read the same way at several positions: the whitener reference and, at their last token, the
 ACE "off" class. Splits: held-out levels (tasks.base.split_levels[_extrap]) and dev/test items, leakage-checked.
+task_params.answers_from (confidence, format "commit"): a measurement run (exp07; dir or glob) whose per_item.jsonl
+modal_answer fills the task's `answers` param (the model's own answer in the two-phase conversation).
+task_params.kept_from (lists): an exp04 run whose kept_sets.json "kept" ({set: ["order/format", ...]}) becomes the
+task's `kept` param and its sets the `sets` param (only conditions the model enumerated exactly).
 
 Marker reads (linepos, abc) whose token runs past the read character are dropped (prompts.make_rows) and counted
 per item and in total: summary.json and harvest.json dropped_reads.
@@ -22,8 +25,22 @@ from pathlib import Path
 
 import numpy as np
 
-from curveline import analysis, io, models, pipeline, plotting, prompts
+from curveline import analysis, io, models, pipeline, plotting
 from curveline.run import JobSpec, get_logger
+
+
+def task_params(p: dict) -> dict:
+    """The task's build params; answers_from (a measurement run) becomes `answers` = item id -> modal answer, and
+    kept_from (an exp04 run) becomes `kept` and `sets`."""
+    tp = dict(p["task_params"])
+    smoke = bool(p.get("smoke"))
+    if tp.get("answers_from"):
+        run = pipeline.resolve_run(tp.pop("answers_from"), smoke=smoke)
+        tp["answers"] = {r["id"]: r["modal_answer"] for r in io.read_jsonl(run / "per_item.jsonl") if r.get("modal_answer")}  # fmt: skip
+    if tp.get("kept_from"):
+        kept = io.read_json(pipeline.resolve_run(tp.pop("kept_from"), smoke=smoke) / "kept_sets.json")["kept"]
+        tp["kept"], tp["sets"] = kept, sorted(kept)
+    return tp
 
 
 def main(spec: JobSpec, run_dir: Path) -> None:
@@ -31,11 +48,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     p = pipeline.params_of(spec, pipeline.DEFAULTS, pipeline.SMOKE)
     seed = spec.seeds[0]
     model, tok, mspec = models.load(spec.model)
-    items = pipeline.task_items(p["task"], p["task_params"], p["where"], seed)
+    items = pipeline.task_items(p["task"], task_params(p), p["where"], seed)
     if p["levels_from"]:  # natural variation under one fixed prompt, binned by the measured behaviour
         items = pipeline.measured_levels(items, p["levels_from"], bool(p.get("smoke")))
-    if p["nuisance_ladder"]:  # behaviour-neutral prompt variants as levels: the curvature floor
-        items = prompts.nuisance_ladder(items, p["nuisance_ladder"])
     log.info(f"{len(items)} {p['task']} items after the filter")
     ctx = pipeline.Ctx(model, tok, mspec, {it.id: it for it in items}, p, seed)
     h = pipeline.build_harvest(ctx, items)

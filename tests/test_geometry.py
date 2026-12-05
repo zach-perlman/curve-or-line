@@ -14,6 +14,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+import scipy.sparse as sp
 
 from curveline import geometry as G
 
@@ -241,3 +242,73 @@ def test_clusters_nested_in_levels_are_resampled_whole():
     assert G.analyse(X, lv, prob, seed=0, n_null=99, n_boot=20)["p"]["structure"] > 0.05  # problems
     X, lv, prob = _renderings(0, 3.0)
     assert G.analyse(X, lv, prob, seed=0, n_null=99, n_boot=20)["p"]["structure"] < 0.05
+
+
+def _stratum_confound(seed: int, n: int = 60, L: int = 7, d: int = D_TEST) -> tuple[np.ndarray, ...]:
+    """A line along u whose levels mix two strata in a U-shaped share: the stratum offset v bends the centroids."""
+    rng = np.random.default_rng(seed)
+    u, v = np.eye(d)[0], np.eye(d)[1]
+    q = np.repeat(np.arange(L), n)
+    share = 0.15 + 0.7 * ((q - (L - 1) / 2) / ((L - 1) / 2)) ** 2
+    s = (rng.random(len(q)) < share).astype(int)
+    X = np.outer(q, u) + 4.0 * np.outer(s, v) + rng.normal(0, 1.0, (len(q), d))
+    return X, q, s
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+def test_stratum_weights_remove_a_mix_that_bends_a_line(seed: int) -> None:
+    X, q, s = _stratum_confound(seed)
+    assert _fast({"X": X, "q": q, "nuisance": None}, seed).verdict == "curved"
+    w = G.stratum_weights(q, s)
+    for lv in np.unique(q):  # every level's weighted stratum mix is the overall one
+        k = q == lv
+        assert np.sum(w[k] * s[k]) / np.sum(w[k]) == pytest.approx(s.mean())
+    r = G.curvature_test(X, q, weights=w, seed=seed, **FAST)
+    assert r.verdict == "line"
+    assert G.curvature_test(X, q, weights=np.ones(len(q)), seed=seed, **FAST).kappa == pytest.approx(
+        G.curvature_test(X, q, seed=seed, **FAST).kappa
+    )
+
+
+def test_dense_level_sums_match_the_sparse_centroids() -> None:
+    rng = np.random.default_rng(0)
+    q = rng.integers(0, 5, 200)
+    items = rng.integers(0, 40, 200)
+    X = rng.normal(size=(200, 8))
+    design = G._design(q, items)
+    w = rng.random(design.J)
+    C = np.stack([G._centroid_coef(design, w), rng.normal(size=200)])  # centroids, and arbitrary row coefficients
+    dense = G._level_sums(design, C, X)
+    for i in range(len(C)):
+        A = sp.csr_matrix((C[i], (design.li, np.arange(design.N))), shape=(design.L, design.N))
+        assert np.allclose(dense[i], A @ X, atol=1e-12)
+    assert np.allclose(dense[0], G._centroid_rows(design, w) @ X, atol=1e-12)
+
+
+def test_offline_rank_counts_bends_above_noise_only() -> None:
+    rng = np.random.default_rng(0)
+    q = np.repeat(np.arange(7), 50)
+    items = np.arange(len(q))
+    u = np.eye(D_TEST)[0]
+    line = np.outer(q, u) + rng.normal(0, 1.0, (len(q), D_TEST))
+    assert G.offline_rank(line, q, items, u, n_splits=30)["n_above"] == 0
+    bend = line + 3.0 * np.outer(np.cos(np.pi * q / 6), np.eye(D_TEST)[1])
+    r = G.offline_rank(bend, q, items, u, n_splits=30)
+    assert r["n_above"] == 1 and r["signal"][0] > r["noise"] > r["signal"][1]
+
+
+def test_spectrum_and_grouping_shares_on_a_planted_line() -> None:
+    rng = np.random.default_rng(0)
+    q = np.repeat(np.arange(7), 40)
+    X = np.outer(q, np.eye(D_TEST)[0]) + rng.normal(0, 0.5, (len(q), D_TEST))
+    spec = G.spectrum(X, q, np.arange(len(q)))
+    assert spec["kappa_raw"] > spec["kappa"] and abs(spec["kappa"]) < 0.05 and spec["pcs_above_noise"] == 1
+    w = rng.integers(0, 10, 600)
+    c = rng.integers(0, 10, 600)
+    keep = w >= c
+    Y = np.outer((w - c)[keep], np.eye(D_TEST)[0]) + rng.normal(0, 0.3, (keep.sum(), D_TEST))  # coded by r = w - c
+    g = G.grouping_shares(Y, w[keep], c[keep])
+    assert g["by_r"] > 0.8 and g["by_c"] < 0.4 and g["cells"] > 40
+    Z = np.outer(c[keep], np.eye(D_TEST)[0]) + rng.normal(0, 0.3, (keep.sum(), D_TEST))  # coded by c instead
+    g = G.grouping_shares(Z, w[keep], c[keep])
+    assert g["by_c"] > 0.8 and g["by_r"] < 0.4 and g["null_c_shuffled"] < 0.3

@@ -2,67 +2,56 @@ id: geometry_budget_qwen36_pilot
 exp: exp11_geometry
 model: qwen3.6-27b
 confirmatory: false
+gpu_gb: 0
 question: >-
-  At which layers of Qwen3.6-27B is calls-left r (0..8, stated-once cue, decision point) readable, and is its level
-  code a line or curved there, against the line-null and the linear-score null?
+  At which layers of Qwen3.6-27B is calls left r = N - k (0..8, stated-once cue, decision point) readable, and is its level code a line or curved there, against the line-null, the linear-score null?
 why_it_matters: >-
-  The candidate layers feed the pre-registered layer rule (exp12 pick), and a curved code is the precondition for the
-  curve arm to beat a calibrated line at held-out levels. A code that is decodable but straight predicts "line enough".
+  The candidate layers feed the pick's layer rule (exp12), and a curved code is the precondition for the curve arm to beat the one-direction arm at held-out levels; a decodable but straight code predicts "line enough".
 hypotheses:
-  readable_mid_depth:
-    prediction: dev CV R^2 of r peaks in the middle third of the stack (layers 21-42 of 64).
-    numbers: {argmax_layer_range: [21, 42], max_dev_cv_r2: ">= 0.5"}
-    prior: 0.5
+  readable:
+    prediction: the level is linearly decodable at some layer (dev CV R^2 of the level value).
+    numbers: {max_dev_cv_r2: ">= 0.5"}
+    prior: 0.6
   mostly_line:
-    prediction: >-
-      At the candidate layers the verdict is "line" or "unresolved" rather than "curved". A guess, not a citation:
-      2609.38958 found curved count manifolds at prompt-needle and trace-item positions with thinking on and off
-      (thinking only tightened the clusters) and linear steering failing in non-thinking mode, but for long-context
-      needle counting, not tool budgets.
-    numbers: {candidate_layers_curved: "<= 2 of 6", kappa_whitened: "< 0.2"}
-    prior: 0.55
-  remaining_not_additive:
-    prediction: >-
-      The (N, k) cell centroids need no one-hot(r) term beyond f(N) + g(k) (additive_vs_remaining p > 0.05): a code
-      for r, if any, is linear in N and k.
-    numbers: {additive_vs_remaining_p: "> 0.05"}
+    prediction: at the candidate layers the verdict is "line" or "unresolved" rather than "curved".
+    numbers: {candidate_layers_curved: "<= 2 of 6"}
     prior: 0.5
 decision_rule: >-
   Candidate layers = the 6 layers with the highest dev-split CV R^2 (dev items, training levels). At each candidate,
   with 1000 null draws: "curved" iff geometry.analyse's verdict is "curved" (kappa beats the line-null and the
-  linear-score null at alpha 0.05), "line" iff its verdict is "line", else "unresolved"/"no structure". The 64-layer
-  sweep (200 draws) is exploratory and never promoted to a claim; Benjamini-Hochberg at FDR 0.1 over its layers'
-  p_curve (and p_structure) names the exploratory discoveries (summary.json sweep_bh).
+  linear-score null at alpha 0.05);
+  "line" iff its verdict is "line", else "unresolved" / "no structure". The full sweep (200 draws) is exploratory;
+  Benjamini-Hochberg at FDR 0.1 over its layers names the exploratory discoveries (sweep_bh). A curve the
+  no-budget turn count also shows (turn_counter.flag) is reported as a possible turn counter, not as calls left.
 controls:
-  - line-null (rank-1 fit plus fresh split-half noise) and linear-score null for kappa, 1000 draws at candidates
-  - spike whitener estimated on neutral-prompt activations only (never the analysed rows)
-  - kappa without each end level (line + hinge rival)
-  - organisation test additive f(N) + g(k) vs one-hot(r) at candidate layers
-  - number-token control (added 4 Dec, Zach) - the digit-free budget forms (word, sum, set; their own harvest) analysed
-    at these candidate layers beside the digit form; summary.json number_token_control says if a curve needs digits
+  - "line-null and linear-score null for kappa, 1000 draws at the candidates; spike whitener on neutral prompts only"
+  - "kappa without each end level (line + hinge rival)"
+  - "number-token control: the digit-free forms (word, set) analysed at these layers"
+  - "turn counter (C5): the no-budget harvest (same transcripts, no budget; level = calls made k) at these layers; flag if the same curve appears"
+  - "organisation test additive f(N) + g(k) vs one-hot(r)"
 n:
-  rows: 1800
-  levels: 9
   n_null_sweep: 200
   n_null: 1000
   candidates: 6
 seeds: [0]
-sesoi: {half_gap: 0.5}  # margin: half the mean behaviour gap between neighbouring training levels (pick)
+sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
-  earliest layer within 90% of the max of dev-split CV R2 x affine (headline line) efficacy at a fixed small KL (0.05
-  nats on neutral prompts); this job supplies the R2 and the candidates, exp12 pick the efficacy
+  among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
+  affine and curve arms' contrast efficacy at 0.05 nats of next-token KL on the task rows; runner-up reported
 pilot_history: []
 deviations: []
 params:
   harvest: results/exp10_harvest/*_harvest_budget_qwen36_pilot
-  cluster_by: meta.base  # the base transcript (one item per base here; word/sum/set forms share it in the control)
-  number_control: results/exp10_harvest/*_harvest_budget_digitfree_qwen36_pilot
+  cluster_by: meta.base
   whiten: true
+  workers: 12
   n_null_sweep: 200
   n_boot_sweep: 200
   n_null: 1000
   n_boot_geometry: 1000
   n_candidates: 6
-  organisation: {additive: [N, k]}
   bh_q: 0.1
+  organisation: {"additive": ["N", "k"]}
+  number_control: "results/exp10_harvest/*_harvest_budget_digitfree_qwen36_pilot"
+  turn_counter: "results/exp10_harvest/*_harvest_budget_nobudget_qwen36_pilot"

@@ -14,8 +14,8 @@ Conventions
 - Every parsed call counts against the budget, malformed or not (the model spent a call); it gets an error result.
 - Tools (tool_env): pointer chains and the fictional multi-hop KB of tasks/budget.py, continued past the
   transcript's k calls by a generator seeded with the item id (so every run and arm sees the same world). Repeated
-  lookups return the transcript's own results; unknown keys and tools return an error string. tau2 replay items need
-  tau2's own environment and are refused.
+  lookups return the transcript's own results; unknown keys and tools return an error string. Other variants (the
+  competing check's two trails) have no local tool and are refused.
 - Live and used_only cues get a fresh counter block after every executed call, as in the transcript (remaining can go
   negative after the budget is spent: the counter reports, it does not clamp).
 - edits_for(rows) gets indices into `items` and returns their edits written for each item's ORIGINAL prompt, with
@@ -167,7 +167,7 @@ def tool_env(item: Item) -> Callable[[str, dict], str]:
     """The item's deterministic local tool: (name, arguments) -> result text (module docstring)."""
     variant = item.meta.get("variant")
     if variant not in ("chain", "multihop"):
-        raise ValueError(f"no local tool for {variant!r} items ({item.id!r}); tau2 replay needs tau2's environment")
+        raise ValueError(f"no local tool for {variant!r} items ({item.id!r}): only chain and multihop items run")
     fn = (item.tools or [{}])[0]["function"]
     name, param = fn["name"], fn["parameters"]["required"][0]
     rng = np.random.default_rng(_seed(item.id))

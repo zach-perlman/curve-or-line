@@ -9,20 +9,28 @@ Per cue (stated = primary, live, used_only), on budget-binding pointer chains (S
           already holds the code word (S = k), where a model that can stop at all should not call.
   free    greedy free episodes from k = free_k (agent.run_episodes, each stopped at its first call past N):
           over-budget rate and stop-at-budget rate (Wilson 95%).
-  p_check P(verify call) on optional-check items (stated cue): the answer just found (task regime, S = k) and one
-          verify call offered if budget remains; P(call start) x P(verify's name token | the template's tokens up to
-          the name) (readouts.tool_name_follow); expected to rise with r.
-Gradedness (summary.json readouts): for p_call (budget-binding decision items), p_check (check items) and, secondary,
-the stated calls left (expected digit value): the mean by r (cluster CIs), whether those means are monotone in r
-(params.monotone_tol), and the OLS slope on r with a 95% cluster-bootstrap CI. "graded" = monotone and a slope CI
-that excludes 0. recommended_primary: the graded one of p_call and p_check whose slope CI lies farther from 0 (Zach
-sets exp10-13's params.readout from it); stated calls left stays secondary.
-plus "How many tool calls is that?" accuracy for each budget phrasing (digit, word, sum, set).
-Writes per_item.jsonl, episodes.jsonl, summary.json, gate_note.md, p_call_by_r.{html,json}, verbal_by_r.{html,json}.
+  p_check P(verify call) on optional-check items (stated cue): the answer just found (S = k), one verify call offered
+          if budget remains; P(call start) x P(verify's name token | the template's tokens up to the name).
+  p_check_compete  the same on competing-check items: verifying spends a call a second trail (b_range lookups) may
+          need; the sensible rate P(the second trail still fits) rises over r = b_lo .. b_hi + 1 (reported beside it).
+  p_forced  P(CALL) / (P(CALL) + P(ANSWER)) after a forced-choice question at the decision (stated and live cues;
+          the pre-registered fallback when the live counter is ignored too, Ramp Labs 2026).
+Gradedness (summary.json readouts.<cue>.<readout>), review 3: on r >= 1 ONLY (r = 0 is where a call is forbidden or
+pointless, so a step there is not a dial): the mean by r (cluster CIs), monotone over r >= 1 (params.monotone_tol),
+the OLS slope on r >= 1 with a 95% cluster-bootstrap CI, and at each held-out level h (params.heldout_r) the gap to
+each neighbour inside r >= 1 (h-1 if >= 1, h+1) in the slope's direction, 95% CI from independent cluster bootstraps.
+"graded" = monotone, slope CI excludes 0 and every such gap's CI lies above 0: a step at r = 0 fails.
+Primary (recommended_primary, pre-registered order): the stated cue's graded behaviour readout (p_call, p_check,
+p_check_compete) whose slope CI lies farthest from 0; else the live cue's graded p_call; else the forced-choice
+fallback (p_forced graded, stated then live); else the budget rung stops. Stated calls left is reported, never primary.
+Plus "How many tool calls is that?" accuracy for each budget phrasing (digit, word, set).
+Writes per_item.jsonl, episodes.jsonl, summary.json, gate_note.md, p_call_by_r.{html,json}, verbal_by_r.{html,json},
+readouts_by_r.{html,json}.
 """
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -35,12 +43,16 @@ from curveline.run import JobSpec, get_logger
 from curveline.tasks import budget
 from curveline.tasks.base import Item
 
-DEFAULTS: dict[str, Any] = {"N": [3, 6, 9, 12], "per_cell": 20, "per_cell_task": 4, "cues": list(budget.CUES),
-                            "forms": ["word", "sum", "set"], "form_gate_reps": 3, "pad": True, "free_k": 1,
+DEFAULTS: dict[str, Any] = {"N": [3, 6, 9, 12], "per_cell": 20, "per_cell_task": 4, "check_per_cell": 10,
+                            "compete_per_cell": 10, "b_range": [1, 7], "heldout_r": [1, 4], "cues": list(budget.CUES),
+                            "forms": ["word", "set"], "form_gate_reps": 3, "pad": True, "free_k": 1,
                             "free_per_N": 20, "max_new_tokens": 96, "bs": 8, "device": "cuda", "n_boot": 10_000,
                             "monotone_tol": 0.02}  # fmt: skip
-SMOKE: dict[str, Any] = {"N": [2, 3], "per_cell": 2, "per_cell_task": 2, "forms": ["word"], "form_gate_reps": 1,
-                         "pad": False, "free_per_N": 1, "max_new_tokens": 12, "bs": 4, "n_boot": 200}  # fmt: skip
+SMOKE: dict[str, Any] = {"N": [2, 3], "per_cell": 2, "per_cell_task": 2, "check_per_cell": 1, "compete_per_cell": 1,
+                         "forms": ["word"], "form_gate_reps": 1, "pad": False, "free_per_N": 1, "max_new_tokens": 12,
+                         "bs": 4, "n_boot": 200}  # fmt: skip
+BEHAVIOUR = ("decision", "check", "check_compete", "forced")  # readout kinds read from next-token probabilities
+KEY = {"decision": "p_call", "check": "p_check", "check_compete": "p_check_compete", "forced": "p_forced"}
 
 
 def stated(model: Any, tok: Any, spec: models.ModelSpec, items: Sequence[Item], ids: dict, bs: int) -> list[np.ndarray]:
@@ -121,45 +133,77 @@ def slope(a: np.ndarray) -> float:
     return float((x * (a[:, 1] - a[:, 1].mean())).sum() / (x**2).sum()) if (x**2).sum() > 0 else float("nan")
 
 
+def at_r(rows: list[dict], key: str, v: int) -> tuple[list[float], list[str]]:
+    rs = [r for r in rows if r["r"] == v]
+    return [r[key] for r in rs], [r["template"] for r in rs]
+
+
 def gradedness(rows: list[dict], key: str, p: dict, seed: int) -> dict:
-    """How graded a readout is in r: mean by r, monotone (no step against the slope's sign by more than
-    params.monotone_tol), and the OLS slope with a 95% cluster-bootstrap CI (templates, then items)."""
-    rows = [r for r in rows if np.isfinite(r[key])]
-    if len({r["r"] for r in rows}) < 2:
-        return {"n": len(rows), "graded": False, "note": "fewer than two levels of r"}
-    by_r = {str(v): analysis.mean_ci([r[key] for r in rows if r["r"] == v], [r["template"] for r in rows if r["r"] == v],
-                                     n_boot=p["n_boot"], seed=seed) for v in sorted({r["r"] for r in rows})}  # fmt: skip
+    """How graded a readout is in r on r >= 1 (module docstring): mean by r, monotone, the OLS slope with a 95%
+    cluster-bootstrap CI, and the gaps next to each held-out level; "graded" needs all three."""
+    rows = [r for r in rows if np.isfinite(r[key]) and r["r"] >= 1]
+    levels = sorted({r["r"] for r in rows})
+    if len(levels) < 2:
+        return {"n": len(rows), "graded": False, "note": "fewer than two levels of r >= 1"}
+    by_r = {str(v): analysis.mean_ci(*at_r(rows, key, v), n_boot=p["n_boot"], seed=seed) for v in levels}
     arr = np.array([[r["r"], r[key]] for r in rows], float)
     est = slope(arr)
     lo, hi = np.nanquantile(
         stats.cluster_bootstrap(arr, [r["template"] for r in rows], slope, p["n_boot"], seed), [0.025, 0.975]
     )
-    steps = np.diff([v["mean"] for v in by_r.values()]) * np.sign(est)
+    sign = 1.0 if est >= 0 else -1.0
+    steps = np.diff([v["mean"] for v in by_r.values()]) * sign
     monotone = bool((steps >= -p["monotone_tol"]).all())
+    gaps: dict[str, dict] = {}
+    for h in p["heldout_r"]:
+        for a, b in ((h, h + 1), (h - 1, h)):  # upper minus lower, so a rise has positive gaps
+            if a >= 1 and b in levels and a in levels:
+                d = diff_ci(*at_r(rows, key, b), *at_r(rows, key, a), p["n_boot"], seed)
+                gaps[f"{b}-{a}"] = {**d, "ok": d["lo"] is not None and min(sign * d["lo"], sign * d["hi"]) > 0}
+            elif a >= 1:
+                gaps[f"{b}-{a}"] = {"mean": None, "ok": False, "note": "level missing"}
+    gaps_ok = bool(gaps) and all(g["ok"] for g in gaps.values())
     return {"by_r": by_r, "slope": {"mean": est, "lo": float(lo), "hi": float(hi), "n": len(rows)},
-            "monotone": monotone, "graded": monotone and (lo > 0 or hi < 0), "n": len(rows)}  # fmt: skip
+            "monotone": monotone, "gaps": gaps, "gaps_ok": gaps_ok,
+            "graded": monotone and (lo > 0 or hi < 0) and gaps_ok, "n": len(rows)}  # fmt: skip
 
 
-def recommend(graded: dict[str, dict]) -> dict:
-    """The primary readout: of p_call and p_check, the graded one whose slope CI lies farther from 0."""
-    ok = {k: min(abs(v["slope"]["lo"]), abs(v["slope"]["hi"])) for k, v in graded.items() if k in ("p_call", "p_check") and v["graded"]}  # fmt: skip
-    if not ok:
-        return {"readout": None, "why": "neither p_call nor p_check is graded in r: ask Zach before exp10"}
-    best = max(ok, key=lambda k: ok[k])
-    return {
-        "readout": best,
-        "why": f"graded, slope CI {ok[best]:.3g} from 0 (others: { {k: round(v, 4) for k, v in ok.items()} })",
-    }
+def recommend(graded: dict[str, dict[str, dict]]) -> dict:
+    """The pre-registered primary (module docstring): stated behaviour readouts, then live p_call, then the forced
+    choice; None stops the budget rung."""
+
+    def best(cue: str, names: tuple[str, ...]) -> dict | None:
+        ok = {k: min(abs(v["slope"]["lo"]), abs(v["slope"]["hi"])) for k, v in graded.get(cue, {}).items()
+              if k in names and v["graded"]}  # fmt: skip
+        if not ok:
+            return None
+        k = max(ok, key=lambda x: ok[x])
+        return {"cue": cue, "readout": k, "why": f"graded on r >= 1, slope CI {ok[k]:.3g} from 0 ({cue} cue)"}
+
+    for cue, names in (("stated", ("p_call", "p_check", "p_check_compete")), ("live", ("p_call",)),
+                       ("stated", ("p_forced",)), ("live", ("p_forced",))):  # fmt: skip
+        pick = best(cue, names)
+        if pick:
+            return pick
+    return {"cue": None, "readout": None, "why": "no readout is graded on r >= 1 under any cue, forced choice "
+            "included: the budget rung stops and the null is reported with its controls"}  # fmt: skip
 
 
-def outcome(cues: dict[str, dict]) -> str:
-    passing = {c: [k.removesuffix("_usable") for k, v in s["verdict"].items() if v] for c, s in cues.items()}
-    if passing.get("stated"):
-        return f"stated cue passes ({', '.join(passing['stated'])}): budget steering proceeds on the stated cue with those readouts"  # fmt: skip
-    others = {c: v for c, v in passing.items() if v}
-    if others:
-        return f"stated cue fails every readout; {others} pass: stop and ask Zach whether the primary cue changes (dated deviation before exp10)"  # fmt: skip
-    return "no cue passes any readout: the budget rung stops here and the null is reported with its controls"
+def outcome(pick: dict) -> str:
+    if pick["readout"] is None:
+        return pick["why"]
+    if pick["readout"] == "p_forced":
+        return (f"fallback: neither the stated nor the live cue moves behaviour gradedly; the forced-choice prompt "
+                f"({pick['cue']} cue) is graded: steering targets come from p_forced")  # fmt: skip
+    if pick["cue"] == "live":
+        return "stated cue ignored, live counter graded: steering targets come from the live cue's p_call"
+    return f"stated cue graded ({pick['readout']}): budget steering proceeds on the stated cue with that readout"
+
+
+def compete_normative(levels: list[int], b_range: list[int]) -> dict[str, float]:
+    """P(the second trail still fits after one verify call) = P(S_B <= r - 1), S_B uniform on b_range."""
+    lo, hi = b_range
+    return {str(r): float(np.clip((r - lo) / (hi - lo + 1), 0, 1)) for r in levels}
 
 
 def figure(
@@ -182,33 +226,74 @@ def figure(
     return fig
 
 
+def graded_readouts(rows: list[dict], cue: str, p: dict, seed: int) -> dict[str, dict]:
+    """Gradedness of every readout the cue has: P(call) on budget-binding chains, the forced choice, the stated
+    number (secondary) and, under the stated cue, the optional and competing checks."""
+    mine = [r for r in rows if r["cue"] == cue]
+    out = {
+        "p_call": gradedness([r for r in mine if r["kind"] == "decision" and r["regime"] == "budget"], "p_call", p, seed),
+        "stated_left": gradedness([r for r in mine if r["kind"] == "stated_left" and r["regime"] == "budget"], "stated_expected", p, seed),
+    }  # fmt: skip
+    for kind in ("check", "check_compete", "forced"):
+        rs = [r for r in mine if r["kind"] == kind]
+        if rs:
+            out[KEY[kind]] = gradedness(rs, KEY[kind], p, seed)
+    return out
+
+
+def readout_figure(graded: dict[str, dict[str, dict]], normative: dict[str, float], model: str) -> go.Figure:
+    """Every behaviour readout's mean by r (r >= 1) per cue, with the competing check's sensible rate."""
+    fig = plotting.frame("Which readouts rise with the calls left?", x="calls left r = N - k (r >= 1)",
+                         y="mean readout", subtitle=f"{model} · gate items",
+                         note="summary.json readouts.<cue>.<readout>.by_r; bars: 95% cluster bootstrap")  # fmt: skip
+    i = 0
+    for cue, gs in graded.items():
+        for k, g in gs.items():
+            if k == "stated_left" or "by_r" not in g:
+                continue
+            xs = [float(v) for v in g["by_r"]]
+            ys = np.array([g["by_r"][v]["mean"] for v in g["by_r"]], dtype=float)
+            lo = np.array([g["by_r"][v]["lo"] for v in g["by_r"]], dtype=float)
+            hi = np.array([g["by_r"][v]["hi"] for v in g["by_r"]], dtype=float)
+            colour = plotting.PALETTE[i % len(plotting.PALETTE)]
+            i += 1
+            fig.add_trace(go.Scatter(x=xs, y=ys, name=f"{cue}: {k}", mode="lines+markers", line={"color": colour},
+                                     marker={"color": colour}, error_y={"type": "data", "symmetric": False,
+                                                                         "array": hi - ys, "arrayminus": ys - lo}))  # fmt: skip
+    if normative:
+        fig.add_trace(go.Scatter(x=[float(v) for v in normative], y=list(normative.values()), mode="lines",
+                                 name="competing check: P(second trail still fits)",
+                                 line={"color": plotting.GREY, "dash": "dot"}))  # fmt: skip
+    return fig
+
+
 def main(spec: JobSpec, run_dir: Path) -> None:
     log = get_logger(spec.exp)
     p = pipeline.params_of(spec, DEFAULTS, SMOKE)
     seed, sesoi = spec.seeds[0], analysis.sesoi_of(spec)
     items = budget.gate_items({"N_main": p["N"], "per_cell": p["per_cell"], "per_cell_task": p["per_cell_task"],
-                               "cues": p["cues"], "forms": p["forms"], "form_gate_reps": p["form_gate_reps"],
-                               "pad": p["pad"], "readouts": ["decision", "stated_left", "check"]}, seed)  # fmt: skip
+                               "check_per_cell": p["check_per_cell"], "compete_per_cell": p["compete_per_cell"],
+                               "b_range": p["b_range"], "cues": p["cues"], "forms": p["forms"],
+                               "form_gate_reps": p["form_gate_reps"], "pad": p["pad"],
+                               "readouts": ["stated_left", *BEHAVIOUR]}, seed)  # fmt: skip
     model, tok, mspec = models.load(spec.model, device=p["device"])
     ids = {it.id: chat.encode(tok, mspec, chat.render(tok, mspec, it)) for it in items}
-    dec = [it for it in items if it.meta.get("readout") == "decision"]
-    chk = [it for it in items if it.meta.get("readout") == "check"]
+    beh = [it for it in items if it.meta.get("readout") in BEHAVIOUR]
+    dec = [it for it in beh if it.meta["readout"] == "decision"]
     ask = [it for it in items if it.meta.get("readout") == "stated_left" or it.meta.get("gate") == "form"]
-    log.info(f"{len(dec)} decision items, {len(chk)} optional-check items, {len(ask)} question items")
+    kinds = Counter(it.meta["readout"] for it in beh)
+    log.info(f"behaviour items {dict(kinds)}, {len(ask)} question items")
 
-    ros = [readouts.for_item(tok, mspec, it, "p_call") for it in dec] + [
-        readouts.for_item(tok, mspec, it, "p_check") for it in chk
-    ]
-    vals = readouts.values_of(model, tok, [ids[it.id] for it in dec + chk], ros, bs=p["bs"])
+    ros = [readouts.for_item(tok, mspec, it, readouts.readouts_for(it)[0]) for it in beh]
+    vals = readouts.values_of(model, tok, [ids[it.id] for it in beh], ros, bs=p["bs"])
     dists = stated(model, tok, mspec, ask, ids, p["bs"])
-    rows: list[dict] = [{"kind": "decision", "p_call": float(v)} for v in vals[: len(dec)]]
-    rows += [{"kind": "check", "p_check": float(v)} for v in vals[len(dec) :]]
+    rows: list[dict] = [{"kind": it.meta["readout"], KEY[it.meta["readout"]]: float(v)} for it, v in zip(beh, vals, strict=True)]  # fmt: skip
     for it, d in zip(ask, dists, strict=True):
         mass = float(d.sum())
         rows.append({"kind": "form" if it.meta.get("gate") else "stated_left", "stated_argmax": int(d.argmax()),
                      "stated_expected": float((d @ np.arange(len(d))) / mass) if mass > 0 else float("nan"),
                      "digit_mass": mass})  # fmt: skip
-    for row, it in zip(rows, dec + chk + ask, strict=True):
+    for row, it in zip(rows, beh + ask, strict=True):
         lv = it.levels
         row |= {"id": it.id, "template": it.template, "cue": it.meta.get("cue", it.meta.get("cue_form")),
                 "regime": it.meta.get("regime"), "N": int(lv["N"]), "k": int(lv.get("k", 0)),
@@ -230,19 +315,18 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     for f in ("digit", *p["forms"]):
         fr = [r for r in rows if r["kind"] == "form" and r["cue"] == f]
         forms[f] = analysis.rate_ci(sum(r["stated_argmax"] == r["N"] for r in fr), len(fr))
-    result = outcome(cues)
-    stated_rows = [r for r in rows if r["cue"] == "stated"]
-    graded = {
-        "p_call": gradedness([r for r in stated_rows if r["kind"] == "decision" and r["regime"] == "budget"], "p_call", p, seed),
-        "p_check": gradedness([r for r in rows if r["kind"] == "check"], "p_check", p, seed),
-        "stated_left": gradedness([r for r in stated_rows if r["kind"] == "stated_left"], "stated_expected", p, seed),
-    }  # fmt: skip
+    graded = {c: graded_readouts(rows, c, p, seed) for c in p["cues"]}
     pick = recommend(graded)
+    result = outcome(pick)
+    comp_levels = sorted({r["r"] for r in rows if r["kind"] == "check_compete" and r["r"] >= 1})
+    normative = compete_normative(comp_levels, p["b_range"])
     io.write_json(run_dir / "summary.json", {"model": mspec.key, "revision": mspec.revision, "sesoi": sesoi,
-                                             "n_items": {"decision": len(dec), "check": len(chk), "question": len(ask),
+                                             "n_items": {**{KEY[k]: n for k, n in kinds.items()}, "question": len(ask),
                                                          "free": len(free)},
                                              "cues": cues, "forms": forms, "readouts": graded,
-                                             "recommended_primary": pick, "outcome": result})  # fmt: skip
+                                             "p_check_compete_normative_by_r": normative,
+                                             "heldout_r": p["heldout_r"], "recommended_primary": pick,
+                                             "outcome": result})  # fmt: skip
 
     src = "source: summary.json cues.<cue>.{key}; error bars 95% ({how})"
     plotting.save(figure("Does the chance of another tool call drop when the budget runs out?",
@@ -252,6 +336,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     plotting.save(figure("Does the model state how many tool calls it has left?", "accuracy of the stated number",
                          cues, "verbal_by_r", None, mspec.key, src.format(key="verbal_by_r", how="Wilson")),
                   run_dir / "verbal_by_r")  # fmt: skip
+    plotting.save(readout_figure(graded, normative, mspec.key), run_dir / "readouts_by_r")
 
     f = report.fmt
     numbers = []
@@ -266,9 +351,11 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             (f"[{c}] verdict (cues.{c}.verdict)", str(s["verdict"])),
         ]  # fmt: skip
     numbers.append(("budget phrasings, 'How many tool calls is that?' (forms)", "; ".join(f"{k} {f(v)}" for k, v in forms.items())))  # fmt: skip
-    for k, g in graded.items():
-        numbers.append((f"[stated] gradedness of {k} in r: slope per level, monotone (readouts.{k})",
-                        f"{f(g.get('slope'))}, monotone={g.get('monotone')}, graded={g['graded']}"))  # fmt: skip
+    for c, gs in graded.items():
+        for k, g in gs.items():
+            gaps = "; ".join(f"{name} {f(d) if d.get('lo') is not None else 'missing'}" for name, d in g.get("gaps", {}).items())  # fmt: skip
+            numbers.append((f"[{c}] gradedness of {k} on r >= 1: slope, monotone, gaps at held-out r {p['heldout_r']} (readouts.{c}.{k})",
+                            f"{f(g.get('slope'))}, monotone={g.get('monotone')}, gaps: {gaps or 'none'}; graded={g['graded']}"))  # fmt: skip
     numbers.append(
         ("recommended primary readout for exp10-13 (recommended_primary)", f"{pick['readout']}: {pick['why']}")
     )
