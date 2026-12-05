@@ -23,12 +23,18 @@ What a human has recomputed: [VERIFIED.md](VERIFIED.md). Nothing else counts as 
 - One experiment = `scripts/expNN_name.py` with `main(spec, run_dir)`; one job = `jobs/expNN_name/<id>.yaml`
   (docs/SPEC.md lists the fields). Commit the spec before the run; the runner refuses a dirty tree or an uncommitted
   spec. `make smoke JOB=...` first (cache/smoke/, spec.smoke=True), then `make run JOB=...` (tmux, log/).
+- Exception: a spec with `explore: true` (never confirmatory) runs from a dirty tree or uncommitted, into
+  `runs/explore/<exp>/<stamp>_<id>/`, with git_status.txt and git_diff.patch saved beside its manifest. Explore runs
+  inform the design; they never gate anything and never back a claim.
 - Runs land in `results/<exp>/<stamp>_<id>/` with manifest.json written before main() and done.json after. Never
   overwrite, hand-edit or delete results; a re-analysis goes in a new folder.
+- Jobs share the GPU only through the lanes runner (`make lanes PLAN=configs/plans/...`), by each spec's declared
+  `gpu_gb` (peak GiB; 0 for CPU stages); a job that outgrows it fails alone. Size `gpu_gb` from `done.json`
+  `gpu_peak_gb` of an earlier run, with a few GiB to spare.
 - **Never edit an approved job spec, VERIFIED.md or verification/.** To change a plan, append a dated note to the
   spec's `deviations:` (the only edit allowed after approval), written before confirmatory numbers are seen.
 - Always run the controls Zach specified. If none was specified, stop and ask. Every steer gets a matched-norm
-  random direction; every arm runs through the same hook, layer and positions (Six arms, docs/SPEC.md).
+  random direction; every arm runs through the same hook, layer and positions (the arms: docs/SPEC.md, steer.py).
 - Fit centroids, PCA, splines and step maps on training levels only; assert held-out ids are absent from every fit.
   The layer comes from the pre-registered rule on the dev split, then stays frozen. Never tune against the
   confirmatory metric.

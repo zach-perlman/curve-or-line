@@ -34,7 +34,7 @@ Results Zach recomputed from the raw run files. Agents never edit this file.
   - Baseline (unsteered): `<value>` [CI]. Control (random): `<value>` [CI]. Collateral KL on neutral prompts: `<value>`.
 - **Limits**:
   - *Model*: one model, one run.
-  - *Data*: synthetic pointer chains only; tau2-bench replay not tested.
+  - *Data*: synthetic pointer chains and templated multi-hop tasks only.
   - *Levels*: interpolation only; the extrapolation level is reported separately.
   - *Measure*: likelihood readout; sampled generations checked at `<k>` lambda values only.
 - **Checked** (Zach, YYYY-MM-DD):

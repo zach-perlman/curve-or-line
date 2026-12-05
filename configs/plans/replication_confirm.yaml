@@ -1,0 +1,15 @@
+# W5 (session 6b): the four pre-registered Gemma-4-31B-it confirms, their analyses, then exp14 across rungs and models.
+# exp14 also reads the four Qwen3.6 analyses from sessions 3-5 (results/exp13_analyze/).
+#   make lanes PLAN=configs/plans/replication_confirm.yaml
+session: session1
+headroom_gb: 6
+jobs:
+  - jobs/exp12_steer/budget_gemma4_31b_it_confirm.yaml
+  - jobs/exp12_steer/lists_gemma4_31b_it_confirm.yaml
+  - jobs/exp12_steer/confidence_gemma4_31b_it_confirm.yaml
+  - {job: jobs/exp12_steer/refusal_gemma4_31b_it_confirm.yaml, needs: [qwen3guard-gen-0.6b]}
+  - jobs/exp13_analyze/budget_gemma4_31b_it_pilot.yaml        # cpu lane, as each confirm lands
+  - jobs/exp13_analyze/lists_gemma4_31b_it_pilot.yaml
+  - jobs/exp13_analyze/confidence_gemma4_31b_it_pilot.yaml
+  - jobs/exp13_analyze/refusal_gemma4_31b_it_pilot.yaml
+  - jobs/exp14_summary/headline.yaml                          # cpu lane: Holm across rungs x models, Gate D

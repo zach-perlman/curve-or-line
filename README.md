@@ -11,27 +11,29 @@ Solo project by Zach Perlman. Status: code written and tested on CPU (tiny rando
 uv sync && make check          # ruff, pyright, unit tests (CPU, no network)
 make dryrun                    # step 0 on a cheap CUDA-13 GPU (~$2): setup, tests, vLLM, pins, the lanes runner
                                # then commit + push configs/revisions.json (the pins)
-make day1                      # on the H200 (driver >= 580, 300 GB disk): setup, then sanity + explore e1-e5 side by
-                               # side through the lanes runner in tmux; it stops when done
-make lanes PLAN=configs/plans/<plan>.yaml   # any plan of jobs (curveline.lanes); ARGS=--skip-done resumes
+make day1                      # on the H200 (driver >= 580, 300 GB disk): setup, then sanity, the cache check,
+                               # explore e1-e5 and Gate B side by side through the lanes runner in tmux
+make lanes PLAN=configs/plans/<plan>.yaml   # each later session: week1, budget_confirm, lists, rung2, replication
+                                            # (+ their _confirm plans); ARGS=--skip-done resumes
+make check-cache MODEL=<key>                # the prompt-cache box check, before any exp12 job on that model
 make run JOB=jobs/<exp>/<id>.yaml           # one job alone
 ```
 Jobs share the one GPU by their declared `gpu_gb`: a big-model lane (Qwen3.6-27B, Gemma-4-31B-it, one at a time), a
 small-model lane beside it, and a CPU lane for geometry and analysis; models download in the background
-(configs/prefetch.txt) while the first jobs run. The order of runs, gates and what to read at each step:
-[docs/RUNBOOK.md](docs/RUNBOOK.md).
+(configs/prefetch.txt) while the first jobs run. Six weekly sessions, about 13-26 h of H200 time in all (~$50-135 of
+GPU). The order of runs, gates, what to read at each step and the time table: [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
 ## Layout
 ```
-src/curveline/      library: models, chat (thinking off), hooks (block-output edits in fp32), generate, readouts,
-                    agent (tool loop), sample (vLLM, unsteered only), geometry, steer (arms: affine, curve,
-                    curve_point, line_point, chord, snap, random), stats, pipeline (stages) with prompts / passes /
-                    analysis / report,
+src/curveline/      library: models, chat (thinking off), hooks (block-output edits in fp32), generate, cache
+                    (prompt cache: one prefill, every condition as a suffix forward), readouts, agent (tool loop),
+                    sample (vLLM, unsteered only), geometry, steer (arms: random, affine, curve, chord, snap), stats,
+                    pipeline (stages) with prompts / passes / analysis / report,
                     run (job specs, manifests), lanes + gpu (jobs side by side on one GPU), pages (raw-example
                     pages, explorers), plotting (Plotly)
 src/curveline/tasks budget, lists, confidence, refusal, linepos, months, neutral, qa (held-out QA for capability
                     damage); length and abc are parked
-scripts/expNN_*.py  one experiment each: main(spec, run_dir)
+scripts/expNN_*.py  one experiment each: main(spec, run_dir) (exp00-exp14); check_cache.py (box check of the cache)
 jobs/<exp>/*.yaml   job specs: pre-registered ones are committed before the run; `explore: true` ones run from any
                     tree into runs/explore/ and are never confirmatory
 configs/            prefetch.txt (download lists per session), plans/ (lanes plans), revisions.json (model pins)

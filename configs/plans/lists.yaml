@@ -1,0 +1,12 @@
+# W3 (docs/RUNBOOK.md, session 4a): list ends through the layer pick. Then write the lists confirm spec from its
+# TEMPLATE (layer from the pick), commit, and run configs/plans/lists_confirm.yaml.
+#   make lanes PLAN=configs/plans/lists.yaml
+session: session1
+headroom_gb: 6
+jobs:
+  - jobs/exp04_lists_gate/qwen36.yaml                 # exact enumeration: which (set, order, format) are kept
+  - jobs/exp10_harvest/lists_qwen36_pilot.yaml        # task_params.kept_from the gate: waits for it
+  - jobs/exp11_geometry/lists_qwen36_pilot.yaml       # cpu lane
+  - jobs/exp12_steer/lists_qwen36_pick.yaml
+  - jobs/exp10_harvest/lists_lookup_qwen36_pilot.yaml # lookup control: fills the big lane while exp11 runs
+  - jobs/exp02_examples/lists_qwen36.yaml

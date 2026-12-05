@@ -95,6 +95,8 @@ class World:
     def popen(self, cmd: list[str], **kw: Any) -> Proc:
         if cmd[1].endswith("prefetch.py"):
             name, gb = cmd[-1], 0.0
+        elif cmd[1].endswith("check_cache.py"):
+            name, gb = lanes.CacheCheck(cmd[-1], 0).id, float(kw["env"][gpu.ENV_GPU_GB])
         else:
             path = next(c for c in cmd if c.endswith(".yaml"))
             d = yaml.safe_load(Path(path).read_text())
@@ -342,3 +344,89 @@ def test_room_is_the_declared_budget_not_the_card(monkeypatch):
     assert gpu.room_gb() is None
     monkeypatch.setenv(gpu.ENV_GPU_GB, "30")
     assert gpu.room_gb() == 30 - gpu.CONTEXT_GB  # nothing allocated yet (no CUDA here)
+
+
+def _plans_with_templates(monkeypatch) -> dict[str, lanes.Plan]:
+    """Every repo plan, a confirm spec not written yet (Gate C) read from its TEMPLATE."""
+    real = lanes._expand
+
+    def expand(pattern: str, root: Path) -> list[Path]:
+        found = real(pattern, root)
+        template = root / pattern.replace(".yaml", ".TEMPLATE.yaml")
+        return found or ([template] if pattern.endswith("_confirm.yaml") and template.exists() else [])
+
+    monkeypatch.setattr(lanes, "_expand", expand)
+    return {p.stem: load_plan(p, ROOT) for p in sorted((ROOT / "configs" / "plans").glob("*.yaml"))}
+
+
+def test_every_repo_plan_loads_and_the_runbook_lists_its_jobs(monkeypatch):
+    plans = _plans_with_templates(monkeypatch)
+    assert {"dryrun", "day1", "week1", "budget_confirm", "lists", "lists_confirm", "rung2", "rung2_confirm",
+            "replication", "replication_confirm"} <= set(plans)  # fmt: skip
+    runbook = (ROOT / "docs" / "RUNBOOK.md").read_text()
+    for name, plan in plans.items():
+        for j in plan.jobs:
+            if isinstance(j.spec, lanes.CacheCheck):
+                assert f"make check-cache MODEL={j.spec.model}" in runbook, (name, j.id)
+            elif name != "dryrun":
+                rel = j.path.relative_to(ROOT).as_posix().replace(".TEMPLATE.yaml", ".yaml")
+                assert f"JOB={rel}" in runbook, (name, rel)
+    by = {j.id: j for p in plans.values() for j in p.jobs}
+    assert "check_cache_qwen3_6_27b" in by["e4_budget_steer_qwen36"].after  # day 1: exp12 explore after the check
+    assert {"harvest_budget_qwen36_pilot", "harvest_budget_digitfree_qwen36_pilot"} <= by["geometry_budget_qwen36_pilot"].after  # fmt: skip
+    assert "lists_gate_qwen36" in by["harvest_lists_qwen36_pilot"].after  # task_params.kept_from
+    assert "confidence_measure_qwen36" in by["harvest_confidence_commit_qwen36_pilot"].after  # answers_from
+    assert "steer_budget_qwen36_confirm" in by["analyze_budget_qwen36_pilot"].after
+    assert by["summary_headline"].lane == "cpu" and by["summary_headline"].needs == ()  # exp14: no model, no GPU
+    assert len(by["summary_headline"].after) == 4  # the four Gemma analyses of its plan; Qwen's ran earlier
+    assert all("check_cache_gemma_4_31b_it" in by[i].after for i in by if i.startswith("steer_") and "gemma4" in i
+               and i.endswith("_pick"))  # fmt: skip
+
+
+def test_cpu_jobs_wait_for_a_model_only_when_they_run_it(root):
+    plan = load_plan(make_plan(root), root)
+    assert {j.id: j.needs for j in plan.jobs}["e2_probe"] == ()  # geometry: reads a harvest, loads no model
+    dry = load_plan(ROOT / "configs" / "plans" / "dryrun.yaml", ROOT)
+    assert dry.jobs[1].needs == ("qwen3.5-0.8b",)  # sanity on the CPU (params.device: cpu)
+
+
+def test_runs_named_inside_task_params_are_dependencies(root):
+    write(root / "jobs/explore/gate.yaml", spec("lists_gate", "qwen3.6-27b", 70, "exp04_lists_gate", explore=True))
+    write(
+        root / "jobs/explore/harvest.yaml",
+        spec("lists_harvest", "qwen3.6-27b", 70, "exp10_harvest", explore=True,
+             params={"task_params": {"kept_from": "results/exp04_lists_gate/*_lists_gate", "n": 3}}),
+    )  # fmt: skip
+    plan = load_plan(make_plan(root, ["jobs/explore/gate.yaml", "jobs/explore/harvest.yaml"]), root)
+    assert plan.jobs[1].after == {"lists_gate"}
+
+
+def test_cache_checks_gate_exp12_and_the_preflight_wants_one(root, monkeypatch):
+    write(root / "jobs/explore/steer.yaml", spec("steer_x", "qwen3.6-27b", 100, "exp12_steer", explore=True))
+    jobs = [{"check_cache": "qwen3.6-27b", "gpu_gb": 80}, "jobs/explore/steer.yaml", "jobs/explore/e1_*.yaml"]
+    plan = load_plan(make_plan(root, jobs), root)
+    check, steer, e1 = plan.jobs
+    assert isinstance(check.spec, lanes.CacheCheck) and check.lane == "big" and check.needs == ("qwen3.6-27b",)
+    assert steer.after == {check.id} and e1.after == set()  # only exp12 jobs wait for the check
+    world = World({"check_cache_qwen3_6_27b": 5})
+    simulate(root, world, make_plan(root, jobs))
+    assert world.start("steer_x") >= world.start("check_cache_qwen3_6_27b") + 5
+    assert world.env("check_cache_qwen3_6_27b")[gpu.ENV_GPU_GB] == "80.0"  # its batches fit its declaration
+    card = gpu.Card("H200", 140, 140, 0)
+    without = load_plan(make_plan(root, ["jobs/explore/steer.yaml"]), root)
+    monkeypatch.delenv(lanes.NO_CACHE, raising=False)
+    with pytest.raises(SystemExit, match=r"make check-cache MODEL=qwen3\.6-27b"):
+        Lanes(without, root, query=lambda: card, out=lambda m: None).preflight()
+    io.write_json(root / "cache" / "check_cache_qwen3.6-27b.json", {"passed": True})
+    Lanes(without, root, query=lambda: card, out=lambda m: None).preflight()  # an earlier passed check will do
+    monkeypatch.setenv(lanes.NO_CACHE, "1")
+    with_check = load_plan(make_plan(root, jobs), root)
+    Lanes(with_check, root, query=lambda: card, out=lambda m: None).preflight()
+    assert with_check.jobs[0].state == "done"  # no cache, nothing to check
+
+
+def test_a_failed_cache_check_skips_the_steering_jobs(root):
+    write(root / "jobs/explore/steer.yaml", spec("steer_x", "qwen3.6-27b", 100, "exp12_steer", explore=True))
+    jobs = [{"check_cache": "qwen3.6-27b", "gpu_gb": 80}, "jobs/explore/steer.yaml", "jobs/explore/e1_*.yaml"]
+    _, summary = simulate(root, World({}, codes={"check_cache_qwen3_6_27b": 1}), make_plan(root, jobs))
+    assert states(summary) == {"check_cache_qwen3_6_27b": "error", "steer_x": "skipped", "e1_budget": "ok"}

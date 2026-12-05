@@ -1,0 +1,68 @@
+# Gemma-4-31B-it confidence ladder (Gate D replication): the Qwen3.6 spec, model and gpu_gb changed. Its kept rungs
+# give the Gemma confidence confirm its params.prompt_rungs (the prompting arm on Gemma's own ladder).
+id: confidence_gate_gemma4_31b_it
+exp: exp07_confidence_gate
+model: gemma-4-31b-it
+confirmatory: false
+question: >-
+  Does Gemma-4-31B-it's 20-sample answer agreement (thinking off, "say I don't know if unsure") fall along the 7-rung
+  within-item context ladder (gold passage, weak correct hint, no context, distractors, weak incorrect hint, misleading
+  passage, answer substitution), and where does each rung land in agreement x correctness?
+why_it_matters: >-
+  Prior work drops mid-confidence items; the ladder is how this project makes graded confidence levels. Only rungs
+  that are monotone in measured agreement can serve as levels for the confidence rung's geometry and steering.
+hypotheses:
+  ladder_monotone:
+    prediction: >-
+      Mean agreement is non-increasing along the nominal rung order within every source (tol 0.02) for at least 5
+      rungs, with a spread of at least 0.3 between the kept rungs.
+    numbers: {kept_rungs: ">= 5", agreement_spread: ">= 0.3"}
+    prior: 0.5
+  gold_confident:
+    prediction: agreement at the gold-passage rung is at least 0.9 with at least 90% modal-correct items.
+    numbers: {agreement_gold: ">= 0.9", modal_correct_gold: ">= 0.9"}
+    prior: 0.75
+  misleading_adopted:
+    prediction: at the misleading-passage rung at least 30% of samples give the context's (wrong) answer.
+    numbers: {context_rate_misleading: ">= 0.3"}
+    prior: 0.6
+  filler_null:
+    prediction: length-matched filler changes agreement by less than 0.05 relative to distractors' paired value.
+    numbers: {filler_minus_distractors: "95% CI inside +-0.05 or covering 0"}
+    prior: 0.5
+decision_rule: >-
+  Kept rungs = refusal.monotone_rungs on minus mean agreement per source (TriviaQA, PopQA, NQ-Swap), tolerance 0.02,
+  over the nominal rungs without the filler control. The gate passes iff at least 5 rungs are kept and the pooled mean
+  agreement of the kept rungs spans at least 0.3 (ladder.json "passed"). Kept rungs, in measured order, become the
+  confidence levels of the next spec; a failed gate means a new ladder, not a different threshold.
+controls:
+  - length-matched filler at the distractor rung (same passage length, no content)
+  - agreement split by modal correctness (confidently wrong items reported separately)
+  - share of samples giving the context's answer at rungs that plant a wrong answer
+  - per-source monotonicity (a pooled trend cannot hide a source that reverses)
+n:
+  records_per_source: 20
+  sources: 3
+  rungs: 8
+  samples_per_item: 20
+seeds: [0]
+sesoi: {points: 10}
+kl_budgets: []
+layer_rule: none (unsteered vLLM sampling only; no layer is chosen in this gate)
+pilot_history: []
+deviations: []
+gpu_gb: 95  # vLLM sampling share: Gemma's weights are ~6 GiB larger than Qwen's, so +5 keeps its KV room
+params:
+  task_params:
+    n_per_source: 20
+    paths: {triviaqa: null, popqa: null, nqswap: null}
+    cache_dir: data/raw
+  n_samples: 20
+  temperature: 1.0
+  max_tokens: 32
+  max_model_len: 8192
+  confident: 0.8
+  tol: 0.02
+  min_rungs: 5
+  min_spread: 0.3
+  n_boot: 10000

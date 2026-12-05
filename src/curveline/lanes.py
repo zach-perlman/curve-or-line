@@ -7,16 +7,19 @@ Plan (YAML; configs/plans/):
     session: session1      the prefetch list (configs/prefetch.txt), downloaded in the background in file order
     headroom_gb: 6         memory kept free on the card at all times
     cpu_threads: 16        BLAS/OpenMP threads for CPU jobs (default: all cores but 4)
-    jobs:                  in priority order; a path, a glob, or {job, after: [ids], needs: [model keys], lane}
+    jobs:                  in priority order; a path, a glob, or {job, after: [ids], needs: [model keys], lane},
+                           or {check_cache: <model key>, gpu_gb}: scripts/check_cache.py as a job (below)
 Lanes. Every job goes to one lane; a lane runs one job at a time, the earliest-listed one that is ready.
     big    models with >= 40 GB of weights (Qwen3.6-27B, Gemma-4-31B): one at a time, so two big models never share
            the card, and vLLM sampling of a big model runs here too
     small  the other models (Gemma-2-9B, Qwen3-8B-Base, Qwen3.5-0.8B), beside whatever the big lane runs
     cpu    gpu_gb: 0 (geometry, analysis): no GPU visible (CUDA_VISIBLE_DEVICES=""), threads capped at cpu_threads
 A job is ready when
-    1. its models are downloaded (spec.model, plus `needs`), when the plan names a session;
-    2. its dependencies finished ok: those in `after`, the plan's exp00 sanity run of its model, and any plan job whose
-       id its params name as a run (a glob such as runs/explore/exp10_harvest/*_<id>);
+    1. its models are downloaded (spec.model, plus `needs`), when the plan names a session; a CPU job needs its
+       model only when it runs it on the CPU (params.device: cpu);
+    2. its dependencies finished ok: those in `after`, the plan's exp00 sanity run of its model, the plan's cache
+       check of its model (exp12 jobs), and any plan job whose id its params name as a run anywhere in params,
+       task_params included (a glob such as runs/explore/exp10_harvest/*_<id>, or kept_from / answers_from);
     3. for a GPU job, the card has room: nvidia-smi's free memory minus headroom covers its gpu_gb, and the gpu_gb of
        the running GPU jobs plus its own stays within the card's total minus headroom (a job still loading has not
        allocated yet, so free memory alone would overbook). A job without gpu_gb takes the whole card.
@@ -31,6 +34,11 @@ What may share the card (an H200 shows ~140 GiB; GiB of bf16 weights in brackets
     cpu             geometry and analysis use no GPU at all and run beside everything.
 Sharing pays when one job leaves the card idle; it does not create compute: two decoders on one card split its
 bandwidth. The big wins are the prefix cache (perf) and overlapping downloads, CPU stages and small jobs with GPU work.
+Cache check. Every exp12 job runs on the prompt cache (passes.USE_CACHE), which scripts/check_cache.py must have
+passed on the box for that model first: put {check_cache: <model>, gpu_gb: 80} in the plan (exp12 jobs on the model
+wait for it and are skipped if it fails), or have cache/check_cache_<model>.json from an earlier session say passed.
+The preflight refuses an exp12 job with neither, unless CURVELINE_NO_CACHE=1 (whole-prompt passes; then the checks in
+the plan are skipped as not needed).
 A failed dependency or download skips the jobs that need it; everything else goes on. GPU jobs run with their torch
 allocator capped at gpu_gb (curveline.gpu), so one that outgrows its declaration fails alone. Each job is
 `python -m curveline.run <spec>`; its output goes to log/<stamp>_<plan>/<id>.log, and summary.json plus gpu.tsv
@@ -69,6 +77,9 @@ SANITY = "exp00_sanity"
 FINISHED_OK = ("ok", "done")  # "done": skipped by --skip-done because an earlier run finished ok
 PLAN_KEYS = {"session", "headroom_gb", "cpu_threads", "jobs"}
 ENTRY_KEYS = {"job", "after", "needs", "lane"}
+CHECK_KEYS = {"check_cache", "gpu_gb", "after"}
+CACHED_EXPS = ("exp12_steer",)  # jobs that run on the prompt cache, so on a passed box check
+NO_CACHE = "CURVELINE_NO_CACHE"
 THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")
 
 
@@ -102,10 +113,34 @@ def session_models(name: str, path: Path = PREFETCH_LIST) -> list[str]:
     return keys
 
 
+@dataclass(frozen=True)
+class CacheCheck:
+    """scripts/check_cache.py for one model, as a plan job (its fields mirror the JobSpec ones the runner reads)."""
+
+    model: str
+    gpu_gb: float
+    explore: bool = True  # writes cache/check_cache_<model>.json, not a run dir: nothing to commit first
+    exp: str = "check_cache"
+    params: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def id(self) -> str:
+        return "check_cache_" + re.sub(r"[^A-Za-z0-9]+", "_", self.model).strip("_")
+
+    def report(self, root: Path) -> Path:
+        return root / "cache" / f"check_cache_{self.model}.json"
+
+
+def cache_passed(model: str, root: Path) -> bool:
+    """cache/check_cache_<model>.json exists and says passed."""
+    path = CacheCheck(model, 0).report(root)
+    return path.exists() and bool(io.read_json(path).get("passed"))
+
+
 @dataclass
 class Job:
     path: Path
-    spec: JobSpec
+    spec: JobSpec | CacheCheck
     lane: str
     needs: tuple[str, ...]  # model keys that must be downloaded first
     after: set[str] = field(default_factory=set)  # ids of plan jobs that must finish ok first
@@ -134,7 +169,7 @@ class Plan:
     jobs: list[Job]
 
 
-def lane_of(spec: JobSpec, table: dict[str, Model]) -> str:
+def lane_of(spec: JobSpec | CacheCheck, table: dict[str, Model]) -> str:
     if spec.gpu_gb == 0:
         return "cpu"
     if spec.model not in table:
@@ -179,22 +214,33 @@ def load_plan(path: str | Path, root: Path = ROOT, table: dict[str, Model] | Non
     jobs: list[Job] = []
     for entry in raw["jobs"]:
         entry = {"job": entry} if isinstance(entry, str) else dict(entry)
+        if "check_cache" in entry:
+            if set(entry) - CHECK_KEYS or "gpu_gb" not in entry:
+                raise ValueError(f"{path}: a cache check is {{check_cache: <model>, gpu_gb, after}}, got {entry}")
+            check = CacheCheck(entry["check_cache"], float(entry["gpu_gb"]))
+            script = root / "scripts" / "check_cache.py"
+            jobs.append(Job(script, check, lane_of(check, table), (check.model,), set(entry.get("after", []))))
+            continue
         if set(entry) - ENTRY_KEYS or "job" not in entry:
             raise ValueError(f"{path}: a job entry is a path or a mapping of {sorted(ENTRY_KEYS)}, got {entry}")
         paths = _expand(entry["job"], root)
         if not paths:
-            raise ValueError(f"{path}: {entry['job']} matches no job spec")
+            template = root / str(entry["job"]).replace(".yaml", ".TEMPLATE.yaml")
+            hint = f" (write it from {template.name} at the gate that freezes it)" if template.exists() else ""
+            raise ValueError(f"{path}: {entry['job']} matches no job spec{hint}")
         for p in paths:
             spec = load_spec(p)
             lane = entry.get("lane") or lane_of(spec, table)
             if lane not in LANES or (lane == "cpu") != (spec.gpu_gb == 0):
                 raise ValueError(f"{spec.id}: lane {lane!r} with gpu_gb {spec.gpu_gb} (cpu lane iff gpu_gb: 0)")
-            needs = [spec.model, *entry.get("needs", [])]
+            runs_model = lane != "cpu" or spec.params.get("device") == "cpu"
+            needs = [*([spec.model] if runs_model else []), *entry.get("needs", [])]
             jobs.append(Job(p, spec, lane, tuple(dict.fromkeys(needs)), set(entry.get("after", []))))
     ids = [j.id for j in jobs]
     if len(ids) != len(set(ids)):
         raise ValueError(f"{path}: a job id appears twice: {sorted({i for i in ids if ids.count(i) > 1})}")
     sanity = {j.spec.model: j.id for j in jobs if j.spec.exp == SANITY}
+    checks = {j.spec.model: j.id for j in jobs if isinstance(j.spec, CacheCheck)}
     for j in jobs:
         unknown = j.after - set(ids)
         if unknown:
@@ -204,6 +250,8 @@ def load_plan(path: str | Path, root: Path = ROOT, table: dict[str, Model] | Non
             raise ValueError(f"{j.id}: needs {missing}, which session {session!r} does not download")
         if j.spec.exp != SANITY and j.spec.model in sanity:
             j.after.add(sanity[j.spec.model])
+        if j.spec.exp in CACHED_EXPS and j.spec.model in checks:
+            j.after.add(checks[j.spec.model])
         j.after |= references(j.spec.params, ids) - {j.id}
         if j.spec.gpu_gb is not None and j.spec.gpu_gb > gpu.MAX_GB - float(raw.get("headroom_gb", 6)):
             raise ValueError(f"{j.id}: gpu_gb {j.spec.gpu_gb} leaves less than the headroom on the card")
@@ -235,8 +283,10 @@ def fits(need_gb: float, running_gb: float, card: gpu.Card, headroom_gb: float) 
     return card.free_gb - headroom_gb >= need_gb and running_gb + need_gb <= card.total_gb - headroom_gb
 
 
-def finished_ok(spec: JobSpec, root: Path) -> Path | None:
-    """The newest run of spec whose done.json says ok, if any (for --skip-done)."""
+def finished_ok(spec: JobSpec | CacheCheck, root: Path) -> Path | None:
+    """The newest run of spec whose done.json says ok (a cache check: its passed report), if any (--skip-done)."""
+    if isinstance(spec, CacheCheck):
+        return spec.report(root) if cache_passed(spec.model, root) else None
     for d in sorted((run_base(spec, root) / spec.exp).glob(f"*_{spec.id}"), reverse=True):
         done = d / "done.json"
         if done.exists() and io.read_json(done).get("status") == "ok":
@@ -291,6 +341,17 @@ class Lanes:
             problems.append(
                 f"pin {unpinned} first: make pin SESSION={self.plan.session}, commit configs/revisions.json"
             )
+        no_cache = os.environ.get(NO_CACHE) == "1"
+        checked = {j.spec.model for j in self.plan.jobs if isinstance(j.spec, CacheCheck)}
+        for j in self.plan.jobs:
+            if isinstance(j.spec, CacheCheck) and no_cache:
+                j.state, j.note = "done", f"{NO_CACHE}=1: whole-prompt passes, no cache to check"
+            unchecked = j.spec.model not in checked and not cache_passed(j.spec.model, self.root)
+            if j.spec.exp in CACHED_EXPS and unchecked and not no_cache and not self.smoke:
+                problems.append(
+                    f"{j.id}: the prompt cache is unchecked on {j.spec.model}: make check-cache MODEL={j.spec.model} "
+                    f"(or add {{check_cache: {j.spec.model}, gpu_gb: 80}} to the plan, or set {NO_CACHE}=1)"
+                )
         gpu_jobs = [j for j in self.plan.jobs if j.lane != "cpu"]
         card = self.query() if gpu_jobs else None
         if gpu_jobs and card is None:
@@ -302,7 +363,8 @@ class Lanes:
             raise SystemExit("cannot start the plan:\n  " + "\n  ".join(problems))
         if skip_done:
             for j in self.plan.jobs:
-                prior = finished_ok(j.spec.model_copy(update={"smoke": self.smoke}), self.root)
+                spec = j.spec if isinstance(j.spec, CacheCheck) else j.spec.model_copy(update={"smoke": self.smoke})
+                prior = finished_ok(spec, self.root) if j.state == "waiting" else None
                 if prior is not None:
                     j.state, j.note = "done", f"finished earlier: {prior}"
 
@@ -391,12 +453,16 @@ class Lanes:
             env.update(dict.fromkeys(THREAD_VARS, str(self.plan.cpu_threads)))
         elif j.spec.gpu_gb is not None:
             env[gpu.ENV_ENFORCE] = "1"
+            env[gpu.ENV_GPU_GB] = str(j.spec.gpu_gb)  # run.py sets it too; a cache check reads it for its batches
         return env
 
     def _launch(self, j: Job, card: gpu.Card | None) -> None:
         self.log_dir.mkdir(parents=True, exist_ok=True)
         j.log = self.log_dir / f"{j.id}.log"
-        cmd = [sys.executable, "-m", "curveline.run", str(j.path), *(["--smoke"] if self.smoke else [])]
+        if isinstance(j.spec, CacheCheck):
+            cmd = [sys.executable, str(j.path), "--model", j.spec.model]
+        else:
+            cmd = [sys.executable, "-m", "curveline.run", str(j.path), *(["--smoke"] if self.smoke else [])]
         with j.log.open("a") as f:
             j.proc = self.popen(
                 cmd, cwd=self.root, stdout=f, stderr=subprocess.STDOUT, env=self._env(j), start_new_session=True
@@ -525,7 +591,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--no-prefetch", action="store_true", help="assume every model is already downloaded")
     ap.add_argument("--poll-s", type=float, default=10.0)
     args = ap.parse_args(argv)
-    plan = load_plan(args.plan)
+    try:
+        plan = load_plan(args.plan)
+    except ValueError as e:
+        raise SystemExit(f"cannot load the plan: {e}") from None
     print(describe(plan))
     if args.dry_run:
         return

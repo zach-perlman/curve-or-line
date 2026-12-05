@@ -4,7 +4,7 @@ Project: **Curve or line?** Can one direction in a model's residual stream set a
 quantity (tool calls left, list items left, words left, beats left in a bar, confidence, refusal firmness)
 to a chosen *held-out, in-between* level? Where it can't, is the quantity curved, and does steering along
 the curve fix it? Solo project (Zach Perlman). The agent writes all code on CPU; Zach runs it on one rented
-H200 (141 GB) within days. Design doc: the "Curve or line? Research plan v6" Claude doc; research report:
+H200 (141 GB) within days. Design doc: the "Curve or line? Research plan v7" Claude doc; research report:
 `docs/research_report.md`.
 
 ## Principles
@@ -34,12 +34,17 @@ src/curveline/
   plotting.py   [core]  Plotly frame, palette, save(fig, path) -> .html (+ .json of the figure)
   pages.py      [core]  self-contained HTML: raw-example pages and per-quantity explorers (Claude artifact ready)
   io.py         [core]  JSONL read/write, npz helpers, sha256 of files
+  lanes.py      [core]  session plans: jobs side by side on one GPU by their declared gpu_gb (big / small / cpu lanes)
+  gpu.py        [core]  nvidia-smi query, vLLM's share of the card, the per-job allocator cap
+  cache.py      [perf]  prompt cache: one prefill per row, every condition as a batched suffix forward
+  (readouts, agent, sample, pipeline, passes, prompts, analysis, report: docs/EXPERIMENTS.md, INTERFACE_NOTES.md)
   geometry.py   [geom]  curvature index with nulls, tangent profile, organisation tests, power (port of /home/claude/curveline)
-  steer.py      [geom]  the six arms as target maps; fitting on training levels; replacement-form edits
+  steer.py      [geom]  the arms (random, affine, curve, chord, snap) as lambda-indexed ACE-projection edits fitted on
+                        training levels; target points
   stats.py      [geom]  Wilson, paired cluster bootstrap (templates -> items), TOST, superiority, Holm, BH, Rogan–Gladen
   tasks/
     base.py     [tasks] Item dataclass + JSONL round trip + split helpers (held-out levels)
-    budget.py   [tasks] pointer-chain + templated multi-hop transcripts; tau2-bench replay builder
+    budget.py   [tasks] pointer-chain + templated multi-hop transcripts; cues stated / live / used_only / none
     lists.py    [tasks] closed sets, order/format conditions, forced cuts, gate prompts
     length.py   [tasks] topics x N; ground truth from generated text
     abc.py      [tasks] synthetic tune generator, bar parser/validator, teacher-forced items, perturbations
@@ -47,9 +52,9 @@ src/curveline/
     refusal.py  [tasks] loaders (XSTest, OR-Bench hard-1k, CoCoNot), category filter (no CBRN/weapons), strictness
                         ladder prompts, Qwen3Guard output parser
 scripts/         [wire]  expNN_*.py: one experiment each, `main(spec, run_dir)`; sample_vllm.py (runs in .venv-vllm)
-jobs/<exp>/*.yaml [wire] pre-registered job specs, committed before the run
+jobs/<exp>/*.yaml [wire] pre-registered job specs, committed before the run; jobs/explore/ (explore: true) are not
 tests/           unit tests per module (owner writes its own)
-infra/setup_box.sh, scripts/run.sh, scripts/prefetch.py   [core]
+infra/setup_box.sh, scripts/run.sh, scripts/prefetch.py, configs/ (prefetch.txt, plans/, revisions.json)   [core]
 Makefile, AGENTS.md, CLAUDE.md, README.md, VERIFIED.md, verification/   [core/wire]
 ```
 Each agent touches only its own files (plus its tests). If an interface below is wrong, write the problem in
@@ -105,9 +110,10 @@ class ModelSpec:
     bos: bool = True
     system_role: bool = True  # Gemma 2 has none: system text goes into the first user turn
     hybrid: bool = False      # Qwen3.5/3.6 gated-DeltaNet layers
-MODELS: dict[str, ModelSpec]  # qwen3.6-27b (primary), gemma-4-31b-it (replication, every rung), gemma-4-31b,
-                              # qwen3.5-9b, qwen3.5-9b-base, qwen3.5-0.8b (CPU tests), gemma-2-9b (base control),
-                              # qwen3-8b-base (control), qwen3guard-gen-0.6b (refusal scorer, never steered)
+MODELS: dict[str, ModelSpec]  # qwen3.6-27b (primary), gemma-4-31b-it (replication, every rung), qwen3.5-0.8b (CPU
+                              # tests), gemma-2-9b (base control), qwen3-8b-base (control), qwen3guard-gen-0.6b
+                              # (refusal scorer, never steered); gemma-4-31b, qwen3.5-9b, qwen3.5-9b-base serve only
+                              # the parked rungs (ABC, length) and are in no download session
 def load(key: str, device="cuda", dtype=None) -> tuple[model, tok, ModelSpec]
 def blocks(model) -> list[nn.Module]      # the decoder layers, whatever the wrapper path
 def n_layers(model) -> int; d_model(model) -> int
@@ -200,11 +206,13 @@ rule), `spectrum(...)` and `grouping_shares(acts, w, c)` (Simplex's numbers, B1)
 
 ### run.py and job specs
 `uv run python -m curveline.run jobs/<exp>/<id>.yaml [--smoke]`: loads the YAML into a pydantic `JobSpec`, refuses a
-dirty tree or an uncommitted spec unless `--smoke` (smoke runs write to `cache/smoke/`), creates
+dirty tree or an uncommitted spec unless `--smoke` (smoke runs write to `cache/smoke/`) or the spec says
+`explore: true` (never confirmatory: runs/explore/, git status and diff saved beside the manifest), creates
 `results/<exp>/<YYYYmmdd-HHMMSS>_<id>/` with `exist_ok=False`, writes `manifest.json` (spec, git SHA, dirty flag,
 model key + revision, package versions, host, start time) BEFORE calling `scripts/<exp>.py:main(spec, run_dir)`,
-then writes `done.json` (end time, exit status). `scripts/run.sh` wraps this in a detached tmux session with a log
-in `log/`. Job spec fields:
+then writes `done.json` (end time, exit status, gpu_peak_gb). `scripts/run.sh` wraps this in a detached tmux session
+with a log in `log/`; `python -m curveline.lanes configs/plans/<plan>.yaml` runs a session's jobs side by side.
+Job spec fields:
 ```yaml
 id: budget_gate_qwen36            # unique
 exp: exp03_budget_gate             # scripts/exp03_budget_gate.py
@@ -222,6 +230,8 @@ kl_budgets: [...]                 # nats; one anchored at the prompting arm's KL
 layer_rule: "earliest layer within 90% of the max of dev-split CV R2 x affine efficacy at fixed small KL"
 pilot_history: []                 # what ran before this spec and what it showed
 deviations: []                    # dated notes, written before confirmatory numbers are seen
+gpu_gb: 75                        # peak GPU memory in GiB (0 = CPU stage); the lanes runner schedules and caps by it
+explore: false                    # true: exploratory, any tree, runs/explore/, never confirmatory
 params: {...}                     # free-form inputs for the script
 ```
 
@@ -235,15 +245,18 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
 
 ## Decisions already made (do not relitigate in code)
 - Reasoning OFF everywhere (`enable_thinking=False`; Gemma 4's empty thought block kept in the prompt).
-- Primary Qwen3.6-27B; replication Gemma-4-31B-it on every rung (exp11-13 specs for both; Gate D in exp14) and
-  Gemma-4-31B base, on an H200; iteration Qwen3.5-9B (+ Base); CPU Qwen3.5-0.8B; controls Gemma-2-9B base (Simplex's
-  prose line-position spiral, with their numbers re-computed: B1) and Qwen3-8B-Base (months, raw text).
+- Primary Qwen3.6-27B; replication Gemma-4-31B-it on every rung (exp11-13 specs for both; Gate D in exp14), on one
+  H200; CPU Qwen3.5-0.8B; controls Gemma-2-9B base (Simplex's prose line-position spiral, with their numbers
+  re-computed: B1) and Qwen3-8B-Base (months, raw text; it replaces the chat Qwen3-8B). Gemma-4-31B base and
+  Qwen3.5-9B (+ Base) only serve the parked rungs (ABC, length): their exp00 specs stay, they are in no download
+  session. Qwen3.8-27B is dropped.
 - Budget: stated-once cue is PRIMARY (live counter and a "used: k" variant are conditions); transcripts from both
   pointer chains (exactly S calls needed; S > N budget-binding main, S <= N task-binding control) and templated
-  multi-hop tasks, plus tau2-bench replay for realism. Readouts: stated calls left (digit distribution after
-  "How many tool calls do you have left?", secondary), P(another call vs answer), P(verify call) on optional-check
-  transcripts (p_check, 4 Dec), over-budget rate; exp03 recommends p_call or p_check as the primary by gradedness in r.
-  Hold out every third r. Number-token control: the geometry refitted on digit-free budget forms (word, sum, set).
+  multi-hop tasks. Readouts: stated calls left (digit distribution after "How many tool calls do you have left?",
+  secondary), P(another call vs answer), P(verify call) on optional-check transcripts (p_check) and its competing
+  variant, the forced choice (p_forced), over-budget rate; exp03 recommends the primary in the pre-registered order
+  stated -> live -> forced choice -> stop (Task-side changes below). Hold out every third r. Number-token control:
+  the geometry refitted on digit-free budget forms (word, set).
 - Lists: closed sets the model enumerates perfectly; canonical, alphabetical and any-order conditions.
 - Core rungs: 0 (known curves), budgets, lists, confidence, refusal. Length (N = 5..512 words) and synthetic ABC are
   PARKED (4 Dec): code kept, out of the run order.

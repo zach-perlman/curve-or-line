@@ -1,0 +1,9 @@
+# W2 (docs/RUNBOOK.md, session 3): the pre-registered budget confirm on the main model, then its analysis.
+# Needs Gate A passed and Gate C: jobs/exp12_steer/budget_qwen36_confirm.yaml written from its TEMPLATE with the
+# pick's layer, committed. The lists pilot (configs/plans/lists.yaml) may run in the same rental: its jobs go after.
+#   make lanes PLAN=configs/plans/budget_confirm.yaml
+session: session1
+headroom_gb: 6
+jobs:
+  - jobs/exp12_steer/budget_qwen36_confirm.yaml   # big lane (100 GB): the cache check from day 1 must have passed
+  - jobs/exp13_analyze/budget_qwen36_pilot.yaml   # cpu lane: reads the confirm and Gate A's months

@@ -1,18 +1,23 @@
-# Day 1 on the H200 (docs/RUNBOOK.md): sanity on every session model, then the five explore jobs, side by side.
-#   make day1                                  setup, then this plan in tmux (stops when it is done: read, then stop the box)
-#   make lanes PLAN=configs/plans/day1.yaml    the plan alone; add ARGS=--skip-done to resume after a stop
-# Each lane runs its earliest-listed ready job; a model's jobs wait for its download and its sanity run, and a job
-# that names another's run in its params waits for it (curveline.lanes). Explore jobs write to runs/explore/.
+# W1 day 1 on the H200 (docs/RUNBOOK.md, session 1): sanity on every session model, the cache check, the five explore
+# jobs, then Gate B's frozen budget gates on both models, side by side. Gate B is read at the end of the day.
+#   make day1                                  setup, then this plan in tmux (it stops when done: read, stop the box)
+#   make lanes PLAN=configs/plans/day1.yaml    the plan alone; ARGS=--skip-done resumes after a stop
+# Each lane runs its earliest-listed ready job; a model's jobs wait for its download and its sanity run, exp12 jobs
+# (e4) for the cache check, and a job that names another's run in its params waits for it (curveline.lanes).
 session: session1   # configs/prefetch.txt: 0.8B and the guard first, then Qwen3.6-27B, Gemma-4-31B-it, the controls
 headroom_gb: 6
 jobs:
   - jobs/exp00_sanity/qwen35_08b.yaml      # small lane: starts a few minutes after setup
   - jobs/exp00_sanity/qwen36_27b.yaml      # big lane, as soon as Qwen3.6-27B is down
+  - {check_cache: qwen3.6-27b, gpu_gb: 80}  # big lane: ~5 GPU-min; e4 (exp12) waits for it
   - jobs/exp00_sanity/gemma4_31b_it.yaml   # big lane
   - jobs/exp00_sanity/gemma2_9b.yaml       # small lane, beside the big lane
   - jobs/exp00_sanity/qwen3_8b_base.yaml   # small lane
-  - jobs/explore/e1_*.yaml                 # budget behaviour on Qwen3.6-27B and Gemma-4-31B-it
-  - jobs/explore/e2_*.yaml                 # small budget harvest, then probe / PCA (CPU lane if gpu_gb: 0)
+  - jobs/explore/e1_*.yaml                 # Gate B: budget behaviour on Qwen3.6-27B and Gemma-4-31B-it
+  - jobs/explore/e2_*.yaml                 # small budget harvests (decision token, question), then geometry (cpu lane)
   - jobs/explore/e3_*.yaml                 # months: one steering sweep
-  - jobs/explore/e4_*.yaml                 # budget steering sweep at held-out r
+  - jobs/explore/e4_*.yaml                 # budget steering sweep at held-out r (waits for e2's geometry)
   - {job: "jobs/explore/e5_*.yaml", needs: [qwen3guard-gen-0.6b]}   # confidence / refusal bin occupancy (vLLM)
+  # Gate B, frozen specs, last in the big lane: if e1 says a spec needs a change, stop the plan before these start
+  - jobs/exp03_budget_gate/qwen36.yaml
+  - jobs/exp03_budget_gate/gemma4_31b_it.yaml

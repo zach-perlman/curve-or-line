@@ -1,0 +1,22 @@
+# W1 days 2-5 (docs/RUNBOOK.md, session 2): the budget pilot through the layer pick, and Gate A, side by side.
+# Needs Gate B's choices committed (readout and main model in the budget specs) and a passed cache check on
+# Qwen3.6-27B (day 1 ran it; cache/check_cache_qwen3.6-27b.json). If Gate B picked Gemma-4-31B-it as the main model,
+# use the gemma4_31b_it budget specs here and move these to the replication plans.
+#   make lanes PLAN=configs/plans/week1.yaml
+# Then read Gate A (exp01 qwen36) and the pick; Gate C: write the budget confirm spec from its TEMPLATE, commit.
+session: session1
+headroom_gb: 6
+jobs:
+  # big lane, in order: the harvests first (exp11 then runs on the CPU), Gate A and the rest fill the lane while it
+  # does, and the pick runs as soon as the geometry is done
+  - jobs/exp10_harvest/budget_qwen36_pilot.yaml
+  - jobs/exp10_harvest/budget_digitfree_qwen36_pilot.yaml   # number-token control
+  - jobs/exp10_harvest/budget_nobudget_qwen36_pilot.yaml    # turn-counter control
+  - jobs/exp11_geometry/budget_qwen36_pilot.yaml            # cpu lane: waits for the three harvests above
+  - jobs/exp12_steer/budget_qwen36_pick.yaml                # waits for the harvest and the geometry
+  - jobs/exp01_known_curves/qwen36.yaml                     # Gate A: months, planted line and arc
+  - jobs/exp10_harvest/budget_digit_qwen36_pilot.yaml       # source-token arms (optional in the confirm)
+  - jobs/exp02_examples/budget_qwen36.yaml
+  # small lane, beside the big one (reports, not gates)
+  - jobs/exp01_known_curves/gemma2_9b.yaml                  # Simplex's line position + the Simplex check
+  - jobs/exp01_known_curves/qwen3_8b_base.yaml

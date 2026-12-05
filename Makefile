@@ -1,4 +1,5 @@
-.PHONY: install install-vllm fmt lint typecheck test test-model check run smoke prefetch pin vllm-smoke lanes day1 dryrun
+.PHONY: install install-vllm fmt lint typecheck test test-model check run smoke prefetch pin vllm-smoke check-cache \
+	lanes day1 dryrun
 
 # .env (HF_TOKEN, HF_HOME, UV_CACHE_DIR; written by infra/setup_box.sh, never committed) goes into every recipe's
 # environment, so `make prefetch` / `make test-model` see the token as scripts/run.sh does. Plain KEY=value lines.
@@ -56,6 +57,11 @@ pin:                ## pin every model of SESSION (default session1; Hub API onl
 vllm-smoke:         ## one request through the vLLM venv with exp07/exp08's exact arguments (Qwen3.5-0.8B, an 8 GB share)
 	CURVELINE_GPU_GB=8 uv run python -m curveline.sample smoke qwen3.5-0.8b
 
+check-cache:        ## box check of the prompt cache on MODEL (~5 GPU-min); must PASS before any exp12 job on it
+	@test -n "$(MODEL)" || { echo "usage: make check-cache MODEL=qwen3.6-27b"; exit 2; }
+	uv run python scripts/check_cache.py --model $(MODEL) \
+	  || { echo "!! FAIL: run exp12 jobs with CURVELINE_NO_CACHE=1 (whole-prompt passes, several times slower: docs/RUNBOOK.md)"; exit 1; }
+
 # make lanes PLAN=configs/plans/day1.yaml [ARGS=--skip-done]
 lanes:              ## a plan of jobs side by side on one GPU (curveline.lanes): checks in the foreground, runs in tmux
 	@test -n "$(PLAN)" || { echo "usage: make lanes PLAN=configs/plans/<name>.yaml [ARGS=...]"; exit 2; }
@@ -72,7 +78,7 @@ dryrun:             ## step 0 on a cheap CUDA-13 GPU (~$2): setup, tests, vLLM, 
 	@echo ">> dry run passed. Commit and push the pins, then stop this box and rent the H200 (make day1):"
 	@echo "   git add configs/revisions.json && git commit -m 'Pin model revisions' && git push"
 
-day1:               ## first H200 session: setup, then sanity + explore e1-e5 through the lanes (tmux); stops when done
+day1:               ## first H200 session: setup, then sanity, cache check, explore e1-e5 and Gate B through the lanes (tmux)
 	SESSION=session1 MODELS=qwen3.5-0.8b bash infra/setup_box.sh
 	$(MAKE) test-model
 	$(MAKE) lanes PLAN=configs/plans/day1.yaml

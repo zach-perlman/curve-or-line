@@ -1,0 +1,29 @@
+# W5 (docs/RUNBOOK.md, session 6a): every rung on Gemma-4-31B-it through the layer picks, its two prompt ladders and
+# its months control (its budget gate ran on day 1). Then write the four Gemma confirm specs from their TEMPLATEs
+# (prompt_rungs from Gemma's own ladders), commit, and run
+# configs/plans/replication_confirm.yaml (which ends with exp14: Holm across rungs and models, Gate D).
+#   make lanes PLAN=configs/plans/replication.yaml
+session: session1
+headroom_gb: 6
+jobs:
+  - {check_cache: gemma-4-31b-it, gpu_gb: 90}   # every Gemma exp12 job waits for it
+  # big lane, in order: harvests first (their geometry runs on the CPU), measurements before the harvests that bin
+  # by them, the ladders (vLLM) and the picks as their geometry lands; the lists gate and months fill the gaps
+  - jobs/exp10_harvest/budget_gemma4_31b_it_pilot.yaml
+  - jobs/exp07_confidence_gate/measure_gemma4_31b_it.yaml
+  - jobs/exp10_harvest/confidence_gemma4_31b_it_pilot.yaml
+  - {job: jobs/exp08_refusal_gate/measure_gemma4_31b_it.yaml, needs: [qwen3guard-gen-0.6b]}
+  - jobs/exp10_harvest/refusal_gemma4_31b_it_pilot.yaml
+  - jobs/exp04_lists_gate/gemma4_31b_it.yaml
+  - jobs/exp10_harvest/lists_gemma4_31b_it_pilot.yaml
+  - jobs/exp11_geometry/budget_gemma4_31b_it_pilot.yaml       # cpu lane
+  - jobs/exp11_geometry/confidence_gemma4_31b_it_pilot.yaml   # cpu lane
+  - jobs/exp11_geometry/refusal_gemma4_31b_it_pilot.yaml      # cpu lane
+  - jobs/exp11_geometry/lists_gemma4_31b_it_pilot.yaml        # cpu lane
+  - jobs/exp12_steer/budget_gemma4_31b_it_pick.yaml
+  - jobs/exp07_confidence_gate/gemma4_31b_it.yaml             # context ladder: the Gemma confirm's prompt_rungs
+  - {job: jobs/exp08_refusal_gate/gemma4_31b_it.yaml, needs: [qwen3guard-gen-0.6b]}   # strictness ladder + handlabel.csv
+  - jobs/exp12_steer/confidence_gemma4_31b_it_pick.yaml
+  - jobs/exp12_steer/refusal_gemma4_31b_it_pick.yaml
+  - jobs/exp12_steer/lists_gemma4_31b_it_pick.yaml
+  - jobs/exp01_known_curves/gemma4_31b_it.yaml                # months on Gemma: the positive control its exp13 reads

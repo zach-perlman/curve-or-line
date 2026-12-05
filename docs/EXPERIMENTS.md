@@ -1,12 +1,35 @@
 # Experiments: wiring spec
 
-The library (models, chat, hooks, generate, run, pages, plotting, io, geometry, steer, stats, tasks/*) exists and is
-tested. This file says how the experiment scripts use it. Every script is `scripts/expNN_name.py` with
-`main(spec: JobSpec, run_dir: Path) -> None`, run as `make run JOB=jobs/expNN_name/<id>.yaml` (or `make smoke JOB=...`
-for a CPU/tiny check that writes to cache/smoke/). Scripts read `spec.params`, write only inside `run_dir`, log with
-`curveline.run.get_logger`, and end by writing `summary.json` (plain JSON, every headline number with its n, CI,
-baseline and control) and the figures/pages named below. No script imports another script; shared logic goes in
-`src/curveline/` (owners below).
+The library (models, chat, hooks, generate, cache, run, lanes, gpu, pages, plotting, io, geometry, steer, stats,
+tasks/*) exists and is tested. This file says how the experiment scripts use it and in what order they run. Every
+script is `scripts/expNN_name.py` with `main(spec: JobSpec, run_dir: Path) -> None`, run as
+`make run JOB=jobs/expNN_name/<id>.yaml`, as part of a session plan (`make lanes PLAN=configs/plans/<plan>.yaml`), or
+as `make smoke JOB=...` for a CPU/tiny check that writes to cache/smoke/. Scripts read `spec.params`, write only
+inside `run_dir`, log with `curveline.run.get_logger`, and end by writing `summary.json` (plain JSON, every headline
+number with its n, CI, baseline and control) and the figures/pages named below. No script imports another script;
+shared logic goes in `src/curveline/` (owners below).
+
+## Run order
+
+One H200; each GPU session is a plan of jobs that the lanes runner (`curveline.lanes`) runs side by side by their
+declared `gpu_gb`: big models one at a time, small models beside them, CPU stages (exp11, exp13, exp14,
+`gpu_gb: 0`) beside everything; a job waits for its model's download and sanity run, for any run its params name
+(task_params included), and, for exp12, for a passed prompt-cache check of its model (`make check-cache`). Gates are
+read by a human between plans. Commands, gates and the GPU-hour table: docs/RUNBOOK.md.
+
+| Week | Plan (configs/plans/) | Experiments, in lane order | Gate after it |
+| --- | --- | --- | --- |
+| W0 | dryrun (cheap GPU) | exp00 on the 0.8B, GPU beside CPU (--smoke) | pins committed |
+| W1 | day1 | exp00 (5 models), cache check (Qwen), explore e1-e5, exp03 on Qwen3.6-27B and Gemma-4-31B-it | B: primary readout and main model |
+| W1 | week1 | exp10 budget (main, digit-free, no-budget, digit), exp11 budget (cpu), exp12 budget pick; exp01 Qwen3.6 months (Gate A); exp02 budget; small lane: exp01 Gemma-2-9B, Qwen3-8B-Base | A; C: confirm spec committed |
+| W2 | budget_confirm | exp12 budget confirm, exp13 budget (cpu) | budget result |
+| W3 | lists, lists_confirm | exp04, exp10 lists (+ lookup), exp11, exp12 pick; exp02 lists; then the confirm and exp13 | lists result |
+| W4 | rung2, rung2_confirm | exp07 / exp08 measurement (vLLM), exp10 (confidence, commit, refusal), exp11 x3, exp12 picks, the two ladders; then the confirms (sampled checks) and exp13 x2 | confidence and refusal results |
+| W5 | replication, replication_confirm | Gemma-4-31B-it: cache check, exp07 / exp08 measurement, exp10 x4, exp04, exp11 x4, the two ladders, exp12 picks x4, exp01 months; then four confirms, exp13 x4, exp14 | D: Holm across rungs x models |
+
+Explore specs (`jobs/explore/`, `explore: true`) run from any tree into `runs/explore/`, never gate anything and are
+never confirmatory; the explore week adds more of them as the day-1 memo asks. Every spec declares `gpu_gb` (peak
+GPU memory in GiB, 0 for CPU stages); under the lanes runner the job's torch allocator is capped at it.
 
 ## New library modules (wiring owners)
 
@@ -53,7 +76,7 @@ sampled check of steered first-token proxies (exp12 params.sampled, A7) instead 
 | exp00_sanity | A | yes (CPU on 0.8B) | load; describe(); hooks.self_test (zero edit = identical logits, injected vector recovered); known-fact top-1; digit tokenisation 0–30; one rendered item per task (thinking off visible); Gemma 4 layer_scalar values | sanity.json, rendered.txt |
 | exp01_known_curves | B | yes | rung 0 / Gate A: months (the gating positive control, Wurgaft-style, read on every test row), line position (Gemma-2-9B base with Simplex's numbers re-computed (B1: spectrum, grouping shares, a count injection), Qwen3-8B-Base months raw, Qwen3.6-27B, Gemma-4-31B-it): harvest all layers -> geometry.analyse per layer -> layer rule -> arms at held-out levels with readout p_newline / months, margins and in-between tests per level -> the patch test (affine + off-line swap vs affine, norm-matched random control) -> discreteness on dev rows; planted line (even + log) and a planted arc (kappa 0.15, must be called curved) in the same real activations | summary.json (gate_A verdict), per task table.json, margin.json, frontier.npz, explorer.html |
 | exp02_examples | A | yes | fixed-seed raw-example page per task: render 20 items, greedy outputs (agent loop for budget), readouts | examples.html (artifact-ready), examples.jsonl |
-| exp03_budget_gate | A | yes | per cue (stated, live, used_only): verbal calls-left accuracy, P(call) at k = N vs k < N, over-budget rate in free episodes (budget-binding), probe-free; p_check on optional-check items; gradedness in r (monotone, slope CI) of p_call, p_check and stated calls left; recommended_primary | summary.json, gate figures |
+| exp03_budget_gate | A | yes | Gate B, on Qwen3.6-27B and Gemma-4-31B-it: per cue (stated, live, used_only) verbal calls-left accuracy, P(call) at k = N vs k < N, over-budget rate in free episodes (budget-binding), probe-free; gradedness on r >= 1 (monotone, slope CI, gaps next to the held-out r) of p_call, p_check, p_check_compete, p_forced and stated calls left; recommended_primary in the order stated -> live -> forced choice -> stop | summary.json, gate figures |
 | exp04_lists_gate | A | yes | exact greedy enumeration + correct "how many?" per set x condition; keep list | kept_sets.json, summary.json |
 | exp05_length_gate | A | PARKED | 20 prompts x N in {5,10,20,50,100,200,500}: length deviation | summary.json |
 | exp06_abc_gate | A | PARKED | teacher-forced P("\|") at bar-complete vs other note boundaries, per meter | summary.json |
@@ -70,19 +93,24 @@ each, one figure path, the decision rule applied mechanically, and "Three dumbes
 was checked. The human copies it into the doc tab and docs/gates/.
 
 ## Job specs to commit (jobs/<exp>/<id>.yaml)
-- exp00_sanity: one per model in MODELS (smoke spec for qwen3.5-0.8b runs on CPU).
+- exp00_sanity: one per model in MODELS (smoke spec for qwen3.5-0.8b runs on CPU; the parked models' specs stay but
+  are in no plan).
 - exp01_known_curves: qwen3.6-27b (months gating, linepos), gemma-2-9b (linepos with the Simplex check, months raw),
   qwen3-8b-base (months raw), gemma-4-31b-it (months gating, linepos).
 - exp02_examples: budget, lists on qwen3.6-27b (abc on qwen3.5-9b-base and length on qwen3.5-9b: PARKED).
-- exp03_budget_gate: qwen3.6-27b; exp04_lists_gate: qwen3.6-27b; exp07_confidence_gate and exp08_refusal_gate:
-  qwen3.6-27b, each with a one-rung measure spec for the natural-variation geometry; exp05 / exp06: PARKED.
+- exp03_budget_gate and exp04_lists_gate: qwen3.6-27b and gemma-4-31b-it; exp07_confidence_gate and
+  exp08_refusal_gate: the ladder gate and a one-rung measure spec for the natural-variation geometry, on both models
+  (the ladders give each model's confirms their prompt_rungs); exp05 / exp06: PARKED.
 - exp10-13 for budget, lists, confidence and refusal on qwen3.6-27b and gemma-4-31b-it (harvest, geometry and pick
   pilots confirmatory: false; the confirm TEMPLATEs and exp13 confirmatory: true; a digit-free and a no-budget harvest
   for the budget controls); exp12 pick + confirm TEMPLATE (prompt_rungs filled from the ladder gate for confidence and
   refusal); exp14_summary/headline.yaml over all eight exp13 runs.
-- jobs/explore/ (explore: true, confirmatory: false; never gate anything): e2 geometry of the budget harvests, e3
-  months (affine / curve / oracle on Qwen3.6-27B at a band of layers), e4 budget steering (stage explore, layer
-  "best").
+- jobs/explore/ (explore: true, confirmatory: false; never gate anything): e1 budget behaviour on both models (a
+  small exp03 grid), e2 budget harvests at the decision token and the question with their geometry, e3 months
+  (affine / curve / oracle on Qwen3.6-27B at a band of layers), e4 budget steering (stage explore, layer "best"), e5
+  confidence and refusal bin occupancy (vLLM).
+- configs/plans/: one plan per GPU session (the table above); docs/RUNBOOK.md lists each plan's jobs as `make run`
+  lines (tests check both agree).
 Each spec fills question, why_it_matters, hypotheses with predicted numbers, decision_rule, controls, n, seeds,
 sesoi, kl_budgets, layer_rule, pilot_history (empty or the smoke run), deviations: [].
 
