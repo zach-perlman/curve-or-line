@@ -5,7 +5,7 @@ id: steer_budget_gemma4_31b_it_confirm
 exp: exp12_steer
 model: gemma-4-31b-it
 confirmatory: true
-gpu_gb: 80
+gpu_gb: 105  # cached steering batches fill the declared room; leaves <=30 GB + headroom for the small lane
 question: >-
   At the frozen layer, how close does each arm bring Gemma-4-31B-it's readout (p_call) to the behaviour of real items at the held-out levels (1, 4; 8 as extrapolation), at what next-token KL on the task rows, and does the off-line part pass the patch test?
 why_it_matters: >-
@@ -56,7 +56,10 @@ params:
   k_pca: auto  # the pick's frozen k
   fit_on: all
   scope: {layers: 5, back: 2}
-  source: null  # set {harvest: <an exp10 run of these items read at the budget digit (read: digit)>} to run the source-token arms (Gemma 4: the layer must sit below the KV-shared tail; checked)
+  # source-token arms: the digit precedes the transcript, so it codes the stated budget N, not r; affine / curve@source
+  # are fitted on N there and edit the digit only, toward N' = r* + k (the budget that leaves r* after the row's k
+  # calls); rows whose N' falls outside the harvested N are not edited (blanked; edited_rows in summary.json); Gemma 4: the layer must sit below the KV-shared tail (checked)
+  source: null  # set {harvest: <a digit harvest of these items, as budget_digit_qwen36_pilot>, shift: k} to run them
   cluster: meta.base
   strata: template
   discreteness: {rows: 16, per_step: 4, n_random: 1}

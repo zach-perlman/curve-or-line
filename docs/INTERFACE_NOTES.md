@@ -577,9 +577,9 @@ every condition: run it once, then all conditions as batched suffix forwards. Ex
   independent copy with each row repeated (unknown batched cache attributes raise rather than being shared).
   Sliding windows (Gemma 2 / 4) and Gemma 4's KV-shared tail work as is (tests).
 - Prefill: prefixes >= solo_tokens run alone (no padding, so SDPA keeps native GQA); shorter ones in groups of
-  prefill_bs by length. Batch: members per forward from the measured cache bytes per row (`cache_bytes`, x3) plus
-  logits, within mem_bytes (default 85% of free CUDA memory) and max_batch; a CUDA OOM halves the conditions per
-  forward and retries.
+  prefill_bs by length. Batch: members per forward from the measured cache bytes per row (`cache_bytes`, x1.5 since
+  phase 2) plus the suffix's own keys / values and the logits, within mem_bytes (default since phase 2: 85% of
+  gpu.room_gb()) and max_batch; a CUDA OOM halves the conditions per forward and retries.
 - Numerics: matches hooks.forward to rounding, not bit for bit (different kernels for prefix and suffix). Never mix a
   cached steered pass with an uncached clean pass; hooks.self_test stays on hooks.forward. Box check before use:
   KL(uncached || cached) on real budget rows (phase 2 writes it into the RUNBOOK request).
@@ -672,9 +672,17 @@ Arms (steer, pipeline.extra_arms):
   (chosen_layer.json k_pca, k_rule). steer.ARMS = random, affine, curve, chord, snap; arm_fn raises otherwise.
 - params.arms default: prompting, random, affine, curve, chord, snap, oracle, oracle_shift, curve_shuffled; plus
   affine@scope, curve@scope, oracle@scope with params.scope {layers: 5, back: 2} (layers L..L+4 from 2 tokens before
-  the read; the harvest must hold those layers) and affine@source, curve@source with params.source {harvest: run read
-  at the source token}: fitted there, applied at that absolute position with Edit.span = 1, the layer below Gemma 4's
-  KV-shared tail (pipeline.kv_shared_from; raises otherwise). oracle_shift = the full-space centroid shift (add_fn).
+  the read; the harvest must hold those layers) and affine@source, curve@source with params.source {harvest: a run of
+  the same items read at the source token with its own level, shift: row covariate}. Budget: the digit precedes the
+  transcript, so it codes N only (an r fit there has no direction); pipeline.source_arms fits N on the digit rows of
+  the main fit's items, and source_edits aims each row at N' = r* + k (shift "k"), as a per-row Scope at the digit's
+  offset from the prompt end (negative `at`), span 1, at the layer below Gemma 4's KV-shared tail (kv_shared_from;
+  raises otherwise). Rows with no digit row of identical ids, or with N' outside the harvested N range, get no edit;
+  pipeline.mask_source blanks (nan) their value / error / task KL, so the source pair compares edited rows only
+  (summary.json source.edited_rows); analysis._kl_axis skips nan rows. Neutral / QA rows: no edit ("other": None: no
+  source token; their KL is 0 by construction). The extra arm's form is {"rows": [edit per eval row], "other": edit},
+  which passes.steer_eval must read as fn["rows"][i] (perf-owned; requested). oracle_shift = the full-space centroid
+  shift (add_fn).
 - Dropped: line_point / curve_point arms, additive (mults), persistence, nuisance floor / ladder code.
 
 passes (call structure for the perf agent):
@@ -748,3 +756,39 @@ Items are looked up by meta.measured_id when set.
 Spec changes (science-owned): exp11-13 specs for budget, lists, confidence, refusal x qwen36, gemma4_31b_it; confirm
 TEMPLATEs and exp13 confirmatory: true; exp01 qwen36 / gemma2_9b / qwen3_8b_base / gemma4_31b_it; exp14_summary;
 jobs/explore e2 / e3 / e4. gpu_gb on every spec (exp11/13/14: 0).
+
+## [cache] Phase 2: the prompt cache wired into passes and readouts (5 Dec 2026)
+
+- `passes.measure_many(model, tok, rows, fn_ofs, *, ros, layer, kl, read_layers, keep, probe, bs)` -> one dict per
+  condition: value [n], kl [n] (against the unedited rows of the same batch; exactly 0 where the condition leaves the
+  row unedited), acts, top1 [n] (argmax next token), probe [n, w] (probe(log-probs [m, V], row idx [m]) per batch),
+  lp (keep; memory grows with conditions). Conditions are grouped by the positions their edits start at (plain fns:
+  the read position; Scope back: read position - back; Scope at: the source token, e.g. the budget digit, span 1):
+  each group is one cache.run, so each row's prompt is prefilled once per group. Second-pass readouts (p_check's
+  tool name, two-digit digits) append their tokens and read the prompt's last position and the end in one suffix
+  forward (readouts.appended / second_candidates / combine).
+- `measure(...)` (same signature): unedited passes (fn_of None: clean, harvest, the prompting arm's own prompts) run
+  whole prompts through hooks.forward as before (`_measure_direct`); with an edit it is measure_many with one
+  condition (KL against the same batch's unedited rows; `clean` only says KL is wanted).
+- `steer_eval`: plans every condition first (targets x arms x lambdas in the old output order; extra arms as an
+  edit, {level: edit, "other"} or {"rows": [edit or None per row], "other": edit or None}), calibrates every random
+  (direction, target) in one measure_many (`_calibrate_many`), then runs all conditions on the task rows, the neutral
+  rows and the QA rows (top1) in one measure_many each. Outputs and order unchanged. `calibrate` (same signature):
+  every lambda in one measure_many. `patching` and `discreteness`: all their edits in one measure_many (discreteness's
+  random steps drawn in the old order; concepts via `probe`).
+- `readouts.next_probs`: one forward per appended variant reads the prompt's last position and the appended token
+  (`generate.token_probs_at`), instead of a forward on the prompt plus one on prompt + appended. Equal by causality.
+- Switch: `passes.USE_CACHE` (env `CURVELINE_NO_CACHE=1` turns it off: every pass on whole prompts, the old path).
+- Engine (cache.py): `Job.read_pos` per job; a suffix may be the whole sequence (an edit at the first token: no
+  prefix, empty cache); logits only at the requested suffix columns (`logits_to_keep` tensor); batch budget from
+  `gpu.room_gb()` (the lanes runner's allocator cap), x1.5 per member plus the suffix's own keys / values.
+- Equality old vs new (tests/test_cache_passes.py; the heavy cases are marked slow): measure (plain, Scope back,
+  Scope at, per-row None; p_call, p_check, two-digit digits), the one-pass second readouts, calibrate, steer_eval with
+  every arm type (random, affine, curve, chord, snap parts / chosen part, oracle, oracle_shift, curve_shuffled,
+  scope, source, prompting, unsteered, QA), the budget source arms built by pipeline.source_arms / source_edits,
+  patching, discreteness. Tolerances: values 1e-5, KL 2e-6 (the old path sums KL in fp32), QA top-1 equal.
+- Box check: `uv run python scripts/check_cache.py --model qwen3.6-27b` (and gemma-4-31b-it), ~5 GPU-minutes each:
+  32 real budget decision rows + 16 neutral prompts, no edit / affine 0.005, 0.1, 1 / curve 1 / random 1 at the middle
+  layer, both paths. PASS iff per condition mean |dKL| <= max(5e-5, 2% of its KL) on task and neutral rows, mean
+  |dP(call)| <= 0.005, and the no-edit KL <= 5e-5; exit 1 on FAIL (then run with CURVELINE_NO_CACHE=1). It writes
+  cache/check_cache_<model>.json with the measured ms per row x condition of both paths.

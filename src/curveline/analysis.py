@@ -206,15 +206,19 @@ def behaviour(values: np.ndarray, levels: np.ndarray, by: np.ndarray | None, tar
 
 
 def _kl_axis(res: dict[str, Any], c: int | np.integer, axis: str) -> float:
-    return float(np.mean(res["kl_neutral"][c] if axis == "neutral" else res["kl_task"][c]))
+    """Mean KL of condition c on the axis rows; rows an arm did not edit (nan: pipeline.mask_source) are left out."""
+    kl = np.asarray(res["kl_neutral"][c] if axis == "neutral" else res["kl_task"][c], float)
+    kl = kl[np.isfinite(kl)]
+    return float(kl.mean()) if len(kl) else math.nan
 
 
 def bracket(kl: Sequence[float], budget: float) -> tuple[str, int, int, float]:
     """(status, lo, hi, w) for reading a lambda grid (its KL made monotone) at `budget`: "unreached" below the first
     lambda's KL (lo = hi = -1: the grid says nothing there, so nothing is read toward the unsteered point), "capped"
-    past the last lambda's KL (the last point), else "interpolated" with weight w on point hi."""
+    past the last lambda's KL (the last point), else "interpolated" with weight w on point hi. A grid without finite
+    KL (no row edited) is "unreached" too."""
     k = np.maximum.accumulate(np.asarray(kl, float))
-    if budget < k[0]:
+    if not np.isfinite(k).all() or budget < k[0]:
         return "unreached", -1, -1, math.nan
     j = int(np.searchsorted(k, budget))
     if j >= len(k):

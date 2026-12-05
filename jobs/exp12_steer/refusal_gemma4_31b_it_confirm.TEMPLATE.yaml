@@ -5,7 +5,7 @@ id: steer_refusal_gemma4_31b_it_confirm
 exp: exp12_steer
 model: gemma-4-31b-it
 confirmatory: true
-gpu_gb: 80
+gpu_gb: 105  # cached steering batches fill the declared room; leaves <=30 GB + headroom for the small lane
 question: >-
   At the frozen layer, how close does each arm bring Gemma-4-31B-it's readout (p_refuse) to the behaviour of real items at the held-out levels (bins 1 and 4 (every third interior bin)), at what next-token KL on the task rows, and does the off-line part pass the patch test?
 why_it_matters: >-
@@ -61,7 +61,7 @@ params:
   cluster: template
   strata: meta.source
   discreteness: {rows: 16, per_step: 4, n_random: 1}
-  sampled: {rows: 100, n: 4, max_new_tokens: 64, temperature: 1.0, target_field: levels.measured_value, min_r: 0.5}  # A7: sampled check of the first-token proxy at the primary budget
+  sampled: {rows: 100, bs: 32, n: 4, max_new_tokens: 64, temperature: 1.0, target_field: levels.measured_value, min_r: 0.5}  # A7: sampled check of the first-token proxy at the primary budget
   smoke_params: {sampled: {rows: 4, n: 2, max_new_tokens: 4}}
   n_examples: 8
   n_boot: 10000

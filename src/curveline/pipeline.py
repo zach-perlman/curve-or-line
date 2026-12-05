@@ -142,7 +142,7 @@ DEFAULTS: dict[str, Any] = {
     "lams": [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0],
     "kl_axis": "task",  # the damage axis budgets are read on: next-token KL on the task rows ("neutral": neutral prompts)
     "scope": None,  # {layers: 5, back: 2}: oracle / affine / curve also at layers L..L+4 x the last 3 tokens (@scope)
-    "source": None,  # {harvest: run (glob) reading the source token, e.g. budget "digit"}: affine / curve at that token
+    "source": None,  # {harvest: run (glob) of the same items read at the source token, shift}: source_arms
     # A7, first-token proxies (p_refuse, p_abstain): {rows, n, max_new_tokens, temperature, target_field, min_r}
     "sampled": None,
     "pick_kl": 0.05,
@@ -588,26 +588,28 @@ def units(ctx: Ctx, rows: Sequence[Row]) -> dict[str, np.ndarray]:
 
 
 def curve_k(ctx: Ctx, h: Harvest, layer: int) -> dict[str, Any]:
-    """The curve's span dimension at a layer (u counted): params.k_pca if a number, else ("auto") 1 + the off-line
-    centroid PCs above split-half noise on the DEV training-level rows (geometry.offline_rank), at least 1 and at most
-    params.k_max - 1 of them. Computed once per layer (ctx.ks)."""
-    p = ctx.p
-    if p["k_pca"] != "auto":
-        return {"k": int(p["k_pca"]), "rule": "fixed (params.k_pca)"}
+    """The curve's span dimension at a layer (u counted): params.k_pca if a number, else ("auto") span_k on the DEV
+    training-level rows. Computed once per layer (ctx.ks)."""
+    if ctx.p["k_pca"] != "auto":
+        return {"k": int(ctx.p["k_pca"]), "rule": "fixed (params.k_pca)"}
     if layer not in ctx.ks:
         m = h.split["dev"] & h.split["train"]
-        X, q = h.acts[layer][m], h.levels[m]
-        cl = units(ctx, [h.rows[i] for i in np.flatnonzero(m)])["cluster"]
-        u = fit_arms(X, q, None, k_pca=1, seed=ctx.seed).direction
-        try:
-            r = geometry.offline_rank(X, q, cl, u, seed=ctx.seed)
-        except ValueError as e:  # fewer than 2 dev items at a level (smoke sizes): the default dimension
-            ctx.ks[layer] = {"k": 3, "rule": f"default 3: the noise rule needs >= 2 dev items per level ({e})"}
-            return ctx.ks[layer]
-        k = 1 + max(1, min(r["n_above"], int(p["k_max"]) - 1))
-        ctx.ks[layer] = {"k": k, "n_above": r["n_above"], "rule": "1 + off-line PCs above split-half noise (dev rows)",
-                         "signal": r["signal"].tolist(), "noise": r["noise"]}  # fmt: skip
+        ctx.ks[layer] = span_k(ctx, h.acts[layer][m], h.levels[m], [h.rows[i] for i in np.flatnonzero(m)])
     return ctx.ks[layer]
+
+
+def span_k(ctx: Ctx, X: np.ndarray, q: np.ndarray, rows: Sequence[Row]) -> dict[str, Any]:
+    """1 + the off-line centroid PCs above split-half noise (geometry.offline_rank, clusters from the rows' items), at
+    least 1 and at most params.k_max - 1 of them; 3 when there are too few items per level for the noise rule."""
+    cl = units(ctx, rows)["cluster"]
+    u = fit_arms(X, q, None, k_pca=1, seed=ctx.seed).direction
+    try:
+        r = geometry.offline_rank(X, q, cl, u, seed=ctx.seed)
+    except ValueError as e:  # fewer than 2 dev items at a level (smoke sizes): the default dimension
+        return {"k": 3, "rule": f"default 3: the noise rule needs >= 2 dev items per level ({e})"}
+    k = 1 + max(1, min(r["n_above"], int(ctx.p["k_max"]) - 1))
+    return {"k": k, "n_above": r["n_above"], "rule": "1 + off-line PCs above split-half noise (dev rows)",
+            "signal": r["signal"].tolist(), "noise": r["noise"]}  # fmt: skip
 
 
 def _fit(ctx: Ctx, h: Harvest, layer: int, mask: np.ndarray) -> steer.Fit:
@@ -852,18 +854,54 @@ def extra_arms(
 
         out.update({f"{a}@scope": scoped(a) for a in ("affine", "curve", "oracle")})
     if source:
-        fs, pos = source["fit"], source["at"]
-
-        def sourced(arm: str) -> Any:
-            def at(t: float, lam: float) -> dict:
-                fn = steer.arm_fn(fs, arm, t, lam)
-                return {"rows": [Scope(((layer, fn),), at=a, span=1) if a is not None else fn for a in pos],
-                        "other": fn}  # fmt: skip
-
-            return at
-
-        out.update({f"{a}@source": sourced(a) for a in ("affine", "curve")})
+        out.update({f"{a}@source": source_edits(source, a, layer) for a in ("affine", "curve")})
     return out
+
+
+def source_edits(source: dict[str, Any], arm: str, layer: int) -> Any:
+    """(target, lam) -> per-row edits of `arm` at the source token (source_arms): toward the source level
+    target + the row's shift (budget: N' = r* + k), on that token only (Scope at its offset, span 1); None (no edit)
+    for a row without the token or whose source level falls outside the harvested range (mask_source then blanks its
+    readouts). Neutral and QA rows have no source token: no edit ("other": None, so their KL is 0 by construction)."""
+    fs = source["fit"]
+
+    def at(t: float, lam: float) -> dict:
+        cache: dict[tuple[int, float], Scope] = {}
+
+        def edit(i: int) -> Scope | None:
+            a, n = source["at"][i], source_level(source, t, i)
+            if a is None or n is None:
+                return None
+            if (a, n) not in cache:  # one object per (position, level): rows that share it are edited in one call
+                cache[(a, n)] = Scope(((layer, steer.arm_fn(fs, arm, n, lam)),), at=a, span=1)
+            return cache[(a, n)]
+
+        return {"rows": [edit(i) for i in range(len(source["at"]))], "other": None}
+
+    return at
+
+
+def source_level(source: dict[str, Any], t: float, i: int) -> float | None:
+    """Row i's source level for target t (t + its shift), None outside the harvested source levels."""
+    n = float(t) + float(source["shift"][i])
+    lo, hi = source["range"]
+    return n if lo <= n <= hi else None
+
+
+def mask_source(res: dict[str, Any], source: dict[str, Any] | None) -> dict[str, dict[str, int]]:
+    """Blank (nan) value, error and task KL of the source arms on rows they did not edit (no source token, or a
+    source level outside the harvested range), so every comparison of them runs on the edited rows only. Returns the
+    edited rows per arm and target."""
+    if not source:
+        return {}
+    edited: dict[str, dict[str, int]] = {}
+    for c in np.flatnonzero(np.isin(res["arm"], SOURCE_ARMS)):
+        t = float(res["target"][c])
+        ok = np.array([a is not None and source_level(source, t, i) is not None for i, a in enumerate(source["at"])])
+        for key in ("value", "error", "kl_task"):
+            res[key][c, ~ok] = math.nan
+        edited.setdefault(str(res["arm"][c]), {})[f"{t:g}"] = int(ok.sum())
+    return edited
 
 
 def kv_shared_from(model: Any) -> int | None:
@@ -876,10 +914,16 @@ def kv_shared_from(model: Any) -> int | None:
     return models.n_layers(model) - shared if shared > 0 else None
 
 
-def source_arms(ctx: Ctx, layer: int, rows: Sequence[Row]) -> dict[str, Any] | None:
-    """params.source = {harvest: a run (glob) of the same items read at the token that states the quantity (budget
-    "digit", a live counter)}: the fit on its training rows at `layer` and, per eval row, that token's position (its
-    row's read_at in the same prompt; None when the item has no such row: edited at its read position instead)."""
+def source_arms(ctx: Ctx, h: Harvest, layer: int, rows: Sequence[Row], fit_mask: np.ndarray) -> dict[str, Any] | None:
+    """params.source = {harvest: a run of the same items (same ids) read at the token that states the quantity, with
+    that token's own level (budget: the digit, level N: jobs/exp10_harvest/budget_digit_qwen36_pilot.yaml), shift: the
+    row covariate that turns a target into a source level (budget "k": N' = r* + k states a budget that leaves r*
+    calls after the k made; None: the target itself)}. The budget digit precedes the tools and the transcript, so its
+    state depends on N alone: an r fit there has no direction, an N fit does. Fitted at `layer` on the source rows of
+    the main fit's items (every harvested source level; the token holds nothing of the rows' later text), span
+    dimension by the noise rule on those of dev items. Per eval row: the token's offset (its read_at in the same
+    prompt; None if the source run has no row with these exact ids) and its shift. Source levels outside the harvested
+    range are not edited (interpolation only; mask_source). Gemma 4: the layer must sit below the KV-shared tail."""
     cfg = ctx.p["source"]
     if not cfg:
         return None
@@ -888,14 +932,20 @@ def source_arms(ctx: Ctx, layer: int, rows: Sequence[Row]) -> dict[str, Any] | N
         raise ValueError(f"source-token edit at layer {layer}: layers {tail}.. reuse earlier KV (Gemma 4's KV-shared "
                          "tail), so an edit at an earlier token never reaches the read position; pick a lower layer")  # fmt: skip
     hs = load_harvest(resolve_run(cfg["harvest"], smoke=bool(ctx.p.get("smoke"))), layers=[layer])
-    sctx = replace(ctx, ks={})
-    m = hs.split["train"]
-    steer.leakage_check(hs.ids[m], hs.ids[hs.split["heldout"] | hs.split["extrap"]], fit_levels=hs.levels[m],
-                        train_levels=hs.split["train_levels"])  # fmt: skip
-    fs = fit_arms(hs.acts[layer][m], hs.levels[m], hs.off(layer), k_pca=curve_k(sctx, hs, layer)["k"], seed=ctx.seed)
-    by_item = {r.item: r.read_at for r in hs.rows}
-    pos = [by_item.get(r.item) for r in rows]
-    return {"fit": fs, "at": pos, "harvest": str(cfg["harvest"]), "missing": sum(a is None for a in pos)}
+    s = h.split
+    m = np.isin(hs.items, h.items[fit_mask])
+    dev = m & np.isin(hs.items, h.items[s["dev"] & fit_mask])
+    steer.leakage_check(hs.items[m], h.items[s["heldout"] | s["extrap"]])  # items: the ids differ by their read
+    if len(np.unique(hs.levels[m])) < 2:
+        raise ValueError(f"params.source: {cfg['harvest']} has < 2 source levels on the fit items")
+    k = curve_k(ctx, hs, layer) if ctx.p["k_pca"] != "auto" else span_k(
+        ctx, hs.acts[layer][dev], hs.levels[dev], [hs.rows[i] for i in np.flatnonzero(dev)])  # fmt: skip
+    fs = fit_arms(hs.acts[layer][m], hs.levels[m], hs.off(layer), k_pca=k["k"], seed=ctx.seed)
+    by_item = {r.item: r for r in hs.rows}
+    pos = [by_item[r.item].read_at if r.item in by_item and by_item[r.item].ids == r.ids else None for r in rows]
+    shift = [0.0 if cfg.get("shift") is None else float(r.cov.get(cfg["shift"], math.nan)) for r in rows]
+    return {"fit": fs, "at": pos, "shift": shift, "range": (float(fs.levels[0]), float(fs.levels[-1])), "k": k,
+            "harvest": str(cfg["harvest"]), "missing": sum(a is None for a in pos)}  # fmt: skip
 
 
 def confirm(
@@ -939,7 +989,7 @@ def confirm(
         if missing:
             raise ValueError(f"params.scope needs the harvest's reads at layers {missing}")
         scope = {ly: _fit(ctx, h, ly, fit_mask) for ly in want}
-    source = source_arms(ctx, layer, rows)
+    source = source_arms(ctx, h, layer, rows, fit_mask)
     arms = [*p["arms"], *(SCOPE_ARMS if scope else ()), *(SOURCE_ARMS if source else ())]
     res = steer_eval(
         ctx.model,
@@ -970,6 +1020,7 @@ def confirm(
         bs=p["bs"],
     )
     res.update(u)
+    edited = mask_source(res, source)
     pidx = (
         np.arange(len(rows)) if p["n_patch"] is None else per_level(levels_of(rows), p["n_patch"], ctx.seed, total=True)
     )
@@ -1012,7 +1063,16 @@ def confirm(
         "n_fit": int(fit_mask.sum()),
         "prompt_rows": arm,
         "scope_layers": sorted(scope) if scope else None,
-        "source": None if source is None else {"harvest": source["harvest"], "missing": source["missing"]},
+        "source": None
+        if source is None
+        else {
+            "harvest": source["harvest"],
+            "missing": source["missing"],
+            "range": source["range"],
+            "shift": ctx.p["source"].get("shift"),
+            "k": source["k"],
+            "edited_rows": edited,
+        },
     }
 
 
@@ -1145,7 +1205,7 @@ def sampled_check(
         sampled_target(ctx, h, cfg["target_field"], held) if cfg.get("target_field") else {"note": "no target"}
     )
     kw = {"n": int(cfg.get("n", 4)), "max_new_tokens": int(cfg.get("max_new_tokens", 64)),
-          "temperature": float(cfg.get("temperature", 1.0)), "seed": ctx.seed, "bs": p["bs"]}  # fmt: skip
+          "temperature": float(cfg.get("temperature", 1.0)), "seed": ctx.seed, "bs": int(cfg.get("bs", p["bs"]))}  # fmt: skip
 
     def draw(use: Sequence[Row], fn: Any, proxy: np.ndarray) -> dict[str, Any]:
         comps = sample_completions(ctx.model, ctx.tok, use, layer=int(res["layer"]), fn=fn, **kw)

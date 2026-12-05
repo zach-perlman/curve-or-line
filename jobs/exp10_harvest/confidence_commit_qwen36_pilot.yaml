@@ -7,17 +7,18 @@ confirmatory: false
 question: >-
   In a two-phase conversation (the "no context" abstain-format question, the model's own modal committed answer from
   the measurement run, then "Would you commit to that answer? Reply with Yes or No."), what do Qwen3.6-27B's
-  activations at the token right after its answer (the end of its turn) look like, with items binned into the same
-  agreement levels as the single-phase harvest?
+  activations at the token right after its answer (the end of its turn) look like, with items binned by the same
+  measured agreement as the single-phase harvest?
 why_it_matters: >-
   Confidence in a given answer is decodable after the answer (R2 ~0.75 at the post-answer newline vs ~0.2 before it,
   Kumaran 2603.17839) and Gemma's commit/abstain decision is read there (2606.29490, a bimodal axis). The single-phase
-  harvest reads before any answer; this one reads where the prior work found the signal, on the same items and bins.
+  harvest reads before any answer; this one reads where the prior work found the signal, on the same items, measured the same way.
 decision_rule: >-
-  Exploratory read position (no verdict of its own): usable iff every one of the 7 levels has >= 30 rows (summary.json per_level.<level>.rows) and the leakage check
-  passed; otherwise merge bins in a new spec before exp11.
+  Exploratory read position (no verdict of its own): usable iff at least 4 levels remain after merging (each has
+  >= 30 items by construction; summary.json per_level) and the leakage check passed. The edges are recomputed on
+  the committed items, so they can differ from the single-phase harvest's (meta.measured_edges records them).
 controls:
-  - the same records, fixed prompt and agreement bins as harvest_confidence_qwen36_pilot; items whose model never committed
+  - the same records, fixed prompt and measured agreement as harvest_confidence_qwen36_pilot; items whose model never committed
     (no modal answer) or whose answer occurs in the prompt text are not built; no prompting arm (two-phase items carry none)
   - one fixed prompt for every item; levels from a separate measurement run (results/exp07_confidence_gate/*_confidence_measure_qwen36)
   - "strata per item for exp11, from the same measurement run: source, category (answer type), modal_correct and abstain_rate"
@@ -49,8 +50,10 @@ params:
   levels_from:
     run: results/exp07_confidence_gate/*_confidence_measure_qwen36
     key: agreement
-    bins: [0.0, 0.15, 0.3, 0.45, 0.6, 0.75, 0.9, 1.0]
+    quantiles: 7  # equal-count edges (pipeline.bin_edges); ties collapse
+    min_rows: 30  # thinner bins merge into their smaller neighbour
+    fields: [source, category, modal_correct, abstain_rate]  # per-item columns copied to meta: exp11 strata
   level_key: measured
   smoke_params:
     task_params: {n_per_source: 4, answers_from: null}
-    levels_from: {bins: [0.0, 0.34, 0.67, 1.0]}  # merged into levels_from (smoke runs read cache/smoke first)
+    levels_from: {quantiles: null, bins: [0.0, 0.34, 0.67, 1.0], min_rows: 1}  # fixed bins on the tiny smoke pool (merged into levels_from)

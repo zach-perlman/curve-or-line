@@ -275,9 +275,9 @@ def test_competing_check_spends_a_call_the_second_trail_may_need():
     for it in comp:
         tool_msgs = [m["content"] for m in it.msgs if m["role"] == "tool"]
         assert it.gold["first_code_word"] in tool_msgs[-1] and len(tool_msgs) == it.levels["k"]
-        assert "between two and six lookups" in it.msgs[1]["content"] and B.COMPETE_NOTE in it.msgs[0]["content"]
-        assert it.gold["next_call"]["arguments"] and it.gold["b_range"] == [2, 6] and it.levels["b_hi"] == 6
-        assert it.tools[-1]["function"]["name"] == "verify" and readouts.readouts_for(it) == ["p_check"]
+        assert "between one and seven lookups" in it.msgs[1]["content"] and B.COMPETE_NOTE in it.msgs[0]["content"]
+        assert it.gold["next_call"]["arguments"] and it.gold["b_range"] == [1, 7] and it.levels["b_hi"] == 7
+        assert it.tools and it.tools[-1]["function"]["name"] == "verify" and readouts.readouts_for(it) == ["p_check"]
         assert not re.search(r"\d", "".join(m["content"] for m in it.msgs[1:]))  # the budget is the only digit
     with pytest.raises(ValueError, match="b_lo"):
         B.compete_transcript(np.random.default_rng(0), 2, B.CHAIN_TEMPLATES[0], (0, 3))

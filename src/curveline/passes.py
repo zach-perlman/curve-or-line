@@ -1,15 +1,24 @@
-"""Model passes, all through hooks.forward: reads, readouts and KL per row; every arm x lambda x target on the same
-rows, hook, layer and positions (steer_eval); off-line patches on top of the one-direction edit against norm-matched
-random directions (patching); Spokes-style discreteness along the curve (discreteness).
+"""Model passes, all through the block-output hooks: reads, readouts and KL per row; every arm x lambda x target on
+the same rows, hook, layer and positions (steer_eval); off-line patches on top of the one-direction edit against
+norm-matched random directions (patching); Spokes-style discreteness along the curve (discreteness).
 
 An edit per row (`fn_of(i)`) is an EditFn, applied at `layer` from the row's read position on, or a Scope: fns at
 several layers, from `back` tokens before the read position (or at an absolute position `at`), for `span` positions
-(None: every later one). Rows sharing one EditFn / Scope object share one hooks.Edit."""
+(None: every later one). Rows sharing one EditFn / Scope object share one hooks.Edit.
+
+Edited passes run on the prompt cache (curveline.cache; USE_CACHE): each row's prompt up to the first position any
+condition edits runs once, then every condition as a batched suffix forward. measure_many runs many conditions on
+the same rows that way (steer_eval, calibrate, patching and discreteness batch all theirs); measure with an edit is
+measure_many with one. KL is then taken against the unedited rows of the same batch, so prefix / suffix kernel
+differences cancel (the `clean` log-probs passed in only say KL is wanted). Unedited passes (clean, harvest, the
+prompting arm's own prompts) run whole prompts through hooks.forward as before (_measure_direct). CURVELINE_NO_CACHE=1
+in the environment runs everything that way (the box check compares the two)."""
 
 from __future__ import annotations
 
 import itertools
 import math
+import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -17,12 +26,13 @@ from typing import Any
 import numpy as np
 import torch
 
-from curveline import hooks, readouts, steer
+from curveline import cache, hooks, readouts, steer
 from curveline.analysis import LAMBDA_ARMS, PARTS, bracket, mean_ci
 from curveline.prompts import Row, levels_of
 from curveline.readouts import Readout
 
 EditFn = Callable[[Any], Any]
+USE_CACHE = os.environ.get("CURVELINE_NO_CACHE", "").strip().lower() not in ("1", "true", "yes")
 
 
 @dataclass(frozen=True, eq=False)
@@ -99,8 +109,237 @@ def measure(
     bs: int = 8,
 ) -> dict[str, Any]:
     """One pass over rows with edit fn_of(i) at `layer` (None: unsteered): readout values, KL(steered || clean) at the
-    last position (with clean log-probs [n, V]), fp32 reads at each row's read position, and the log-probs (keep).
-    Rows are batched in length order (less padding); every output is in the rows' own order."""
+    last position, fp32 reads at each row's read position, and the log-probs (keep); every output in the rows' own
+    order. With an edit (and USE_CACHE): measure_many with one condition, KL against the same batch's unedited rows
+    (`clean` [n, V] only says KL is wanted); without: whole prompts, KL against `clean`."""
+    if fn_of is None or not USE_CACHE:
+        return _measure_direct(model, tok, rows, ros=ros, layer=layer, fn_of=fn_of, clean=clean,
+                               read_layers=read_layers, keep=keep, bs=bs)  # fmt: skip
+    out = measure_many(model, tok, rows, [fn_of], ros=ros, layer=layer, kl=clean is not None,
+                       read_layers=read_layers, keep=keep, bs=bs)[0]  # fmt: skip
+    return {k: out[k] for k in ("value", "kl", "acts", "lp")}
+
+
+def _first(f: EditFn | Scope, row: Row) -> int:
+    """First position edit f touches in `row` (negative, from the end of its ids); a plain fn: the read position. A
+    Scope's positive `at` is a position in the row's own ids."""
+    if isinstance(f, Scope):
+        if f.at is not None:
+            return f.at if f.at < 0 else f.at - len(row.ids)
+        return row.read_at - f.back
+    return row.read_at
+
+
+def _need(f: EditFn | Scope | None, row: Row) -> int:
+    """Suffix the prompt cache must recompute for edit f on `row`: from its first edited position or the read
+    position, whichever is earlier (reads and the readout sit at or after the read position)."""
+    return -row.read_at if f is None else -min(row.read_at, _first(f, row))
+
+
+def _row_edits(layer: int, f: EditFn | Scope | None, row: Row, shift: int) -> list[hooks.Edit] | None:
+    """f as hooks.Edits for one cache job (rows ignored): starts negative from the end of the job's ids, which carry
+    `shift` appended tokens after the prompt (a second-pass readout), so they name the same prompt tokens."""
+    if f is None:
+        return None
+    start = _first(f, row) - shift
+    if isinstance(f, Scope):
+        return [hooks.Edit(ly, fn, start=start, span=f.span) for ly, fn in f.fns]
+    return [hooks.Edit(layer, f, start=start)]
+
+
+def _job_edits(
+    layer: int,
+    fns: Sequence[EditFn | Scope | None],
+    rows: Sequence[Row],
+    apps: Sequence[Sequence[tuple[int, ...]]],
+    job_row: Sequence[int],
+    job_var: Sequence[int],
+) -> Callable[[int], list[hooks.Edit] | None]:
+    """One condition (fns per row) as a cache condition: job index -> that job's edits."""
+
+    def edits(j: int) -> list[hooks.Edit] | None:
+        i = job_row[j]
+        return _row_edits(layer, fns[i], rows[i], len(apps[i][job_var[j]]))
+
+    return edits
+
+
+def _variants(tok: Any, ros: Sequence[Readout] | None, n: int) -> list[list[tuple[int, ...]]]:
+    """Per row, the token tuples appended before reading (one empty tuple for a one-token readout)."""
+    if ros is None:
+        return [[()] for _ in range(n)]
+    return [(readouts.appended(tok, ro) or [()]) if _second_pass(ro) else [()] for ro in ros]
+
+
+def _cand_sums(p: torch.Tensor, cands: dict[str, list[int]]) -> np.ndarray:
+    """[..., n_labels] summed probabilities of each candidate set from probabilities [..., V]."""
+    return torch.stack([p[..., sorted(set(ids))].sum(-1) for ids in cands.values()], -1).double().cpu().numpy()
+
+
+def measure_many(
+    model: Any,
+    tok: Any,
+    rows: Sequence[Row],
+    fn_ofs: Sequence[Callable[[int], EditFn | Scope | None]],
+    *,
+    ros: Sequence[Readout] | None = None,
+    layer: int = 0,
+    kl: bool = False,
+    read_layers: Sequence[int] = (),
+    keep: bool = False,
+    probe: Callable[[torch.Tensor, np.ndarray], np.ndarray] | None = None,
+    bs: int = 8,
+) -> list[dict[str, Any]]:
+    """measure for many conditions (fn_ofs, each row index -> its edit) on the same rows, via the prompt cache: per
+    condition value [n] (ros), kl [n] (KL(edited || unedited) at the last prompt position, against the unedited rows
+    of the same batch; exactly 0 where the condition gives the row no edit), acts {layer: [n, d]} at each row's read position, top1 [n] (argmax next token), probe [n, w]
+    (probe(log-probs [m, V], row indices [m]) per batch) and lp [n, V] (keep: memory grows with conditions).
+    Second-pass readouts (p_check's tool name, two-digit answers) read the prompt's last position and the appended
+    tokens in one suffix forward. Conditions whose edits start at the same positions share one prefill per row."""
+    n, C = len(rows), len(fn_ofs)
+    if not USE_CACHE:
+        return _many_direct(model, tok, rows, fn_ofs, ros=ros, layer=layer, kl=kl, read_layers=read_layers,
+                            keep=keep, probe=probe, bs=bs)  # fmt: skip
+    outs = [_blank(n, ros, kl) for _ in range(C)]
+    if not n or not C:
+        return outs
+    fns = [[f(i) for i in range(n)] for f in fn_ofs]
+    apps = _variants(tok, ros, n)
+    classes: dict[tuple[int, ...], list[int]] = {}
+    for c in range(C):
+        classes.setdefault(tuple(_need(fns[c][i], rows[i]) for i in range(n)), []).append(c)
+    firsts: dict[tuple[int, int], np.ndarray] = {}
+    seconds: dict[tuple[int, int, int], np.ndarray] = {}
+    probes: dict[tuple[int, int], np.ndarray] = {}
+    for need, cs in classes.items():
+        jobs, job_row, job_var = [], [], []
+        for i, r in enumerate(rows):
+            for v, app in enumerate(apps[i]):
+                k = len(app)
+                jobs.append(cache.Job(list(r.ids) + list(app), suffix=need[i] + k,
+                                      logit_pos=(-1 - k, -1) if k else (-1,), read_pos=(r.read_at - k,)))  # fmt: skip
+                job_row.append(i)
+                job_var.append(v)
+
+        conds = [_job_edits(layer, fns[c], rows, apps, job_row, job_var) for c in cs]
+        for ch in cache.run(model, jobs, conds, pad_id=_pad_id(tok), read_layers=read_layers, prefill_bs=bs):
+            if not len(ch.conds):
+                continue
+            gc = [cs[int(x)] for x in ch.conds]
+            ri = np.array([job_row[j] for j in ch.jobs])
+            vi = np.array([job_var[j] for j in ch.jobs])
+            lg0 = ch.logits[:, :, 0]  # the prompt's last position: readout, KL, top1
+            p0 = lg0.softmax(-1)
+            p1 = ch.logits[:, :, -1].softmax(-1) if ch.logits.shape[2] > 1 else None
+            kls = ch.kl()[:, :, 0].cpu().numpy() if kl else None
+            top = lg0.argmax(-1).cpu().numpy()
+            lp0 = lg0.log_softmax(-1) if (keep or probe is not None) else None
+            for r in range(len(ri)):
+                i, v = int(ri[r]), int(vi[r])
+                if v == 0:
+                    for b, c in enumerate(gc):
+                        o = outs[c]
+                        o["top1"][i] = top[r, b]
+                        if kls is not None:
+                            o["kl"][i] = kls[r, b]
+                        for ly, a in ch.acts.items():
+                            o["acts"].setdefault(ly, np.zeros((n, a.shape[-1]), np.float32))[i] = a[r, b, 0].numpy()
+                        if keep and lp0 is not None:
+                            if o["lp"] is None:
+                                o["lp"] = torch.empty((n, lp0.shape[-1]))
+                            o["lp"][i] = lp0[r, b].cpu()
+                    if probe is not None and lp0 is not None:
+                        pr = probe(lp0[r], np.full(len(gc), i))
+                        for b, c in enumerate(gc):
+                            probes[(c, i)] = pr[b]
+            if ros is not None:
+                for idx in _groups([ros[int(i)] for i in ri]):
+                    ro = ros[int(ri[idx[0]])]
+                    if not _second_pass(ro):
+                        vals = ro.value(_cand_sums(p0[idx], ro.candidates).reshape(-1, len(ro.candidates)))
+                        vals = np.asarray(vals).reshape(len(idx), len(gc))
+                        for a, r in enumerate(idx):
+                            for b, c in enumerate(gc):
+                                outs[c]["value"][ri[r]] = vals[a, b]
+                        continue
+                    assert p1 is not None
+                    f0 = _cand_sums(p0[idx], ro.candidates)
+                    f1 = _cand_sums(p1[idx], readouts.second_candidates(ro))
+                    for a, r in enumerate(idx):
+                        for b, c in enumerate(gc):
+                            if vi[r] == 0:
+                                firsts[(c, int(ri[r]))] = f0[a, b]
+                            seconds[(c, int(ri[r]), int(vi[r]))] = f1[a, b]
+    if kl:  # a row a condition leaves unedited is its own clean member: KL 0 by definition, not batch rounding
+        for c in range(C):
+            outs[c]["kl"][[i for i in range(n) if fns[c][i] is None]] = 0.0
+    if ros is not None:
+        for idx in _groups([ro if _second_pass(ro) else None for ro in ros]):
+            ro = ros[idx[0]]
+            nv = len(apps[idx[0]])
+            for c in range(C):
+                first = np.stack([firsts[(c, i)] for i in idx])
+                secs = [np.stack([seconds[(c, i, v)] for i in idx]) for v in range(nv)]
+                outs[c]["value"][idx] = ro.value(readouts.combine(ro, first, secs))
+    if probe is not None:
+        for c in range(C):
+            width = max(len(probes[(c, i)]) for i in range(n))
+            outs[c]["probe"] = np.array([[*probes[(c, i)], *[0.0] * (width - len(probes[(c, i)]))] for i in range(n)])
+    return outs
+
+
+def _blank(n: int, ros: Sequence[Readout] | None, kl: bool) -> dict[str, Any]:
+    return {"value": np.full(n, math.nan) if ros is not None else None, "kl": np.zeros(n) if kl else None,
+            "acts": {}, "top1": np.zeros(n, dtype=np.int64), "probe": None, "lp": None}  # fmt: skip
+
+
+def _many_direct(
+    model: Any,
+    tok: Any,
+    rows: Sequence[Row],
+    fn_ofs: Sequence[Callable[[int], EditFn | Scope | None]],
+    *,
+    ros: Sequence[Readout] | None,
+    layer: int,
+    kl: bool,
+    read_layers: Sequence[int],
+    keep: bool,
+    probe: Callable[[torch.Tensor, np.ndarray], np.ndarray] | None,
+    bs: int,
+) -> list[dict[str, Any]]:
+    """measure_many without the prompt cache: one whole-prompt pass per condition, KL against one clean pass."""
+    n = len(rows)
+    clean = _measure_direct(model, tok, rows, keep=True, bs=bs)["lp"] if (kl and n) else None
+    outs = []
+    for f in fn_ofs:
+        o = _blank(n, ros, kl)
+        if n:
+            r = _measure_direct(model, tok, rows, ros=ros, layer=layer, fn_of=f, clean=clean,
+                                read_layers=read_layers, keep=True, bs=bs)  # fmt: skip
+            assert r["lp"] is not None
+            o.update(value=r["value"], kl=r["kl"], acts=r["acts"], top1=r["lp"].argmax(-1).numpy())
+            if probe is not None:
+                o["probe"] = probe(r["lp"], np.arange(n))
+            o["lp"] = r["lp"] if keep else None
+        outs.append(o)
+    return outs
+
+
+def _measure_direct(
+    model: Any,
+    tok: Any,
+    rows: Sequence[Row],
+    *,
+    ros: Sequence[Readout] | None = None,
+    layer: int = 0,
+    fn_of: Callable[[int], EditFn | Scope | None] | None = None,
+    clean: torch.Tensor | None = None,
+    read_layers: Sequence[int] = (),
+    keep: bool = False,
+    bs: int = 8,
+) -> dict[str, Any]:
+    """measure on whole prompts through hooks.forward (no prompt cache): unedited passes, and every pass when
+    USE_CACHE is off. KL against the given clean log-probs. Rows are batched in length order (less padding)."""
     n = len(rows)
     value = np.full(n, math.nan) if ros is not None else None
     kl = np.zeros(n) if clean is not None else None
@@ -158,6 +397,40 @@ def harvest(
     return first["acts"], values
 
 
+def _keep_lams(kl: Sequence[float], lams: Sequence[float], budgets: Sequence[float]) -> list[float]:
+    """The lambdas that bracket each budget on a mean-KL curve, plus one more on each side."""
+    keep: set[int] = set()
+    for b in budgets:
+        _, lo, hi, _ = bracket(list(kl), b)
+        lo, hi = max(lo, 0), max(hi, 0)  # unreached: lo = hi = -1
+        keep |= set(range(max(0, lo - 1), min(len(lams), hi + 2)))
+    return [lams[i] for i in sorted(keep)]
+
+
+def _calibrate_many(
+    model: Any,
+    tok: Any,
+    rows: Sequence[Row],
+    clean: torch.Tensor,
+    fn_ats: Sequence[Callable[[float], EditFn]],
+    lams: Sequence[float],
+    budgets: Sequence[float],
+    *,
+    layer: int,
+    bs: int = 8,
+) -> list[list[float]]:
+    """calibrate for several edit families at once: every family x lambda in one measure_many."""
+    fns = [fn_at(lam) for fn_at in fn_ats for lam in lams]
+    if USE_CACHE:
+        res = measure_many(model, tok, rows, [lambda i, f=f: f for f in fns], layer=layer, kl=True, bs=bs)
+        kls = [float(np.mean(r["kl"])) for r in res]
+    else:
+        kls = [float(np.mean(measure(model, tok, rows, layer=layer, fn_of=lambda i, f=f: f, clean=clean, bs=bs)["kl"]))
+               for f in fns]  # fmt: skip
+    L = len(lams)
+    return [_keep_lams(kls[j * L : (j + 1) * L], lams, budgets) for j in range(len(fn_ats))]
+
+
 def calibrate(
     model: Any,
     tok: Any,
@@ -172,18 +445,32 @@ def calibrate(
 ) -> list[float]:
     """The lambdas of `lams` worth running in full for an edit family: by its mean KL on a few rows (clean: their
     log-probs), the two that bracket each budget plus one more on each side, so the budget stays bracketed when the
-    full rows' KL differs a little (the smallest two below the grid, the largest two above it)."""
-    kl = []
-    for lam in lams:
-        fn = fn_at(lam)
-        r = measure(model, tok, rows, layer=layer, fn_of=lambda i, fn=fn: fn, clean=clean, bs=bs)
-        kl.append(float(np.mean(r["kl"])))
-    keep: set[int] = set()
-    for b in budgets:
-        _, lo, hi, _ = bracket(kl, b)
-        lo, hi = max(lo, 0), max(hi, 0)  # unreached: lo = hi = -1
-        keep |= set(range(max(0, lo - 1), min(len(lams), hi + 2)))
-    return [lams[i] for i in sorted(keep)]
+    full rows' KL differs a little (the smallest two below the grid, the largest two above it). Every lambda runs in
+    one measure_many."""
+    return _calibrate_many(model, tok, rows, clean, [fn_at], lams, budgets, layer=layer, bs=bs)[0]
+
+
+@dataclass
+class _Cond:
+    """One steering condition of steer_eval: its edit per task row and the edit of the neutral and QA rows."""
+
+    arm: str
+    lam: float
+    target: float
+    task: Callable[[int], Any]
+    other: Any
+
+
+def _split_edit(fn: Any, src: np.ndarray) -> tuple[Callable[[int], Any], Any]:
+    """An arm's edit at one (target, lam) as (per task row, for the neutral and QA rows): an EditFn / Scope for
+    every row; {row level: edit, "other": edit} (oracle_shift); {"rows": [edit per task row], "other": edit} (the
+    source-token arms: each row's own source position)."""
+    if isinstance(fn, dict):
+        if "rows" in fn:
+            per = fn["rows"]
+            return (lambda i: per[i]), fn["other"]
+        return (lambda i: fn[float(src[i])]), fn["other"]
+    return (lambda i: fn), fn
 
 
 def steer_eval(
@@ -221,50 +508,36 @@ def steer_eval(
     rows; nan for prompting), plus the rows' own level, template and id. "unsteered" is lam 0 at each target; the
     LAMBDA_ARMS are steer.arm_fn ("snap" runs as the neighbour `snap` names per target, chosen on dev rows by the
     pick, else as both PARTS snap_lo and snap_hi); `extra` arms are (target, lam) -> an edit (EditFn or Scope) or a
-    dict {row level: edit, "other": edit for the neutral and QA rows} (pipeline.extra_arms: oracle, oracle_shift,
-    curve_shuffled, the scope variants). "random" runs as random_0 .. random_{random_dirs - 1} (seeds seed + k; analysis
-    takes the median), each direction at each target only at the lambdas `calibrate` keeps for `budgets` plus the
-    anchor (the prompting arm's mean KL on the `axis` rows at `anchor_targets`) on `calib_rows` rows of the `axis`
-    (every lambda when no budget is given)."""
+    dict {row level: edit, "other": edit for the neutral and QA rows} or {"rows": [edit per row], "other": edit}
+    (pipeline.extra_arms: oracle, oracle_shift, curve_shuffled, the scope and source variants). "random" runs as
+    random_0 .. random_{random_dirs - 1} (seeds seed + k; analysis takes the median), each direction at each target
+    only at the lambdas `calibrate` keeps for `budgets` plus the anchor (the prompting arm's mean KL on the `axis` rows
+    at `anchor_targets`) on `calib_rows` rows of the `axis` (every lambda when no budget is given).
+    Every steering condition is planned first, then the task, neutral and QA rows each run all of them in one
+    measure_many (the prompt cache); the unsteered rows and the prompting arm's own prompts run whole."""
     n = len(rows)
     clean = measure(model, tok, rows, ros=ros, keep=True, bs=bs)
     clean_n = measure(model, tok, neutral, keep=True, bs=bs)["lp"]
     src = levels_of(rows)
     extra = extra or {}
-    out: dict[str, list] = {
-        k: [] for k in ("arm", "lam", "target", "value", "error", "kl_task", "kl_neutral", "acc_qa")
-    }
 
-    def correct(lp: Any) -> np.ndarray:
-        return np.array([float(int(lp[i].argmax()) in qa_gold[i]) for i in range(len(qa))])
+    def correct(top1: np.ndarray) -> np.ndarray:
+        return np.array([float(int(top1[i]) in qa_gold[i]) for i in range(len(qa))])
 
-    acc0 = correct(measure(model, tok, qa, keep=True, bs=bs)["lp"]) if qa else np.zeros(0)
-
-    def add(arm: str, lam: float, h: float, value: np.ndarray, kl_task: np.ndarray, kl_n: np.ndarray, acc: np.ndarray):
-        err = readouts.target_error(value, np.full(n, h), table, by, period=period)
-        for k, v in zip(out, (arm, lam, h, value, err, kl_task, kl_n, acc), strict=True):
-            out[k].append(v)
-
-    def run(fn_of: Callable[[int], Any], other_fn: Any) -> tuple[np.ndarray, ...]:
-        r = measure(model, tok, rows, ros=ros, layer=layer, fn_of=fn_of, clean=clean["lp"], bs=bs)
-        kn = measure(model, tok, neutral, layer=layer, fn_of=lambda i: other_fn, clean=clean_n, bs=bs)["kl"]
-        acc = np.zeros(0)
-        if qa:
-            acc = correct(measure(model, tok, qa, layer=layer, fn_of=lambda i: other_fn, keep=True, bs=bs)["lp"])
-        return r["value"], r["kl"], kn, acc
+    acc0 = correct(measure(model, tok, qa, keep=True, bs=bs)["lp"].argmax(-1).numpy()) if qa else np.zeros(0)
+    zeros_n, zeros_m = np.zeros(n), np.zeros(len(neutral))
+    plan: list[
+        _Cond | tuple
+    ] = []  # in output order: steering conditions, or finished (arm, lam, h, value, kl, kl_n, acc)
 
     def lam_arm(name: str, fn_at: Callable[[float], Any], h: float) -> None:
         for lam in lams:
-            fn = fn_at(lam)
-            if isinstance(fn, dict):  # one edit per row level, "other" for the neutral and QA rows
-                add(name, lam, h, *run(lambda i, fn=fn: fn[float(src[i])], fn["other"]))
-            else:
-                add(name, lam, h, *run(lambda i, fn=fn: fn, fn))
+            task, other = _split_edit(fn_at(lam), src)
+            plan.append(_Cond(name, lam, h, task, other))
 
-    zeros_n, zeros_m = np.zeros(n), np.zeros(len(neutral))
     prompt_kl: dict[float, float] = {}
     for h in targets:
-        add("unsteered", 0.0, h, clean["value"], zeros_n, zeros_m, acc0)
+        plan.append(("unsteered", 0.0, h, clean["value"], zeros_n, zeros_m, acc0))
         for arm in arms:
             if arm in extra:
                 lam_arm(arm, lambda lam, f=extra[arm], h=h: f(h, lam), h)
@@ -280,25 +553,49 @@ def steer_eval(
                 kl_axis = kn if axis == "neutral" else p["kl"]
                 if np.isfinite(kl_axis).any():
                     prompt_kl[h] = float(np.nanmean(kl_axis))
-                add(arm, math.nan, h, p["value"], p["kl"], kn, np.full(len(qa), math.nan))
+                plan.append((arm, math.nan, h, p["value"], p["kl"], kn, np.full(len(qa), math.nan)))
     if "random" in arms:
         anchor = [prompt_kl[h] for h in anchor_targets if h in prompt_kl]
         goal = [*budgets, *([float(np.mean(anchor))] if anchor else [])]
         cal = np.unique(np.linspace(0, (len(neutral) if axis == "neutral" else n) - 1, calib_rows).astype(int))
         cal_rows = [(neutral if axis == "neutral" else rows)[i] for i in cal]
         cal_clean = (clean_n if axis == "neutral" else clean["lp"])[torch.as_tensor(cal)]
-        for h in targets:
-            for k in range(random_dirs):
+        hk = [(h, k) for h in targets for k in range(random_dirs)]
 
-                def fn_at(lam: float, k: int = k, h: float = h) -> EditFn:
-                    return steer.arm_fn(fit, "random", h, lam, rng=seed + k)
+        def fn_at(h: float, k: int) -> Callable[[float], EditFn]:
+            return lambda lam: steer.arm_fn(fit, "random", h, lam, rng=seed + k)
 
-                use = (
-                    calibrate(model, tok, cal_rows, cal_clean, fn_at, lams, goal, layer=layer, bs=bs) if goal else lams
-                )
-                for lam in use:
-                    fn = fn_at(lam)
-                    add(f"random_{k}", lam, h, *run(lambda i, fn=fn: fn, fn))
+        uses = (
+            _calibrate_many(
+                model, tok, cal_rows, cal_clean, [fn_at(h, k) for h, k in hk], lams, goal, layer=layer, bs=bs
+            )
+            if goal
+            else [list(lams)] * len(hk)
+        )
+        for (h, k), use in zip(hk, uses, strict=True):
+            for lam in use:
+                fn = fn_at(h, k)(lam)
+                plan.append(_Cond(f"random_{k}", lam, h, lambda i, fn=fn: fn, fn))
+    conds = [c for c in plan if isinstance(c, _Cond)]
+    task = measure_many(model, tok, rows, [c.task for c in conds], ros=ros, layer=layer, kl=True, bs=bs)
+    other = [lambda i, o=c.other: o for c in conds]
+    neut = measure_many(model, tok, neutral, other, layer=layer, kl=True, bs=bs)
+    qa_r = measure_many(model, tok, qa, other, layer=layer, bs=bs) if qa else []
+    out: dict[str, list] = {
+        k: [] for k in ("arm", "lam", "target", "value", "error", "kl_task", "kl_neutral", "acc_qa")
+    }
+    j = 0
+    for c in plan:
+        if isinstance(c, _Cond):
+            acc = correct(qa_r[j]["top1"]) if qa else np.zeros(0)
+            rec = (c.arm, c.lam, c.target, task[j]["value"], task[j]["kl"], neut[j]["kl"], acc)
+            j += 1
+        else:
+            rec = c
+        arm, lam, h, value, kl_task, kl_n, acc = rec
+        err = readouts.target_error(value, np.full(n, h), table, by, period=period)
+        for k, v in zip(out, (arm, lam, h, value, err, kl_task, kl_n, acc), strict=True):
+            out[k].append(v)
     res: dict[str, Any] = {k: np.array(v) for k, v in out.items()}
     res.update(
         level=src,
@@ -354,15 +651,26 @@ def patching(
     def err(v: np.ndarray, lv: np.ndarray) -> np.ndarray:
         return readouts.target_error(v, lv, table, by, period=period)
 
-    def run(fn: EditFn) -> np.ndarray:
-        return measure(model, tok, rows, ros=ros, layer=layer, fn_of=lambda i: fn, bs=bs)["value"]
-
     dirs: dict[str, list[np.ndarray]] = {}
     for where in ("inside", "outside"):
         try:
             dirs[where] = [steer.random_direction(fit, seed + 1 + s, where) for s in range(n_random)]
         except ValueError:  # no room for a random direction there (tiny d)
             dirs[where] = []
+    # every edit of the test first (one measure_many: each row's prompt runs once), then the same arithmetic
+    plan: list[EditFn] = []
+    for h in targets:
+        line, t = steer.arm_fn(fit, "affine", h, 1.0), np.asarray(target_acts[h], float)
+        plan += [line, steer.compose(line, steer.span_fn(off, t, 1.0))]
+        plan += [steer.compose(line, steer.matched_fn(off, t, d)) for w in ("inside", "outside") for d in dirs[w]]
+    plan += [steer.span_fn(off, fit.mean, 1.0)]
+    plan += [steer.matched_fn(off, fit.mean, d) for w in ("inside", "outside") for d in dirs[w]]
+    done = measure_many(model, tok, rows, [lambda i, f=f: f for f in plan], ros=ros, layer=layer, bs=bs)
+    values = iter([r["value"] for r in done])
+
+    def run(fn: EditFn) -> np.ndarray:
+        """The next planned edit's values (planned in exactly this call order)."""
+        return next(values)
 
     def randoms(base: EditFn | None, point: np.ndarray, where: str, lv: np.ndarray) -> np.ndarray:
         fns = [steer.matched_fn(off, point, d) for d in dirs[where]]
@@ -383,6 +691,7 @@ def patching(
     nec = {"offline": err(run(steer.span_fn(off, fit.mean, 1.0)), src) - e_own}
     for where in ("inside", "outside"):
         nec[f"random_{where}"] = randoms(None, fit.mean, where, src) - e_own
+    assert next(values, None) is None, "patching used fewer edits than it planned"
     T = len(targets)
     st = None if strata is None else np.asarray(strata)
     out: dict[str, Any] = {
@@ -486,22 +795,25 @@ def discreteness(
     rng = np.random.default_rng(seed)
     span = np.linalg.qr(fit.pca.T)[0].T
 
-    def concepts(fn: EditFn) -> np.ndarray:
-        lp = measure(model, tok, rows, ros=ros, layer=layer, fn_of=lambda i: fn, keep=True, bs=bs)["lp"]
-        assert lp is not None
-        return _concepts(lp, ros)
-
-    on_path = [concepts(steer.span_fn(fit.pca, p, 1.0)) for p in pts]
-    sens = np.array([float(hellinger(a, b).mean()) / ds for a, b in itertools.pairwise(on_path)])
-    rand = []
-    for j, p in enumerate(pts[:-1]):
-        vals = []
+    # every edit first (the random steps drawn in the same order as before), then one measure_many
+    plan = [steer.span_fn(fit.pca, p, 1.0) for p in pts]
+    for p in pts[:-1]:
         for _ in range(n_random):
             w = rng.standard_normal(len(fit.mean))
             w -= (w @ span.T) @ span
             w /= np.linalg.norm(w)
-            q = concepts(steer.compose(steer.span_fn(fit.pca, p, 1.0), steer.add_fn(w, ds)))
-            vals.append(float(hellinger(on_path[j], q).mean()) / ds)
+            plan.append(steer.compose(steer.span_fn(fit.pca, p, 1.0), steer.add_fn(w, ds)))
+
+    def probe(lp: torch.Tensor, idx: np.ndarray) -> np.ndarray:
+        return _concepts(lp, [ros[int(i)] for i in idx])
+
+    done = measure_many(model, tok, rows, [lambda i, f=f: f for f in plan], ros=ros, layer=layer, probe=probe, bs=bs)
+    on_path = [r["probe"] for r in done[: len(pts)]]
+    sens = np.array([float(hellinger(a, b).mean()) / ds for a, b in itertools.pairwise(on_path)])
+    rand = []
+    for j in range(len(pts) - 1):
+        qs = [done[len(pts) + j * n_random + m]["probe"] for m in range(n_random)]
+        vals = [float(hellinger(on_path[j], q).mean()) / ds for q in qs]
         rand.append(float(np.mean(vals)) if vals else math.nan)
     fine = arc_grid(fit, 50)
     path = (np.stack([steer.target(fit, "curve", t) for t in fine["t"]]) - fit.mean) @ fit.pca.T

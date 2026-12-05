@@ -64,6 +64,34 @@ def next_token_probs(
     return out
 
 
+def token_probs_at(
+    model: nn.Module,
+    tok: Any,
+    batch_texts: Sequence[Prompt],
+    reads: Sequence[tuple[int, dict[str, list[int]]]],
+    *,
+    edits: Sequence[Edit] | Callable[[Tensor], Sequence[Edit]] = (),
+    bs: int = 8,
+) -> list[np.ndarray]:
+    """next_token_probs at several positions of ONE forward: reads = [(position, candidates), ...] with positions
+    negative (from each prompt's end); returns [n, len(candidates)] per read. A readout that appends tokens (a tool
+    name after the call, a second digit) reads the prompt's last position and the appended ones in one pass."""
+    sets = [[sorted(set(ids)) for ids in cands.values()] for _, cands in reads]
+    if any(not s for ss in sets for s in ss):
+        raise ValueError("empty candidate set")
+    seqs = encode_all(tok, batch_texts)
+    outs = [np.zeros((len(seqs), len(ss))) for ss in sets]
+    pos = torch.tensor([p for p, _ in reads])
+    for c in range(0, len(seqs), bs):
+        rows = torch.arange(c, min(c + bs, len(seqs)))
+        ids, mask = hooks.pad_left([seqs[i] for i in rows.tolist()], _pad_id(tok))
+        probs = hooks.forward(model, ids, mask, edits=_chunk_edits(edits, rows), logit_pos=pos).logits.softmax(-1)
+        for r, ss in enumerate(sets):
+            for j, s in enumerate(ss):
+                outs[r][rows.numpy(), j] = probs[:, r, s].sum(-1).double().numpy()
+    return outs
+
+
 def _cut(text: str, stop: Sequence[str]) -> str:
     hits = [i for i in (text.find(s) for s in stop) if i >= 0]
     return text[: min(hits)] if hits else text

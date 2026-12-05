@@ -2,7 +2,7 @@ id: steer_lists_gemma4_31b_it_pick
 exp: exp12_steer
 model: gemma-4-31b-it
 confirmatory: false
-gpu_gb: 80
+gpu_gb: 105  # cached steering batches fill the declared room; leaves <=30 GB + headroom for the small lane
 question: >-
   Which layer does the pre-registered rule pick for steering items left before the end of a closed set or an instructed count (0..6, decision point) in Gemma-4-31B-it, using dev items and training levels only, and what margins, in-between status, curve dimension, confirm size and snap neighbours does it freeze?
 why_it_matters: >-

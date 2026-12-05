@@ -12,6 +12,7 @@ from typing import Any, cast
 import numpy as np
 import pytest
 import tiny
+import torch
 
 from curveline import analysis, chat, geometry, io, passes, pipeline, prompts, readouts, report, steer
 from curveline.models import MODELS
@@ -666,6 +667,7 @@ def test_random_directions_are_calibrated_to_the_budgets(monkeypatch):
     one on each side), so the random arm costs about one arm per budget."""
     lams = [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
     monkeypatch.setattr(passes, "measure", lambda *a, fn_of, **k: {"kl": np.full(4, fn_of(0) ** 2)})  # KL = lam^2
+    monkeypatch.setattr(passes, "measure_many", lambda m, t, rows, fn_ofs, **k: [{"kl": np.full(4, f(0) ** 2)} for f in fn_ofs])  # fmt: skip
 
     def cal(budgets: list[float]) -> list[float]:
         rows: Any = [None] * 4  # the fake measure reads only fn_of
@@ -981,3 +983,71 @@ def test_steerability_gate_tracks_targets_level_by_level():
         g = analysis.steerability(m, ("affine",), 0.05, table=table, n_boot=300, seed=0)
         assert g["gate"] == "contrast efficacy" and g["steerable"] is steerable
         assert g["efficacy"] == pytest.approx(1.0 if steerable else 0.0, abs=1e-9)
+
+
+def test_source_arm_steers_the_stated_budget_at_the_digit(tmp_path):
+    """Budget source arm: the digit precedes the transcript, so its state codes N only. Planted: an N-curve at the
+    digit (cos / sin in N), r = N - k at the decision row. The arm fits N on the digit rows of the main fit's items and
+    aims each row at N' = r* + k (the budget that leaves r* calls after its k), at the digit only; N' outside the
+    harvested 9..12 is not edited and blanked."""
+    rng = np.random.default_rng(0)
+    d, Ns = 16, (9, 10, 11, 12)
+    curve = {
+        N: 3.0 * np.cos(N - 9.0) * np.eye(d)[0] + 3.0 * np.sin(N - 9.0) * np.eye(d)[1] + N * np.eye(d)[2] for N in Ns
+    }
+    items, rows, srows, acts, sacts = [], [], [], [], []
+    for j in range(144):
+        N, r = Ns[j % 4], (j // 4) % 9
+        if r > N:
+            continue
+        it = Item(id=f"b{j}", task="budget", template=f"t{j % 3}", messages=[{"role": "user", "content": "x"}],
+                  levels={"r": float(r), "N": float(N), "k": float(N - r)}, level_key="r", read=["decision", "digit"])  # fmt: skip
+        ids = [7, N, 3, *range(r + 5)]  # the digit is token 1; the transcript after it varies by row
+        items.append(it)
+        rows.append(
+            prompts.Row(f"b{j}@decision", it.id, it.template, "decision", float(r), ids, -1, {"N": N, "k": N - r})
+        )
+        srows.append(prompts.Row(f"b{j}@digit", it.id, it.template, "digit", float(N), ids, 1 - len(ids), {"r": r}))
+        acts.append(rng.normal(size=d))
+        sacts.append(curve[N] + 0.01 * rng.normal(size=d))
+    neutral = [prompts.Row(f"n{i}", f"n{i}", "n", "decision", math.nan, [1, 2], -1) for i in range(6)]
+    ref = rng.normal(size=(6, d))
+    split = prompts.splits(rows, every=3, offset=1, dev_frac=0.3, seed=0)
+    h = pipeline.Harvest(rows, neutral, [0], {0: np.array(acts)}, {0: ref}, {}, split)
+    hs = pipeline.Harvest(srows, neutral, [0], {0: np.array(sacts)}, {0: ref}, {},
+                          prompts.splits(srows, every=3, offset=1, dev_frac=0.3, seed=0))  # fmt: skip
+    pipeline.save_harvest(tmp_path / "digit", hs, items)
+    io.write_json(tmp_path / "digit" / "done.json", {"status": "ok"})
+    p = {**pipeline.DEFAULTS, "source": {"harvest": str(tmp_path / "digit"), "shift": "k"}, "cluster": "template"}
+    ctx = pipeline.Ctx(tiny.model("llama"), None, QWEN, {it.id: it for it in items}, p, 0)
+    ev = [i for i in range(len(rows)) if split["test"][i] and split["train"][i]]
+    eval_rows = [rows[i] for i in ev]
+    eval_rows[0] = replace(eval_rows[0], ids=[*eval_rows[0].ids, 9])  # a prompt the digit run never saw
+    src = pipeline.source_arms(ctx, h, 0, eval_rows, split["train"])
+    assert src is not None and src["range"] == (9.0, 12.0) and list(src["fit"].levels) == [9.0, 10.0, 11.0, 12.0]
+    assert src["at"][0] is None and src["at"][1:] == [1 - len(r.ids) for r in eval_rows[1:]] and src["missing"] == 1
+    t = 4.0
+    edits = {arm: pipeline.source_edits(src, arm, 0)(t, 1.0) for arm in ("affine", "curve")}
+    assert edits["curve"]["other"] is None  # neutral prompts have no budget digit
+    n_in = 0
+    for i, r in enumerate(eval_rows):
+        want = t + r.cov["k"]
+        e = edits["curve"]["rows"][i]
+        if i == 0 or not 9 <= want <= 12:
+            assert e is None and edits["affine"]["rows"][i] is None
+            continue
+        n_in += 1
+        assert e.at == src["at"][i] and e.span == 1 and e.fns[0][0] == 0
+        x = torch.tensor(curve[int(r.cov["N"])][None], dtype=torch.float32)  # this row's digit state (noise-free)
+        got = e.fns[0][1](x).double().numpy()[0]
+        assert np.linalg.norm(got - curve[int(want)]) < 0.2  # the curve lands on the stated budget N'
+        u = src["fit"].direction
+        aff = edits["affine"]["rows"][i].fns[0][1](x).double().numpy()[0]
+        assert abs((aff - curve[int(want)]) @ u) < 0.2 * abs((curve[12] - curve[9]) @ u)  # the line moves N' along u
+    assert n_in > 0
+    res = {"arm": np.array(["curve@source", "affine"]), "target": np.array([t, t]),
+           **{k: np.ones((2, len(eval_rows))) for k in ("value", "error", "kl_task")}}  # fmt: skip
+    edited = pipeline.mask_source(res, src)
+    assert edited == {"curve@source": {"4": n_in}} and int(np.isfinite(res["value"][0]).sum()) == n_in
+    assert np.isfinite(res["value"][1]).all()  # other arms keep every row
+    assert analysis._kl_axis(res, 0, "task") == 1.0 and analysis.bracket([math.nan, math.nan], 0.1)[0] == "unreached"

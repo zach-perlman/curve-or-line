@@ -203,8 +203,8 @@ def test_clean_only_run_and_input_checks():
         assert torch.allclose(ch.clean[:, 0], ref[ch.jobs], atol=2e-5)
     with pytest.raises(ValueError, match="inside the suffix"):
         list(cache.run(model, jobs, [lambda i: [Edit(1, lambda h: h, start=-2)]], pad_id=0))
-    with pytest.raises(ValueError, match="prefix"):
-        list(cache.run(model, [Job([5, 6], suffix=2)], [], pad_id=0))
+    with pytest.raises(ValueError, match="within the sequence"):
+        list(cache.run(model, [Job([5, 6], suffix=3)], [], pad_id=0))
     with pytest.raises(ValueError, match="outside the suffix"):
         list(cache.run(model, [Job([5, 6, 7], suffix=1, logit_pos=(-2,))], [], pad_id=0))
 
@@ -295,3 +295,23 @@ def test_out_of_memory_halves_the_conditions_per_forward(monkeypatch):
     ref = _uncached(model, jobs, conds)
     assert float((got.log_softmax(-1) - ref.log_softmax(-1)).abs().max()) < 1e-4
     assert sizes[0] == 2 * (len(conds) + 1) and max(s for s in sizes if s <= 6) <= 6
+
+
+@pytest.mark.parametrize("family", ["qwen3_5", "gemma4"])
+def test_no_prefix_jobs_and_per_job_read_positions(family):
+    """An edit at the first token leaves no prefix to share (the whole sequence is the suffix); jobs with different
+    read positions are grouped apart and read where each asks."""
+    model = tiny.model(family)
+    seqs = _seqs()[:3]
+    f = _fns(model.config.get_text_config().hidden_size)[0]
+    jobs = [Job(q, suffix=len(q), logit_pos=(-1,), read_pos=(-1,)) for q in seqs]
+    jobs += [Job(q, suffix=3, logit_pos=(-1,), read_pos=(-3,)) for q in seqs]
+    conds = [lambda j: [Edit(1, f, start=-len(jobs[j].ids) if j < 3 else -3)]]
+    for ch in cache.run(model, jobs, conds, pad_id=0, read_layers=[2], prefill_bs=2):
+        for r, j in enumerate(ch.jobs):
+            ids, mask = hooks.pad_left([list(jobs[j].ids)], 0)
+            e = [Edit(1, f, start=conds[0](j)[0].start)]
+            pos = torch.tensor([jobs[j].read_pos[0]])
+            ref = hooks.forward(model, ids, mask, edits=e, read_layers=[2], read_pos=pos)
+            assert torch.allclose(ch.logits[r, 0, 0].log_softmax(-1), ref.logits[0].log_softmax(-1), atol=1e-4)
+            assert torch.allclose(ch.acts[2][r, 0], ref.acts[2][0], atol=1e-4)

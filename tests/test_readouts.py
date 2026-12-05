@@ -110,11 +110,11 @@ def test_next_probs_shifts_edits_for_the_appended_digit(tok):
 
     readouts.next_probs(model, tok, ["How many left?", "Answer:"], readouts.digit_readout(tok, 12),
                         edits=[Edit(1, fn, start=-1)])  # fmt: skip
-    assert seen == [2, 4]  # first forward: the last prompt token per row; second: it and the appended digit
+    assert seen == [4]  # one forward on prompt + digit: the last prompt token and the appended digit, per row
     seen.clear()
     readouts.next_probs(model, tok, ["How many left?", "Answer:"], readouts.digit_readout(tok, 12),
                         edits=lambda rows: [Edit(1, fn, start=-2)], bs=1)  # fmt: skip
-    assert seen == [2, 2, 3, 3]
+    assert seen == [3, 3]
 
 
 def test_probs_at_matches_next_token_probs_on_prefixes(tok):

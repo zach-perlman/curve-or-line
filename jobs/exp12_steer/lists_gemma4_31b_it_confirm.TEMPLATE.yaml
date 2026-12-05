@@ -5,7 +5,7 @@ id: steer_lists_gemma4_31b_it_confirm
 exp: exp12_steer
 model: gemma-4-31b-it
 confirmatory: true
-gpu_gb: 80
+gpu_gb: 105  # cached steering batches fill the declared room; leaves <=30 GB + headroom for the small lane
 question: >-
   At the frozen layer, how close does each arm bring Gemma-4-31B-it's readout (p_end) to the behaviour of real items at the held-out levels (1, 4; 6 as extrapolation), at what next-token KL on the task rows, and does the off-line part pass the patch test?
 why_it_matters: >-

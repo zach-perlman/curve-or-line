@@ -619,7 +619,7 @@ DEFAULTS: dict = {
     "excess": [1, 3],  # S - N range in the budget-binding regime
     "check_per_cell": 0,  # extra optional-check transcripts per (N, k) cell (answer just found; readout check only)
     "compete_per_cell": 0,  # competing-check transcripts per (N, k) cell (main N, stated cue, readout check_compete)
-    "b_range": [2, 6],  # lookups the competing check's second trail needs (stated in words)
+    "b_range": [1, 7],  # lookups the second trail needs (in words): the sensible check rate rises over r = 1..8
 }
 
 

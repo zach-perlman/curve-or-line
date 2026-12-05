@@ -262,7 +262,10 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   neighbour chosen on dev rows by the pick), chord, curve_shuffled (negative). Controls: random (median of 10
   directions, each affine's edit along a random unit direction with the same reference and step schedule,
   calibrated to the KL budgets), prompting, unsteered, QA accuracy beside KL. Variants: edit scope (params.scope:
-  affine / curve / oracle at layers L..L+4 x the last 3 tokens) and source token (params.source). Dropped: the
+  affine / curve / oracle at layers L..L+4 x the last 3 tokens) and source token (params.source {harvest, shift}:
+  budget's digit precedes the transcript and codes the stated N, not r, so affine / curve@source are fitted on N at
+  the digit and edit that token only, toward N' = r* + k per row; rows whose N' falls outside the harvested N are not
+  edited and are blanked, so the pair compares edited rows only). Dropped: the
   line_point / curve_point pair, the additive arm, persistence, the nuisance floor. No gradient-optimised line. The
   layer rule scores the better of affine and curve contrast efficacy (runner-up reported); the pick also sizes the
   confirm (80% power for the dev affine - curve difference to exceed the margin, 300 rows up to every test row).

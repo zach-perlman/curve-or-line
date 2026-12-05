@@ -2,7 +2,7 @@ id: steer_budget_qwen36_pick
 exp: exp12_steer
 model: qwen3.6-27b
 confirmatory: false
-gpu_gb: 70
+gpu_gb: 100  # cached steering batches fill the declared room; leaves <=30 GB + headroom for the small lane
 question: >-
   Which layer does the pre-registered rule pick for steering calls left r = N - k (0..8, stated-once cue, decision point) in Qwen3.6-27B, using dev items and training levels only, and what margins, in-between status, curve dimension, confirm size and snap neighbours does it freeze?
 why_it_matters: >-

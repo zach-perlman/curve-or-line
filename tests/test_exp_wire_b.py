@@ -379,14 +379,18 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     per = {r["id"]: r["agreement"] for r in io.read_jsonl(m / "per_item.jsonl")}
     assert per and all(k.endswith("-none-abstain") for k in per)
     tp = {"paths": paths, "n_per_source": 300, "rungs": ["none"], "formats": ["abstain"], "cache_dir": "data/raw"}
-    lv = {"run": str(m), "key": "agreement", "bins": [0.0, 0.34, 0.67, 1.0]}
+    lv = {"run": str(m), "key": "agreement", "bins": [0.0, 0.34, 0.67, 1.0]}  # smoke_params: fixed bins, min_rows 1
+    spec_lv = job("exp10_harvest/confidence_qwen36_pilot.yaml").params["levels_from"]
+    assert spec_lv["quantiles"] == 7 and spec_lv["min_rows"] == 30
+    assert spec_lv["fields"] == ["source", "category", "modal_correct", "abstain_rate"]
     h = run(job("exp10_harvest/confidence_qwen36_pilot.yaml", task_params=tp, levels_from=lv), tmp_path / "h")
     rows = io.read_jsonl(h / "rows.jsonl")
     assert rows and {r["level"] for r in rows} <= {0.0, 1.0, 2.0}
     items = {it.id: it for it in read_items(h / "items.jsonl")}
     for r in rows:
         v = items[r["item"]].levels["measured_value"]
-        assert v == per[r["item"]] and r["level"] == min(int(np.searchsorted(lv["bins"], v, "right")) - 1, 2)
+        edges = items[r["item"]].meta["measured_edges"]  # quantile edges (spec) or the bins given here, as used
+        assert v == per[r["item"]] and r["level"] == min(int(np.searchsorted(edges, v, "right")) - 1, len(edges) - 2)
 
     # Round 3: steering on the natural bins; the prompting arm is the ladder rung mapped to the held-out bin.
     ladder = job("exp10_harvest/confidence_qwen36_pilot.yaml").params["task_params"]["ladder_rungs"]
@@ -394,7 +398,8 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     spread.mkdir()
     io.write_json(spread / "done.json", {"status": "ok"})
     io.write_jsonl(
-        spread / "per_item.jsonl", [{"id": k, "agreement": (0.1, 0.5, 0.9)[i % 3]} for i, k in enumerate(per)]
+        spread / "per_item.jsonl",
+        [{**r, "agreement": (0.1, 0.5, 0.9)[i % 3]} for i, r in enumerate(io.read_jsonl(m / "per_item.jsonl"))],
     )
     h = run(job("exp10_harvest/confidence_qwen36_pilot.yaml", task_params={**tp, "ladder_rungs": ladder},
                 levels_from={**lv, "run": str(spread)}), tmp_path / "h2")  # fmt: skip

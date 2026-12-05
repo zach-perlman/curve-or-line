@@ -1,0 +1,56 @@
+# Source-token harvest for the budget source arm (pipeline params.source; Dunefsky et al. 2607.12279: the countdown
+# lives at the token that states the quantity). The stated harvest's items, read at the budget digit.
+id: harvest_budget_digit_qwen36_pilot
+exp: exp10_harvest
+model: qwen3.6-27b
+confirmatory: false
+question: >-
+  For the items of harvest_budget_qwen36_pilot (same params and seed, so the same item ids), what are Qwen3.6-27B's
+  activations at the budget digit in the system message, at every layer, by the budget N it states?
+why_it_matters: >-
+  The source-token arm edits the token that states the budget, so later positions read an edited budget through
+  attention. Its fit and each eval row's digit position come from this run (pipeline.source_arms).
+decision_rule: >-
+  Usable iff every N in 9..12 has rows and the leakage check passed. CAUTION (checked on the tiny Qwen template): the
+  digit precedes the tools and the whole transcript, so its activation depends on N (and the template) only: every
+  item with the same N has the same prefix up to the digit, whatever k. Calls left r is therefore not in this
+  activation; the level is N. A source arm aiming at r* edits toward N' = r* + k per row; an r-level fit here would
+  be degenerate (identical centroids at every r).
+controls:
+  - the same items (ids) as the stated harvest; the digit anchor is base.anchor_offsets on the system message
+  - N 9..12, phrasing 0, digit form only (the digit-free forms have no digit token)
+n:
+  rows: 1800 (one per item; 4 distinct prefixes, one per N)
+seeds: [0]
+sesoi: {half_gap: 0.5}
+kl_budgets: [0.05, 0.2]
+layer_rule: "the budget run's frozen layer (exp12 pick); below Gemma 4's KV-shared tail for the Gemma twin"
+pilot_history: []
+deviations: []
+gpu_gb: 75  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
+params:
+  task: budget
+  task_params:
+    N_main: [9, 10, 11, 12]  # every r in 0..8 is reachable from every N (k >= 1): the same N mix at every r
+    N_long: []
+    per_cell: 40
+    per_cell_task: 0
+    multihop_per_cell: 10
+    cues: [stated]
+    readouts: [decision]
+    paraphrase_reps: 0
+    form_reps: 0
+    conflict_frac: 0.0
+    arm_targets: []
+  where: {meta.regime: budget, meta.cue: stated, meta.readout: decision, meta.grid: main}
+  read: digit
+  level_key: N
+  layers: all
+  readouts: [p_call]
+  split: {every: 3, offset: 1, extrap: null, dev_frac: 0.3, dev_by: item}
+  cluster: meta.base  # base transcript (every cue / readout rendering of one chain or KB trail)
+  strata: template  # 8 templates (5 chain + 3 multi-hop) held fixed in the bootstrap
+  neutral_positions: 16
+  bs: 8
+  smoke_params:
+    task_params: {N_main: [5, 6], per_cell: 4, multihop_per_cell: 0, pad: false}

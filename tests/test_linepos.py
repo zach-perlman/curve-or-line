@@ -82,6 +82,7 @@ def test_simplex_corpus_rules_skip_three_lines_and_cap_fifty():
     full = LP.chunk_items(para, [20], "t")[0]
     cut = LP.chunk_items(para, [20], "t", min_line=3, max_lines=6)[0]
     lines = cut.gold["pos_levels"]["line_index"]
+    assert cut.text is not None and full.text is not None
     assert min(lines) == 3 and max(lines) == 5 and cut.text.count("\n") == 5 and full.text.startswith(cut.text)
     assert set(cut.gold["pos_levels"]) == {"c", "w", "r", "next_fits", "line_index", "next_len"}
     for name, c, r in zip(cut.read, cut.gold["pos_levels"]["c"], cut.gold["pos_levels"]["r"], strict=True):

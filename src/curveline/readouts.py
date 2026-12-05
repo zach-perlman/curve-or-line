@@ -360,27 +360,55 @@ def next_probs(
     edits: Sequence[Edit] | Callable[[Tensor], Sequence[Edit]] = (),
     bs: int = 8,
 ) -> np.ndarray:
-    """[n, len(ro.labels)] probability of each label at the next position (digits: of each answer 0..max_n, with
-    a second forward per tens digit; ro.follow: times P(its ids) after the appended tokens, a second forward). `edits`
-    as for generate.next_token_probs."""
+    """[n, len(ro.labels)] probability of each label at the next position (digits: of each answer 0..max_n, reading
+    after each appended tens digit; ro.follow: times P(its ids) after the appended tokens). One forward per appended
+    variant reads both the prompt's last position and the appended one (equal to a forward on the prompt alone, by
+    causality: the edits cover the same tokens there). `edits` as for generate.next_token_probs."""
     seqs = generate.encode_all(tok, prompts)
-    first = generate.next_token_probs(model, tok, seqs, ro.candidates, edits=edits, bs=bs)
+    apps = appended(tok, ro)
+    if not apps:
+        return combine(ro, generate.next_token_probs(model, tok, seqs, ro.candidates, edits=edits, bs=bs), [])
+    first, seconds = None, []
+    for app in apps:
+        k = len(app)
+        a, b = generate.token_probs_at(
+            model, tok, [[*s, *app] for s in seqs], [(-1 - k, ro.candidates), (-1, second_candidates(ro))],
+            edits=_appended(edits, k), bs=bs,
+        )  # fmt: skip
+        first = a if first is None else first
+        seconds.append(b)
+    assert first is not None
+    return combine(ro, first, seconds)
+
+
+def appended(tok: Any, ro: Readout) -> list[tuple[int, ...]]:
+    """The token sequences a second-pass readout appends to the prompt before its second read: ro.follow's (the call
+    start and the template's tokens up to the tool name), or one tens digit per variant (digits past 9); [] for a
+    one-token readout."""
     if ro.follow is not None:
-        app, ids = ro.follow
-        second = generate.next_token_probs(
-            model, tok, [[*s, *app] for s in seqs], {"name": list(ids)}, edits=_appended(edits, len(app)), bs=bs
-        )
-        return first * second
+        return [tuple(ro.follow[0])]
+    if ro.max_n is not None and ro.max_n > 9:
+        return [(_ids(tok, str(d))[0],) for d in range(1, ro.max_n // 10 + 1)]
+    return []
+
+
+def second_candidates(ro: Readout) -> dict[str, list[int]]:
+    """Candidate sets of the read after the appended tokens: the tool's name token (follow) or the digits."""
+    return {"name": list(ro.follow[1])} if ro.follow is not None else ro.candidates
+
+
+def combine(ro: Readout, first: np.ndarray, seconds: Sequence[np.ndarray]) -> np.ndarray:
+    """[n, len(ro.labels)] from the first read's candidate probabilities [n, k] and, per appended variant
+    (`appended`), the second read's [n, k2]: follow -> first x P(name); digits -> P(d) (1 - P(any digit | d)) for the
+    one-digit answers and P(d) P(e | d) for 10d + e."""
+    if ro.follow is not None:
+        return first * seconds[0]
     if ro.max_n is None:
         return first
-    out = np.zeros((len(seqs), ro.max_n + 1))
+    out = np.zeros((len(first), ro.max_n + 1))
     top = min(9, ro.max_n)
     out[:, : top + 1] = first[:, : top + 1]
-    for d in range(1, ro.max_n // 10 + 1):
-        digit = _ids(tok, str(d))[0]
-        second = generate.next_token_probs(
-            model, tok, [[*s, digit] for s in seqs], ro.candidates, edits=_appended(edits, 1), bs=bs
-        )
+    for d, second in enumerate(seconds, start=1):
         out[:, d] = first[:, d] * np.clip(1 - second.sum(1), 0, 1)
         hi = min(9, ro.max_n - 10 * d)
         out[:, 10 * d : 10 * d + hi + 1] = first[:, [d]] * second[:, : hi + 1]

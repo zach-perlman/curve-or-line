@@ -21,10 +21,13 @@ Conventions
   cache with each row repeated. Sliding-window layers (Gemma 2 / 4) and Gemma 4's KV-shared tail need nothing more.
 - Prefill: jobs whose prefix has >= solo_tokens tokens run one at a time (no padding, so the expanded batch has no
   padding either); shorter ones in left-padded groups of prefill_bs, by length.
-- Batch size: members per forward from the measured bytes of the prefix cache per row (x3: the expanded copy, the
-  step's concatenated keys / values and state updates) plus each member's logits, within mem_bytes (default: 85% of
-  free CUDA memory, plus torch's unused reserve, after the prefill; 1 GiB on CPU) and max_batch. A group always gets
-  at least one condition; a CUDA out-of-memory error halves the conditions per forward and retries.
+- Batch size: members per forward from the measured bytes of the prefix cache per row (x1.5: the expanded copy plus
+  one layer's transients at a time), the suffix's own keys / values and activations, and each
+  member's logits, within mem_bytes (default: 85% of gpu.room_gb(), the job's room under its declared gpu_gb, which
+  the lanes runner enforces; a job without one: of the card's free memory; 1 GiB on CPU) and max_batch. A group
+  always gets at least one condition; a CUDA out-of-memory error halves the conditions per forward and retries.
+- A job whose suffix is its whole sequence (an edit at the first token) has no prefix to share: it runs from an empty
+  cache, one condition per forward.
 - Numerics: prefix and suffix run through different kernels (chunked vs recurrent DeltaNet, prefill vs decode
   attention) and batch layouts, so the path matches hooks.forward to rounding, not bit for bit (tiny models on CPU:
   log-probs within 1e-4 in fp32). Compare conditions within this path; hooks.self_test stays on hooks.forward.
@@ -55,6 +58,7 @@ class Job:
     ids: Sequence[int]
     suffix: int = 1
     logit_pos: tuple[int, ...] = (-1,)
+    read_pos: tuple[int, ...] | None = None  # where read_layers are read (negative, inside the suffix); None: run's
 
 
 Cond = Callable[[int], Sequence[hooks.Edit] | None]  # job index -> its edits (None or (): no edit)
@@ -183,10 +187,12 @@ def step(
     suffix_ids, mask = suffix_ids.to(device), mask.to(device)
     b, s = suffix_ids.shape
     pos = None if not read_layers else torch.tensor(list(read_pos)).expand(b, -1)
+    keep = torch.tensor([s + c for c in cols], device=device)  # suffix columns: no lm_head over a long suffix, and
+    # a tensor (not an int) also keeps Gemma 4 from slicing its KV-shared tail to the last positions
     with hooks.hooked(model, edits, read_layers, pos) as acts:
         out = model(input_ids=suffix_ids, attention_mask=mask, position_ids=_position_ids(mask)[:, -s:],
-                    use_cache=True, logits_to_keep=s, **{_cache_kw(model): cache})  # fmt: skip
-    return out.logits[:, [s + c for c in cols]].float(), dict(acts)
+                    use_cache=True, logits_to_keep=keep, **{_cache_kw(model): cache})  # fmt: skip
+    return out.logits.float(), dict(acts)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -194,9 +200,13 @@ def step(
 # ---------------------------------------------------------------------------------------------------------------
 
 
+def _read_pos(job: Job, default: Sequence[int], read_layers: Sequence[int]) -> tuple[int, ...]:
+    return () if not read_layers else tuple(job.read_pos if job.read_pos is not None else default)
+
+
 def _check(job: Job, read_pos: Sequence[int]) -> None:
-    if job.suffix < 1 or len(job.ids) <= job.suffix:
-        raise ValueError(f"suffix {job.suffix} must be >= 1 and leave a prefix of >= 1 token ({len(job.ids)} ids)")
+    if job.suffix < 1 or len(job.ids) < job.suffix:
+        raise ValueError(f"suffix {job.suffix} must be >= 1 and within the sequence ({len(job.ids)} ids)")
     if not job.logit_pos or any(not -job.suffix <= p <= -1 for p in (*job.logit_pos, *read_pos)):
         raise ValueError(f"logit / read positions {job.logit_pos} / {tuple(read_pos)} outside the suffix {job.suffix}")
 
@@ -223,23 +233,52 @@ def _batched(members: list[list[hooks.Edit]]) -> list[hooks.Edit]:
 
 
 def _budget(device: torch.device, mem_bytes: int | None) -> int:
+    """Bytes the next batch may use: mem_bytes, else 85% of the job's room under its declared gpu_gb (gpu.room_gb:
+    the lanes runner caps the allocator there, and a neighbour's declared memory is not free), else of the card's
+    free memory plus torch's unused reserve (a job running alone), else 1 GiB (CPU)."""
     if mem_bytes is not None:
         return int(mem_bytes)
-    if device.type == "cuda":  # free on the device plus what torch's allocator holds unused
-        idle = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
-        return int(0.85 * (torch.cuda.mem_get_info(device)[0] + idle))
-    return 1 << 30
+    if device.type != "cuda":
+        return 1 << 30
+    from curveline import gpu
+
+    room = gpu.room_gb()
+    if room is not None:
+        return int(0.85 * room * 2**30)
+    idle = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+    return int(0.85 * (torch.cuda.mem_get_info(device)[0] + idle))
+
+
+def _kv_per_token(cache: Any, rows: int) -> float:
+    """Bytes of attention keys and values per token per row in `cache` (what each suffix token adds)."""
+    total = 0.0
+    for layer in cache.layers:
+        k, v = getattr(layer, "keys", None), getattr(layer, "values", None)
+        if isinstance(k, Tensor) and isinstance(v, Tensor) and k.dim() == 4 and k.shape[-2] > 0:
+            total += (k.numel() * k.element_size() + v.numel() * v.element_size()) / (rows * k.shape[-2])
+    return total
+
+
+def _empty(model: Any) -> Any:
+    from transformers import DynamicCache
+
+    return DynamicCache(config=model.config)
+
+
+def _hidden(model: Any) -> int:
+    return int(model.config.get_text_config().hidden_size)
 
 
 def _vocab(model: Any) -> int:
     return int(model.config.get_text_config().vocab_size)
 
 
-def _groups(jobs: Sequence[Job], prefill_bs: int, solo_tokens: int) -> list[list[int]]:
-    """Job indices per prefill group: same (suffix, logit_pos), by prefix length; long prefixes alone."""
+def _groups(jobs: Sequence[Job], prefill_bs: int, solo_tokens: int, read_pos: list[tuple]) -> list[list[int]]:
+    """Job indices per prefill group: same (suffix, logit_pos, read_pos, whether there is a prefix), by prefix
+    length; long prefixes alone."""
     keyed: dict[tuple, list[int]] = {}
     for i, j in enumerate(jobs):
-        keyed.setdefault((j.suffix, tuple(j.logit_pos)), []).append(i)
+        keyed.setdefault((j.suffix, tuple(j.logit_pos), read_pos[i], len(j.ids) == j.suffix), []).append(i)
     out: list[list[int]] = []
     for idx in keyed.values():
         idx = sorted(idx, key=lambda i: len(jobs[i].ids) - jobs[i].suffix)
@@ -264,20 +303,29 @@ def run(
     mem_bytes: int | None = None,
 ) -> Iterator[Chunk]:
     """Every job clean and under every condition (module docstring), as Chunks of R jobs x C conditions; each job's
-    prefix runs once. read_layers: fp32 block outputs at read_pos (negative, inside every job's suffix). With no
-    conditions, the chunks carry the clean pass only (C = 0)."""
-    for job in jobs:
-        _check(job, read_pos if read_layers else ())
+    prefix runs once. read_layers: fp32 block outputs at each job's read_pos (else `read_pos`; negative, inside its
+    suffix). With no conditions, the chunks carry the clean pass only (C = 0)."""
+    reads = [_read_pos(job, read_pos, read_layers) for job in jobs]
+    for job, rp in zip(jobs, reads, strict=True):
+        _check(job, rp)
     device = hooks.device_of(model)
     vocab = _vocab(model)
-    for group in _groups(jobs, prefill_bs, solo_tokens):
-        s, cols = jobs[group[0]].suffix, list(jobs[group[0]].logit_pos)
+    hidden = _hidden(model)
+    for group in _groups(jobs, prefill_bs, solo_tokens, reads):
+        s, cols, rp = jobs[group[0]].suffix, list(jobs[group[0]].logit_pos), reads[group[0]]
         ids, mask = hooks.pad_left([list(jobs[i].ids) for i in group], pad_id)
-        base = prefill(model, ids[:, :-s], mask[:, :-s])
         R = len(group)
-        per_member = 3 * cache_bytes(base) // R + s * vocab * 10  # bf16 logits + fp32 copies (ours, the caller's)
-        members = max(2 * R, min(max_batch, _budget(device, mem_bytes) // max(per_member, 1)))
-        k_max = max(1, members // R - 1)
+        base = prefill(model, ids[:, :-s], mask[:, :-s]) if ids.shape[1] > s else None
+        if base is None:  # no prefix (an edit at the first token): nothing to share, one condition per forward
+            k_max = 1
+        else:  # per member: its copy of the prefix cache plus one layer's transients at a time (new recurrent
+            # state, concatenated / GQA-repeated keys and values: x1.5), the suffix's own keys / values and
+            # activations, its logits (bf16, our fp32 copy, the caller's); an OOM halves the batch and retries
+            per_member = (
+                1.5 * cache_bytes(base) / R + s * (_kv_per_token(base, R) + 40 * hidden) + len(cols) * vocab * 10
+            )
+            members = max(2 * R, min(max_batch, int(_budget(device, mem_bytes) // max(per_member, 1))))
+            k_max = max(1, members // R - 1)
         c0 = 0
         while c0 < max(len(conds), 1):
             cs = list(range(c0, min(len(conds), c0 + k_max)))
@@ -287,9 +335,9 @@ def run(
                 per.append([])
                 per += [_member_edits(conds[c](i) if conds[c] is not None else None, s) for c in cs]  # type: ignore[misc]
             try:
-                big = expand(base, k)
+                big = expand(base, k) if base is not None else _empty(model)
                 logits, acts = step(model, big, ids[:, -s:].repeat_interleave(k, 0), mask.repeat_interleave(k, 0),
-                                    edits=_batched(per), cols=cols, read_layers=read_layers, read_pos=read_pos)  # fmt: skip
+                                    edits=_batched(per), cols=cols, read_layers=read_layers, read_pos=rp)  # fmt: skip
             except torch.cuda.OutOfMemoryError:
                 big = None
                 if k_max == 1:
