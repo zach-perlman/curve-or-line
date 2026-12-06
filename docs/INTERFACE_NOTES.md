@@ -872,3 +872,13 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
 - exp13 params.correction (refusal): exp08's run with guard_accuracy.json -> summary.json guard_correction
   {targets: {level: raw, corrected, corrected_pooled}, sampled: {arm|level: ...}} (analysis.guard_correction; levels
   matched by index; verdicts unchanged).
+
+## [review 5] (6 Dec 2026)
+
+### decision
+- 6 Dec 2026, analysis.steerability: contrast efficacy is computed over the targets each arm REACHES at the budget
+  (an unreached target's nan readouts used to blank every row, so the gate fell back to the error drop with the note
+  "one target or equal target behaviours" and a shared pull read "line enough"). Fewer than two reached targets (of
+  two or more): {"steerable": None, "reached": [...]}, and gate_verdict turns the line side into "undetermined:
+  steerability undefined" (in RESULTS). The error drop remains only for a rung with one target or equal behaviours at
+  the reached targets, and its note says which. An "unreached" gated entry now carries its "steerability" too.

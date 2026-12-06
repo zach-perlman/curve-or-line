@@ -347,32 +347,47 @@ def steerability(
     seed: int,
 ) -> dict[str, Any]:
     """Gate for "line enough": does steering track the held-out targets level by level? Contrast efficacy of each of
-    `arms` at this budget over the targets in `m` (1 - sum (e - e_row)^2 / sum (b - b_row)^2, centred within each row:
-    the pull every target shares cancels; 1 = readouts differ across targets as their behaviours do, 0 = no
-    level-specific effect); steerable iff the better arm's lower 95% bound (cluster bootstrap of the ratio) exceeds 0.
-    Equal target behaviours or a single target leave efficacy undefined: then the gate falls back to the error drop
-    (unsteered error minus the better arm's error, lower 95% bound above the SESOI) and says so. No unsteered rows or
-    no arm: not steerable."""
+    `arms` at this budget over the targets in `m` it reaches (1 - sum (e - e_row)^2 / sum (b - b_row)^2, centred
+    within each row: the pull every target shares cancels; 1 = readouts differ across targets as their behaviours do,
+    0 = no level-specific effect); steerable iff the better arm's lower 95% bound (cluster bootstrap of the ratio)
+    exceeds 0. Targets an arm leaves unreached at this budget are left out (review 5: their nan readouts used to blank
+    every row); fewer than two reached targets: steerable None ("undetermined": the line side cannot stand). A rung
+    with one target, or equal behaviours at the reached targets, leaves efficacy undefined: then the gate falls back
+    to the error drop (unsteered error minus the better arm's error, lower 95% bound above the SESOI) and says which.
+    No unsteered rows or no arm: not steerable."""
     if "unsteered" not in m or any(a not in m for a in arms):
         return {"steerable": False, "note": "no unsteered rows or arm at this budget"}
-    T = len(set(m[arms[0]]["target"].tolist()))
+    targets = sorted(set(m[arms[0]]["target"].tolist()))
+    T = len(targets)
     n = len(m[arms[0]]["target"]) // max(T, 1)
     eff: dict[str, Any] = {}
+    reached: dict[str, list[float]] = {}
+    flat = []
     for a in arms:
+        keep = [i for i, h in enumerate(targets) if m[a]["status"].get(h) != "unreached"]
+        reached[a] = [targets[i] for i in keep]
+        if len(keep) < 2:
+            continue
         tg = m[a]["target"]
-        B = target_values(table, tg, None if by is None else np.tile(by, T)).reshape(T, n)
-        num, den = _efficacy(np.asarray(m[a]["value"], float).reshape(T, n), B, period)
+        B = target_values(table, tg, None if by is None else np.tile(by, T)).reshape(T, n)[keep]
+        num, den = _efficacy(np.asarray(m[a]["value"], float).reshape(T, n)[keep], B, period)
         ok = np.isfinite(num) & np.isfinite(den)
-        if T < 2 or not ok.any() or float(den[ok].sum()) <= 1e-12:
+        if not ok.any() or float(den[ok].sum()) <= 1e-12:
+            flat.append(a)
             continue
         cl = np.asarray(m[a]["cluster"])[:n][ok]
         draws = stats.cluster_bootstrap(np.stack([num[ok], den[ok]], 1), cl, lambda v: 1 - v[:, 0].sum() / v[:, 1].sum(),
                                         n_boot, seed)  # fmt: skip
         lo, hi = (float(x) for x in np.quantile(draws, [0.025, 0.975]))
-        eff[a] = {"efficacy": 1 - float(num[ok].sum() / den[ok].sum()), "lo": lo, "hi": hi, "n": int(ok.sum())}
+        eff[a] = {"efficacy": 1 - float(num[ok].sum() / den[ok].sum()), "lo": lo, "hi": hi, "n": int(ok.sum()),
+                  "reached": reached[a]}  # fmt: skip
     if eff:
         best = max(eff, key=lambda a: eff[a]["efficacy"])
         return {"gate": "contrast efficacy", "best": best, "arms": eff, **eff[best], "steerable": eff[best]["lo"] > 0}
+    if T >= 2 and not flat:
+        best_reach = max(reached.values(), key=len)
+        return {"gate": "contrast efficacy", "steerable": None, "reached": best_reach,
+                "note": f"fewer than 2 of the {T} targets reached at this budget: undetermined"}  # fmt: skip
 
     def mean_error(a: str) -> float:
         e = m[a]["error"]
@@ -381,8 +396,9 @@ def steerability(
     best = min(arms, key=mean_error)
     d = m["unsteered"]["error"] - m[best]["error"]
     ci = mean_ci(d, m[best]["cluster"], strata=m[best]["stratum"], level=0.95, n_boot=n_boot, seed=seed)
-    return {**ci, "gate": "error drop (efficacy undefined: one target or equal target behaviours)", "best": best,
-            "sesoi": sesoi, "steerable": ci["lo"] is not None and ci["lo"] > sesoi}  # fmt: skip
+    why = "one target" if T < 2 else "equal behaviours at the reached targets"
+    return {**ci, "gate": f"error drop (efficacy undefined: {why})", "best": best, "sesoi": sesoi,
+            "steerable": ci["lo"] is not None and ci["lo"] > sesoi}  # fmt: skip
 
 
 def contrast_efficacy(
@@ -493,7 +509,8 @@ def gate_verdict(
     """The verdict of a gated pair after its checks, in order: unreached / n/a stay (a KL budget below the grid);
     "no in-between target" (the held-out level's behaviour is not between its neighbours: analysis.in_between);
     "edit too local" (even the full oracle edit, lambda 1, cannot move behaviour by the margin); "not steerable" (no
-    level-specific steering: replaces the line side and "undetermined"); the line side ("line enough", "line better")
+    level-specific steering: replaces the line side and "undetermined"; steerable None, fewer than two targets reached:
+    the line side becomes "undetermined: steerability undefined"); the line side ("line enough", "line better")
     also needs the line to hit the target ("both miss the target" otherwise; "undetermined: no oracle bound" without
     the bound). A missing check (None, e.g. no in-between test) does not change the verdict."""
     v = c.get("verdict", "n/a")
@@ -505,6 +522,8 @@ def gate_verdict(
         return "edit too local"
     if steerable is False and v in (*LINE, "undetermined"):
         return "not steerable"
+    if steerable is None and v in LINE:
+        return "undetermined: steerability undefined"
     if v in LINE and hits is not True:
         return "both miss the target" if hits is False else "undetermined: no oracle bound"
     return v
@@ -533,7 +552,7 @@ def _gated(
     x, y = COMPARISONS[name]
     below = sorted(set(m[x]["unreached"]) | set(m[y]["unreached"]))
     if below:
-        return {"verdict": "unreached", "unreached_targets": below, "sesoi": sesoi,
+        return {"verdict": "unreached", "unreached_targets": below, "sesoi": sesoi, "steerability": steer_gate,
                 "note": "the budget is below the smallest lambda's KL at these targets: no verdict"}  # fmt: skip
     c = compare(m[x]["error"], m[y]["error"], m[x]["cluster"], sesoi, strata=m[x]["stratum"], n_boot=n_boot, seed=seed)
     hits = hits_target(m, x, BOUND[name], sesoi, n_boot=n_boot, seed=seed)
@@ -657,7 +676,14 @@ def analyse_arms(
     return out
 
 
-RESULTS = (*LINE, "curve better", "undetermined", "both miss the target", "undetermined: no oracle bound")
+RESULTS = (
+    *LINE,
+    "curve better",
+    "undetermined",
+    "both miss the target",
+    "undetermined: no oracle bound",
+    "undetermined: steerability undefined",
+)
 
 
 def shuffled_check(m: dict[str, dict], *, n_boot: int, seed: int) -> dict[str, Any]:

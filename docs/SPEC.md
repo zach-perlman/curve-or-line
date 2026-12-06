@@ -305,8 +305,9 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   their mean), frozen by the pick. Matched KL on the task rows (params.kl_axis "task"; neutral reported; "within
   budget" when an arm is capped). Gates in order: unreached (a budget below the lambda grid: no verdict), no
   in-between target (analysis.in_between on unsteered behaviour), edit too local (the FULL oracle edit, lambda 1,
-  cannot move behaviour by the margin: analysis.precheck), not steerable (contrast efficacy lower 95% bound <= 0;
-  replaces the line side and "undetermined"), and the line side ("line enough" and "line better" alike) must hit the
+  cannot move behaviour by the margin: analysis.precheck), not steerable (contrast efficacy over the targets
+  reached at the budget, lower 95% bound <= 0; replaces the line side and "undetermined"; fewer than two targets
+  reached: the line side is "undetermined: steerability undefined"), and the line side ("line enough" and "line better" alike) must hit the
   target (affine - oracle upper 90% bound below the margin, else "both miss the target"); then the positive control
   (Gate A's months "curve better" re-read at the rung's own primary budget, plus its planted arc called curved; else
   the line side becomes "undetermined: positive control not passed"). Shuffled-curve sanity check per budget: if

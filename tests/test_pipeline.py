@@ -872,6 +872,8 @@ def test_per_level_margins_and_the_in_between_test():
         ("line better", {"steerable": False}, "not steerable"),  # the line side is gated alike
         ("line better", {"hits": False}, "both miss the target"),
         ("line better", {}, "line better"),
+        ("line enough", {"steerable": None}, "undetermined: steerability undefined"),  # < 2 targets reached
+        ("curve better", {"steerable": None}, "curve better"),
     ],
 )
 def test_gate_verdict_order(raw, gates, out):
@@ -987,6 +989,50 @@ def test_steerability_gate_tracks_targets_level_by_level():
         g = analysis.steerability(m, ("affine",), 0.05, table=table, n_boot=300, seed=0)
         assert g["gate"] == "contrast efficacy" and g["steerable"] is steerable
         assert g["efficacy"] == pytest.approx(1.0 if steerable else 0.0, abs=1e-9)
+
+
+def _pull_res(kl4: tuple[float, float]) -> dict:
+    """Two held-out levels (1, 4) with their own behaviours; affine, curve and oracle all pull every row toward one
+    value whatever the target (no level-specific steering). Level 1's grid reaches KL 0.1 at lam 1; level 4's KL is
+    `kl4` at lam (0.1, 1)."""
+    rng = np.random.default_rng(0)
+    n, table = 64, readouts.behaviour_table(np.repeat([0.2, 0.6], 4), np.repeat([1.0, 4.0], 4))
+    v0 = rng.uniform(0.7, 0.9, n)
+    conds = []
+    for h, kls in ((1.0, (0.01, 0.1)), (4.0, kl4)):
+        b = 0.2 if h == 1.0 else 0.6
+        conds.append(("unsteered", 0.0, h, v0, np.abs(v0 - b), 0.0))
+        for arm in ("affine", "curve", "oracle"):
+            for lam, kl in zip((0.1, 1.0), kls, strict=True):
+                v = (1 - lam) * v0 + lam * 0.4
+                conds.append((arm, lam, h, v, np.abs(v - b), kl))
+    arm, lam, target, value, err, kl = zip(*conds, strict=True)
+    res = {"arm": np.array(arm), "lam": np.array(lam), "target": np.array(target), "value": np.array(value),
+           "error": np.array(err), "kl_task": np.outer(kl, np.ones(n)), "kl_neutral": np.outer(kl, np.ones(4)),
+           "template": np.array([f"t{i % 16}" for i in range(n)]), "value0": v0, "row": np.arange(n),
+           "level": np.zeros(n)}  # fmt: skip
+    return {"res": res, "table": table}
+
+
+def test_an_unreached_target_does_not_turn_the_steerability_gate_into_the_error_drop():
+    """Review 5: level 4 unreached at the budget made every row's efficacy nan, so the gate fell back to the error drop
+    (the shared pull lowers level 1's error a lot) and level 1 read "line enough"; with both levels reached the same
+    data is "not steerable". Efficacy is over the reached targets; fewer than two of them: undetermined."""
+    kw = {"budgets": {"b": 0.1}, "sesoi": 0.05, "axis": "task", "n_boot": 300}
+    reached = _pull_res((0.01, 0.1))
+    a = analysis.analyse_arms(reached["res"], table=reached["table"], **kw)
+    g = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["steerability"]
+    assert g["gate"] == "contrast efficacy" and g["steerable"] is False
+    assert a["by_budget"]["b"]["per_level"]["1"]["affine_vs_curve"]["verdict"] == "not steerable"
+    one = _pull_res((0.5, 1.0))  # level 4 unreached at 0.1
+    a = analysis.analyse_arms(one["res"], table=one["table"], **kw)
+    c = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
+    assert c["verdict"] == "unreached" and c["steerability"]["steerable"] is None
+    assert "error drop" not in c["steerability"]["gate"] and c["steerability"]["reached"] == [1.0]
+    lv1 = a["by_budget"]["b"]["per_level"]["1"]["affine_vs_curve"]
+    assert lv1["raw_verdict"] == "line enough" and lv1["verdict"] == "undetermined: steerability undefined"
+    m = analysis.arms_at(analysis.subset(one["res"], [1.0]), 0.1, "task")  # a rung with one target: the error drop
+    assert "error drop" in analysis.steerability(m, ("affine",), 0.05, table=one["table"], n_boot=300, seed=0)["gate"]
 
 
 def test_source_arm_steers_the_stated_budget_at_the_digit(tmp_path):
