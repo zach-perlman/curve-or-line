@@ -1039,6 +1039,27 @@ def test_an_unreached_target_does_not_turn_the_steerability_gate_into_the_error_
     assert "error drop" in analysis.steerability(m, ("affine",), 0.05, table=one["table"], n_boot=300, seed=0)["gate"]
 
 
+def test_curve_better_needs_the_patch_tests_sufficiency():
+    """Review 5: "the curve matters" = curve better AND the patch test's sufficiency (beyond_random); exp13 never read
+    it. Without it "curve better" is not conclusive, pooled, per level and in Holm."""
+    res = _arms_res({"affine": 0.05, "curve": 0.45, "oracle": 0.45}, {0.05: 1.5, 0.1: 3.0, 0.2: 6.0})
+
+    def run(patching: dict | None) -> tuple[dict, dict]:
+        a = analysis.analyse_arms(res, budgets={"b": 1.5}, sesoi=0.10, table=TABLE, family=[("affine_vs_curve", "b")],
+                                  n_boot=300, axis="neutral")  # fmt: skip
+        return a, analysis.patch_sufficiency(a, patching)
+
+    a, s = run({"beyond_random": True, "floor": 0.05})
+    assert s["passed"] and a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "curve better"
+    assert a["holm"][0]["curve_better"]
+    for patching in ({"beyond_random": False, "floor": 0.05}, {"skipped": "k = 1", "beyond_random": False}, None):
+        a, s = run(patching)
+        assert not s["passed"] and not a["holm"][0]["curve_better"]
+        assert a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == analysis.NOT_SUFFICIENT
+        assert {d["affine_vs_curve"]["verdict"] for d in a["by_budget"]["b"]["per_level"].values()} == {
+            analysis.NOT_SUFFICIENT}  # fmt: skip
+
+
 def test_a_missing_primary_budget_raises_in_confirmatory_runs():
     """Review 5: primary_budget "anchor" without an anchor fell back to the first fixed budget, and exp13's Holm family
     (named by budget) then silently dropped."""

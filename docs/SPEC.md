@@ -319,7 +319,9 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   checked against sampled completions (params.sampled, A7): uncalibrated, the sampled rate decides. Refusal: with
   hand labels (exp13 params.correction: exp08's guard_accuracy.json) Rogan-Gladen corrected rates per level and per
   sampled arm are reported beside the raw guard rates (verdicts unchanged). The patch test: sufficiency (on the eval
-  rows, against norm-matched random steps, above the floor) gates; necessity runs on held-out-level test rows (the
+  rows, against norm-matched random steps, above the floor) gates "curve better" (the curve matters = curve better
+  AND sufficiency; without it "curve better (off-line part not sufficient)", not conclusive in exp14's Holm family or
+  Gate D: analysis.patch_sufficiency, review 5); necessity runs on held-out-level test rows (the
   real target prompts) and is descriptive. Holm across rungs x models in exp14 (line enough: p_equiv; line better:
   p_line_better; curve better: p_superior) and Gate D (the line side and "curve better" are the two conclusive
   sides). Cluster bootstrap over base transcripts within templates

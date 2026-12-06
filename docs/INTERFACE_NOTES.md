@@ -890,3 +890,8 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
 - 6 Dec 2026, analysis.primary(budgets, name, strict=False): strict raises when the primary budget is missing
   (primary_budget "anchor" without an anchor); exp13 passes spec.confirmatory (its Holm family names the primary
   budget and was dropped silently). exp12's sampled check and exp01 keep the fallback (exp13 then refuses).
+- 6 Dec 2026, analysis.patch_sufficiency(a, patching) (exp13, after the positive control, held-out and
+  extrapolation): unless the steer run's patching.json beyond_random is true, every gated "curve better" becomes
+  analysis.NOT_SUFFICIENT = "curve better (off-line part not sufficient)" and Holm's curve_better is False; exp14's
+  SIDES / THRESH do not list it, so it is never the conclusive curve side (Holm family, Gate D). exp13 summary.json
+  patch_sufficiency {passed, floor, note}.

@@ -179,7 +179,7 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
 VERDICTS = {"line enough", "curve better", "line better", "undetermined", "not steerable", "unreached", "edit too local",
             "no in-between target", "both miss the target", "undetermined: positive control not passed",
             "undetermined: no oracle bound", "invalid: shuffled curve not worse", "undetermined: check missing",
-            "undetermined: steerability undefined"}  # fmt: skip
+            "undetermined: steerability undefined", "curve better (off-line part not sufficient)"}  # fmt: skip
 
 
 def oom(*args: Any, **kw: Any) -> Any:
@@ -520,6 +520,8 @@ def test_exp14_holm_across_rungs_and_models_and_gate_d(tmp_path):
     rep = script("exp14_summary").replication
     assert rep({"verdict": "line enough"}, {"verdict": "curve better"}) == "not replicated"
     assert rep({"verdict": "line better"}, {"verdict": "curve better"}) == "not replicated"
+    insufficient = "curve better (off-line part not sufficient)"  # review 5: not the conclusive curve side
+    assert rep({"verdict": insufficient}, {"verdict": "curve better"}) == "inconclusive"
     assert (
         rep({"verdict": "undetermined", "ci95": [0.1, 0.2]}, {"verdict": "gated", "ci95": [-0.2, -0.1]})
         == "not replicated"

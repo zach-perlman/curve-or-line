@@ -1020,6 +1020,30 @@ def positive_control(a: dict[str, Any], control: dict | None) -> dict[str, Any]:
     return {**(control or {}), "passed": passed}
 
 
+NOT_SUFFICIENT = "curve better (off-line part not sufficient)"
+
+
+def patch_sufficiency(a: dict[str, Any], patching: dict | None) -> dict[str, Any]:
+    """ "The curve matters" needs both halves of the plan's rule: "curve better" in the comparison AND the patch test's
+    sufficiency (passes.patching beyond_random: the off-line swap on top of the affine edit beats norm-matched random
+    steps by the floor). Without it every gated "curve better" (pooled and per level) becomes NOT_SUFFICIENT, which is
+    not conclusive (exp14's Holm family and Gate D count "curve better" only), and Holm's curve_better is False. A
+    missing or skipped patch test does not pass. Returns {"passed", "floor", "note"}; `a` is changed in place."""
+    passed = bool((patching or {}).get("beyond_random"))
+    if not passed:
+        for entry in a["by_budget"].values():
+            for block in (entry["comparisons"], *entry.get("per_level", {}).values()):
+                for name in GATED:
+                    c = block.get(name, {})
+                    if c.get("verdict") == "curve better":
+                        c["verdict"] = NOT_SUFFICIENT
+        for h in a.get("holm", []):
+            if h["verdict"] == "curve better":
+                h.update(verdict=NOT_SUFFICIENT, curve_better=False)
+    note = "patch sufficiency passed" if passed else (patching or {}).get("skipped") or "patch sufficiency not passed"
+    return {"passed": passed, "floor": (patching or {}).get("floor"), "note": note}
+
+
 def sampled_override(a: dict[str, Any], sampled: dict | None, budget: str, *, n_boot: int, seed: int) -> dict:
     """A7: when the first-token proxy is not calibrated against sampled completions (pipeline.sampled_check), the
     sampled rate decides the primary pair at the primary `budget`: per level, compare |sampled rate - the level's

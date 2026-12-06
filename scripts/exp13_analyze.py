@@ -19,7 +19,10 @@ Controls (random, unsteered, prompting vs affine; chord, snap, curve_shuffled, o
 oracle; snap vs oracle) are labelled "<y> beats <x>" / "equivalent". Holm across params.family on the pooled verdicts
 (line enough: p_equiv; line better: p_line_better; curve better: p_superior). Positive control (params.gate_a, an
 exp01 run): pipeline.controls_at re-reads that run's months comparison at THIS rung's primary budget; the line side
-stands only if months reads "curve better" there and its planted arc is curved. First-token proxies: the sampled
+stands only if months reads "curve better" there and its planted arc is curved. Patch sufficiency (review 5): "curve
+better" stands only if the steer run's patch test passed (patching.json beyond_random: the off-line part beats
+norm-matched random steps by the floor), else "curve better (off-line part not sufficient)", not conclusive in exp14
+(analysis.patch_sufficiency). First-token proxies: the sampled
 verdict when the proxy is not calibrated (sampled.json). Refusal: params.correction (exp08's measure run with hand
 labels, guard_accuracy.json) adds Rogan-Gladen corrected rates per held-out level and per sampled arm beside the raw
 guard rates (guard_correction; verdicts unchanged). Budget: params.readout_from (Gate B) must match the steer run's
@@ -146,6 +149,10 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     )
     if ext is not None:
         analysis.positive_control(ext, control)
+    patch = io.read_json(sdir / "patching.json")
+    sufficiency = analysis.patch_sufficiency(a, patch)  # "curve better" needs the off-line part to be sufficient
+    if ext is not None:
+        analysis.patch_sufficiency(ext, patch)
     disc = s12.get("discreteness") or {}
     for block in (a, ext):  # beside every curve verdict, never gating
         if block is not None:
@@ -227,6 +234,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "sesoi": sesoi,
             "margin": s12.get("margin"),
             "positive_control": control,
+            "patch_sufficiency": sufficiency,
             "sampled": sampled,
             "guard_correction": corr,
             "budgets": budgets,
@@ -253,6 +261,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
          f"{(control.get('tasks') or {}).get('months', {}).get('planted_arc')} -> "
          f"{'passed' if control['passed'] else 'NOT passed: line enough cannot stand'}"),
         ("sampled check of the first-token proxy (sampled; steer run's sampled.json)", sampled["note"]),
+        ("patch sufficiency, off-line part beyond norm-matched random by the floor (patch_sufficiency; patching.json "
+         "beyond_random)", f"{sufficiency['note']} -> "
+         f"{'curve better can stand' if sufficiency['passed'] else 'curve better reads ' + analysis.NOT_SUFFICIENT}"),
         *([("refusal rates per held-out level, raw guard vs hand-label corrected (guard_correction.targets)",
             "; ".join(f"level {h}: raw {report.fmt(v['raw'])}, corrected {report.fmt(v['corrected'])} "
                       f"(pooled labels {report.fmt(v['corrected_pooled'])})" for h, v in corr["targets"].items()))]
