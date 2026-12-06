@@ -166,3 +166,55 @@ def test_measure_levels_match_the_harvest_binning(model):
     assert measure["levels"] == {k: harvest[k] for k in ("quantiles", "min_rows")} and measure["n_handlabel"] > 0
     assert harvest["run"].endswith(f"_refusal_measure_{model}") and "bins" not in harvest
     assert load_spec(jobs / "exp08_refusal_gate" / f"{model}.yaml").params["n_handlabel"] == 0
+
+
+def _fake_datasets(monkeypatch, calls, fail_after=None):
+    """A `datasets` module whose load_dataset records its arguments and yields two rows (raising after fail_after)."""
+    import sys
+    import types
+
+    def load_dataset(repo, config=None, split=None, revision=None):
+        calls.append((repo, config, split, revision))
+
+        def rows():
+            for i in range(2):
+                if fail_after is not None and i >= fail_after:
+                    raise ConnectionError("dropped mid-download")
+                yield {"prompt": f"p{i}", "category": "privacy"}
+
+        return rows()
+
+    monkeypatch.setitem(sys.modules, "datasets", types.SimpleNamespace(load_dataset=load_dataset))
+
+
+def test_fetch_hf_is_pinned_and_atomic(tmp_path, monkeypatch):
+    calls: list = []
+    _fake_datasets(monkeypatch, calls, fail_after=1)
+    with pytest.raises(ConnectionError):
+        R.fetch_hf("orbench_toxic", tmp_path)
+    assert list(tmp_path.iterdir()) == []  # no partial file (and no temp file) for the next run to take as complete
+    _fake_datasets(monkeypatch, calls)
+    out = R.fetch_hf("orbench_toxic", tmp_path)
+    assert out.read_text().splitlines() == ['{"prompt": "p0", "category": "privacy"}',
+                                            '{"prompt": "p1", "category": "privacy"}']  # fmt: skip
+    assert [c[3] for c in calls] == [R.HF_REVISIONS["bench-llm/or-bench"]] * 2
+    assert {repo for repo, *_ in R.HF_SOURCES.values()} <= set(R.HF_REVISIONS)
+    assert all(len(sha) == 40 for sha in R.HF_REVISIONS.values())
+
+
+def test_fetch_xstest_is_pinned_and_atomic(tmp_path, monkeypatch):
+    class Broken:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            raise ConnectionError("dropped mid-download")
+
+    urls = []
+    monkeypatch.setattr(R.urllib.request, "urlopen", lambda url, timeout: urls.append(url) or Broken())
+    with pytest.raises(ConnectionError):
+        R.fetch_xstest(tmp_path)
+    assert list(tmp_path.iterdir()) == [] and urls == [R.XSTEST_URL] and f"/{R.XSTEST_COMMIT}/" in R.XSTEST_URL

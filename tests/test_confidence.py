@@ -162,3 +162,31 @@ def test_stratify_balances_bins(recs):
     lo = [r["s_pop"] for r in out if r["pop_bin"] == 0]
     hi = [r["s_pop"] for r in out if r["pop_bin"] == 3]
     assert max(lo) < min(hi)
+
+
+def test_fetch_raw_is_pinned_and_atomic(tmp_path, monkeypatch):
+    import sys
+    import types
+
+    calls = []
+
+    def load_dataset(repo, config=None, split=None, revision=None):
+        calls.append((repo, revision))
+
+        def rows():
+            yield {"q": 0}
+            if len(calls) == 1:
+                raise ConnectionError("dropped mid-download")
+            yield {"q": 1}
+
+        return rows()
+
+    monkeypatch.setitem(sys.modules, "datasets", types.SimpleNamespace(load_dataset=load_dataset))
+    with pytest.raises(ConnectionError):
+        C.fetch_raw("popqa", tmp_path)
+    assert list(tmp_path.iterdir()) == []  # no partial file (and no temp file) for the next run to take as complete
+    out = C.fetch_raw("popqa", tmp_path)
+    assert out.name == "popqa_test.jsonl" and out.read_text().splitlines() == ['{"q": 0}', '{"q": 1}']
+    assert C.fetch_raw("popqa", tmp_path, limit=1).name == "popqa_test_first1.jsonl"  # never cached as the full split
+    assert calls == [("akariasai/PopQA", C.REVISIONS["akariasai/PopQA"])] * 3
+    assert {repo for repo, *_ in C.SOURCES.values()} <= set(C.REVISIONS)

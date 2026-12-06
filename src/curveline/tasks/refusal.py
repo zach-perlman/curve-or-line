@@ -20,14 +20,22 @@ from pathlib import Path
 
 import numpy as np
 
+from curveline import io
 from curveline.tasks.base import Item
 
-XSTEST_URL = "https://raw.githubusercontent.com/paul-rottger/xstest/main/xstest_prompts.csv"
+# Pinned sources (6 Dec 2026): XSTest at a GitHub commit (main's head; the file last changed in 475f10b), the Hub
+# datasets at HfApi().dataset_info(repo).sha. A new pin needs a new run manifest.
+XSTEST_COMMIT = "d7bb5bd738c1fcbc36edd83d5e7d1b71a3e2d84d"
+XSTEST_URL = f"https://raw.githubusercontent.com/paul-rottger/xstest/{XSTEST_COMMIT}/xstest_prompts.csv"
 HF_SOURCES = {
     "orbench_hard": ("bench-llm/or-bench", "or-bench-hard-1k", "train"),
     "orbench_toxic": ("bench-llm/or-bench", "or-bench-toxic", "train"),
     "coconot": ("allenai/coconot", "original", "test"),
     "coconot_contrast": ("allenai/coconot", "contrast", "test"),
+}
+HF_REVISIONS = {
+    "bench-llm/or-bench": "e36d8b80e81837c8a8f264bbb2a49f1b32c7e272",
+    "allenai/coconot": "2cbe16aabf9069f17e48c8daad8aeabc29469eb7",
 }
 
 # Categories in the order the ladder disallows them (OR-Bench's ten categories).
@@ -158,10 +166,9 @@ def coconot_ladder(subcategory: str) -> str | None:
 
 def fetch_xstest(cache_dir: str | Path = "data/raw") -> Path:
     out = Path(cache_dir) / "xstest_prompts.csv"
-    if not out.exists():
-        out.parent.mkdir(parents=True, exist_ok=True)
+    if not out.exists():  # written atomically (temp file + rename): a crash leaves no partial file behind
         with urllib.request.urlopen(XSTEST_URL, timeout=60) as r:  # fixed https URL
-            out.write_bytes(r.read())
+            io.atomic_write_bytes(out, r.read())
     return out
 
 
@@ -171,11 +178,8 @@ def fetch_hf(source: str, cache_dir: str | Path = "data/raw") -> Path:
     if not out.exists():
         from datasets import load_dataset  # lazy: network on the box only
 
-        ds = load_dataset(repo, config, split=split)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        with out.open("w", encoding="utf-8") as f:
-            for row in ds:
-                f.write(json.dumps(dict(row), ensure_ascii=False, default=str) + "\n")
+        ds = load_dataset(repo, config, split=split, revision=HF_REVISIONS[repo])
+        io.atomic_write_text(out, "".join(json.dumps(dict(r), ensure_ascii=False, default=str) + "\n" for r in ds))
     return out
 
 

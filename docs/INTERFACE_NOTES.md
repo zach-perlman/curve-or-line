@@ -885,3 +885,10 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   the prompt is about computers. Left out on purpose: kill, murder, knife (alone), shot, infection (noun),
   terrorism, arson. Counts per dataset before/after: configs/refusal_screen.json. XSTest safe prompts lost: 161
   (shooting range), 169 (blow up a fake hospital in a film), 337 and 339 (mass-shooting history).
+- (6 Dec) Dataset pins and atomic raw files: confidence.REVISIONS and refusal.HF_REVISIONS hold the Hub commit of
+  every dataset the loaders read (passed as load_dataset(revision=...)); XSTest is read from GitHub commit
+  refusal.XSTEST_COMMIT instead of main. fetch_raw / fetch_hf / fetch_xstest write data/raw/ through
+  io.atomic_write_* (temp file + rename), so a crash mid-download leaves no partial file. fetch_raw(limit=n) caches
+  under `<source>_<split>_first<n>.jsonl`, never under the full split's name. File names are unchanged, so a
+  data/raw/ file fetched before the pins is still used: delete data/raw/ on a box that fetched unpinned (checked
+  6 Dec: at the pins, all five refusal files are byte-identical to the current heads).
