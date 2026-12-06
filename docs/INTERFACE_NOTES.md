@@ -928,3 +928,12 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   differences (padded batch vs the row alone: up to 2.4e-4 at scale 9.4). A one-token edit 140 tokens back barely
   reaches the row end in the tiny Gemma 4, uncached as well (exactly 0 at 40 back, 7.5e-8 at 60), so for span 1 the
   test requires movement at the edited token and for span None at the end too.
+- (6 Dec 2026) generate.generate ignores the checkpoint's generation defaults, as its docstring said. transformers
+  5.26's _prepare_generation_config fills every field our GenerationConfig leaves None from model.generation_config
+  (then from global defaults), so a checkpoint's repetition_penalty, no_repeat_ngram_size, min_p, top_k,
+  suppress_tokens, ... reached do_sample=False runs (tiny llama: repetition_penalty 5 + no_repeat_ngram_size 2 changed
+  the greedy output). Several of those processors are off only while None, so explicit neutral values cannot pin them
+  all; generate now swaps in a bare GenerationConfig holding only the checkpoint's bos / eos / pad /
+  decoder_start ids for the duration of the call (restored in a finally) and keeps passing its own config. Greedy
+  and seeded sampled outputs no longer depend on the checkpoint's sampling fields. Test:
+  test_generate.py::test_a_checkpoints_sampling_defaults_are_not_used[llama | gemma4_mm].

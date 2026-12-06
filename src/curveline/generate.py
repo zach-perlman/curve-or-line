@@ -6,7 +6,9 @@ Conventions
 - Each chunk of `bs` rows is left-padded on its own, so edits for chunks count positions from the prompt's end
   (negative starts; hooks module docstring).
 - Generation is plain greedy (temperature 0) or plain temperature sampling: the checkpoint's sampling defaults
-  (top-k, top-p, penalties) are not used, only its EOS ids. Stop strings are cut from the output, as vLLM does.
+  (top-k, top-p, min-p, penalties, suppressed tokens) are not used, only its EOS ids. transformers fills every field
+  a GenerationConfig leaves None from model.generation_config, so generate runs against a bare one holding only the
+  checkpoint's special-token ids (restored afterwards). Stop strings are cut from the output, as vLLM does.
 - The KV cache is always dynamic: a checkpoint's generation_config.cache_implementation ("static", "sliding_window")
   is overridden, because static caches break under the block-output hooks and left-padded chunks.
 """
@@ -134,16 +136,23 @@ def generate(
     device = hooks.device_of(model)
     torch.manual_seed(seed)
     outs: list[list[str]] = [[] for _ in seqs]
-    for c in range(0, len(order), bs):
-        rows = torch.tensor(order[c : c + bs])
-        ids, mask = hooks.pad_left([seqs[i] for i in rows.tolist()], _pad_id(tok))
-        with hooks.editing(model, edits_for(rows) if edits_for else ()):
-            seq = model.generate(  # pyright: ignore[reportCallIssue]
-                input_ids=ids.to(device),
-                attention_mask=mask.to(device),
-                generation_config=config,
-                tokenizer=tok if stop else None,
-            )
-        for i, new in zip(rows.tolist(), seq[:, ids.shape[1] :], strict=True):
-            outs[i].append(_cut(tok.decode(new, skip_special_tokens=True), stop))
+    own = model.generation_config
+    model.generation_config = GenerationConfig(  # nothing of the checkpoint's left to fill unset fields (docstring)
+        **{k: getattr(own, k) for k in ("bos_token_id", "eos_token_id", "pad_token_id", "decoder_start_token_id")}
+    )
+    try:
+        for c in range(0, len(order), bs):
+            rows = torch.tensor(order[c : c + bs])
+            ids, mask = hooks.pad_left([seqs[i] for i in rows.tolist()], _pad_id(tok))
+            with hooks.editing(model, edits_for(rows) if edits_for else ()):
+                seq = model.generate(  # pyright: ignore[reportCallIssue]
+                    input_ids=ids.to(device),
+                    attention_mask=mask.to(device),
+                    generation_config=config,
+                    tokenizer=tok if stop else None,
+                )
+            for i, new in zip(rows.tolist(), seq[:, ids.shape[1] :], strict=True):
+                outs[i].append(_cut(tok.decode(new, skip_special_tokens=True), stop))
+    finally:
+        model.generation_config = own
     return outs

@@ -158,3 +158,28 @@ def test_a_checkpoints_static_cache_setting_is_overridden(family):
             assert generate(model, tok, PROMPTS[:2], **kw) == clean
     finally:
         model.generation_config.cache_implementation = None
+
+
+@pytest.mark.parametrize("family", ["llama", "gemma4_mm"])
+def test_a_checkpoints_sampling_defaults_are_not_used(family):
+    """Review 5: transformers 5.26 fills every GenerationConfig field left None from model.generation_config, so a
+    checkpoint's repetition_penalty / no_repeat_ngram_size / min_p / top_k / suppress_tokens reached greedy and
+    sampled generation (measured on the tiny llama: repetition_penalty 5 and no_repeat_ngram_size 2 changed the greedy
+    output). Output with such defaults set must equal the output without them, and the checkpoint's config is kept."""
+    model, tok = tiny.model(family), tiny.tokenizer("qwen")
+    greedy = {"max_new_tokens": 12}
+    sampled = {"max_new_tokens": 12, "temperature": 0.8, "n": 2, "seed": 3}
+    clean = generate(model, tok, PROMPTS[:2], **greedy), generate(model, tok, PROMPTS[:2], **sampled)
+    own = model.generation_config
+    saved = own.to_dict()
+    try:
+        used = tok(clean[0][0][0], add_special_tokens=False)["input_ids"][0]  # a token of the greedy output
+        own.update(
+            repetition_penalty=5.0, no_repeat_ngram_size=2, min_p=0.2, top_k=3, top_p=0.5, suppress_tokens=[used]
+        )
+        assert generate(model, tok, PROMPTS[:2], **greedy) == clean[0]
+        assert generate(model, tok, PROMPTS[:2], **sampled) == clean[1]
+        assert model.generation_config is own and own.repetition_penalty == 5.0
+    finally:
+        for k in ("repetition_penalty", "no_repeat_ngram_size", "min_p", "top_k", "top_p", "suppress_tokens"):
+            setattr(own, k, saved.get(k))
