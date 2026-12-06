@@ -23,7 +23,7 @@ Conventions
   no number and no verdict (never interpolated toward the unsteered point). "line enough" also needs the steerability
   gate: unsteered error minus the better arm's error must exceed the SESOI (lower 95% bound), else "not steerable".
 - Bootstrap units: params.cluster names an Item field per row ("template", "id", "meta.base"), resampled within
-  params.strata (or unstratified); with fewer than stats.SMALL_G clusters the wider of the bootstrap and a t interval
+  params.strata (or unstratified); with fewer than stats.SMALL_G clusters the union of the bootstrap and a t interval
   on cluster means is used (stats.small_g_ci).
 - Every summary number is a dict with its n and a CI ({mean, lo, hi, n, n_clusters} or {rate, lo, hi, k, n}).
 """
