@@ -178,7 +178,8 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
 
 VERDICTS = {"line enough", "curve better", "line better", "undetermined", "not steerable", "unreached", "edit too local",
             "no in-between target", "both miss the target", "undetermined: positive control not passed",
-            "undetermined: no oracle bound", "invalid: shuffled curve not worse"}  # fmt: skip
+            "undetermined: no oracle bound", "invalid: shuffled curve not worse", "undetermined: check missing",
+            "undetermined: steerability undefined"}  # fmt: skip
 
 
 def oom(*args: Any, **kw: Any) -> Any:

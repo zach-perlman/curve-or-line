@@ -310,7 +310,9 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   reached: the line side is "undetermined: steerability undefined"), and the line side ("line enough" and "line better" alike) must hit the
   target (affine - oracle upper 90% bound below the margin, else "both miss the target"); then the positive control
   (Gate A's months "curve better" re-read at the rung's own primary budget, plus its planted arc called curved; else
-  the line side becomes "undetermined: positive control not passed"). Shuffled-curve sanity check per budget: if
+  the line side becomes "undetermined: positive control not passed"). In confirmatory runs a check that could not
+  be computed (in-between test or edit-scope pre-check None) blocks the result: "undetermined: check missing" (review
+  5). Shuffled-curve sanity check per budget: if
   curve_shuffled does not do worse than the curve (lower 95% bound of their error difference <= 0), that budget's
   results become "invalid: shuffled curve not worse". Discreteness is reported beside every curve verdict ("curve
   better (discrete-like)": the comparison's label; never gating). First-token proxies (p_refuse, p_abstain) are

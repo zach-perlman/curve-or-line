@@ -874,6 +874,10 @@ def test_per_level_margins_and_the_in_between_test():
         ("line better", {}, "line better"),
         ("line enough", {"steerable": None}, "undetermined: steerability undefined"),  # < 2 targets reached
         ("curve better", {"steerable": None}, "curve better"),
+        ("curve better", {"between": None}, "curve better"),  # a missing check passes, except in strict runs
+        ("curve better", {"between": None, "strict": True}, "undetermined: check missing"),
+        ("line enough", {"local": None, "strict": True}, "undetermined: check missing"),
+        ("curve better", {"between": False, "strict": True}, "no in-between target"),
     ],
 )
 def test_gate_verdict_order(raw, gates, out):
@@ -1033,6 +1037,26 @@ def test_an_unreached_target_does_not_turn_the_steerability_gate_into_the_error_
     assert lv1["raw_verdict"] == "line enough" and lv1["verdict"] == "undetermined: steerability undefined"
     m = analysis.arms_at(analysis.subset(one["res"], [1.0]), 0.1, "task")  # a rung with one target: the error drop
     assert "error drop" in analysis.steerability(m, ("affine",), 0.05, table=one["table"], n_boot=300, seed=0)["gate"]
+
+
+def test_a_missing_check_blocks_a_result_in_confirmatory_runs():
+    """Review 5: an in-between test with fewer than 2 rows at a level (None) or no oracle arm (pre-check None) let
+    "curve better" through ungated; confirmatory runs (strict) read it "undetermined: check missing"."""
+    res = _arms_res({"affine": 0.05, "curve": 0.45, "oracle": 0.45}, {0.05: 1.5, 0.1: 3.0, 0.2: 6.0})
+    kw = {"budgets": {"b": 1.5}, "sesoi": 0.10, "table": TABLE, "n_boot": 300, "axis": "neutral",
+          "in_between": {1.0: True, 4.0: None, 7.0: True}}  # fmt: skip
+    loose, strict = analysis.analyse_arms(res, **kw), analysis.analyse_arms(res, strict=True, **kw)
+    for a, missing in ((loose, "curve better"), (strict, "undetermined: check missing")):
+        e = a["by_budget"]["b"]
+        assert e["per_level"]["4"]["affine_vs_curve"]["verdict"] == missing
+        assert e["comparisons"]["affine_vs_curve"]["verdict"] == missing  # pooled: every level's test counts
+        assert e["per_level"]["1"]["affine_vs_curve"]["verdict"] == "curve better"
+    no_oracle = analysis.subset(res, [1.0, 4.0, 7.0])
+    no_oracle = {**no_oracle, **{k: no_oracle[k][no_oracle["arm"] != "oracle"] for k in
+                                 ("arm", "lam", "target", "value", "error", "kl_task", "kl_neutral")}}  # fmt: skip
+    a = analysis.analyse_arms(no_oracle, strict=True, **{**kw, "in_between": {1.0: True, 4.0: True, 7.0: True}})
+    c = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
+    assert c["precheck"]["ok"] is None and c["verdict"] == "undetermined: check missing"
 
 
 def test_source_arm_steers_the_stated_budget_at_the_digit(tmp_path):

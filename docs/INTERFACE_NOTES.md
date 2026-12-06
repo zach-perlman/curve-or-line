@@ -882,3 +882,8 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   two or more): {"steerable": None, "reached": [...]}, and gate_verdict turns the line side into "undetermined:
   steerability undefined" (in RESULTS). The error drop remains only for a rung with one target or equal behaviours at
   the reached targets, and its note says which. An "unreached" gated entry now carries its "steerability" too.
+- 6 Dec 2026, analysis.gate_verdict / _gated / analyse_arms(strict=False): with strict (exp13 passes
+  spec.confirmatory for the held-out analysis; the extrapolation analysis and exp01's stay loose) a missing
+  in-between test (a level with < 2 rows: None) or edit-scope pre-check (no oracle arm: None) turns "curve better",
+  the line side and "undetermined" into "undetermined: check missing" (in RESULTS); the pooled in-between is None
+  when any level's is. sampled_override applies the same rule (analysis["strict"]).

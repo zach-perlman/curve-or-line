@@ -24,7 +24,8 @@ verdict when the proxy is not calibrated (sampled.json). Refusal: params.correct
 labels, guard_accuracy.json) adds Rogan-Gladen corrected rates per held-out level and per sampled arm beside the raw
 guard rates (guard_correction; verdicts unchanged). Budget: params.readout_from (Gate B) must match the steer run's
 and refuses Gate B "none". Per-template estimates with leave-one-template-out verdicts (stratum = template for
-budgets) at every budget; the extrapolation level apart; sizing per gated pair (rows for a 90% CI of width 2 x
+budgets) at every budget; the extrapolation level apart; in confirmatory specs a missing in-between test or edit-scope
+pre-check (None) reads "undetermined: check missing" (review 5); sizing per gated pair (rows for a 90% CI of width 2 x
 margin; rows for 80% superiority power).
 
 Writes summary.json, frontier.html/.json, explorer.html, gate_note.md.
@@ -128,7 +129,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         "seed": seed,
     }
     held = analysis.subset(res, s12["heldout_levels"])
-    a = analysis.analyse_arms(held, family=family, **kw)
+    # confirmatory: a missing in-between test or pre-check blocks a result; the extrapolation level (outside the
+    # training range, where the in-between test does not apply) is analysed without that rule
+    a = analysis.analyse_arms(held, family=family, strict=spec.confirmatory, **kw)
     samp_path = sdir / "sampled.json"
     sampled = analysis.sampled_override(
         a, io.read_json(samp_path) if samp_path.exists() else None, main_budget, n_boot=p["n_boot"], seed=seed

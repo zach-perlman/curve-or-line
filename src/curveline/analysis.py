@@ -504,7 +504,13 @@ LINE = ("line enough", "line better")  # the line side of a verdict (exp14 and G
 
 
 def gate_verdict(
-    c: dict, *, local: bool | None, between: bool | None, steerable: bool | None, hits: bool | None
+    c: dict,
+    *,
+    local: bool | None,
+    between: bool | None,
+    steerable: bool | None,
+    hits: bool | None,
+    strict: bool = False,
 ) -> str:
     """The verdict of a gated pair after its checks, in order: unreached / n/a stay (a KL budget below the grid);
     "no in-between target" (the held-out level's behaviour is not between its neighbours: analysis.in_between);
@@ -512,7 +518,9 @@ def gate_verdict(
     level-specific steering: replaces the line side and "undetermined"; steerable None, fewer than two targets reached:
     the line side becomes "undetermined: steerability undefined"); the line side ("line enough", "line better")
     also needs the line to hit the target ("both miss the target" otherwise; "undetermined: no oracle bound" without
-    the bound). A missing check (None, e.g. no in-between test) does not change the verdict."""
+    the bound). A missing in-between or edit-scope check (None: fewer than 2 rows at a level, no oracle arm) does not
+    change the verdict, except with `strict` (confirmatory runs, review 5): then any result ("curve better", the line
+    side, "undetermined") becomes "undetermined: check missing"."""
     v = c.get("verdict", "n/a")
     if v in ("unreached", "n/a"):
         return v
@@ -522,6 +530,8 @@ def gate_verdict(
         return "edit too local"
     if steerable is False and v in (*LINE, "undetermined"):
         return "not steerable"
+    if strict and (between is None or local is None) and v in (*LINE, "curve better", "undetermined"):
+        return "undetermined: check missing"
     if steerable is None and v in LINE:
         return "undetermined: steerability undefined"
     if v in LINE and hits is not True:
@@ -546,9 +556,10 @@ def _gated(
     steer_gate: dict,
     n_boot: int,
     seed: int,
+    strict: bool = False,
 ) -> dict[str, Any]:
     """A gated pair on the pairs in m: paired decision (stats.decide), the pre-check `pre` (precheck, lambda 1),
-    line-hits-target, gated verdict."""
+    line-hits-target, gated verdict (`strict`: gate_verdict's)."""
     x, y = COMPARISONS[name]
     below = sorted(set(m[x]["unreached"]) | set(m[y]["unreached"]))
     if below:
@@ -559,7 +570,7 @@ def _gated(
     c.update(raw_verdict=c["verdict"], precheck=pre, hits_target=hits, in_between=between,
              steerability=steer_gate, kl=kl_note(m, (x, y)))  # fmt: skip
     c["verdict"] = gate_verdict(c, local=pre["ok"], between=between, steerable=steer_gate.get("steerable"),
-                                hits=hits["ok"])  # fmt: skip
+                                hits=hits["ok"], strict=strict)  # fmt: skip
     return c
 
 
@@ -576,6 +587,7 @@ def analyse_arms(
     family: Sequence[tuple[str, str]] = (),
     n_boot: int = 10_000,
     seed: int = 0,
+    strict: bool = False,
 ) -> dict[str, Any]:
     """Errors at each KL budget per arm and the decisions. Gated pairs (affine vs curve, the primary; its scope and
     source variants) get a verdict per target level (`per_level`, margin = margins[level], else sesoi) and pooled over
@@ -585,9 +597,11 @@ def analyse_arms(
     within the margin). Other pairs are controls, pooled, labelled "<y> beats <x>" / "equivalent". Also: the share
     moved the wrong way, the distance to the prompting arm's readout on the same row (to_prompting), the KL note
     ("matched" / "within budget"), Holm across the family [(comparison, budget name)] on the pooled pairs, and
-    per-template estimates with leave-one-template-out verdicts of the primary pair (template_sensitivity)."""
+    per-template estimates with leave-one-template-out verdicts of the primary pair (template_sensitivity). `strict`
+    (confirmatory runs): a missing in-between test (a level's None; pooled: any level's) or edit-scope pre-check
+    blocks the result ("undetermined: check missing", gate_verdict)."""
     out: dict[str, Any] = {"budgets": budgets, "sesoi": sesoi, "margins": margins or {}, "axis": axis,
-                           "in_between": in_between or {}, "by_budget": {}}  # fmt: skip
+                           "in_between": in_between or {}, "strict": strict, "by_budget": {}}  # fmt: skip
     T = len(set(res["target"].tolist()))
     qa_units = np.tile(res.get("qa_row", np.zeros(0)), T)
     by = res.get("by")
@@ -634,14 +648,15 @@ def analyse_arms(
                 entry["comparisons"][name] = c
                 continue
             gate = steerability(m, (x, y), sesoi, table=table, by=by, period=period, n_boot=n_boot, seed=seed)
-            between = None if not in_between else all(in_between.get(h) is not False for h in levels)
+            ib = [(in_between or {}).get(h) for h in levels]
+            between = None if not in_between else False if False in ib else None if strict and None in ib else True
             entry["comparisons"][name] = _gated(m, name, sesoi, between=between, pre=pre[name]["pooled"],
-                                                steer_gate=gate, n_boot=n_boot, seed=seed)  # fmt: skip
+                                                steer_gate=gate, n_boot=n_boot, seed=seed, strict=strict)  # fmt: skip
             for h in levels:
                 sub = {a: _subset_pairs(v, h) for a, v in m.items()}
                 mh = (margins or {}).get(h, sesoi)
                 c = _gated(sub, name, mh, between=(in_between or {}).get(h), pre=pre[name][h], steer_gate=gate,
-                           n_boot=n_boot, seed=seed)  # fmt: skip
+                           n_boot=n_boot, seed=seed, strict=strict)  # fmt: skip
                 entry["per_level"].setdefault(f"{h:g}", {})[name] = c
         entry["shuffled_check"] = shuffled_check(m, n_boot=n_boot, seed=seed)
         if entry["shuffled_check"]["ok"] is False:
@@ -683,6 +698,7 @@ RESULTS = (
     "both miss the target",
     "undetermined: no oracle bound",
     "undetermined: steerability undefined",
+    "undetermined: check missing",
 )
 
 
@@ -1033,7 +1049,8 @@ def sampled_override(a: dict[str, Any], sampled: dict | None, budget: str, *, n_
         s["raw_verdict"] = s["verdict"]
         pre, hits = c.get("precheck", {}), c.get("hits_target", {})
         s["verdict"] = gate_verdict(s, local=pre.get("ok"), between=c.get("in_between"),
-                                    steerable=(c.get("steerability") or {}).get("steerable"), hits=hits.get("ok"))  # fmt: skip
+                                    steerable=(c.get("steerability") or {}).get("steerable"), hits=hits.get("ok"),
+                                    strict=bool(a.get("strict")))  # fmt: skip
         if (entry.get("shuffled_check") or {}).get("ok") is False and s["verdict"] in RESULTS:
             s["verdict"] = "invalid: shuffled curve not worse"
         c.clear()
