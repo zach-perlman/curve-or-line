@@ -895,3 +895,9 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   analysis.NOT_SUFFICIENT = "curve better (off-line part not sufficient)" and Holm's curve_better is False; exp14's
   SIDES / THRESH do not list it, so it is never the conclusive curve side (Holm family, Gate D). exp13 summary.json
   patch_sufficiency {passed, floor, note}.
+- 6 Dec 2026, sampled check required (A7): exp12 summary.json "sampled_required" = bool(params.sampled);
+  analysis.sampled_override(..., required=False): required and sampled.json missing or {"error"} -> the primary
+  pair's results at the primary budget (pooled, per level) become analysis.SAMPLED_MISSING ("undetermined: sampled
+  check missing"; the proxy's verdict kept as proxy_verdict), Holm flags False, return {"missing": True}. exp14
+  (chosen: exclude, not refuse) drops such a run's p-values (outside Holm), sets Gate D for its rung to
+  "inconclusive" with a note, and lists it under summary.json "excluded" and an EXCLUDED block in note.md.

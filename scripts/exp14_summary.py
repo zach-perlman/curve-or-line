@@ -15,7 +15,9 @@ exp03's order; a tie or a missing Gate B run keeps the default). "replicated" if
 are conclusive on the same side (line: line enough / line better; curve: curve better); "not replicated" iff they
 are conclusive on opposite sides, or the two estimates have opposite signs with both 95% CIs excluding 0;
 "inconclusive" otherwise (gated, undetermined or unreached). The write-up claims a rung's headline for both models
-only if "replicated". A model whose Gate B recommended "none" has no budget steering runs (lanes: not_needed): its
+only if "replicated". A run whose steer run set params.sampled but has no usable sampled check (exp13
+summary sampled.missing: its verdicts rest on an unchecked first-token proxy) is EXCLUDED: outside Holm, its rung
+"inconclusive" in Gate D, listed loudly in note.md and summary.json "excluded" (review 5). A model whose Gate B recommended "none" has no budget steering runs (lanes: not_needed): its
 budget rung reads "not steerable (Gate B: no readout)", outside Holm, and Gate D for budgets is then "inconclusive".
 
 Writes summary.json and note.md.
@@ -36,11 +38,13 @@ THRESH = {"line enough": ("p_equiv_holm", 0.05), "line better": ("p_line_better_
 
 
 def headline(sdir: Path) -> dict[str, Any]:
-    """The pooled primary comparison and its per-level verdicts at the run's primary budget."""
+    """The pooled primary comparison and its per-level verdicts at the run's primary budget. A run whose steer run
+    required the sampled check (exp13 summary sampled.missing) is "excluded": its p-values are dropped, so it is
+    outside Holm, and Gate D reads its rung "inconclusive"."""
     s = io.read_json(sdir / "summary.json")
     entry = s["heldout"]["by_budget"][s["primary_budget"]]
     c = entry["comparisons"].get("affine_vs_curve", {})
-    return {
+    row = {
         "run": str(sdir),
         "budget": s["primary_budget"],
         "verdict": c.get("verdict", "n/a"),
@@ -54,7 +58,12 @@ def headline(sdir: Path) -> dict[str, Any]:
         "p_line_better": c.get("p_line_better"),
         "per_level": {h: d.get("affine_vs_curve", {}).get("verdict") for h, d in entry.get("per_level", {}).items()},
         "positive_control": (s.get("positive_control") or {}).get("passed"),
+        "sampled": s.get("sampled"),
     }
+    if (s.get("sampled") or {}).get("missing"):  # review 5: proxy verdicts without their required sampled check
+        row.update(excluded=f"sampled check missing: {s['sampled'].get('note')}", p_equiv=None, p_superior=None,
+                   p_line_better=None)  # fmt: skip
+    return row
 
 
 def holm_family(rows: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -160,18 +169,29 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             a, b = rows.get(f"{rung}/{pair['reference']}"), rows.get(f"{rung}/{pair['replica']}")
             if a is None or b is None or "missing" in a or "missing" in b:
                 continue
+            if "excluded" in a or "excluded" in b:
+                gate_d[rung] = {"reference_model": pair["reference"], "replica_model": pair["replica"],
+                                "reference": a["verdict"], "replica": b["verdict"], "result": "inconclusive",
+                                "note": "excluded: " + "; ".join(r["excluded"] for r in (a, b) if "excluded" in r)}  # fmt: skip
+                continue
             fa = {**a, "verdict": a.get("family", {}).get("verdict", a["verdict"])}
             fb = {**b, "verdict": b.get("family", {}).get("verdict", b["verdict"])}
             gate_d[rung] = {"reference_model": pair["reference"], "replica_model": pair["replica"],
                             "reference": fa["verdict"], "replica": fb["verdict"], "result": replication(fa, fb)}  # fmt: skip
+    excluded = {k: r["excluded"] for k, r in rows.items() if "excluded" in r}
+    if excluded:
+        log.warning(f"EXCLUDED from Holm and Gate D: {excluded}")
     io.write_json(run_dir / "summary.json", {"runs": rows, "holm": family, "gate_D": gate_d, "references": refs,
-                                             "rule": spec.decision_rule})  # fmt: skip
+                                             "excluded": excluded, "rule": spec.decision_rule})  # fmt: skip
     lines = [f"# Headline across rungs and models ({spec.id})", "", "| rung/model | verdict | Holm verdict |",
              "| --- | --- | --- |"]  # fmt: skip
     lines += [
         f"| {k} | {r.get('label', r['verdict'])} | {r.get('family', {}).get('verdict', 'n/a')} |"
         for k, r in rows.items()
     ]
+    if excluded:
+        lines += ["", "**EXCLUDED from Holm and Gate D** (their verdicts rest on an unchecked first-token proxy):",
+                  *[f"- {k}: {why}" for k, why in excluded.items()]]  # fmt: skip
     if gate_d:
         lines += [
             "",

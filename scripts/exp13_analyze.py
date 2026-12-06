@@ -23,7 +23,8 @@ stands only if months reads "curve better" there and its planted arc is curved. 
 better" stands only if the steer run's patch test passed (patching.json beyond_random: the off-line part beats
 norm-matched random steps by the floor), else "curve better (off-line part not sufficient)", not conclusive in exp14
 (analysis.patch_sufficiency). First-token proxies: the sampled
-verdict when the proxy is not calibrated (sampled.json). Refusal: params.correction (exp08's measure run with hand
+verdict when the proxy is not calibrated (sampled.json); with params.sampled set in the steer run but sampled.json
+missing or failed, the primary verdicts read "undetermined: sampled check missing" (review 5). Refusal: params.correction (exp08's measure run with hand
 labels, guard_accuracy.json) adds Rogan-Gladen corrected rates per held-out level and per sampled arm beside the raw
 guard rates (guard_correction; verdicts unchanged). Budget: params.readout_from (Gate B) must match the steer run's
 and refuses Gate B "none". Per-template estimates with leave-one-template-out verdicts (stratum = template for
@@ -137,8 +138,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     a = analysis.analyse_arms(held, family=family, strict=spec.confirmatory, **kw)
     samp_path = sdir / "sampled.json"
     sampled = analysis.sampled_override(
-        a, io.read_json(samp_path) if samp_path.exists() else None, main_budget, n_boot=p["n_boot"], seed=seed
-    )
+        a, io.read_json(samp_path) if samp_path.exists() else None, main_budget, n_boot=p["n_boot"], seed=seed,
+        required=bool(s12.get("sampled_required")),
+    )  # fmt: skip
     control = analysis.positive_control(
         a, pipeline.controls_at(gdir_a, budgets[main_budget], p["kl_axis"], n_boot=min(p["n_boot"], 2000), seed=seed)
     )

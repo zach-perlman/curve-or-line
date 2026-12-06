@@ -935,6 +935,14 @@ def test_an_uncalibrated_proxy_hands_the_verdict_to_the_sampled_rate():
     assert c["proxy"]["verdict"] == "line enough" and c["estimate"] == pytest.approx(0.5, abs=0.05)
     assert a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "curve better"
     assert not a["holm"][0]["line_enough"] and not a["holm"][0]["curve_better"]  # Holm's p came from the proxy
+    for missing in (None, {"error": "RuntimeError: guard OOM"}):  # review 5: params.sampled set, no usable check
+        a = analysis.analyse_arms(res, budgets={"b": 0.03}, sesoi=0.10, table=TABLE,
+                                  family=[("affine_vs_curve", "b")], n_boot=300, axis="neutral")  # fmt: skip
+        s = analysis.sampled_override(a, missing, "b", n_boot=300, seed=0, required=True)
+        c = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
+        assert s["missing"] and c["verdict"] == analysis.SAMPLED_MISSING and c["proxy_verdict"] == "line enough"
+        assert a["by_budget"]["b"]["per_level"]["1"]["affine_vs_curve"]["verdict"] == analysis.SAMPLED_MISSING
+        assert not a["holm"][0]["line_enough"] and a["holm"][0]["verdict"] == analysis.SAMPLED_MISSING
     v = pipeline.sampled_verdict(_sampled(0.3, 0.8, False)["arms"], {1.0: 0.8}, 0.1, 0.5)
     assert not v["calibrated"] and math.isnan(v["calibration"]["affine"]["r"])  # a constant proxy has no correlation
     assert v["errors"]["affine|1"] == pytest.approx(0.5, abs=0.05) and v["errors"]["curve|1"] < 0.1

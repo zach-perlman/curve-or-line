@@ -1044,17 +1044,37 @@ def patch_sufficiency(a: dict[str, Any], patching: dict | None) -> dict[str, Any
     return {"passed": passed, "floor": (patching or {}).get("floor"), "note": note}
 
 
-def sampled_override(a: dict[str, Any], sampled: dict | None, budget: str, *, n_boot: int, seed: int) -> dict:
+SAMPLED_MISSING = "undetermined: sampled check missing"
+
+
+def sampled_override(
+    a: dict[str, Any], sampled: dict | None, budget: str, *, n_boot: int, seed: int, required: bool = False
+) -> dict:
     """A7: when the first-token proxy is not calibrated against sampled completions (pipeline.sampled_check), the
     sampled rate decides the primary pair at the primary `budget`: per level, compare |sampled rate - the level's
     measured rate| of affine vs curve on the same rows (clusters: the rows' clusters) at the sampled-unit margin
     (analysis.margin on the measured field), pooled at their mean; the pair's gates (edit scope, in-between,
     steerability, line hits target) stay those of the proxy analysis. The proxy's comparison is kept under "proxy".
-    Calibrated or no check: unchanged. Returns {"applied", "calibrated", "note"}; `a` is changed in place."""
+    Calibrated or no check: unchanged. `required` (the steer run had params.sampled, review 5): a missing or failed
+    check cannot leave the proxy verdicts standing: the primary pair's results at `budget` (pooled, per level, Holm)
+    become SAMPLED_MISSING and the return has "missing": True (exp14 leaves such runs out of Holm). Returns
+    {"applied", "calibrated", "note"}; `a` is changed in place."""
     if not sampled or sampled.get("error"):
+        note = "no sampled check" if not sampled else f"sampled check failed: {sampled['error']}"
+        if not required:
+            return {"applied": False, "note": note}
+        entry = a["by_budget"][budget]
+        for block in (entry["comparisons"], *entry.get("per_level", {}).values()):
+            c = block.get("affine_vs_curve", {})
+            if c.get("verdict") in RESULTS:
+                c.update(verdict=SAMPLED_MISSING, proxy_verdict=c["verdict"])
+        for x in a.get("holm", []):
+            if x["comparison"] == "affine_vs_curve" and x["budget"] == budget:
+                x.update(verdict=SAMPLED_MISSING, line_enough=False, line_better=False, curve_better=False)
         return {
             "applied": False,
-            "note": "no sampled check" if not sampled else f"sampled check failed: {sampled['error']}",
+            "missing": True,
+            "note": f"{note} (params.sampled set): the proxy verdicts cannot stand",
         }
     if sampled.get("calibrated"):
         return {"applied": False, "calibrated": True, "note": "proxy calibrated: the proxy verdicts stand"}

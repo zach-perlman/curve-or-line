@@ -490,7 +490,15 @@ def test_exp14_holm_across_rungs_and_models_and_gate_d(tmp_path):
         io.write_json(tmp_path / name / "done.json", {"status": "ok"})
         return str(tmp_path / name)
 
+    def unchecked(name: str, verdict: str, est: float) -> str:  # params.sampled set, no usable sampled.json
+        path = exp13_run(name, verdict, est, 0.9, 0.0001)
+        s = io.read_json(Path(path) / "summary.json")
+        io.write_json(Path(path) / "summary.json", {**s, "sampled": {"missing": True, "note": "sampled check failed"}})
+        return path
+
     runs = {
+        "confidence/qwen3.6-27b": unchecked("cq", "undetermined: sampled check missing", 0.4),
+        "confidence/gemma-4-31b-it": exp13_run("cg", "undetermined", -0.4, 0.9, 0.9),
         "budget/qwen3.6-27b": exp13_run("bq", "curve better", 0.3, 0.9, 0.001),
         "budget/gemma-4-31b-it": exp13_run("bg", "curve better", 0.25, 0.9, 0.002),
         "lists/qwen3.6-27b": exp13_run("lq", "line enough", 0.0, 0.03, 0.9),  # 0.03 fails Holm over 4
@@ -526,6 +534,9 @@ def test_exp14_holm_across_rungs_and_models_and_gate_d(tmp_path):
         rep({"verdict": "undetermined", "ci95": [0.1, 0.2]}, {"verdict": "gated", "ci95": [-0.2, -0.1]})
         == "not replicated"
     )
+    assert "confidence/qwen3.6-27b" not in s["holm"] and "confidence/qwen3.6-27b" in s["excluded"]
+    assert s["gate_D"]["confidence"]["result"] == "inconclusive"  # not "not replicated" from the opposite-sign CIs
+    assert "EXCLUDED" in (out / "note.md").read_text()
     assert "Gate D" in (out / "note.md").read_text()
 
 

@@ -253,6 +253,7 @@ def run_confirm(
         "readout": p["readout"],
         "gate_b": p.get("gate_b"),
         "confirmatory": bool(p.get("confirmatory_spec")),
+        "sampled_required": bool(p["sampled"]),  # exp13: without a usable sampled.json the proxy verdicts cannot stand
         "layer": layer,
         "task": task,
         "harvest": str(hdir),
@@ -310,7 +311,8 @@ def run_confirm(
 
 def sampled(ctx: pipeline.Ctx, h: pipeline.Harvest, out: dict, budgets: list[float], mg: dict, run_dir: Path) -> dict:
     """A7: the sampled check of a first-token proxy (pipeline.sampled_check) at the primary budget, to sampled.json;
-    a failure is recorded (exp13 then keeps the proxy verdicts and says the check is missing), never fatal."""
+    a failure is recorded, never fatal (the steering results are on disk); exp13 then reads the primary verdicts as
+    "undetermined: sampled check missing" (summary sampled_required) and exp14 leaves the run out of Holm."""
     named = analysis.budgets_of(budgets, out["anchor_kl"])
     name = analysis.primary(named, ctx.p["primary_budget"])
     try:
