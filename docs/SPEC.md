@@ -192,7 +192,8 @@ Prompting is an arm too, but it lives in the task (a prompt variant that states 
 `wilson(k, n)`, `cluster_bootstrap(values, clusters, stat, n_boot=10_000, seed, strata=None)`,
 `tost(ci90, sesoi) -> "equivalent" | "not equivalent"`,
 `superior(ci95_low, sesoi) -> bool`, `holm(pvals)`, `bh(pvals, q)`, `rogan_gladen(rate, sens, spec)`; fewer than 30
-clusters: the wider of the bootstrap and a t interval on cluster means decides (`small_g_ci`).
+clusters: the union [min lower, max upper] of the bootstrap and a t interval on cluster means decides
+(`small_g_ci`; review 5).
 
 ### geometry.py (port + extend /home/claude/curveline/geometry.py)
 Keep the validated functions (centroids with split-half, noise-corrected curvature index with structure test and

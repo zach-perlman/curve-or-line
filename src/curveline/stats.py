@@ -121,15 +121,19 @@ def small_g_ci(
     boot: tuple[float, float] | ArrayLike, values: ArrayLike, clusters: ArrayLike | None, level: float
 ) -> dict[str, Any]:
     """The interval to report and decide with: the bootstrap's `boot` (lo, hi), or with fewer than SMALL_G clusters
-    the t interval on cluster means (t_cluster_ci) if that is wider. {"ci", "method", "boot", "t", "n_clusters"}."""
+    the union of it and the t interval on cluster means (t_cluster_ci), [min lower, max upper], so neither bound is
+    tighter than either method's (review 5: picking the wider interval by width could raise the lower bound).
+    {"ci", "method", "boot", "t", "n_clusters"}."""
     b = [float(x) for x in np.asarray(boot, float)]
     g = len(_cluster_means(values, clusters))
     out: dict[str, Any] = {"ci": b, "method": "bootstrap", "boot": b, "t": None, "n_clusters": g}
     if g < SMALL_G:
         _, lo, hi = t_cluster_ci(values, clusters, level)
         out["t"] = [lo, hi]
-        if math.isfinite(hi - lo) and hi - lo > b[1] - b[0]:
-            out.update(ci=[lo, hi], method=f"t (G = {g} < {SMALL_G})")
+        if math.isfinite(hi - lo) and (lo < b[0] or hi > b[1]):
+            u = [min(lo, b[0]), max(hi, b[1])]
+            how = "t" if u == [lo, hi] else "t+bootstrap union"
+            out.update(ci=u, method=f"{how} (G = {g} < {SMALL_G})")
     return out
 
 

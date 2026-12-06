@@ -872,3 +872,11 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
 - exp13 params.correction (refusal): exp08's run with guard_accuracy.json -> summary.json guard_correction
   {targets: {level: raw, corrected, corrected_pooled}, sampled: {arm|level: ...}} (analysis.guard_correction; levels
   matched by index; verdicts unchanged).
+
+## [review 5] (6 Dec 2026)
+
+### stats-geometry
+- 6 Dec 2026, stats.small_g_ci: below SMALL_G clusters the interval is the union [min lower, max upper] of the
+  bootstrap and the t interval on cluster means, not the wider of the two by width (the wider one could have the
+  higher lower bound, the bound "curve better" reads). method: "bootstrap" (t inside it), "t (G = g < 30)" (t
+  contains it) or "t+bootstrap union (G = g < 30)".
