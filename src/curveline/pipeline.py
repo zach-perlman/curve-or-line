@@ -1291,20 +1291,50 @@ def abstain_scorer(items: Sequence[Item], comps: Sequence[Sequence[str]]) -> np.
     return np.array([np.mean([abstains(it, c) for c in cs]) for it, cs in zip(items, comps, strict=True)])
 
 
-def sampled_target(ctx: Ctx, h: Harvest, field_: str, held: Sequence[float]) -> dict[str, Any]:
+def sampled_margin(ctx: Ctx, h: Harvest, factor: float = 0.5) -> dict[str, Any] | None:
+    """The sampled-unit margins (A7), frozen by the pick like the proxy's (review 5): analysis.margin on the item field
+    params.sampled.target_field (e.g. levels.measured_value, meta.abstain_rate) over the DEV training-level rows only,
+    per held-out level `factor` x its step to the nearest training level, pooled = their mean. None when the readout is
+    not a first-token proxy or params.sampled names no target_field; margin None (noted) when the field is missing."""
+    cfg = ctx.p.get("sampled") or {}
+    if ctx.p["readout"] not in ("p_refuse", "p_abstain") or not cfg.get("target_field"):
+        return None
+    m = h.split["dev"] & h.split["train"]
+    try:
+        vals = item_field(ctx.items, [h.rows[i] for i in np.flatnonzero(m)], cfg["target_field"]).astype(float)
+    except (ValueError, TypeError) as e:  # as sampled_target: no target field, so the sampled rate cannot decide
+        return {"field": cfg["target_field"], "margins": {}, "margin": None, "note": f"no target: {e}"}
+    mg = margin(vals, h.levels[m], h.split["train_levels"], factor, "behaviour", h.split["heldout_levels"])
+    return {"field": cfg["target_field"], "margins": mg["per_level"], "margin": mg["value"], "factor": factor,
+            "n_rows": mg["n_rows"], "rows": "dev training-level rows"}  # fmt: skip
+
+
+def sampled_target(
+    ctx: Ctx, h: Harvest, field_: str, held: Sequence[float], frozen: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Each held-out level's measured rate (the item field `field_`, e.g. levels.measured_value or meta.abstain_rate,
-    averaged over every harvested row there) and its sampled-unit margins (analysis.margin on that field)."""
+    averaged over every harvested row there: the steering target, as table_of's is) and its sampled-unit margins:
+    `frozen` (the pick's sampled_margin, on dev rows), else (explore) sampled_margin here, never test rows."""
     try:
         vals = item_field(ctx.items, h.rows, field_).astype(float)
     except (ValueError, TypeError) as e:
         return {"note": f"no target: {e}"}
-    mg = margin(vals, h.levels, h.split["train_levels"], 0.5, "behaviour", held)
+    mg = frozen or sampled_margin(ctx, h) or {}
     target = {float(x): float(np.nanmean(vals[h.levels == x])) for x in held if (h.levels == x).any()}
-    return {"field": field_, "target": target, "margins": mg["per_level"], "margin": mg["value"]}
+    margins = {float(k): v for k, v in (mg.get("margins") or {}).items()}
+    return {"field": field_, "target": target, "margins": margins, "margin": mg.get("margin"),
+            "margin_from": "the pick (dev rows)" if frozen else "dev rows, here"}  # fmt: skip
 
 
 def sampled_check(
-    ctx: Ctx, h: Harvest, out: dict[str, Any], budget: float, *, sesoi: float | None, scorer: Any = None
+    ctx: Ctx,
+    h: Harvest,
+    out: dict[str, Any],
+    budget: float,
+    *,
+    sesoi: float | None,
+    scorer: Any = None,
+    frozen: dict[str, Any] | None = None,
 ) -> dict | None:
     """A7, for first-token proxy readouts (p_refuse, p_abstain; params.sampled = {rows, n, max_new_tokens,
     temperature, target_field, min_r}): on `rows` of confirm's eval rows (spread over levels), n sampled completions
@@ -1322,7 +1352,7 @@ def sampled_check(
     idx = per_level(levels_of(rows), cfg.get("rows", 100), ctx.seed, total=True)
     items = [ctx.items[rows[i].item] for i in idx]
     tgt: dict[str, Any] = (
-        sampled_target(ctx, h, cfg["target_field"], held) if cfg.get("target_field") else {"note": "no target"}
+        sampled_target(ctx, h, cfg["target_field"], held, frozen) if cfg.get("target_field") else {"note": "no target"}
     )
     kw = {"n": int(cfg.get("n", 4)), "max_new_tokens": int(cfg.get("max_new_tokens", 64)),
           "temperature": float(cfg.get("temperature", 1.0)), "seed": ctx.seed, "bs": int(cfg.get("bs", p["bs"]))}  # fmt: skip

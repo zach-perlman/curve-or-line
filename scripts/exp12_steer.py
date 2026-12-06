@@ -71,9 +71,14 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
         raise ValueError(f"params.layer {p['layer']} differs from {pdir}/chosen_layer.json layer {chosen['layer']}")
     if p["n_eval"] is None and chosen.get("n_eval") is None:
         raise ValueError(f"params.n_eval is null but {pdir}/chosen_layer.json froze no n_eval")
+    proxy = p["readout"] in ("p_refuse", "p_abstain") and (p["sampled"] or {}).get("target_field")
+    if proxy and not chosen.get("sampled_margin"):
+        raise ValueError(f"params.sampled.target_field is set but {pdir}/chosen_layer.json froze no sampled_margin: "
+                         "the pick spec needs params.sampled.target_field too")  # fmt: skip
     return {"harvest": Path(chosen["harvest"]), "geometry": Path(chosen["geometry"]), "pick": pdir,
             "margin": chosen.get("margin"), "n_eval": chosen.get("n_eval"), "snap": chosen.get("snap"),
-            "k_pca": chosen.get("k_pca"), "k_forced": chosen.get("k_forced")}  # fmt: skip
+            "k_pca": chosen.get("k_pca"), "k_forced": chosen.get("k_forced"),
+            "sampled_margin": chosen.get("sampled_margin")}  # fmt: skip
 
 
 def pick_inputs(p: dict) -> dict[str, Path]:
@@ -119,6 +124,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
     snap = pipeline.choose_snap(ctx, h, rule["layer"], kl=kl)
     out.update(sizing=size, snap=snap, size_kl={"value": kl, "how": how, "dev_anchor": anchor})
     k = pipeline.curve_k(ctx, h, rule["layer"])
+    sampled_mg = pipeline.sampled_margin(ctx, h, spec.sesoi.get("half_gap", 0.5))  # A7's margins, dev rows
     io.write_json(
         run_dir / "chosen_layer.json",
         {
@@ -136,6 +142,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "sizing": size,
             "size_kl": out["size_kl"],  # the budget sizing and snap used: the dev anchor, else 0.2 nats
             "snap": snap,  # snap's neighbour per confirm target, chosen on dev rows
+            "sampled_margin": sampled_mg,  # first-token proxies: the sampled-unit margins on dev rows (else None)
         },
     )
     io.write_json(run_dir / "pick.json", out)
@@ -322,18 +329,28 @@ def run_confirm(
         summary["discreteness"] = {"status": "error", "error": disc["error"]}
     io.write_json(run_dir / "discreteness.json", disc)
     if p["sampled"]:
-        summary["sampled"] = sampled(ctx, h, out, budgets, inputs["margin"], run_dir)
+        summary["sampled"] = sampled(ctx, h, out, budgets, inputs["margin"], run_dir, inputs.get("sampled_margin"))
     io.write_json(run_dir / "summary.json", summary)
 
 
-def sampled(ctx: pipeline.Ctx, h: pipeline.Harvest, out: dict, budgets: list[float], mg: dict, run_dir: Path) -> dict:
+def sampled(
+    ctx: pipeline.Ctx,
+    h: pipeline.Harvest,
+    out: dict,
+    budgets: list[float],
+    mg: dict,
+    run_dir: Path,
+    frozen: dict | None = None,
+) -> dict:
     """A7: the sampled check of a first-token proxy (pipeline.sampled_check) at the primary budget, to sampled.json;
     a failure is recorded, never fatal (the steering results are on disk); exp13 then reads the primary verdicts as
     "undetermined: sampled check missing" (summary sampled_required) and exp14 leaves the run out of Holm."""
     named = analysis.budgets_of(budgets, out["anchor_kl"])
     name = analysis.primary(named, ctx.p["primary_budget"])
     try:
-        samp = pipeline.sampled_check(ctx, h, out, named[name], sesoi=mg.get("value")) or {"note": "not a proxy"}
+        samp = pipeline.sampled_check(ctx, h, out, named[name], sesoi=mg.get("value"), frozen=frozen) or {
+            "note": "not a proxy"
+        }
     except Exception as e:  # recorded, never fatal
         get_logger("exp12_steer").warning(f"sampled check failed: {type(e).__name__}: {e}")
         samp = {"error": f"{type(e).__name__}: {e}"}

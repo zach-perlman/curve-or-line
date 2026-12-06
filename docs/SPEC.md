@@ -318,7 +318,8 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   curve_shuffled does not do worse than the curve (lower 95% bound of their error difference <= 0), that budget's
   results become "invalid: shuffled curve not worse". Discreteness is reported beside every curve verdict ("curve
   better (discrete-like)": the comparison's label; never gating). First-token proxies (p_refuse, p_abstain) are
-  checked against sampled completions (params.sampled, A7): uncalibrated, the sampled rate decides; with
+  checked against sampled completions (params.sampled, A7): uncalibrated, the sampled rate decides (at sampled-unit
+  margins frozen by the pick on dev rows); with
   params.sampled set but no usable sampled check (missing or failed), the primary verdicts read "undetermined:
   sampled check missing" and exp14 leaves the run out of Holm and Gate D, loudly (review 5). Refusal: with
   hand labels (exp13 params.correction: exp08's guard_accuracy.json) Rogan-Gladen corrected rates per level and per

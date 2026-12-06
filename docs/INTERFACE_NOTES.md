@@ -913,3 +913,10 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   run raises. The forced off-line PC (k >= 2, else curve == affine) stays; span_k / curve_k return "k_forced"
   (n_above == 0). chosen_layer.json "k_forced" -> exp12 confirm_inputs / summary.json "k_forced" -> exp13
   summary.json "k_forced" and a gate-note line ("degenerate comparison").
+- 6 Dec 2026, A7's sampled-unit margins are frozen by the pick on DEV training-level rows, like the proxy's:
+  pipeline.sampled_margin(ctx, h, factor) (readout p_refuse / p_abstain with params.sampled.target_field) ->
+  chosen_layer.json "sampled_margin" {field, margins, margin, factor, n_rows}; confirm_inputs carries it (and raises
+  if params.sampled.target_field is set but the pick froze none); sampled_check(..., frozen=) / sampled_target(...,
+  frozen) use it; explore computes it on dev rows on the spot. The target (each held-out level's measured rate over
+  every harvested row) is unchanged. The four confidence / refusal pick specs gain params.sampled {target_field}
+  (never run: editable).

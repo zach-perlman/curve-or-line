@@ -837,6 +837,33 @@ def test_pick_sizes_the_confirm_and_chooses_snap_on_dev_rows(monkeypatch):
     assert snap == {"1": "snap_lo", "4": "snap_lo"}
 
 
+def test_sampled_unit_margins_are_frozen_on_dev_rows():
+    """Review 5: the sampled-unit margins (they decide when the proxy is uncalibrated) were computed at confirm time
+    from every harvested row, test rows included; the pick now freezes them on dev training-level rows."""
+    lv = np.repeat(np.arange(7.0), 10)
+    dev = np.arange(70) % 2 == 1
+    rate = np.where(dev, 0.1 * lv, 0.9 - 0.1 * lv)  # test rows: a different (reversed) behaviour step
+    items = {f"r{i}": Item(id=f"r{i}", task="refusal", template="t", text="x",
+                           levels={"bin": float(q), "measured_value": float(v)}, level_key="bin")
+             for i, (q, v) in enumerate(zip(lv, rate, strict=True))}  # fmt: skip
+    rows = [prompts.Row(f"r{i}", f"r{i}", "t", "decision", float(q), [1]) for i, q in enumerate(lv)]
+    split = {"train_levels": [0.0, 2.0, 3.0, 5.0, 6.0], "heldout_levels": [1.0, 4.0], "extrap_level": None,
+             "train": ~np.isin(lv, [1.0, 4.0]), "test": ~dev, "dev": dev}  # fmt: skip
+    h = pipeline.Harvest(rows, [], [], {}, {}, {}, split)
+    p = {**pipeline.DEFAULTS, "readout": "p_refuse", "sampled": {"target_field": "levels.measured_value"}}
+    ctx = pipeline.Ctx(None, None, QWEN, items, p, 0)
+    frozen = pipeline.sampled_margin(ctx, h)
+    m = split["dev"] & split["train"]
+    want = analysis.margin(rate[m], lv[m], split["train_levels"], 0.5, "behaviour", split["heldout_levels"])
+    assert frozen is not None and frozen["margins"] == want["per_level"] and frozen["margin"] == want["value"]
+    everyone = analysis.margin(rate, lv, split["train_levels"], 0.5, "behaviour", split["heldout_levels"])
+    assert everyone["value"] != pytest.approx(frozen["margin"])  # what the confirm used to compute
+    t = pipeline.sampled_target(ctx, h, "levels.measured_value", [1.0, 4.0], frozen)
+    assert t["margins"] == frozen["margins"] and t["margin_from"] == "the pick (dev rows)"
+    assert pipeline.sampled_target(ctx, h, "levels.measured_value", [1.0, 4.0])["margin"] == frozen["margin"]
+    assert pipeline.sampled_margin(pipeline.Ctx(None, None, QWEN, items, {**p, "readout": "p_call"}, 0), h) is None
+
+
 def test_per_level_margins_and_the_in_between_test():
     lv = np.repeat([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 40)
     cl = np.arange(len(lv))
