@@ -318,9 +318,12 @@ def test_linear_score_null_p_is_conservative_with_nan(monkeypatch: pytest.Monkey
     ds = _data("line", 5, 20, 8.0, 0)
     draws = iter([0.1, np.nan, 0.3, np.nan] * 2)
     monkeypatch.setattr(G, "_kappa_for_labels", lambda *a, **k: next(draws))
-    kw = {"n_null": 4, "n_splits": 2, "seed": 0}
-    assert G.linear_score_null(ds["X"], ds["q"], kappa_obs=float("nan"), **kw)["p"] == 1.0
-    assert G.linear_score_null(ds["X"], ds["q"], kappa_obs=0.2, **kw)["p"] == pytest.approx(4 / 5)  # 0.3 + two nan
+
+    def p(kappa_obs: float) -> float:
+        return G.linear_score_null(ds["X"], ds["q"], kappa_obs=kappa_obs, n_null=4, n_splits=2, seed=0)["p"]
+
+    assert p(float("nan")) == 1.0
+    assert p(0.2) == pytest.approx(4 / 5)  # 0.3 + two nan
 
 
 @pytest.mark.parametrize("nested", [True, False])
