@@ -198,7 +198,8 @@ clusters: the union [min lower, max upper] of the bootstrap and a t interval on 
 
 ### geometry.py (port + extend /home/claude/curveline/geometry.py)
 Keep the validated functions (centroids with split-half, noise-corrected curvature index with structure test and
-line-null, linear-score null, tangent profile (descriptive), organisation tests incl. additive f(N)+g(k) vs r,
+line-null (review 5: every null replicate re-estimates the noise correction, from item sign-flipped residuals and fresh
+split halves), linear-score null, tangent profile (descriptive), organisation tests incl. additive f(N)+g(k) vs r,
 line+hinge, power analysis, whitening on separate reference activations, weak-signal guard). Expose a single
 `analyse(acts, levels, clusters, *, nuisance=None, reference=None, weights=None, seed) -> dict` that returns
 everything the gate note and explorer need as plain JSON-able values. Centroids and split-half noise are dense

@@ -170,6 +170,24 @@ def make_dataset(case: str, L: int, n: int, snr: float, rng: np.random.Generator
     return out
 
 
+def make_clustered(
+    case: str, L: int, n_clusters: int, rows: int, snr: float, rng: np.random.Generator, d: int = D
+) -> dict[str, Any]:
+    """dict(X, q, clusters): every cluster (template) spans every level with `rows` rows per level; a cluster offset
+    (std 8 in 3 directions) and a cluster-specific slope deviation (std 0.4 in 3 other directions, times the centred
+    level position: the truth stays a line for case 'line') shared by the cluster's rows, plus the usual noise."""
+    t = np.linspace(0, 10, L)
+    nuis = basis(rng, len(NUIS_STD), d)
+    M = scale_to_snr(shape_centroids(case, t, rng, d), snr)
+    dirs = basis(rng, 6, d)
+    cl = np.repeat(np.arange(n_clusters), L * rows)
+    q = np.tile(np.repeat(np.arange(L), rows), n_clusters)
+    off = (rng.standard_normal((n_clusters, 3)) * 8.0) @ dirs[:3]
+    slope = (rng.standard_normal((n_clusters, 3)) * 0.4) @ dirs[3:]
+    X = M[q] + off[cl] + (t[q] - t.mean())[:, None] * slope[cl] + noise(rng, len(q), nuis)
+    return {"X": X, "q": q, "clusters": cl}
+
+
 def true_kappa(case: str, L: int, rng: np.random.Generator) -> float:
     """Population κ of a planted shape (0 for confounded lines, nan where undefined)."""
     if case in ("noise", "hetero"):
@@ -208,6 +226,21 @@ def _fast_run(args: tuple) -> dict[str, Any]:
         "end_verdict": None if r_end is None else r_end.verdict,
         "end_kappa": float("nan") if r_end is None else r_end.kappa,
     }
+
+
+def _few_run(args: tuple) -> bool:
+    """One dataset with few items per level ("items": one-row items nested in levels) or few clusters spanning every
+    level ("clusters": 2 rows per cluster and level) -> called curved? (fast analysis, d = 128)."""
+    kind, case, size, seed, n_null = args
+    rng = np.random.default_rng(seed)
+    if kind == "items":
+        ds = make_dataset(case, 7, size, 16.0, rng, d=128)
+        X, q, cl = ds["X"], ds["q"], None
+    else:
+        ds = make_clustered(case, 7, size, 2, 16.0, rng, d=128)
+        X, q, cl = ds["X"], ds["q"], ds["clusters"]
+    r = G.curvature_test(X, q, cl, n_perm=0, n_boot=0, n_linear_null=0, n_line_null=n_null, seed=seed)
+    return r.verdict == "curved"
 
 
 def _main_row(args: tuple) -> dict[str, Any]:
@@ -476,6 +509,30 @@ def exp_fpr(cfg: dict[str, Any], log: Log) -> list[dict[str, Any]]:
     return out
 
 
+def exp_few(cfg: dict[str, Any], log: Log) -> list[dict[str, Any]]:
+    """B4: 'curved' on a planted line (FPR) and arc (power) with few items or clusters per level (review 5)."""
+    reps = cfg["reps_few"]
+    log(f"\n## B4. Few items or clusters per level ({reps} datasets per cell, L=7, d=128, SNR=16, alpha=0.05)\n")
+    log(
+        "items: one-row items nested in levels; clusters: every cluster spans every level (2 rows per level), with a "
+        "shared offset and slope deviation (make_clustered). Planted line: P(curved) is the false-positive rate; "
+        "planted arc (bend30, true kappa 0.3): power. The line-null re-estimates the noise correction per replicate.\n"
+    )
+    log("| design | n | P(curved), line (FPR) | P(curved), arc (power) |")
+    log("|---|---|---|---|")
+    out = []
+    for j, (kind, size) in enumerate(cfg["few_grid"]):
+        rates = []
+        for case in ("line", "bend30"):
+            args = [(kind, case, size, 1_000_000 + 10_000 * j + s, cfg["n_null"]) for s in range(reps)]
+            rates.append(float(np.mean(pmap(_few_run, args, cfg["jobs"]))))
+        out.append({"design": kind, "n": size, "fpr": rates[0], "power": rates[1]})
+        se = np.sqrt(max(rates[0] * (1 - rates[0]), 0.05 * 0.95) / reps)
+        label = "items / level" if kind == "items" else "clusters"
+        log(f"| {label} | {size} | {rates[0]:.3f} (se {se:.3f}) | {rates[1]:.3f} |")
+    return out
+
+
 def exp_whiten(cfg: dict[str, Any], log: Log) -> list[dict[str, Any]]:
     """B2: whitening spiked noise directions with a whitener estimated on reference activations."""
     reps = cfg["reps_whiten"]
@@ -665,10 +722,7 @@ def exp_structure(cfg: dict[str, Any], log: Log) -> dict[str, Any]:
     """G: structure-test calibration on pure noise."""
     reps = cfg["reps_struct"]
     log(f"\n## G. Structure test on pure noise ({reps} datasets per L, n=100 items/level)\n")
-    log(
-        "| L | P(p<.05), split-half sign-flip null (n_perm=0) | P(p<.05), shuffled-label null (199 perms) "
-        "| P(verdict curved) |"
-    )
+    log("| L | P(p<.05), sign-flip null (n_perm=0) | P(p<.05), shuffled-label null (199 perms) | P(verdict curved) |")
     log("|---|---|---|---|")
     out = {}
     for L in (11, 5):
@@ -691,6 +745,8 @@ FULL: dict[str, Any] = {
     "fpr_grid": [(c, L, s) for c in ("line", "log") for L in (11, 5) for s in (1.0, 4.0, 16.0)]
     + [("noise", 11, 0.0), ("noise", 5, 0.0)]
     + [(c, 11, 4.0) for c in ("confound_raw", "confound_residfirst", "confound_resid", "confound_decor")],
+    "reps_few": 300,
+    "few_grid": [(k, n) for k, ns in (("items", (3, 6, 20)), ("clusters", (6, 12, 22, 60))) for n in ns],
     "reps_whiten": 150,
     "reps_grouped": 150,
     "reps_power": 30,
@@ -715,6 +771,8 @@ QUICK: dict[str, Any] = {
     "reps_fpr": 8,
     "fpr_grid": [("line", 11, 4.0), ("log", 5, 4.0), ("noise", 11, 0.0)]
     + [(c, 11, 4.0) for c in ("confound_raw", "confound_residfirst", "confound_resid")],
+    "reps_few": 8,
+    "few_grid": [("items", 3), ("clusters", 6), ("clusters", 22)],
     "reps_whiten": 8,
     "reps_grouped": 8,
     "reps_power": 6,
@@ -730,6 +788,7 @@ QUICK: dict[str, Any] = {
 EXPERIMENTS: dict[str, Callable[[dict[str, Any], Log], Any]] = {
     "main": exp_main,
     "fpr": exp_fpr,
+    "few": exp_few,
     "whiten": exp_whiten,
     "grouped": exp_grouped,
     "power": exp_power,

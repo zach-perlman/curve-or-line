@@ -321,3 +321,39 @@ def test_linear_score_null_p_is_conservative_with_nan(monkeypatch: pytest.Monkey
     kw = {"n_null": 4, "n_splits": 2, "seed": 0}
     assert G.linear_score_null(ds["X"], ds["q"], kappa_obs=float("nan"), **kw)["p"] == 1.0
     assert G.linear_score_null(ds["X"], ds["q"], kappa_obs=0.2, **kw)["p"] == pytest.approx(4 / 5)  # 0.3 + two nan
+
+
+@pytest.mark.parametrize("nested", [True, False])
+def test_vectorised_halves_and_noise_coefficients_match_the_scalar_ones(nested: bool) -> None:
+    rng = np.random.default_rng(0)
+    if nested:  # 3-5 one- or two-row items per level
+        q = np.repeat(np.arange(5), [3, 4, 5, 3, 4])
+        items = np.arange(len(q))
+        items[1] = items[0]  # a two-row item
+    else:  # items spanning levels
+        items = np.repeat(np.arange(8), 5)
+        q = np.tile(np.arange(5), 8)
+    design = G._design(q, items)
+    w = rng.uniform(0.5, 2.0, design.J)
+    cells, rep = np.unique(design.ii * design.L + design.li, return_index=True)
+    item_c, level_c = cells // design.L, cells % design.L
+    for _ in range(5):
+        h = G._draw_halves(design, w, rng)
+        got = G._noise_coef_cells(design, w, h[None], item_c, level_c)[0]
+        np.testing.assert_allclose(got, G._noise_coef(design, w, h)[rep], rtol=1e-12)
+    H = G._draw_halves_many(design, w, rng, 200)
+    a = G._item_level_counts(design, w)
+    assert np.all(((H == 1) @ a > 0) & ((H == -1) @ a > 0)) and set(np.unique(H)) == {-1, 1}
+    if nested:  # each level split as evenly as possible
+        lv = np.zeros(design.J, int)
+        lv[design.ii] = design.li
+        n_a = np.stack([(H[:, lv == k] == 1).sum(1) for k in range(design.L)], 1)
+        n_l = np.bincount(lv)
+        assert np.all((n_a == n_l // 2) | (n_a == n_l - n_l // 2))
+
+
+def test_line_null_is_not_anticonservative_with_three_items_per_level() -> None:
+    """Review 5: with 3 one-row items per level the line-null that reused the observed noise correction called 14% of
+    planted lines curved (nominal 5%); re-estimating the correction in every replicate fixes that."""
+    curved = [_fast(_data("line", 7, 3, 16.0, 500 + s), s, n_line_null=100).verdict == "curved" for s in range(80)]
+    assert np.mean(curved) <= 0.075

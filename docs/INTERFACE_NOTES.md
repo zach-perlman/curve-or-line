@@ -908,3 +908,24 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   pairs (lower middle for an even count; a direction unreached at any target ranks last), not the per-pair median
   over directions (a composite no direction achieves). The arm's status, lam and errors are that direction's; arms
   entry directions gains "chosen" (its index).
+- 6 Dec 2026, geometry._line_null: every null replicate RE-ESTIMATES the noise correction. Replicate b = the rank-1
+  line (calibrated as before) plus noise from the level-centred residuals with each item's sign flipped at random
+  (wild cluster bootstrap; a cell's residual sum is scaled by 1/sqrt(1 - its share of the level's weight)), then
+  centroids and a noise stack from null_splits = 8 fresh split halves (_draw_halves_many, _noise_coef_cells) and the
+  same corrected statistic as the observed data (_curv_batch now takes one noise stack per replicate). Vectorised
+  over (item, level) cells, in coordinates of the span of the cell residuals and u (Gram eigendecomposition). The
+  old null reused the observed correction for every replicate and so left out its variance. p_signflip (structure
+  without permutations) and p_line now use the sign-flipped residual noise instead of fresh split-half draws. With
+  a nuisance the residuals are those of the joint level + nuisance fit; the null does not refit the nuisance per
+  half. validate_geometry B4 (new; L=7, d=128, SNR 16, 300 datasets per cell, alpha 0.05), P(curved) on a planted
+  line, before -> after: 3 / 6 / 20 one-row items per level 0.137 / 0.107 / 0.087 -> 0.013 / 0.047 / 0.063;
+  6 / 12 / 22 / 60 clusters spanning all levels 0.127 / 0.060 / 0.073 / 0.050 -> 0.020 / 0.033 / 0.053 / 0.040.
+  Power on the planted arc (bend30): 3 / 6 / 20 items 0.277 / 0.470 / 1.000 -> 0.037 / 0.353 / 1.000; 6 clusters
+  0.937 -> 0.657; 12, 22, 60 clusters 1.000 -> 1.000 (the old power at few units was partly its excess FPR). 32 null
+  splits instead of 8 changed little (3 items 0.013 / 0.047, 6 items 0.043 / 0.340, 6 clusters 0.020 / 0.657).
+  Runtime at d = 5120, 1000 line-null draws, one process: 22 clusters x 7 levels x 10 rows 7.2 s -> 0.4 s; 700
+  one-row items 7.8 s -> 2.2 s; 2100 one-row items 7.4 s -> 18.1 s. Whole analyse(n_null = n_boot = 1000): 109 s
+  -> 50 s and 133 s -> 106 s.
+  Other sections rerun at 100 datasets per cell (B, G) / 60 (B3), before -> after: B even line L 11 SNR 4 0.060 ->
+  0.050, log line L 5 0.050 -> 0.060, pure noise 0.010 -> 0.000, nuisance inside 0.030 -> 0.030; G sign-flip
+  structure test on pure noise L 11 / 5 0.050 / 0.050 -> 0.060 / 0.040; B3 items spanning levels 0.067 -> 0.033.
