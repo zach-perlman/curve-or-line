@@ -926,3 +926,6 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
 - (6 Dec) budget.NUMBER_WORDS: pseudo_word redraws any nonce word that starts with a number word or ordinal (seed 0,
   200k draws before: "five", "seven", "second", and words starting zero/nine/five/ten/four/nil/dozen). Background
   and output notes lose "first", "second" and "last" (four sentences reworded); "a few" and "several" stay.
+- (6 Dec) infra/setup_box.sh reads HF_HOME and UV_CACHE_DIR from .env when the shell does not set them, before
+  choosing defaults, so a re-run keeps .env's cache locations instead of rewriting them to $PERSIST/hf and
+  $PERSIST/uv-cache (order: shell, then .env, then the default).
