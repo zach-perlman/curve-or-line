@@ -6,8 +6,8 @@ appends {"role": "assistant", "tool_calls": [...]} and {"role": "tool"} messages
 is the tool-call message's content (Qwen: rendered before the call), except for Gemma 4, whose template renders content
 after the tool results and closes the turn there, leaving the next prompt outside any model turn: there it is a
 separate assistant message before the tool-call message, which the template continues in the same model turn
-(`text<|tool_call>...<tool_response|>`, as the model wrote it, minus surrounding whitespace). An episode ends at a final answer
-(a turn without a tool call), at max_steps, or (stop_over_budget) at the first call past the budget.
+(`text<|tool_call>...<tool_response|>`, as the model wrote it, minus surrounding whitespace). An episode ends at a
+final answer (a turn without a tool call), at max_steps, or (stop_over_budget) at the first call past the budget.
 
 Conventions
 - Tool-call formats; parse_tool_call accepts all of them, with or without the special markers (a decode that skips
