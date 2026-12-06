@@ -2,7 +2,11 @@
 
 Each step renders an episode's messages with chat.render (the model's own template, thinking off), generates until
 the end of the first tool call or the end of the turn, parses the call, runs the item's deterministic local tool and
-appends {"role": "assistant", "tool_calls": [...]} and {"role": "tool"} messages. An episode ends at a final answer
+appends {"role": "assistant", "tool_calls": [...]} and {"role": "tool"} messages. Text the model wrote before the call
+is the tool-call message's content (Qwen: rendered before the call), except for Gemma 4, whose template renders content
+after the tool results and closes the turn there, leaving the next prompt outside any model turn: there it is a
+separate assistant message before the tool-call message, which the template continues in the same model turn
+(`text<|tool_call>...<tool_response|>`, as the model wrote it, minus surrounding whitespace). An episode ends at a final answer
 (a turn without a tool call), at max_steps, or (stop_over_budget) at the first call past the budget.
 
 Conventions
@@ -200,6 +204,7 @@ class _Episode:
     final: str | None = None
     done: bool = False
     outputs: list[str] = field(default_factory=list)
+    gemma4: bool = False  # Gemma 4's template: text before a call is its own assistant message (module docstring)
 
     @property
     def N(self) -> int:
@@ -229,8 +234,12 @@ class _Episode:
         self.malformed += call.malformed
         cid = f"call_{self.calls:03d}"
         result = PARSE_ERROR if call.malformed else self.env(call.name, call.arguments)
+        prefix = call.prefix.strip()
+        if prefix and self.gemma4:  # Gemma 4 writes content AFTER the results: before the call goes as its own message
+            self.messages.append({"role": "assistant", "content": prefix})
+            prefix = ""
         self.messages += [
-            {"role": "assistant", "content": call.prefix.strip(),
+            {"role": "assistant", "content": prefix,
              "tool_calls": [{"id": cid, "type": "function", "function": {"name": call.name, "arguments": call.arguments}}]},
             {"role": "tool", "tool_call_id": cid, "name": call.name, "content": result + self.counter()},
         ]  # fmt: skip
@@ -285,7 +294,7 @@ def run_episodes(
         raise ValueError("agent items must not carry a prefill")
     _, end = readouts.tool_call_markers(tok, spec)
     stops = [end, GEMMA_RESPONSE] if spec.family == "gemma4" else [end]
-    eps = [_Episode(it, tool_env(it), [dict(m) for m in it.msgs]) for it in items]
+    eps = [_Episode(it, tool_env(it), [dict(m) for m in it.msgs], gemma4=spec.family == "gemma4") for it in items]
     base = [chat.encode(tok, spec, chat.render(tok, spec, it)) for it in items]
     for step in range(max_steps):
         active = [i for i, e in enumerate(eps) if not e.done]

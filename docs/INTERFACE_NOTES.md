@@ -890,3 +890,12 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   test_chat.py::test_gemma4_hub_template_block_only_where_a_model_turn_opens,
   ::test_gemma4_tool_final_prompt_must_end_inside_the_open_model_turn; test_real_chat_templates updated (model-marked,
   not run on the VPS).
+- (6 Dec 2026) agent.run_episodes, Gemma 4 only: text the model writes before a tool call becomes its own assistant
+  message ahead of the tool-call message (content ""), instead of the tool-call message's `content`. Gemma 4's
+  template renders a tool-call message's content after the tool results and closes the turn (`...<tool_response|>Let
+  me look.<turn|>\n`), and its generation prompt then opens no turn, so the next step's prompt sat outside any model
+  turn (chat.render now raises on that). The template's own continuation rule (consecutive assistant messages are one
+  model turn) renders the separate message as `<|turn>model\nLet me look.<|tool_call>...<tool_response|>`, in the
+  order the model wrote it (whitespace around the text trimmed, as before). Dropping the text was the other option;
+  it would hide what the model wrote from its own next prompt. Qwen unchanged. Test:
+  test_agent.py::test_gemma4_text_before_a_call_keeps_the_next_prompt_in_the_model_turn.

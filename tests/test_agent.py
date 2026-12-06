@@ -11,7 +11,7 @@ from curveline.hooks import Edit
 from curveline.models import MODELS
 from curveline.tasks import budget
 
-QWEN = MODELS["qwen3.5-0.8b"]
+QWEN, GEMMA4 = MODELS["qwen3.5-0.8b"], MODELS["gemma-4-31b-it"]
 
 
 @pytest.fixture(scope="module")
@@ -150,3 +150,25 @@ def test_run_episodes_on_a_tiny_model_with_identity_edits(items):
     assert all(r["steps"] >= 1 and json.dumps(r["messages"]) for r in clean)
     with pytest.raises(ValueError, match="prefill"):
         agent.run_episodes(model, tok, QWEN, [type(chosen[0])(**{**chosen[0].__dict__, "prefill": "x"})], max_steps=1)
+
+
+def test_gemma4_text_before_a_call_keeps_the_next_prompt_in_the_model_turn(items, monkeypatch):
+    """Review 5: Gemma 4's template renders a tool-call message's content after the results and closes the turn, so
+    the next prompt opened no model turn (...<tool_response|>Let me look.<turn|>\\n). The text before the call is now
+    its own assistant message, which the template continues in the same turn."""
+    tok = tiny.tokenizer("gemma4_hub")
+    it = pick(items, variant="chain", regime="budget", cue="stated", N=3, k=1)
+    f = it.tools[0]["function"]
+    name, key = f["name"], f["parameters"]["required"][0]
+    call = f'<|tool_call>call:{name}{{{key}:<|"|>zz-top<|"|>}}<tool_call|>'
+    fake = Scripted(["Let me look.\n" + call, "Done."])
+    monkeypatch.setattr(agent.generate, "generate", fake)
+    r = agent.run_episodes(None, tok, GEMMA4, [it], max_steps=3)[0]
+    assert (r["calls"], r["final"]) == (1, "Done.")
+    second = tok.decode(fake.prompts[1][0])
+    assert second.endswith("<tool_response|>Let me look." + call + "<|tool_response>response:" + name + "{value:<|\"|>Error: nothing found for 'zz-top'.<|\"|>}<tool_response|>")  # fmt: skip
+    assert second.count("<turn|>") == tok.decode(fake.prompts[0][0]).count("<turn|>")  # the model turn stays open
+    qcall = CALL % (name, key)
+    monkeypatch.setattr(agent.generate, "generate", Scripted(["Let me look.\n" + qcall]))
+    msgs = agent.run_episodes(None, tiny.tokenizer("qwen"), QWEN, [it], max_steps=1)[0]["messages"]
+    assert msgs[-2]["content"] == "Let me look." and msgs[-2]["tool_calls"]  # Qwen: the call message's content
