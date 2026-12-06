@@ -312,3 +312,12 @@ def test_spectrum_and_grouping_shares_on_a_planted_line() -> None:
     Z = np.outer(c[keep], np.eye(D_TEST)[0]) + rng.normal(0, 0.3, (keep.sum(), D_TEST))  # coded by c instead
     g = G.grouping_shares(Z, w[keep], c[keep])
     assert g["by_c"] > 0.8 and g["by_r"] < 0.4 and g["null_c_shuffled"] < 0.3
+
+
+def test_linear_score_null_p_is_conservative_with_nan(monkeypatch: pytest.MonkeyPatch) -> None:
+    ds = _data("line", 5, 20, 8.0, 0)
+    draws = iter([0.1, np.nan, 0.3, np.nan] * 2)
+    monkeypatch.setattr(G, "_kappa_for_labels", lambda *a, **k: next(draws))
+    kw = {"n_null": 4, "n_splits": 2, "seed": 0}
+    assert G.linear_score_null(ds["X"], ds["q"], kappa_obs=float("nan"), **kw)["p"] == 1.0
+    assert G.linear_score_null(ds["X"], ds["q"], kappa_obs=0.2, **kw)["p"] == pytest.approx(4 / 5)  # 0.3 + two nan

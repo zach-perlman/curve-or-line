@@ -880,3 +880,5 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   bootstrap and the t interval on cluster means, not the wider of the two by width (the wider one could have the
   higher lower bound, the bound "curve better" reads). method: "bootstrap" (t inside it), "t (G = g < 30)" (t
   contains it) or "t+bootstrap union (G = g < 30)".
+- 6 Dec 2026, geometry.linear_score_null: p = 1 when the observed κ is nan (was 1/(n+1)), and nan null draws count as
+  >= the observed κ (were counted below it). Conservative either way: an undefined κ never supports "curved".

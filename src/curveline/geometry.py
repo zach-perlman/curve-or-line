@@ -481,9 +481,9 @@ def linear_score_null(
     draws, info = _pseudolabels(scores, design.li, n_null, rng)
     kap = np.array([_kappa_for_labels(X, design, lab, n_splits, rng, nuisance_basis) for lab in draws])
     out: dict[str, Any] = {"kappa_null": kap, "probe_r2": r2, **info}
-    if kappa_obs is not None:
-        k = np.where(np.isnan(kap), -np.inf, kap)
-        out["p"] = float((1 + np.sum(k >= kappa_obs)) / (1 + len(k)))
+    if kappa_obs is not None:  # conservative with nan: an undefined observed κ gives p = 1, an undefined draw counts
+        k = np.where(np.isnan(kap), np.inf, kap)  # as >= the observed one
+        out["p"] = 1.0 if math.isnan(kappa_obs) else float((1 + np.sum(k >= kappa_obs)) / (1 + len(k)))
     return out
 
 
