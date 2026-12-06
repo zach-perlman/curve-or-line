@@ -929,3 +929,11 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
 - (6 Dec) infra/setup_box.sh reads HF_HOME and UV_CACHE_DIR from .env when the shell does not set them, before
   choosing defaults, so a re-run keeps .env's cache locations instead of rewriting them to $PERSIST/hf and
   $PERSIST/uv-cache (order: shell, then .env, then the default).
+- (6 Dec) scripts/box.sh (VPS -> Vast driver; no secrets inside): setup [SESSION] / sync / lanes <plans> [-- args] /
+  status <job> / pull / restore, over the `gpu` ssh alias and the box's /root/run_job.sh (env BOX, BOX_DIR,
+  BOX_RUN_JOB, BOX_RUNS, LINES). This repo's origin is a local bundle file, so setup and sync ship this branch as a
+  bundle to /workspace/curve-or-line.bundle (the box clone's origin) unless origin is a network URL. pull's rsync
+  filter (computed on the box): every dir with LOCAL_ONLY.txt, and completions.jsonl / *_samples.jsonl /
+  *_requests.jsonl / handlabel* / examples.* in run dirs whose path names refusal (exp08 writes its completions
+  without the marker); log/lanes.lock never moves. tests/test_box.py runs every subcommand against a fake ssh, scp
+  and run_job.sh. RUNBOOK: "Running from the VPS (Vast)".
