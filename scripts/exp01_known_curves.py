@@ -227,8 +227,8 @@ def run_task(name: str, ctx: pipeline.Ctx, items: list, tdir: Path, spec: JobSpe
     layer = chosen["rule"]["layer"]
     kw = {"clusters": cl, "n_null": p["n_null"], "n_boot": p["n_boot_geometry"]}
     full_f = pipeline.submit_geometry(pool, h, [layer], p, ctx.seed, **kw)
-    plants = {sp: analysis.planted_line(h.acts[layer], h.levels, spacing=sp, seed=ctx.seed, kappa=p["arc_kappa"])
-              for sp in p["planted"]}  # fmt: skip
+    plants = {sp: analysis.planted_line(h.acts[layer], h.levels, spacing=sp, seed=ctx.seed, kappa=p["arc_kappa"],
+                                        clusters=cl) for sp in p["planted"]}  # fmt: skip
     plant_f = {sp: pipeline.submit_geometry(pool, h, [layer], p, ctx.seed, acts={layer: X}, **kw)[layer]
                for sp, X in plants.items()}  # fmt: skip
     mg = chosen["margin"]

@@ -149,16 +149,41 @@ def organisation(
     return json.loads(io.dumps(out))
 
 
-def planted_line(acts: np.ndarray, levels: np.ndarray, *, spacing: str, seed: int, kappa: float = 0.15) -> np.ndarray:
-    """The same real activations with their level structure scrambled (rows permuted) plus a planted level code with
-    the real centroids' between-level variance, along random directions: a line evenly ("even") or log ("log") spaced
-    in level order (a curvature test must call it a line), or a mild arc ("arc": even positions g plus a quadratic
-    bend b (g^2 - mean) on a second direction, b set so the noise-free kappa equals `kappa`; a sensitive test must
-    call it curved)."""
+def _cluster_moves(clusters: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Source row of every row: each cluster's rows move, as a block in random order, onto the positions of a random
+    cluster of the same size (clusters spanning levels get their levels shuffled; clusters nested in a level move to
+    another level), so the shared cluster effect stays inside one cluster id."""
+    _, cid, size = np.unique(clusters, return_inverse=True, return_counts=True)
+    cid = cid.ravel()
+    rows = [np.flatnonzero(cid == c) for c in range(len(size))]
+    src = np.empty(len(cid), dtype=int)
+    for n in np.unique(size):
+        group = np.flatnonzero(size == n)
+        for dst, origin in zip(group, group[rng.permutation(len(group))], strict=True):
+            src[rows[dst]] = rng.permutation(rows[origin])
+    return src
+
+
+def planted_line(
+    acts: np.ndarray,
+    levels: np.ndarray,
+    *,
+    spacing: str,
+    seed: int,
+    kappa: float = 0.15,
+    clusters: np.ndarray | None = None,
+) -> np.ndarray:
+    """The same real activations with their level structure scrambled plus a planted level code with the real
+    centroids' between-level variance, along random directions: a line evenly ("even") or log ("log") spaced in level
+    order (a curvature test must call it a line), or a mild arc ("arc": even positions g plus a quadratic bend
+    b (g^2 - mean) on a second direction, b set so the noise-free kappa equals `kappa`; a sensitive test must call it
+    curved). Scrambling moves whole clusters (the geometry's resampling unit; _cluster_moves), so the control keeps
+    the within-cluster correlation the curvature test must handle (review 5); clusters=None moves single rows."""
     if spacing not in ("even", "log", "arc"):
         raise ValueError(f"spacing must be 'even', 'log' or 'arc', got {spacing!r}")
     rng = np.random.default_rng(seed)
-    X = np.asarray(acts, float)[rng.permutation(len(acts))]
+    src = rng.permutation(len(acts)) if clusters is None else _cluster_moves(np.asarray(clusters), rng)
+    X = np.asarray(acts, float)[src]
     lv, idx = np.unique(levels, return_inverse=True)
     pos = np.arange(len(lv), dtype=float) if spacing != "log" else np.log1p(np.arange(len(lv), dtype=float))
     g = (pos - pos.mean()) / pos.std()

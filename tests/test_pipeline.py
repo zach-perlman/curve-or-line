@@ -1114,3 +1114,26 @@ def test_guard_correction_reports_rogan_gladen_beside_the_raw_rates():
     assert out["sampled"]["affine|1"]["corrected"] == pytest.approx(0.3 / 0.7)
     assert out["sampled"]["unsteered"]["corrected"] is None and out["sampled"]["unsteered"]["corrected_pooled"] == 0.0
     assert "note" in analysis.guard_correction(None, sampled, [1.0])
+
+
+@pytest.mark.parametrize("nested", [True, False])
+def test_planted_line_moves_whole_clusters(nested):
+    """Review 5: the plant scrambles levels by moving whole clusters, so each cluster id still holds one source
+    cluster's rows (the shared cluster effect survives) while the real level code is scrambled."""
+    L, J = 6, 60
+    if nested:  # 10 clusters per level, 5 rows each, all at the cluster's level
+        cl = np.repeat(np.arange(J), 5)
+        q = (cl // 10).astype(float)
+    else:  # every cluster spans every level once
+        cl = np.repeat(np.arange(J), L)
+        q = np.tile(np.arange(L, dtype=float), J)
+    d = J + 1
+    acts = 50.0 * np.eye(d)[cl] + np.outer(q, np.eye(d)[J])  # cluster code + level code on the last axis
+    P = analysis.planted_line(acts, q, spacing="even", seed=1, clusters=cl)
+    src_cluster = P[:, :J].argmax(1)
+    for c in range(J):
+        assert len(set(src_cluster[cl == c].tolist())) == 1  # one source cluster per cluster id
+    assert len(set(src_cluster.tolist())) == J  # a permutation of the clusters
+    _, M, _ = geometry.level_centroids(acts[:, [J]], q)
+    moved = geometry.level_centroids(acts[analysis._cluster_moves(cl, np.random.default_rng(1))][:, [J]], q)[1]
+    assert np.std(moved) < 0.5 * np.std(M)  # the real level code is scrambled

@@ -891,3 +891,8 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   the headline pair stays comparable at an extrapolated level. Steps [0, 2, 3, 3.2] at level 4: affine target 3.2 ->
   3.4 (PCHIP end slope 0); [0, 0.2, 1, 3]: 5.6 -> 5.0. The curve's off-line coordinates keep the natural spline's
   tangent extension. This changes the extrapolation level's target (reported separately in the plan).
+- 6 Dec 2026, analysis.planted_line(..., clusters=None): with clusters the level structure is scrambled by moving
+  whole clusters (each cluster's rows, in random order, onto the positions of a random cluster of the same size:
+  analysis._cluster_moves), not single rows, so the planted line / arc keeps the within-cluster correlation the
+  curvature test has to handle. exp01 passes its geometry clusters (params.cluster_by). Clusters whose size no other
+  cluster shares only have their rows shuffled in place (nested in one level, such a cluster keeps its level).
