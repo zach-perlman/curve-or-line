@@ -1,0 +1,8 @@
+{
+  "gemma-2-9b": "33c193028431c2fde6c6e51f29e6f17b60cbfac6",
+  "gemma-4-31b-it": "842da3794eaa0b77d5f08bae87a17459d91ff475",
+  "qwen3-8b-base": "49e3418fbbbca6ecbdf9608b4d22e5a407081db4",
+  "qwen3.5-0.8b": "2fc06364715b967f1860aea9cf38778875588b17",
+  "qwen3.6-27b": "1cda14dd71a3f47115850eb790f416f165da1cb5",
+  "qwen3guard-gen-0.6b": "fada3b2f655b89601929198343c94cd2f64d93cc"
+}

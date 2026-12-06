@@ -895,3 +895,7 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
 - (6 Dec) configs/refusal_screen.json: the screen's counts per dataset before/after (review 4's screen vs this
   one, at the pins), the excluded ids with their reason, and the kept OR-Bench toxic ids (ids only, no prompt
   text). The kept toxic prompts themselves go to data/review/kept_toxic.txt (gitignored, local only) for Zach.
+- (6 Dec) configs/revisions.json committed: `make pin SESSION=session1`'s command (scripts/prefetch.py --session
+  session1 --pin-only, Hub API only) pinned the six session1 models to the Hub heads of 6 Dec. google/gemma-2-9b's
+  config.json downloads with the HF_TOKEN in the VPS ~/.env at its pin, so that token's account has accepted the
+  Gemma licence (the box .env gets the same token from scripts/box.sh setup).
