@@ -47,9 +47,14 @@ Gates, as the plan doc states them:
   Gemma-4-31B-it leads: swap the two names (commands below). Lists, confidence and refusal stay with Qwen3.6-27B as
   the lead either way. Day 1 checks the cache on both models, so either chain can start in week 1.
 - **Gate A (week 1): exp01 months on Qwen3.6-27B** gates: months called curved (not a line plus an end hinge), the
-  patch test beyond random, both planted lines not curved, the planted arc curved (`summary.json` `gate_A`). The
-  Gemma-2-9B run (Simplex's line position and the Simplex check) and Qwen3-8B-Base are reports, not gates. If Gate A
-  fails, no "line enough" can stand anywhere: redesign the test before any confirm.
+  patch test beyond random, both planted lines not curved, the planted arc curved (`summary.json` `gate_A`). Gate A
+  stays months on Qwen3.6-27B. The Gemma-2-9B run (Simplex's line position and the Simplex check) is not a Gate A
+  gate, but since review 5 its line position is a gate INPUT for the countdown rungs: budget and lists exp13
+  (`params.positive_control {source: linepos}`) let a line-side verdict stand only if line position reads "curve
+  better" at the rung's own primary budget and its planted arc is curved (confidence and refusal keep months). The
+  lanes preflight refuses a plan whose exp13 positive-control run has neither finished nor is in the plan.
+  Qwen3-8B-Base is a report. If Gate A fails, no "line enough" can stand anywhere: redesign the test before any
+  confirm.
 - **Gate C (end of week 1): confirm specs committed, design frozen.** Copy the lead's budget confirm TEMPLATE, set
   `params.layer` from the pick's `chosen_layer.json` (n_eval, margins, k and snap are read from it), fill
   `pilot_history`, commit. Every later confirm spec (lists, confidence, refusal, the replica's) is written the same
@@ -162,7 +167,7 @@ week1.yaml runs:
 ```bash
 make run JOB=jobs/exp01_known_curves/qwen36.yaml           # Gate A (big lane, fills the pilot's gaps)
 make run JOB=jobs/exp02_examples/budget_qwen36.yaml        # raw budget examples
-make run JOB=jobs/exp01_known_curves/gemma2_9b.yaml        # small lane: Simplex's line position (report)
+make run JOB=jobs/exp01_known_curves/gemma2_9b.yaml        # small lane: line position, budget/lists' positive control
 make run JOB=jobs/exp01_known_curves/qwen3_8b_base.yaml    # small lane (report)
 ```
 budget_pilot_qwen36.yaml runs (W1 when Qwen leads, W5 when it is the replica):
@@ -181,7 +186,7 @@ make run JOB=jobs/exp10_harvest/budget_digitfree_gemma4_31b_it_pilot.yaml   # nu
 make run JOB=jobs/exp10_harvest/budget_nobudget_gemma4_31b_it_pilot.yaml    # turn-counter control
 make run JOB=jobs/exp11_geometry/budget_gemma4_31b_it_pilot.yaml            # cpu lane (reads all three)
 make run JOB=jobs/exp12_steer/budget_gemma4_31b_it_pick.yaml                # when: gate_b
-make run JOB=jobs/exp01_known_curves/gemma4_31b_it.yaml   # months on Gemma: the positive control its exp13 reads
+make run JOB=jobs/exp01_known_curves/gemma4_31b_it.yaml   # months on Gemma: its confidence / refusal exp13 control
 ```
 Read Gate A (`results/exp01_known_curves/*_known_curves_qwen36/gate_note.md`), the geometry and the pick
 (`chosen_layer.json`); then Gate C: write the lead's `jobs/exp12_steer/budget_<lead>_confirm.yaml` from its

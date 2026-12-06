@@ -41,6 +41,9 @@ The preflight refuses an exp12 job with neither, unless CURVELINE_NO_CACHE=1 (wh
 the plan are skipped as not needed).
 Merged plans: `python -m curveline.lanes a.yaml b.yaml` (make lanes PLAN="a.yaml b.yaml") runs both as one plan;
 a job both list runs once. The session plans use it to swap the budget chain between the lead and the replica model.
+Positive controls: an exp13 job's params.positive_control.run (an exp01 run: months on Qwen3.6 / Gemma-4, line
+position on Gemma-2-9B for budget and lists) is waited for when the plan makes it, else must have finished earlier:
+the preflight refuses the plan otherwise (review 5).
 Conditions: `when: gate_b` on an entry skips the job as "not_needed" when its spec's params.readout_from (Gate B,
 an exp03 run) recommends no budget readout; its dependants go on (budget steering stops, the rest of the plan runs).
 A failed dependency or download skips the jobs that need it; everything else goes on. GPU jobs run with their torch
@@ -438,6 +441,11 @@ class Lanes:
                 state, why = gate_b(j.spec, self.root)
                 if state == "missing" and not self.smoke:
                     problems.append(f"{j.id}: {why} (run Gate B, exp03, first)")
+            control = (j.spec.params.get("positive_control") or {}).get("run")  # exp13: the exp01 run that gates it
+            pc_here = bool(control) and bool(references({"run": control}, ids))  # waited for (after), not checked
+            if control and not pc_here and not self.smoke and resolve(str(control), self.root) is None:
+                problems.append(f"{j.id}: no finished positive-control run matches {control} (run that exp01 job "
+                                "first, or list it in this plan)")  # fmt: skip
         gpu_jobs = [j for j in self.plan.jobs if j.lane != "cpu"]
         card = self.query() if gpu_jobs else None
         if gpu_jobs and card is None:

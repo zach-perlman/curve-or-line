@@ -9,4 +9,4 @@ jobs:
   - jobs/exp10_harvest/budget_nobudget_gemma4_31b_it_pilot.yaml    # turn-counter control
   - jobs/exp11_geometry/budget_gemma4_31b_it_pilot.yaml            # cpu lane
   - {job: jobs/exp12_steer/budget_gemma4_31b_it_pick.yaml, when: gate_b}
-  - jobs/exp01_known_curves/gemma4_31b_it.yaml   # months on Gemma: the positive control its budget exp13 reads
+  - jobs/exp01_known_curves/gemma4_31b_it.yaml   # months on Gemma: confidence / refusal exp13's positive control

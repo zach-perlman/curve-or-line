@@ -872,3 +872,64 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
 - exp13 params.correction (refusal): exp08's run with guard_accuracy.json -> summary.json guard_correction
   {targets: {level: raw, corrected, corrected_pooled}, sampled: {arm|level: ...}} (analysis.guard_correction; levels
   matched by index; verdicts unchanged).
+
+## [review 5] (6 Dec 2026)
+
+### decision
+- 6 Dec 2026, analysis.steerability: contrast efficacy is computed over the targets each arm REACHES at the budget
+  (an unreached target's nan readouts used to blank every row, so the gate fell back to the error drop with the note
+  "one target or equal target behaviours" and a shared pull read "line enough"). Fewer than two reached targets (of
+  two or more): {"steerable": None, "reached": [...]}, and gate_verdict turns the line side into "undetermined:
+  steerability undefined" (in RESULTS). The error drop remains only for a rung with one target or equal behaviours at
+  the reached targets, and its note says which. An "unreached" gated entry now carries its "steerability" too.
+- 6 Dec 2026, analysis.gate_verdict / _gated / analyse_arms(strict=False): with strict (exp13 passes
+  spec.confirmatory for the held-out analysis; the extrapolation analysis and exp01's stay loose) a missing
+  in-between test (a level with < 2 rows: None) or edit-scope pre-check (no oracle arm: None) turns "curve better",
+  the line side and "undetermined" into "undetermined: check missing" (in RESULTS); the pooled in-between is None
+  when any level's is. sampled_override applies the same rule (analysis["strict"]).
+- 6 Dec 2026, analysis.primary(budgets, name, strict=False): strict raises when the primary budget is missing
+  (primary_budget "anchor" without an anchor); exp13 passes spec.confirmatory (its Holm family names the primary
+  budget and was dropped silently). exp12's sampled check and exp01 keep the fallback (exp13 then refuses).
+- 6 Dec 2026, analysis.patch_sufficiency(a, patching) (exp13, after the positive control, held-out and
+  extrapolation): unless the steer run's patching.json beyond_random is true, every gated "curve better" becomes
+  analysis.NOT_SUFFICIENT = "curve better (off-line part not sufficient)" and Holm's curve_better is False; exp14's
+  SIDES / THRESH do not list it, so it is never the conclusive curve side (Holm family, Gate D). exp13 summary.json
+  patch_sufficiency {passed, floor, note}.
+- 6 Dec 2026, sampled check required (A7): exp12 summary.json "sampled_required" = bool(params.sampled);
+  analysis.sampled_override(..., required=False): required and sampled.json missing or {"error"} -> the primary
+  pair's results at the primary budget (pooled, per level) become analysis.SAMPLED_MISSING ("undetermined: sampled
+  check missing"; the proxy's verdict kept as proxy_verdict), Holm flags False, return {"missing": True}. exp14
+  (chosen: exclude, not refuse) drops such a run's p-values (outside Holm), sets Gate D for its rung to
+  "inconclusive" with a note, and lists it under summary.json "excluded" and an EXCLUDED block in note.md.
+- 6 Dec 2026, exp14 headline rows add n (pairs), n_clusters, kl ("matched" / "within budget"), baseline (the
+  unsteered error at the primary budget, mean_ci), errors {affine, curve}, controls {random, prompting: error,
+  vs_affine verdict, estimate, ci95}, and the exp13 run's seeds, commit and dirty flag (its manifest.json); note.md's
+  table shows them. pipeline.one_seed(spec): exp12 and exp13 raise on a spec with more than one seed (one job per
+  seed; looping inside would change every output's layout) instead of using seeds[0] silently.
+- 6 Dec 2026, exp12 pick_inputs(p): the pick's harvest and geometry globs each resolve to their own newest run;
+  candidates.json's `harvest` (exp11) must now resolve to the same path as params.harvest, else ValueError before the
+  model loads.
+- 6 Dec 2026, pipeline.span_k: the noise rule's ValueError gives k = 3 only in smoke runs (ctx.p["smoke"]); a full
+  run raises. The forced off-line PC (k >= 2, else curve == affine) stays; span_k / curve_k return "k_forced"
+  (n_above == 0). chosen_layer.json "k_forced" -> exp12 confirm_inputs / summary.json "k_forced" -> exp13
+  summary.json "k_forced" and a gate-note line ("degenerate comparison").
+- 6 Dec 2026, A7's sampled-unit margins are frozen by the pick on DEV training-level rows, like the proxy's:
+  pipeline.sampled_margin(ctx, h, factor) (readout p_refuse / p_abstain with params.sampled.target_field) ->
+  chosen_layer.json "sampled_margin" {field, margins, margin, factor, n_rows}; confirm_inputs carries it (and raises
+  if params.sampled.target_field is set but the pick froze none); sampled_check(..., frozen=) / sampled_target(...,
+  frozen) use it; explore computes it on dev rows on the spot. The target (each held-out level's measured rate over
+  every harvested row) is unchanged. The four confidence / refusal pick specs gain params.sampled {target_field}
+  (never run: editable).
+- 6 Dec 2026, analysis.design_effect(d [targets, rows], clusters): deff = var(cluster-bootstrap mean of the per-row
+  mean difference) / (row variance / rows), floored at 1 (1 with < 3 rows or no spread). pipeline.size_confirm
+  multiplies superiority_rows' rows by it (rows_iid kept; the floor params.n_eval and the cap, every test row at
+  training levels, unchanged) and returns deff and design_effect; chosen_layer.json gains "deff".
+- 6 Dec 2026, positive control for the countdown rungs (Zach's design): exp13 params.gate_a is replaced by
+  params.positive_control {source: months | linepos, run: <exp01 run glob>} (default {source: months, run: null});
+  pipeline.controls_at(gate_dir, budget, axis, *, source="months") passes iff the `source` task re-read at the
+  rung's primary budget reads "curve better" and its planted arc is curved (pipeline.CONTROL_SOURCES; another source
+  raises). budget_* and lists_* exp13 specs: {source: linepos, run: *_known_curves_gemma2_9b}; confidence_* and
+  refusal_*: {source: months, run: their model's exp01 run}. exp01's linepos task already writes what controls_at
+  needs (linepos/frontier.npz with affine, curve, oracle and unsteered; table.json; summary tasks.linepos margin,
+  in_between, levels, planted.arc): checked in test_exp01_gate_a_runs_on_linepos_and_months. lanes preflight: an
+  exp13 job's positive_control.run must be made by the plan (then `after` waits for it) or have finished ok.

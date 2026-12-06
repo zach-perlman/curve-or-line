@@ -282,7 +282,9 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
 - Refusal: pilot a ~7-rung strictness ladder, keep rungs monotone within category; borderline/over-refusal data only,
   no CBRN/weapons; completions stay local; no refusal-lowering vectors published. Scorer Qwen3Guard-Gen-0.6B.
 - Arms (review 3, 5 Dec): the HEADLINE is affine vs curve in ONE edit form, both ACE projections from the same
-  reference (affine: the u-coordinate; curve: the span [u, off-line centroid PCs], k by the noise rule on dev rows).
+  reference (affine: the u-coordinate; curve: the span [u, off-line centroid PCs], k by the noise rule on dev rows;
+  at least one off-line PC, so with none above noise the pick records k_forced and exp13 shows it; the rule failing
+  raises outside smoke runs).
   Bounds and checks of the curve, in its form: oracle (ceiling), oracle_shift (full-space ceiling), snap (the
   neighbour chosen on dev rows by the pick), chord, curve_shuffled (negative). Controls: random (median of 10
   directions, each affine's edit along a random unit direction with the same reference and step schedule,
@@ -294,7 +296,8 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   confirm: `source: null`). Dropped: the
   line_point / curve_point pair, the additive arm, persistence, the nuisance floor. No gradient-optimised line. The
   layer rule scores the better of affine and curve contrast efficacy (runner-up reported); the pick also sizes the
-  confirm (80% power for the dev affine - curve difference to exceed the margin, 300 rows up to every test row) and
+  confirm (80% power for the dev affine - curve difference to exceed the margin, times the dev clusters' design
+  effect (review 5), 300 rows up to every test row) and
   chooses snap's neighbour, both at the dev anchor (the prompting arm's KL on dev rows, pipeline.dev_anchor; 0.2
   nats without one).
 - Geometry guards (review 4): nuisance removal inside the analysis is on (params.nuisance: budget len_approx, lists
@@ -305,18 +308,29 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   their mean), frozen by the pick. Matched KL on the task rows (params.kl_axis "task"; neutral reported; "within
   budget" when an arm is capped). Gates in order: unreached (a budget below the lambda grid: no verdict), no
   in-between target (analysis.in_between on unsteered behaviour), edit too local (the FULL oracle edit, lambda 1,
-  cannot move behaviour by the margin: analysis.precheck), not steerable (contrast efficacy lower 95% bound <= 0;
-  replaces the line side and "undetermined"), and the line side ("line enough" and "line better" alike) must hit the
+  cannot move behaviour by the margin: analysis.precheck), not steerable (contrast efficacy over the targets
+  reached at the budget, lower 95% bound <= 0; replaces the line side and "undetermined"; fewer than two targets
+  reached: the line side is "undetermined: steerability undefined"), and the line side ("line enough" and "line better" alike) must hit the
   target (affine - oracle upper 90% bound below the margin, else "both miss the target"); then the positive control
-  (Gate A's months "curve better" re-read at the rung's own primary budget, plus its planted arc called curved; else
-  the line side becomes "undetermined: positive control not passed"). Shuffled-curve sanity check per budget: if
+  (re-read at the rung's own primary budget, plus its planted arc called curved; else the line side becomes
+  "undetermined: positive control not passed"): Gate A's months "curve better" for confidence and refusal; for the
+  countdown rungs (budget, lists) line position on the Gemma-2-9B exp01 run (a real countdown, curved from layer 15;
+  exp13 params.positive_control {source: linepos}, review 5), since damage matching penalises curve edits and months'
+  strong circle could pass where a mild countdown bend reads "line enough". In confirmatory runs a check that could not
+  be computed (in-between test or edit-scope pre-check None) blocks the result: "undetermined: check missing" (review
+  5). Shuffled-curve sanity check per budget: if
   curve_shuffled does not do worse than the curve (lower 95% bound of their error difference <= 0), that budget's
   results become "invalid: shuffled curve not worse". Discreteness is reported beside every curve verdict ("curve
   better (discrete-like)": the comparison's label; never gating). First-token proxies (p_refuse, p_abstain) are
-  checked against sampled completions (params.sampled, A7): uncalibrated, the sampled rate decides. Refusal: with
+  checked against sampled completions (params.sampled, A7): uncalibrated, the sampled rate decides (at sampled-unit
+  margins frozen by the pick on dev rows); with
+  params.sampled set but no usable sampled check (missing or failed), the primary verdicts read "undetermined:
+  sampled check missing" and exp14 leaves the run out of Holm and Gate D, loudly (review 5). Refusal: with
   hand labels (exp13 params.correction: exp08's guard_accuracy.json) Rogan-Gladen corrected rates per level and per
   sampled arm are reported beside the raw guard rates (verdicts unchanged). The patch test: sufficiency (on the eval
-  rows, against norm-matched random steps, above the floor) gates; necessity runs on held-out-level test rows (the
+  rows, against norm-matched random steps, above the floor) gates "curve better" (the curve matters = curve better
+  AND sufficiency; without it "curve better (off-line part not sufficient)", not conclusive in exp14's Holm family or
+  Gate D: analysis.patch_sufficiency, review 5); necessity runs on held-out-level test rows (the
   real target prompts) and is descriptive. Holm across rungs x models in exp14 (line enough: p_equiv; line better:
   p_line_better; curve better: p_superior) and Gate D (the line side and "curve better" are the two conclusive
   sides). Cluster bootstrap over base transcripts within templates

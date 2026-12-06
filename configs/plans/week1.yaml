@@ -8,5 +8,5 @@ headroom_gb: 6
 jobs:
   - jobs/exp01_known_curves/qwen36.yaml       # Gate A: months, planted line and arc (big lane, fills the pilot's gaps)
   - jobs/exp02_examples/budget_qwen36.yaml    # raw budget examples
-  - jobs/exp01_known_curves/gemma2_9b.yaml    # small lane: Simplex's line position + the Simplex check (report)
+  - jobs/exp01_known_curves/gemma2_9b.yaml    # small lane: line position (budget/lists exp13's positive control) + Simplex check
   - jobs/exp01_known_curves/qwen3_8b_base.yaml  # small lane (report)

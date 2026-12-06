@@ -456,6 +456,26 @@ def test_cache_checks_gate_exp12_and_the_preflight_wants_one(root, monkeypatch):
     assert with_check.jobs[0].state == "done"  # no cache, nothing to check
 
 
+def test_an_analysis_waits_for_its_positive_control_run(root):
+    """Review 5: budget and lists exp13 read the Gemma-2-9B line-position run (exp01) as their positive control: a
+    plan that makes it waits for it; a plan that does not must find it finished, else the preflight refuses."""
+    pc = {"source": "linepos", "run": "results/exp01_known_curves/*_known_curves_g2"}
+    write(root / "jobs/explore/analyze.yaml", spec("analyze_x", "qwen3.6-27b", 0, "exp13_analyze", explore=True,
+                                                   params={"positive_control": pc}))  # fmt: skip
+    write(
+        root / "jobs/explore/known.yaml", spec("known_curves_g2", "gemma-2-9b", 30, "exp01_known_curves", explore=True)
+    )
+    both = load_plan(make_plan(root, ["jobs/explore/known.yaml", "jobs/explore/analyze.yaml"]), root)
+    assert "known_curves_g2" in both.jobs[1].after
+    card = gpu.Card("H200", 140, 140, 0)
+    Lanes(both, root, query=lambda: card, out=lambda m: None).preflight()
+    alone = load_plan(make_plan(root, ["jobs/explore/analyze.yaml"]), root)
+    with pytest.raises(SystemExit, match="no finished positive-control run"):
+        Lanes(alone, root, query=lambda: card, out=lambda m: None).preflight()
+    io.write_json(root / "results/exp01_known_curves/20261201-000000_known_curves_g2/done.json", {"status": "ok"})
+    Lanes(alone, root, query=lambda: card, out=lambda m: None).preflight()  # an earlier session's run will do
+
+
 def test_a_failed_cache_check_skips_the_steering_jobs(root):
     write(root / "jobs/explore/steer.yaml", spec("steer_x", "qwen3.6-27b", 100, "exp12_steer", explore=True))
     jobs = [{"check_cache": "qwen3.6-27b", "gpu_gb": 80}, "jobs/explore/steer.yaml", "jobs/explore/e1_*.yaml"]

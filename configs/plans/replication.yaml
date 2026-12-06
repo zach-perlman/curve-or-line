@@ -24,4 +24,4 @@ jobs:
   - jobs/exp12_steer/confidence_gemma4_31b_it_pick.yaml
   - jobs/exp12_steer/refusal_gemma4_31b_it_pick.yaml
   - jobs/exp12_steer/lists_gemma4_31b_it_pick.yaml
-  - jobs/exp01_known_curves/gemma4_31b_it.yaml                # months on Gemma: the positive control its exp13 reads
+  - jobs/exp01_known_curves/gemma4_31b_it.yaml                # months on Gemma: its confidence / refusal exp13 control

@@ -71,9 +71,29 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
         raise ValueError(f"params.layer {p['layer']} differs from {pdir}/chosen_layer.json layer {chosen['layer']}")
     if p["n_eval"] is None and chosen.get("n_eval") is None:
         raise ValueError(f"params.n_eval is null but {pdir}/chosen_layer.json froze no n_eval")
+    proxy = p["readout"] in ("p_refuse", "p_abstain") and (p["sampled"] or {}).get("target_field")
+    if proxy and not chosen.get("sampled_margin"):
+        raise ValueError(f"params.sampled.target_field is set but {pdir}/chosen_layer.json froze no sampled_margin: "
+                         "the pick spec needs params.sampled.target_field too")  # fmt: skip
     return {"harvest": Path(chosen["harvest"]), "geometry": Path(chosen["geometry"]), "pick": pdir,
             "margin": chosen.get("margin"), "n_eval": chosen.get("n_eval"), "snap": chosen.get("snap"),
-            "k_pca": chosen.get("k_pca")}  # fmt: skip
+            "k_pca": chosen.get("k_pca"), "k_forced": chosen.get("k_forced"),
+            "sampled_margin": chosen.get("sampled_margin")}  # fmt: skip
+
+
+def pick_inputs(p: dict) -> dict[str, Path]:
+    """{harvest, geometry} of a pick stage: each glob resolves to its own newest finished run, so they are checked to
+    belong together (review 5): candidates.json's `harvest` (written by the exp11 run) must be the harvest used here;
+    raises before any model loads."""
+    smoke = bool(p.get("smoke"))
+    hdir, gdir = pipeline.resolve_run(p["harvest"], smoke), pipeline.resolve_run(p["geometry"], smoke)
+    named = io.read_json(gdir / "candidates.json").get("harvest")
+    if named is None or Path(named).resolve() != Path(hdir).resolve():
+        raise ValueError(
+            f"{gdir}/candidates.json was computed on harvest {named}, but params.harvest resolves to {hdir}: point "
+            "params.harvest and params.geometry at runs that belong together"
+        )
+    return {"harvest": hdir, "geometry": gdir}
 
 
 def finite_readouts(res: dict) -> dict:
@@ -104,6 +124,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
     snap = pipeline.choose_snap(ctx, h, rule["layer"], kl=kl)
     out.update(sizing=size, snap=snap, size_kl={"value": kl, "how": how, "dev_anchor": anchor})
     k = pipeline.curve_k(ctx, h, rule["layer"])
+    sampled_mg = pipeline.sampled_margin(ctx, h, spec.sesoi.get("half_gap", 0.5))  # A7's margins, dev rows
     io.write_json(
         run_dir / "chosen_layer.json",
         {
@@ -115,11 +136,14 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "geometry": str(gdir),
             "margin": out["margin"],  # frozen before any confirm: margins per level, pooled value, in-between test
             "k_pca": k["k"],  # the curve's span dimension (u included), by the noise rule on dev rows
+            "k_forced": bool(k.get("k_forced")),  # no off-line PC above noise: one forced in, a degenerate comparison
             "k_rule": k,
             "n_eval": size["n_eval"],  # rows for 80% power on the dev difference, in [params.n_eval, all test rows]
+            "deff": size["deff"],  # the dev clusters' design effect the size includes (review 5)
             "sizing": size,
             "size_kl": out["size_kl"],  # the budget sizing and snap used: the dev anchor, else 0.2 nats
             "snap": snap,  # snap's neighbour per confirm target, chosen on dev rows
+            "sampled_margin": sampled_mg,  # first-token proxies: the sampled-unit margins on dev rows (else None)
         },
     )
     io.write_json(run_dir / "pick.json", out)
@@ -253,6 +277,7 @@ def run_confirm(
         "readout": p["readout"],
         "gate_b": p.get("gate_b"),
         "confirmatory": bool(p.get("confirmatory_spec")),
+        "sampled_required": bool(p["sampled"]),  # exp13: without a usable sampled.json the proxy verdicts cannot stand
         "layer": layer,
         "task": task,
         "harvest": str(hdir),
@@ -280,6 +305,7 @@ def run_confirm(
         "n_eval": p["n_eval"],
         "snap": inputs["snap"],
         "k": out["k"],
+        "k_forced": inputs.get("k_forced") if inputs.get("k_forced") is not None else out["k"].get("k_forced"),
         "scope_layers": out["scope_layers"],
         "source": out["source"],
         "random_dirs": p["random_dirs"],
@@ -304,17 +330,28 @@ def run_confirm(
         summary["discreteness"] = {"status": "error", "error": disc["error"]}
     io.write_json(run_dir / "discreteness.json", disc)
     if p["sampled"]:
-        summary["sampled"] = sampled(ctx, h, out, budgets, inputs["margin"], run_dir)
+        summary["sampled"] = sampled(ctx, h, out, budgets, inputs["margin"], run_dir, inputs.get("sampled_margin"))
     io.write_json(run_dir / "summary.json", summary)
 
 
-def sampled(ctx: pipeline.Ctx, h: pipeline.Harvest, out: dict, budgets: list[float], mg: dict, run_dir: Path) -> dict:
+def sampled(
+    ctx: pipeline.Ctx,
+    h: pipeline.Harvest,
+    out: dict,
+    budgets: list[float],
+    mg: dict,
+    run_dir: Path,
+    frozen: dict | None = None,
+) -> dict:
     """A7: the sampled check of a first-token proxy (pipeline.sampled_check) at the primary budget, to sampled.json;
-    a failure is recorded (exp13 then keeps the proxy verdicts and says the check is missing), never fatal."""
+    a failure is recorded, never fatal (the steering results are on disk); exp13 then reads the primary verdicts as
+    "undetermined: sampled check missing" (summary sampled_required) and exp14 leaves the run out of Holm."""
     named = analysis.budgets_of(budgets, out["anchor_kl"])
     name = analysis.primary(named, ctx.p["primary_budget"])
     try:
-        samp = pipeline.sampled_check(ctx, h, out, named[name], sesoi=mg.get("value")) or {"note": "not a proxy"}
+        samp = pipeline.sampled_check(ctx, h, out, named[name], sesoi=mg.get("value"), frozen=frozen) or {
+            "note": "not a proxy"
+        }
     except Exception as e:  # recorded, never fatal
         get_logger("exp12_steer").warning(f"sampled check failed: {type(e).__name__}: {e}")
         samp = {"error": f"{type(e).__name__}: {e}"}
@@ -342,6 +379,7 @@ def explore_inputs(p: dict) -> dict[str, Any]:
 
 
 def main(spec: JobSpec, run_dir: Path) -> None:
+    seed = pipeline.one_seed(spec)  # raises before any model loads
     p = pipeline.gate_b_params(pipeline.params_of(spec, {**pipeline.DEFAULTS, **DEFAULTS}, pipeline.SMOKE),
                                steering=True)  # fmt: skip
     if p["stage"] not in STAGES:
@@ -358,18 +396,14 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     elif p["stage"] == "explore":
         inputs = explore_inputs(p)
     else:
-        smoke = bool(p.get("smoke"))
-        inputs = {
-            "harvest": pipeline.resolve_run(p["harvest"], smoke),
-            "geometry": pipeline.resolve_run(p["geometry"], smoke),
-        }
+        inputs = pick_inputs(p)  # the geometry run must be of this harvest
     pipeline.check_gate_b(p, inputs["harvest"], "harvest")
     items = read_items(inputs["harvest"] / "items.jsonl")
     rungs_missing = p["prompt_rungs"] is None and "prompting" in p["arms"] and items[0].level_key == "measured"
     if p["stage"] == "confirm" and rungs_missing:  # natural-variation bins: the prompting arm needs a ladder rung
         raise ValueError("params.prompt_rungs is not set: a ladder rung per held-out bin (prompting arm)")
     model, tok, mspec = models.load(spec.model)
-    ctx = pipeline.Ctx(model, tok, mspec, {it.id: it for it in items}, p, spec.seeds[0])
+    ctx = pipeline.Ctx(model, tok, mspec, {it.id: it for it in items}, p, seed)
     if p["stage"] == "pick":
         run_pick(ctx, inputs["harvest"], inputs["geometry"], run_dir, spec)
     else:

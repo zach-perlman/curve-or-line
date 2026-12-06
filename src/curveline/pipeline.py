@@ -52,6 +52,7 @@ from curveline.analysis import (
     behaviour,
     best_part,
     contrast_efficacy,
+    design_effect,
     dev_r2,
     fit_arms,
     in_between,
@@ -301,6 +302,16 @@ def check_keys(params: dict[str, Any], known: Any, where: str = "params") -> Non
     unknown = sorted(set(params) - set(known) - {"smoke", "smoke_params"})
     if unknown:
         raise ValueError(f"{where}: unknown keys {unknown}; known: {sorted(known)}")
+
+
+def one_seed(spec: Any) -> int:
+    """The run's one seed (review 5): exp12 and exp13 use a single seed, so a spec listing several raises rather than
+    running the first alone (one job per seed instead)."""
+    if len(spec.seeds) != 1:
+        raise ValueError(
+            f"{spec.id}: seeds {spec.seeds}: this experiment runs one seed per job; write one spec per seed"
+        )
+    return int(spec.seeds[0])
 
 
 def params_of(spec: Any, defaults: dict[str, Any], smoke: dict[str, Any]) -> dict[str, Any]:
@@ -657,7 +668,7 @@ def curve_k(ctx: Ctx, h: Harvest, layer: int) -> dict[str, Any]:
     """The curve's span dimension at a layer (u counted): params.k_pca if a number, else ("auto") span_k on the DEV
     training-level rows. Computed once per layer (ctx.ks)."""
     if ctx.p["k_pca"] != "auto":
-        return {"k": int(ctx.p["k_pca"]), "rule": "fixed (params.k_pca)"}
+        return {"k": int(ctx.p["k_pca"]), "k_forced": False, "rule": "fixed (params.k_pca)"}
     if layer not in ctx.ks:
         m = h.split["dev"] & h.split["train"]
         ctx.ks[layer] = span_k(ctx, h.acts[layer][m], h.levels[m], [h.rows[i] for i in np.flatnonzero(m)])
@@ -666,16 +677,21 @@ def curve_k(ctx: Ctx, h: Harvest, layer: int) -> dict[str, Any]:
 
 def span_k(ctx: Ctx, X: np.ndarray, q: np.ndarray, rows: Sequence[Row]) -> dict[str, Any]:
     """1 + the off-line centroid PCs above split-half noise (geometry.offline_rank, clusters from the rows' items), at
-    least 1 and at most params.k_max - 1 of them; 3 when there are too few items per level for the noise rule."""
+    least 1 and at most params.k_max - 1 of them. At least one is deliberate (k = 1 would make the curve the line),
+    so with none above noise the comparison is degenerate: "k_forced" True says so (exp13 shows it). Too few items per
+    level for the noise rule: 3 in smoke runs only; a full run raises (review 5: any ValueError used to give 3)."""
     cl = units(ctx, rows)["cluster"]
     u = fit_arms(X, q, None, k_pca=1, seed=ctx.seed).direction
     try:
         r = geometry.offline_rank(X, q, cl, u, seed=ctx.seed)
-    except ValueError as e:  # fewer than 2 dev items at a level (smoke sizes): the default dimension
-        return {"k": 3, "rule": f"default 3: the noise rule needs >= 2 dev items per level ({e})"}
+    except ValueError as e:
+        if not ctx.p.get("smoke"):
+            raise ValueError(f"the curve's span dimension (noise rule on dev rows) failed: {e}") from e
+        return {"k": 3, "k_forced": False, "rule": f"default 3 (smoke): the noise rule failed ({e})"}
     k = 1 + max(1, min(r["n_above"], int(ctx.p["k_max"]) - 1))
-    return {"k": k, "n_above": r["n_above"], "rule": "1 + off-line PCs above split-half noise (dev rows)",
-            "signal": r["signal"].tolist(), "noise": r["noise"]}  # fmt: skip
+    return {"k": k, "n_above": r["n_above"], "k_forced": r["n_above"] < 1,
+            "rule": "1 + off-line PCs above split-half noise (dev rows)", "signal": r["signal"].tolist(),
+            "noise": r["noise"]}  # fmt: skip
 
 
 def _fit(ctx: Ctx, h: Harvest, layer: int, mask: np.ndarray) -> steer.Fit:
@@ -809,16 +825,20 @@ def dev_anchor(ctx: Ctx, h: Harvest, task: str) -> dict[str, Any] | None:
 def size_confirm(ctx: Ctx, h: Harvest, layer: int, *, kl: float, margin_value: float) -> dict[str, Any]:
     """The confirm's pre-registered size (round 4): the headline difference (affine - curve error) and its per-row SD
     on DEV training-level rows toward training levels at KL `kl`; n_eval = rows for 80% power to show that difference
-    exceeds the margin (analysis.superiority_rows, for a row averaged over the confirm's held-out targets), floored at
-    params.n_eval and capped at every test row at training levels; the cap when the dev difference is not above the
-    margin (or a budget is unreached)."""
+    exceeds the margin (analysis.superiority_rows, for a row averaged over the confirm's held-out targets), times the
+    design effect of the dev clusters (analysis.design_effect: the decision bootstraps over clusters, so iid rows
+    were optimistic; review 5), floored at params.n_eval and capped at every test row at training levels; the cap
+    when the dev difference is not above the margin (or a budget is unreached)."""
     res = dev_eval(ctx, h, layer, ["affine", "curve"], h.split["train_levels"])
     a, c = (at_budget(res, arm, kl, ctx.p["kl_axis"]) for arm in ("affine", "curve"))
     d = (a["error"] - c["error"]).reshape(len(h.split["train_levels"]), -1)
     out = superiority_rows(d, margin_value, len(h.split["heldout_levels"]))
+    de = design_effect(d, np.asarray(res["cluster"]), n_boot=min(int(ctx.p["n_boot"]), 2000), seed=ctx.seed)
+    rows = None if out["rows"] is None else math.ceil(out["rows"] * de["deff"])
     cap, floor = int((h.split["test"] & h.split["train"]).sum()), int(ctx.p["n_eval"])
-    n = cap if out["rows"] is None else min(cap, max(floor, out["rows"]))
-    return {**out, "kl": kl, "n_eval": n, "cap": cap, "floor": floor}
+    n = cap if rows is None else min(cap, max(floor, rows))
+    return {**out, "rows_iid": out["rows"], "rows": rows, "deff": de["deff"], "design_effect": de, "kl": kl,
+            "n_eval": n, "cap": cap, "floor": floor}  # fmt: skip
 
 
 def choose_snap(ctx: Ctx, h: Harvest, layer: int, *, kl: float) -> dict[str, str]:
@@ -1205,15 +1225,25 @@ def discreteness_dev(ctx: Ctx, h: Harvest, layer: int, fit: steer.Fit) -> dict[s
                         bs=ctx.p["bs"])  # fmt: skip
 
 
-def controls_at(gate_dir: Path | None, budget: float, axis: str, *, n_boot: int = 2000, seed: int = 0) -> dict:
-    """The Gate A positive controls read at a rung's own primary budget (B3): each exp01 task's affine vs curve
+CONTROL_SOURCES = ("months", "linepos")  # exp13 params.positive_control.source: the exp01 task that must read "curve"
+
+
+def controls_at(
+    gate_dir: Path | None, budget: float, axis: str, *, source: str = "months", n_boot: int = 2000, seed: int = 0
+) -> dict:
+    """The positive controls of an exp01 run read at a rung's own primary budget (B3): each task's affine vs curve
     (pooled over its held-out levels, with its own margins and gates) re-read from its frontier at KL = `budget` on
-    the `axis` rows, plus the planted arc's geometry verdict. passed = months reads "curve better" there AND its
-    planted arc (a mild bend in the same real activations) is called curved. No Gate A run: not passed."""
+    the `axis` rows, plus the planted arc's geometry verdict. passed = the `source` task reads "curve better" there
+    AND its planted arc (a mild bend in the same real activations) is called curved. `source` (review 5): "months"
+    (Gate A's months, the default: confidence, refusal) or "linepos" (the Gemma-2-9B run's line position, a real
+    countdown curved from layer 15: the positive control of the countdown rungs, budget and lists). No run: not
+    passed."""
+    if source not in CONTROL_SOURCES:
+        raise ValueError(f"positive control source must be one of {CONTROL_SOURCES}, got {source!r}")
     if gate_dir is None:
-        return {"passed": False, "note": "no Gate A run"}
+        return {"passed": False, "source": source, "note": "no positive-control run"}
     summ = io.read_json(gate_dir / "summary.json")
-    out: dict[str, Any] = {"run": str(gate_dir), "budget": budget, "axis": axis, "tasks": {}}
+    out: dict[str, Any] = {"run": str(gate_dir), "budget": budget, "axis": axis, "source": source, "tasks": {}}
     for name, t in summ.get("tasks", {}).items():
         tdir = gate_dir / name
         if not (tdir / "frontier.npz").exists():
@@ -1236,8 +1266,10 @@ def controls_at(gate_dir: Path | None, budget: float, axis: str, *, n_boot: int 
         arc = t.get("planted", {}).get("arc", {})
         out["tasks"][name] = {"verdict": c.get("verdict"), "estimate": c.get("estimate"), "ci95": c.get("ci95"),
                               "sesoi": mg["value"], "planted_arc": arc.get("verdict")}  # fmt: skip
-    months = out["tasks"].get("months", {})
-    out["passed"] = months.get("verdict") == "curve better" and months.get("planted_arc") == "curved"
+    ctl = out["tasks"].get(source, {})
+    out["passed"] = ctl.get("verdict") == "curve better" and ctl.get("planted_arc") == "curved"
+    if source not in out["tasks"]:
+        out["note"] = f"the run has no {source} task with a frontier"
     return out
 
 
@@ -1276,20 +1308,50 @@ def abstain_scorer(items: Sequence[Item], comps: Sequence[Sequence[str]]) -> np.
     return np.array([np.mean([abstains(it, c) for c in cs]) for it, cs in zip(items, comps, strict=True)])
 
 
-def sampled_target(ctx: Ctx, h: Harvest, field_: str, held: Sequence[float]) -> dict[str, Any]:
+def sampled_margin(ctx: Ctx, h: Harvest, factor: float = 0.5) -> dict[str, Any] | None:
+    """The sampled-unit margins (A7), frozen by the pick like the proxy's (review 5): analysis.margin on the item field
+    params.sampled.target_field (e.g. levels.measured_value, meta.abstain_rate) over the DEV training-level rows only,
+    per held-out level `factor` x its step to the nearest training level, pooled = their mean. None when the readout is
+    not a first-token proxy or params.sampled names no target_field; margin None (noted) when the field is missing."""
+    cfg = ctx.p.get("sampled") or {}
+    if ctx.p["readout"] not in ("p_refuse", "p_abstain") or not cfg.get("target_field"):
+        return None
+    m = h.split["dev"] & h.split["train"]
+    try:
+        vals = item_field(ctx.items, [h.rows[i] for i in np.flatnonzero(m)], cfg["target_field"]).astype(float)
+    except (ValueError, TypeError) as e:  # as sampled_target: no target field, so the sampled rate cannot decide
+        return {"field": cfg["target_field"], "margins": {}, "margin": None, "note": f"no target: {e}"}
+    mg = margin(vals, h.levels[m], h.split["train_levels"], factor, "behaviour", h.split["heldout_levels"])
+    return {"field": cfg["target_field"], "margins": mg["per_level"], "margin": mg["value"], "factor": factor,
+            "n_rows": mg["n_rows"], "rows": "dev training-level rows"}  # fmt: skip
+
+
+def sampled_target(
+    ctx: Ctx, h: Harvest, field_: str, held: Sequence[float], frozen: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Each held-out level's measured rate (the item field `field_`, e.g. levels.measured_value or meta.abstain_rate,
-    averaged over every harvested row there) and its sampled-unit margins (analysis.margin on that field)."""
+    averaged over every harvested row there: the steering target, as table_of's is) and its sampled-unit margins:
+    `frozen` (the pick's sampled_margin, on dev rows), else (explore) sampled_margin here, never test rows."""
     try:
         vals = item_field(ctx.items, h.rows, field_).astype(float)
     except (ValueError, TypeError) as e:
         return {"note": f"no target: {e}"}
-    mg = margin(vals, h.levels, h.split["train_levels"], 0.5, "behaviour", held)
+    mg = frozen or sampled_margin(ctx, h) or {}
     target = {float(x): float(np.nanmean(vals[h.levels == x])) for x in held if (h.levels == x).any()}
-    return {"field": field_, "target": target, "margins": mg["per_level"], "margin": mg["value"]}
+    margins = {float(k): v for k, v in (mg.get("margins") or {}).items()}
+    return {"field": field_, "target": target, "margins": margins, "margin": mg.get("margin"),
+            "margin_from": "the pick (dev rows)" if frozen else "dev rows, here"}  # fmt: skip
 
 
 def sampled_check(
-    ctx: Ctx, h: Harvest, out: dict[str, Any], budget: float, *, sesoi: float | None, scorer: Any = None
+    ctx: Ctx,
+    h: Harvest,
+    out: dict[str, Any],
+    budget: float,
+    *,
+    sesoi: float | None,
+    scorer: Any = None,
+    frozen: dict[str, Any] | None = None,
 ) -> dict | None:
     """A7, for first-token proxy readouts (p_refuse, p_abstain; params.sampled = {rows, n, max_new_tokens,
     temperature, target_field, min_r}): on `rows` of confirm's eval rows (spread over levels), n sampled completions
@@ -1307,7 +1369,7 @@ def sampled_check(
     idx = per_level(levels_of(rows), cfg.get("rows", 100), ctx.seed, total=True)
     items = [ctx.items[rows[i].item] for i in idx]
     tgt: dict[str, Any] = (
-        sampled_target(ctx, h, cfg["target_field"], held) if cfg.get("target_field") else {"note": "no target"}
+        sampled_target(ctx, h, cfg["target_field"], held, frozen) if cfg.get("target_field") else {"note": "no target"}
     )
     kw = {"n": int(cfg.get("n", 4)), "max_new_tokens": int(cfg.get("max_new_tokens", 64)),
           "temperature": float(cfg.get("temperature", 1.0)), "seed": ctx.seed, "bs": int(cfg.get("bs", p["bs"]))}  # fmt: skip

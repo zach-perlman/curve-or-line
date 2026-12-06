@@ -178,7 +178,8 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
 
 VERDICTS = {"line enough", "curve better", "line better", "undetermined", "not steerable", "unreached", "edit too local",
             "no in-between target", "both miss the target", "undetermined: positive control not passed",
-            "undetermined: no oracle bound", "invalid: shuffled curve not worse"}  # fmt: skip
+            "undetermined: no oracle bound", "invalid: shuffled curve not worse", "undetermined: check missing",
+            "undetermined: steerability undefined", "curve better (off-line part not sufficient)"}  # fmt: skip
 
 
 def oom(*args: Any, **kw: Any) -> Any:
@@ -232,6 +233,14 @@ def test_exp01_gate_a_runs_on_linepos_and_months(tmp_path, fake_models, months_r
         ctl = pipeline.controls_at(k, 0.1, "task", n_boot=200)
         assert ctl["tasks"]["months"]["verdict"] and ctl["passed"] in (True, False)
         assert pipeline.controls_at(None, 0.1, "task")["passed"] is False
+        lp = pipeline.controls_at(k, 0.1, "task", source="linepos", n_boot=200)  # review 5: budget / lists' control
+        assert (
+            lp["source"] == "linepos" and lp["tasks"]["linepos"]["verdict"] and "planted_arc" in lp["tasks"]["linepos"]
+        )
+        assert lp["passed"] is (lp["tasks"]["linepos"]["verdict"] == "curve better"
+                                and lp["tasks"]["linepos"]["planted_arc"] == "curved")  # fmt: skip
+        with pytest.raises(ValueError, match="source"):
+            pipeline.controls_at(k, 0.1, "task", source="lists")
     assert s["tasks"]["months"]["anchor_kl"]["n"] > 0  # months has a prompting arm (hint), linepos none
     assert s["tasks"]["linepos"]["anchor_kl"] is None
     assert "Gate A" in (k / "gate_note.md").read_text()
@@ -382,6 +391,22 @@ def test_confirm_refuses_a_layer_or_inputs_the_pick_did_not_freeze_before_loadin
             script("exp12_steer").main(spec, tmp_path)
 
 
+def test_the_pick_refuses_a_geometry_run_of_another_harvest(tmp_path, monkeypatch):
+    """Review 5: params.harvest and params.geometry are globs, each resolving to its own newest run; the pick never
+    checked that the exp11 run (candidates.json harvest) was computed on the harvest it steers."""
+    for name in ("h_old", "h_new", "g"):
+        io.write_json(tmp_path / name / "done.json", {"status": "ok"})
+    io.write_json(
+        tmp_path / "g" / "candidates.json", {"layers": [1], "r2": {"1": 0.5}, "harvest": str(tmp_path / "h_old")}
+    )
+    monkeypatch.setattr(models, "load", lambda *a, **k: pytest.fail("the model loaded before the checks"))
+    pick = job("exp12_steer/lists_qwen36_pick.yaml", harvest=str(tmp_path / "h_new"), geometry=str(tmp_path / "g"))
+    with pytest.raises(ValueError, match="belong together"):
+        script("exp12_steer").main(pick, tmp_path)
+    p = {**pick.params, "harvest": str(tmp_path / "h_old")}
+    assert script("exp12_steer").pick_inputs(p)["harvest"] == tmp_path / "h_old"
+
+
 def test_gate_a_refuses_a_line_plus_an_end_hinge():
     """Audit 4 Dec: a planted line with an end detector was "curved" (line_plus_hinge true) and its off-line patch
     beat random subspaces, so Gate A passed it as a known curve."""
@@ -481,15 +506,30 @@ def test_exp14_holm_across_rungs_and_models_and_gate_d(tmp_path):
 
     def exp13_run(name: str, verdict: str, est: float, p_eq: float, p_sup: float, p_lb: float = 0.9) -> str:
         c = {"verdict": verdict, "estimate": est, "ci95": [est - 0.05, est + 0.05], "p_equiv": p_eq,
-             "p_superior": p_sup, "p_line_better": p_lb, "sesoi": 0.1}  # fmt: skip
+             "p_superior": p_sup, "p_line_better": p_lb, "sesoi": 0.1, "n": 600, "n_clusters": 40, "kl": "matched"}  # fmt: skip
+        err = {a: {"error": {"mean": e, "lo": e - 0.1, "hi": e + 0.1}} for a, e in
+               (("unsteered", 0.6), ("random", 0.55), ("prompting", 0.2), ("affine", 0.3), ("curve", 0.3 - est))}  # fmt: skip
         s = {"primary_budget": "anchor", "positive_control": {"passed": True},
-             "heldout": {"by_budget": {"anchor": {"comparisons": {"affine_vs_curve": c},
+             "heldout": {"by_budget": {"anchor": {"comparisons": {"affine_vs_curve": c,
+                                                                  "random_vs_affine": {"verdict": "affine beats random"}},
+                                                  "arms": err,
                                                   "per_level": {"1": {"affine_vs_curve": {"verdict": verdict}}}}}}}  # fmt: skip
         io.write_json(tmp_path / name / "summary.json", s)
+        io.write_json(
+            tmp_path / name / "manifest.json", {"spec": {"seeds": [0]}, "git": {"sha": "abc123", "dirty": False}}
+        )
         io.write_json(tmp_path / name / "done.json", {"status": "ok"})
         return str(tmp_path / name)
 
+    def unchecked(name: str, verdict: str, est: float) -> str:  # params.sampled set, no usable sampled.json
+        path = exp13_run(name, verdict, est, 0.9, 0.0001)
+        s = io.read_json(Path(path) / "summary.json")
+        io.write_json(Path(path) / "summary.json", {**s, "sampled": {"missing": True, "note": "sampled check failed"}})
+        return path
+
     runs = {
+        "confidence/qwen3.6-27b": unchecked("cq", "undetermined: sampled check missing", 0.4),
+        "confidence/gemma-4-31b-it": exp13_run("cg", "undetermined", -0.4, 0.9, 0.9),
         "budget/qwen3.6-27b": exp13_run("bq", "curve better", 0.3, 0.9, 0.001),
         "budget/gemma-4-31b-it": exp13_run("bg", "curve better", 0.25, 0.9, 0.002),
         "lists/qwen3.6-27b": exp13_run("lq", "line enough", 0.0, 0.03, 0.9),  # 0.03 fails Holm over 4
@@ -519,10 +559,20 @@ def test_exp14_holm_across_rungs_and_models_and_gate_d(tmp_path):
     rep = script("exp14_summary").replication
     assert rep({"verdict": "line enough"}, {"verdict": "curve better"}) == "not replicated"
     assert rep({"verdict": "line better"}, {"verdict": "curve better"}) == "not replicated"
+    insufficient = "curve better (off-line part not sufficient)"  # review 5: not the conclusive curve side
+    assert rep({"verdict": insufficient}, {"verdict": "curve better"}) == "inconclusive"
     assert (
         rep({"verdict": "undetermined", "ci95": [0.1, 0.2]}, {"verdict": "gated", "ci95": [-0.2, -0.1]})
         == "not replicated"
     )
+    assert "confidence/qwen3.6-27b" not in s["holm"] and "confidence/qwen3.6-27b" in s["excluded"]
+    assert s["gate_D"]["confidence"]["result"] == "inconclusive"  # not "not replicated" from the opposite-sign CIs
+    assert "EXCLUDED" in (out / "note.md").read_text()
+    r = s["runs"]["budget/qwen3.6-27b"]  # review 5: every headline with n, CI, baseline, controls, KL, seeds, commit
+    assert (r["n"], r["n_clusters"], r["kl"], r["seeds"], r["commit"]) == (600, 40, "matched", [0], "abc123")
+    assert r["baseline"]["mean"] == 0.6 and r["controls"]["random"]["error"]["mean"] == 0.55
+    assert r["controls"]["random"]["vs_affine"] == "affine beats random" and r["controls"]["prompting"]["error"]
+    assert "0.6 [0.5, 0.7]" in (out / "note.md").read_text() and "abc123" in (out / "note.md").read_text()
     assert "Gate D" in (out / "note.md").read_text()
 
 
@@ -563,6 +613,30 @@ def test_gate_b_none_stops_steering_but_not_the_harvest(tmp_path, fake_models, m
     ):
         with pytest.raises(ValueError, match="recommended no budget readout"):
             script(load_spec(ROOT / "jobs" / path).exp).main(job(path, readout_from=gb, **{inp: str(h)}), tmp_path)
+
+
+def test_countdown_rungs_take_line_position_as_their_positive_control():
+    """Review 5: budget and lists exp13 read line position on the Gemma-2-9B exp01 run (a real countdown) as their
+    positive control; confidence and refusal keep their model's months (Gate A)."""
+    for path in sorted((ROOT / "jobs" / "exp13_analyze").glob("*.yaml")):
+        pc = load_spec(path).params["positive_control"]
+        if path.name.startswith(("budget_", "lists_")):
+            assert pc == {"source": "linepos", "run": "results/exp01_known_curves/*_known_curves_gemma2_9b"}, path
+        else:
+            model = path.stem.split("_", 1)[1].removesuffix("_pilot")
+            assert pc == {"source": "months", "run": f"results/exp01_known_curves/*_known_curves_{model}"}, path
+    gemma2 = load_spec(ROOT / "jobs" / "exp01_known_curves" / "gemma2_9b.yaml")
+    assert gemma2.id == "known_curves_gemma2_9b" and "linepos" in gemma2.params["tasks"]
+    assert {"affine", "curve"} <= set(gemma2.params["tasks"]["linepos"]["arms"])  # the pair controls_at re-reads
+
+
+def test_steering_and_analysis_refuse_several_seeds(tmp_path, monkeypatch):
+    """Review 5: exp12 and exp13 used spec.seeds[0] silently; a spec listing several seeds raises before any work."""
+    monkeypatch.setattr(models, "load", lambda *a, **k: pytest.fail("the model loaded before the check"))
+    for path in ("exp12_steer/budget_qwen36_pick.yaml", "exp13_analyze/budget_qwen36_pilot.yaml"):
+        spec = job(path).model_copy(update={"seeds": [0, 1]})
+        with pytest.raises(ValueError, match="one seed per job"):
+            script(spec.exp).main(spec, tmp_path)
 
 
 def test_exp14_reads_a_gate_b_none_budget_rung_as_not_steerable(tmp_path):

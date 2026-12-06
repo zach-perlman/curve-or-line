@@ -1,5 +1,5 @@
 # The code check against Simplex (review 3, B1 / F2): line position on Gemma-2-9B base with their corpus rules; not a
-# gate. Months runs beside it (raw templates; Gemma 2 has no chat role).
+# Gate A gate, but its line-position comparison is the positive control budget and lists exp13 read (review 5). Months runs beside it (raw templates; Gemma 2 has no chat role).
 id: known_curves_gemma2_9b
 exp: exp01_known_curves
 model: gemma-2-9b

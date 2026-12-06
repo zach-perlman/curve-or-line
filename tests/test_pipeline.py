@@ -837,6 +837,67 @@ def test_pick_sizes_the_confirm_and_chooses_snap_on_dev_rows(monkeypatch):
     assert snap == {"1": "snap_lo", "4": "snap_lo"}
 
 
+def test_the_confirm_size_carries_the_dev_clusters_design_effect(monkeypatch):
+    """Review 5: the size treated rows as independent while the decision bootstraps over clusters (e.g. meta.base);
+    with rows in clusters of 8 sharing their affine - curve difference, the iid size is far too small."""
+    lv = np.repeat(np.arange(7.0), 40)
+    rows = [prompts.Row(f"r{i}", f"r{i}", "t", "decision", float(q), [1]) for i, q in enumerate(lv)]
+    split = {"train_levels": [0.0, 2.0, 3.0, 5.0, 6.0], "heldout_levels": [1.0, 4.0], "extrap_level": None,
+             "train": ~np.isin(lv, [1.0, 4.0]), "test": np.arange(len(lv)) % 2 == 0}  # fmt: skip
+    h = pipeline.Harvest(rows, [], [], {}, {}, {}, split)
+    ctx = pipeline.Ctx(None, None, QWEN, {}, {**pipeline.DEFAULTS, "n_eval": 10, "kl_axis": "neutral"}, 0)
+    n, rng = 80, np.random.default_rng(3)
+
+    def dev_eval(ctx: Any, h: Any, layer: int, arms: Any, targets: Any, clustered: bool = True) -> dict:
+        cl = np.arange(n) // 8 if clustered else np.arange(n)
+        shared = rng.normal(0, 0.3, n // 8)[np.arange(n) // 8] if clustered else rng.normal(0, 0.3, n)
+        conds = [(a, lam, t) for t in targets for a in arms for lam in (0.5, 1.0)]
+        err = np.stack(
+            [np.full(n, 0.5 if a == "affine" else 0.1) + (shared if a == "affine" else 0) for a, _, t in conds]
+        )
+        return {"arm": np.array([c[0] for c in conds]), "lam": np.array([c[1] for c in conds]),
+                "target": np.array([c[2] for c in conds]), "error": err, "value": err,
+                "kl_neutral": np.outer([c[1] for c in conds], np.ones(3)), "template": cl, "cluster": cl,
+                "row": np.arange(n)}  # fmt: skip
+
+    monkeypatch.setattr(pipeline, "dev_eval", dev_eval)
+    size = pipeline.size_confirm(ctx, h, 0, kl=0.75, margin_value=0.3)
+    assert size["deff"] > 3 and size["design_effect"]["n_clusters"] == 10
+    assert size["rows"] == math.ceil(size["rows_iid"] * size["deff"]) and size["n_eval"] == min(
+        size["cap"], max(10, size["rows"])
+    )
+    monkeypatch.setattr(pipeline, "dev_eval", lambda *a: dev_eval(*a, clustered=False))
+    iid = pipeline.size_confirm(ctx, h, 0, kl=0.75, margin_value=0.3)
+    assert 1.0 <= iid["deff"] < 1.3  # independent rows: about 1
+
+
+def test_sampled_unit_margins_are_frozen_on_dev_rows():
+    """Review 5: the sampled-unit margins (they decide when the proxy is uncalibrated) were computed at confirm time
+    from every harvested row, test rows included; the pick now freezes them on dev training-level rows."""
+    lv = np.repeat(np.arange(7.0), 10)
+    dev = np.arange(70) % 2 == 1
+    rate = np.where(dev, 0.1 * lv, 0.9 - 0.1 * lv)  # test rows: a different (reversed) behaviour step
+    items = {f"r{i}": Item(id=f"r{i}", task="refusal", template="t", text="x",
+                           levels={"bin": float(q), "measured_value": float(v)}, level_key="bin")
+             for i, (q, v) in enumerate(zip(lv, rate, strict=True))}  # fmt: skip
+    rows = [prompts.Row(f"r{i}", f"r{i}", "t", "decision", float(q), [1]) for i, q in enumerate(lv)]
+    split = {"train_levels": [0.0, 2.0, 3.0, 5.0, 6.0], "heldout_levels": [1.0, 4.0], "extrap_level": None,
+             "train": ~np.isin(lv, [1.0, 4.0]), "test": ~dev, "dev": dev}  # fmt: skip
+    h = pipeline.Harvest(rows, [], [], {}, {}, {}, split)
+    p = {**pipeline.DEFAULTS, "readout": "p_refuse", "sampled": {"target_field": "levels.measured_value"}}
+    ctx = pipeline.Ctx(None, None, QWEN, items, p, 0)
+    frozen = pipeline.sampled_margin(ctx, h)
+    m = split["dev"] & split["train"]
+    want = analysis.margin(rate[m], lv[m], split["train_levels"], 0.5, "behaviour", split["heldout_levels"])
+    assert frozen is not None and frozen["margins"] == want["per_level"] and frozen["margin"] == want["value"]
+    everyone = analysis.margin(rate, lv, split["train_levels"], 0.5, "behaviour", split["heldout_levels"])
+    assert everyone["value"] != pytest.approx(frozen["margin"])  # what the confirm used to compute
+    t = pipeline.sampled_target(ctx, h, "levels.measured_value", [1.0, 4.0], frozen)
+    assert t["margins"] == frozen["margins"] and t["margin_from"] == "the pick (dev rows)"
+    assert pipeline.sampled_target(ctx, h, "levels.measured_value", [1.0, 4.0])["margin"] == frozen["margin"]
+    assert pipeline.sampled_margin(pipeline.Ctx(None, None, QWEN, items, {**p, "readout": "p_call"}, 0), h) is None
+
+
 def test_per_level_margins_and_the_in_between_test():
     lv = np.repeat([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 40)
     cl = np.arange(len(lv))
@@ -872,6 +933,12 @@ def test_per_level_margins_and_the_in_between_test():
         ("line better", {"steerable": False}, "not steerable"),  # the line side is gated alike
         ("line better", {"hits": False}, "both miss the target"),
         ("line better", {}, "line better"),
+        ("line enough", {"steerable": None}, "undetermined: steerability undefined"),  # < 2 targets reached
+        ("curve better", {"steerable": None}, "curve better"),
+        ("curve better", {"between": None}, "curve better"),  # a missing check passes, except in strict runs
+        ("curve better", {"between": None, "strict": True}, "undetermined: check missing"),
+        ("line enough", {"local": None, "strict": True}, "undetermined: check missing"),
+        ("curve better", {"between": False, "strict": True}, "no in-between target"),
     ],
 )
 def test_gate_verdict_order(raw, gates, out):
@@ -929,6 +996,14 @@ def test_an_uncalibrated_proxy_hands_the_verdict_to_the_sampled_rate():
     assert c["proxy"]["verdict"] == "line enough" and c["estimate"] == pytest.approx(0.5, abs=0.05)
     assert a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "curve better"
     assert not a["holm"][0]["line_enough"] and not a["holm"][0]["curve_better"]  # Holm's p came from the proxy
+    for missing in (None, {"error": "RuntimeError: guard OOM"}):  # review 5: params.sampled set, no usable check
+        a = analysis.analyse_arms(res, budgets={"b": 0.03}, sesoi=0.10, table=TABLE,
+                                  family=[("affine_vs_curve", "b")], n_boot=300, axis="neutral")  # fmt: skip
+        s = analysis.sampled_override(a, missing, "b", n_boot=300, seed=0, required=True)
+        c = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
+        assert s["missing"] and c["verdict"] == analysis.SAMPLED_MISSING and c["proxy_verdict"] == "line enough"
+        assert a["by_budget"]["b"]["per_level"]["1"]["affine_vs_curve"]["verdict"] == analysis.SAMPLED_MISSING
+        assert not a["holm"][0]["line_enough"] and a["holm"][0]["verdict"] == analysis.SAMPLED_MISSING
     v = pipeline.sampled_verdict(_sampled(0.3, 0.8, False)["arms"], {1.0: 0.8}, 0.1, 0.5)
     assert not v["calibrated"] and math.isnan(v["calibration"]["affine"]["r"])  # a constant proxy has no correlation
     assert v["errors"]["affine|1"] == pytest.approx(0.5, abs=0.05) and v["errors"]["curve|1"] < 0.1
@@ -989,6 +1064,125 @@ def test_steerability_gate_tracks_targets_level_by_level():
         assert g["efficacy"] == pytest.approx(1.0 if steerable else 0.0, abs=1e-9)
 
 
+def _pull_res(kl4: tuple[float, float]) -> dict:
+    """Two held-out levels (1, 4) with their own behaviours; affine, curve and oracle all pull every row toward one
+    value whatever the target (no level-specific steering). Level 1's grid reaches KL 0.1 at lam 1; level 4's KL is
+    `kl4` at lam (0.1, 1)."""
+    rng = np.random.default_rng(0)
+    n, table = 64, readouts.behaviour_table(np.repeat([0.2, 0.6], 4), np.repeat([1.0, 4.0], 4))
+    v0 = rng.uniform(0.7, 0.9, n)
+    conds = []
+    for h, kls in ((1.0, (0.01, 0.1)), (4.0, kl4)):
+        b = 0.2 if h == 1.0 else 0.6
+        conds.append(("unsteered", 0.0, h, v0, np.abs(v0 - b), 0.0))
+        for arm in ("affine", "curve", "oracle"):
+            for lam, kl in zip((0.1, 1.0), kls, strict=True):
+                v = (1 - lam) * v0 + lam * 0.4
+                conds.append((arm, lam, h, v, np.abs(v - b), kl))
+    arm, lam, target, value, err, kl = zip(*conds, strict=True)
+    res = {"arm": np.array(arm), "lam": np.array(lam), "target": np.array(target), "value": np.array(value),
+           "error": np.array(err), "kl_task": np.outer(kl, np.ones(n)), "kl_neutral": np.outer(kl, np.ones(4)),
+           "template": np.array([f"t{i % 16}" for i in range(n)]), "value0": v0, "row": np.arange(n),
+           "level": np.zeros(n)}  # fmt: skip
+    return {"res": res, "table": table}
+
+
+def test_an_unreached_target_does_not_turn_the_steerability_gate_into_the_error_drop():
+    """Review 5: level 4 unreached at the budget made every row's efficacy nan, so the gate fell back to the error drop
+    (the shared pull lowers level 1's error a lot) and level 1 read "line enough"; with both levels reached the same
+    data is "not steerable". Efficacy is over the reached targets; fewer than two of them: undetermined."""
+    kw = {"budgets": {"b": 0.1}, "sesoi": 0.05, "axis": "task", "n_boot": 300}
+    reached = _pull_res((0.01, 0.1))
+    a = analysis.analyse_arms(reached["res"], table=reached["table"], **kw)
+    g = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["steerability"]
+    assert g["gate"] == "contrast efficacy" and g["steerable"] is False
+    assert a["by_budget"]["b"]["per_level"]["1"]["affine_vs_curve"]["verdict"] == "not steerable"
+    one = _pull_res((0.5, 1.0))  # level 4 unreached at 0.1
+    a = analysis.analyse_arms(one["res"], table=one["table"], **kw)
+    c = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
+    assert c["verdict"] == "unreached" and c["steerability"]["steerable"] is None
+    assert "error drop" not in c["steerability"]["gate"] and c["steerability"]["reached"] == [1.0]
+    lv1 = a["by_budget"]["b"]["per_level"]["1"]["affine_vs_curve"]
+    assert lv1["raw_verdict"] == "line enough" and lv1["verdict"] == "undetermined: steerability undefined"
+    m = analysis.arms_at(analysis.subset(one["res"], [1.0]), 0.1, "task")  # a rung with one target: the error drop
+    assert "error drop" in analysis.steerability(m, ("affine",), 0.05, table=one["table"], n_boot=300, seed=0)["gate"]
+
+
+def test_curve_better_needs_the_patch_tests_sufficiency():
+    """Review 5: "the curve matters" = curve better AND the patch test's sufficiency (beyond_random); exp13 never read
+    it. Without it "curve better" is not conclusive, pooled, per level and in Holm."""
+    res = _arms_res({"affine": 0.05, "curve": 0.45, "oracle": 0.45}, {0.05: 1.5, 0.1: 3.0, 0.2: 6.0})
+
+    def run(patching: dict | None) -> tuple[dict, dict]:
+        a = analysis.analyse_arms(res, budgets={"b": 1.5}, sesoi=0.10, table=TABLE, family=[("affine_vs_curve", "b")],
+                                  n_boot=300, axis="neutral")  # fmt: skip
+        return a, analysis.patch_sufficiency(a, patching)
+
+    a, s = run({"beyond_random": True, "floor": 0.05})
+    assert s["passed"] and a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "curve better"
+    assert a["holm"][0]["curve_better"]
+    for patching in ({"beyond_random": False, "floor": 0.05}, {"skipped": "k = 1", "beyond_random": False}, None):
+        a, s = run(patching)
+        assert not s["passed"] and not a["holm"][0]["curve_better"]
+        assert a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == analysis.NOT_SUFFICIENT
+        assert {d["affine_vs_curve"]["verdict"] for d in a["by_budget"]["b"]["per_level"].values()} == {
+            analysis.NOT_SUFFICIENT}  # fmt: skip
+
+
+def test_a_missing_primary_budget_raises_in_confirmatory_runs():
+    """Review 5: primary_budget "anchor" without an anchor fell back to the first fixed budget, and exp13's Holm family
+    (named by budget) then silently dropped."""
+    b = analysis.budgets_of([0.05, 0.2], None)
+    assert analysis.primary(b, "anchor") == "kl_0.05" and analysis.primary(b, "kl_0.2", strict=True) == "kl_0.2"
+    with pytest.raises(ValueError, match="primary budget 'anchor'"):
+        analysis.primary(b, "anchor", strict=True)
+
+
+def test_a_missing_check_blocks_a_result_in_confirmatory_runs():
+    """Review 5: an in-between test with fewer than 2 rows at a level (None) or no oracle arm (pre-check None) let
+    "curve better" through ungated; confirmatory runs (strict) read it "undetermined: check missing"."""
+    res = _arms_res({"affine": 0.05, "curve": 0.45, "oracle": 0.45}, {0.05: 1.5, 0.1: 3.0, 0.2: 6.0})
+    kw = {"budgets": {"b": 1.5}, "sesoi": 0.10, "table": TABLE, "n_boot": 300, "axis": "neutral",
+          "in_between": {1.0: True, 4.0: None, 7.0: True}}  # fmt: skip
+    loose, strict = analysis.analyse_arms(res, **kw), analysis.analyse_arms(res, strict=True, **kw)
+    for a, missing in ((loose, "curve better"), (strict, "undetermined: check missing")):
+        e = a["by_budget"]["b"]
+        assert e["per_level"]["4"]["affine_vs_curve"]["verdict"] == missing
+        assert e["comparisons"]["affine_vs_curve"]["verdict"] == missing  # pooled: every level's test counts
+        assert e["per_level"]["1"]["affine_vs_curve"]["verdict"] == "curve better"
+    no_oracle = analysis.subset(res, [1.0, 4.0, 7.0])
+    no_oracle = {**no_oracle, **{k: no_oracle[k][no_oracle["arm"] != "oracle"] for k in
+                                 ("arm", "lam", "target", "value", "error", "kl_task", "kl_neutral")}}  # fmt: skip
+    a = analysis.analyse_arms(no_oracle, strict=True, **{**kw, "in_between": {1.0: True, 4.0: True, 7.0: True}})
+    c = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
+    assert c["precheck"]["ok"] is None and c["verdict"] == "undetermined: check missing"
+
+
+def _span_ctx(per_level: int, smoke: bool) -> tuple[Any, np.ndarray, np.ndarray, list]:
+    """A straight level code (no off-line structure) on rows of one item each, `per_level` items per level."""
+    rng = np.random.default_rng(0)
+    q = np.repeat(np.arange(5.0), per_level)
+    X = np.outer(q, np.eye(8)[0]) + 0.05 * rng.normal(size=(len(q), 8))
+    items = [Item(id=f"i{j}", task="budget", template=f"t{j}", text="x", levels={"r": float(v)}, level_key="r")
+             for j, v in enumerate(q)]  # fmt: skip
+    rows = [prompts.Row(f"r{j}", it.id, it.template, "decision", float(v), [1], -1) for j, (it, v) in enumerate(zip(items, q, strict=True))]  # fmt: skip
+    p = {**pipeline.DEFAULTS, "cluster": "template", **({"smoke": True} if smoke else {})}
+    return pipeline.Ctx(None, None, QWEN, {it.id: it for it in items}, p, 0), X, q, rows
+
+
+def test_span_k_raises_outside_smoke_and_flags_a_forced_off_line_pc():
+    """Review 5: any ValueError of the noise rule set k = 3 in full runs; and k >= 2 is forced (else curve == line),
+    which a straight code makes a degenerate comparison: k_forced says so."""
+    ctx, X, q, rows = _span_ctx(1, smoke=False)  # one item per level: the split-half noise rule cannot run
+    with pytest.raises(ValueError, match="span dimension"):
+        pipeline.span_k(ctx, X, q, rows)
+    ctx, X, q, rows = _span_ctx(1, smoke=True)
+    assert pipeline.span_k(ctx, X, q, rows)["k"] == 3
+    ctx, X, q, rows = _span_ctx(40, smoke=False)
+    k = pipeline.span_k(ctx, X, q, rows)
+    assert k["n_above"] == 0 and k["k"] == 2 and k["k_forced"] is True
+
+
 def test_source_arm_steers_the_stated_budget_at_the_digit(tmp_path):
     """Budget source arm: the digit precedes the transcript, so its state codes N only. Planted: an N-curve at the
     digit (cos / sin in N), r = N - k at the decision row. The arm fits N on the digit rows of the main fit's items and
@@ -1022,7 +1216,12 @@ def test_source_arm_steers_the_stated_budget_at_the_digit(tmp_path):
                           prompts.splits(srows, every=3, offset=1, dev_frac=0.3, seed=0))  # fmt: skip
     pipeline.save_harvest(tmp_path / "digit", hs, items)
     io.write_json(tmp_path / "digit" / "done.json", {"status": "ok"})
-    p = {**pipeline.DEFAULTS, "source": {"harvest": str(tmp_path / "digit"), "shift": "k"}, "cluster": "template"}
+    p = {
+        **pipeline.DEFAULTS,
+        "source": {"harvest": str(tmp_path / "digit"), "shift": "k"},
+        "cluster": "template",
+        "k_pca": 3,
+    }  # too few items per level for the noise rule, which raises outside smoke runs (review 5)
     ctx = pipeline.Ctx(tiny.model("llama"), None, QWEN, {it.id: it for it in items}, p, 0)
     ev = [i for i in range(len(rows)) if split["test"][i] and split["train"][i]]
     eval_rows = [rows[i] for i in ev]
