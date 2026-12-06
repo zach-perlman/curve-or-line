@@ -97,6 +97,19 @@ def test_requests_are_rendered_and_encoded_like_hooked_runs():
         sample.write_requests("unused.jsonl", [rows[0], rows[0]])
 
 
+def test_gemma4_requests_carry_exactly_one_bos_whatever_the_tokenizer_adds():
+    """Review 5: vLLM gets token ids (prompt_token_ids), never text, so the BOS is spec.bos's: one, first, for chat
+    text (the template writes a literal <bos>) and raw text alike, also with a tokenizer that, like the Hub Gemma 4
+    one, adds no BOS with add_special_tokens."""
+    tok, spec = tiny.tokenizer("gemma4_nobos"), MODELS["gemma-4-31b-it"]
+    assert tok("x", add_special_tokens=True)["input_ids"][0] != tok.bos_token_id
+    chat_row = sample.requests_for(tok, spec, _items())[0]
+    raw = sample.request(tok, spec, "raw", "Answer: 5")
+    for r in (chat_row, raw):
+        assert r["prompt_ids"][0] == tok.bos_token_id and r["prompt_ids"].count(tok.bos_token_id) == 1
+    assert chat_row["prompt"].startswith("<bos>") and not raw["prompt"].startswith("<bos>")
+
+
 def test_run_vllm_round_trip_with_fake_engine(tmp_path, monkeypatch):
     monkeypatch.setattr(sample, "run_command", fake_runner(seeded_choice(["a", "b", "c", "d"])))
     rows = sample.requests_for(tiny.tokenizer("qwen"), QWEN, _items())

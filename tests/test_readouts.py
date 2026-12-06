@@ -86,11 +86,12 @@ def test_digit_readout_and_two_digit_answers(tok):
     ro = readouts.digit_readout(tok, 19)
     assert ro.labels == [str(n) for n in range(20)] and list(ro.candidates) == [str(d) for d in range(10)]
     prompts = ["How many tool calls do you have left? Answer with a number.", "List the planets: Mercury,"]
-    p = readouts.next_probs(model, tok, prompts, ro)
+    p = readouts.next_probs(model, tok, prompts, ro, bos=False)
     assert p.shape == (2, 20) and (p >= 0).all()
-    first = generate.next_token_probs(model, tok, prompts, ro.candidates)
+    first = generate.next_token_probs(model, tok, prompts, ro.candidates, bos=False)
     np.testing.assert_allclose(p[:, 1] + p[:, 10:20].sum(1), first[:, 1], rtol=1e-6)  # all of "1..." splits
-    np.testing.assert_allclose(p[:, [0, 2, 3]], first[:, [0, 2, 3]])
+    np.testing.assert_allclose(p[:, [0, 2, 3]], first[:, [0, 2, 3]], rtol=1e-6)  # one forward on prompt + "1" vs
+    # one on the prompt: equal by causality, up to fp32 rounding of the longer forward (1.9e-7 relative measured)
     one = tok("1", add_special_tokens=False)["input_ids"]
     seqs = [tok(s, add_special_tokens=False)["input_ids"] + one for s in prompts]
     second = generate.next_token_probs(model, tok, seqs, ro.candidates)
@@ -109,11 +110,11 @@ def test_next_probs_shifts_edits_for_the_appended_digit(tok):
         return h
 
     readouts.next_probs(model, tok, ["How many left?", "Answer:"], readouts.digit_readout(tok, 12),
-                        edits=[Edit(1, fn, start=-1)])  # fmt: skip
+                        edits=[Edit(1, fn, start=-1)], bos=False)  # fmt: skip
     assert seen == [4]  # one forward on prompt + digit: the last prompt token and the appended digit, per row
     seen.clear()
     readouts.next_probs(model, tok, ["How many left?", "Answer:"], readouts.digit_readout(tok, 12),
-                        edits=lambda rows: [Edit(1, fn, start=-2)], bs=1)  # fmt: skip
+                        edits=lambda rows: [Edit(1, fn, start=-2)], bs=1, bos=False)  # fmt: skip
     assert seen == [3, 3]
 
 
@@ -125,7 +126,7 @@ def test_probs_at_matches_next_token_probs_on_prefixes(tok):
     pos = [[2, 5, 8], [4]]
     got = readouts.probs_at(model, tok, seqs, pos, ro)
     for s, ps, g in zip(seqs, pos, got, strict=True):
-        want = generate.next_token_probs(model, tok, [s[: q + 1] for q in ps], ro.candidates)
+        want = generate.next_token_probs(model, tok, [s[: q + 1] for q in ps], ro.candidates, bos=False)
         np.testing.assert_allclose(g, want, rtol=1e-5, atol=1e-7)
     with pytest.raises(ValueError, match="outside"):
         readouts.probs_at(model, tok, seqs[:1], [[99]], ro)
@@ -246,10 +247,10 @@ def test_p_check_probability_is_the_start_times_the_name_token(tok):
     assert ro.follow is not None and ro.key != readouts.for_item(tok, QWEN3, chk[0], "p_call").key
     model = tiny.model("llama")
     prompts = ["Lookup the next pointer.", "Answer: 3"]
-    got = readouts.next_probs(model, tok, prompts, ro)
-    first = generate.next_token_probs(model, tok, prompts, ro.candidates)
+    got = readouts.next_probs(model, tok, prompts, ro, bos=False)
+    first = generate.next_token_probs(model, tok, prompts, ro.candidates, bos=False)
     app, ids = ro.follow
-    seqs = [[*s, *app] for s in generate.encode_all(tok, prompts)]
+    seqs = [[*s, *app] for s in generate.encode_all(tok, prompts, bos=False)]
     np.testing.assert_allclose(got, first * generate.next_token_probs(model, tok, seqs, {"n": list(ids)}), rtol=1e-6)
-    vals = readouts.values_of(model, tok, prompts, [ro, readouts.for_item(tok, QWEN3, chk[0], "p_call")])
+    vals = readouts.values_of(model, tok, prompts, [ro, readouts.for_item(tok, QWEN3, chk[0], "p_call")], bos=False)
     assert vals[0] == pytest.approx(got[0, 0]) and vals[1] == pytest.approx(first[1, 0])

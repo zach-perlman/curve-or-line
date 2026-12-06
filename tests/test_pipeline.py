@@ -251,11 +251,13 @@ def test_zero_edits_change_nothing_through_the_steering_pass():
         random_dirs=2,
         bs=3,
     )
-    assert len(res["arm"]) == 11 and np.allclose(res["value"], res["value0"][None]) and not res["kl_task"].any()
+    # lambda 0 is an edit (h + 0 x ...), not None: the cached path runs it beside its clean member, equal up to the
+    # rounding of the member's batch position (KL measured <= 5.6e-16), so "0" means <= 1e-12, not bit-zero
+    assert len(res["arm"]) == 11 and np.allclose(res["value"], res["value0"][None]) and (res["kl_task"] <= 1e-12).all()
     assert {"random_0", "random_1", "oracle", "oracle_shift", "chord", "snap_lo", "snap_hi", "affine@scope"} <= set(
         res["arm"].tolist()
     )
-    assert not res["kl_neutral"].any()
+    assert (res["kl_neutral"] <= 1e-12).all()
     one = passes.steer_eval(
         model,
         tok,

@@ -3,11 +3,13 @@ import pytest
 import tiny
 import torch
 
-from curveline import hooks
+from curveline import chat, hooks
 from curveline.generate import encode_all, generate, next_token_probs
 from curveline.hooks import Edit
+from curveline.models import MODELS
 
 FAMILIES = ["qwen3_5", "gemma4", "llama", "gemma2"]
+GEMMA4 = MODELS["gemma-4-31b-it"]
 PROMPTS = ["How many tool calls do you have left?", "The capital of France is", "List the planets: Mercury,"]
 
 
@@ -27,8 +29,8 @@ def replace_with(seed: int):
 @pytest.mark.parametrize("family", FAMILIES)
 def test_identity_edits_leave_greedy_generation_unchanged(family):
     model, tok = tiny.model(family), tiny.tokenizer("gemma4")
-    clean = generate(model, tok, PROMPTS, max_new_tokens=6, bs=2)
-    same = generate(model, tok, PROMPTS, max_new_tokens=6, bs=2, edits_for=lambda rows: [Edit(1, identity)])
+    clean = generate(model, tok, PROMPTS, max_new_tokens=6, bs=2, bos=True)
+    same = generate(model, tok, PROMPTS, max_new_tokens=6, bs=2, edits_for=lambda rows: [Edit(1, identity)], bos=True)
     assert same == clean
     assert [len(o) for o in clean] == [1, 1, 1]
 
@@ -43,20 +45,20 @@ def test_edits_stay_on_for_generated_positions(family):
         seen.append(h.shape[0])
         return h
 
-    generate(model, tok, PROMPTS[:2], max_new_tokens=5, edits_for=lambda rows: [Edit(0, fn, start=-1)])
+    generate(model, tok, PROMPTS[:2], max_new_tokens=5, edits_for=lambda rows: [Edit(0, fn, start=-1)], bos=True)
     assert seen == [2] * 5  # prefill (the last prompt position) + 4 decode steps, both rows
 
 
 def test_steering_changes_generations_and_only_the_edited_rows():
     model, tok = tiny.model("llama"), tiny.tokenizer("gemma4")
-    clean = generate(model, tok, PROMPTS, max_new_tokens=8)
+    clean = generate(model, tok, PROMPTS, max_new_tokens=8, bos=True)
     rows_seen = []
 
     def edits_for(rows):
         rows_seen.append(rows.tolist())
         return [Edit(1, replace_with(3), rows=torch.tensor([1]))]
 
-    steered = generate(model, tok, PROMPTS, max_new_tokens=8, bs=3, edits_for=edits_for)
+    steered = generate(model, tok, PROMPTS, max_new_tokens=8, bs=3, edits_for=edits_for, bos=True)
     assert rows_seen == [[0, 1, 2]]
     assert steered[0] == clean[0] and steered[2] == clean[2]
     assert steered[1] != clean[1]
@@ -70,44 +72,59 @@ def test_sampling_is_seeded_and_rows_repeat_n_times():
         rows_seen.append(rows.tolist())
         return []
 
-    a = generate(model, tok, PROMPTS[:2], max_new_tokens=5, temperature=1.0, n=3, seed=7, bs=4, edits_for=edits_for)
-    b = generate(model, tok, PROMPTS[:2], max_new_tokens=5, temperature=1.0, n=3, seed=7, bs=4)
+    a = generate(
+        model, tok, PROMPTS[:2], max_new_tokens=5, temperature=1.0, n=3, seed=7, bs=4, edits_for=edits_for, bos=True
+    )
+    b = generate(model, tok, PROMPTS[:2], max_new_tokens=5, temperature=1.0, n=3, seed=7, bs=4, bos=True)
     assert a == b
     assert [len(x) for x in a] == [3, 3]
     assert rows_seen == [[0, 0, 0, 1], [1, 1]]
     with pytest.raises(ValueError, match="temperature"):
-        generate(model, tok, PROMPTS, max_new_tokens=2, n=2)
+        generate(model, tok, PROMPTS, max_new_tokens=2, n=2, bos=True)
 
 
 def test_stop_strings_are_cut():
     model, tok = tiny.model("llama"), tiny.tokenizer("gemma4")
-    (full,) = generate(model, tok, PROMPTS[:1], max_new_tokens=12)[0:1]
+    (full,) = generate(model, tok, PROMPTS[:1], max_new_tokens=12, bos=True)[0:1]
     text = full[0]
     assert len(text) > 2
     stop = text[2:4]
-    (cut,) = generate(model, tok, PROMPTS[:1], max_new_tokens=12, stop=[stop])[0]
+    (cut,) = generate(model, tok, PROMPTS[:1], max_new_tokens=12, stop=[stop], bos=True)[0]
     assert cut == text[: text.find(stop)]
 
 
-def test_strings_are_encoded_with_the_tokenizers_bos():
-    gem, qwen = tiny.tokenizer("gemma4"), tiny.tokenizer("qwen")
-    (g,) = encode_all(gem, ["Answer: 5"])
-    (q,) = encode_all(qwen, ["Answer: 5"])
-    assert g[0] == gem.bos_token_id and g.count(gem.bos_token_id) == 1
+def test_strings_follow_spec_bos_not_the_tokenizers_habit():
+    """Review 5: strings took their BOS from the tokenizer's habit (chat.wants_bos); the Hub Gemma 4 tokenizer adds
+    none, so Gemma 4 text prompts reached the model without the BOS it needs (spec.bos). Text now needs bos=."""
+    gem, qwen, bare = tiny.tokenizer("gemma4"), tiny.tokenizer("qwen"), tiny.tokenizer("gemma4_nobos")
+    assert not chat.wants_bos(bare)  # the HEAD Gemma 4 habit
+    for t in (gem, bare):
+        (g,) = encode_all(t, ["Answer: 5"], True)
+        assert g[0] == t.bos_token_id and g.count(t.bos_token_id) == 1 and g == chat.encode(t, GEMMA4, "Answer: 5")
+    (q,) = encode_all(qwen, ["Answer: 5"], False)
     assert q == qwen("Answer: 5", add_special_tokens=False)["input_ids"]
-    assert encode_all(gem, [[5, 6, 7]]) == [[5, 6, 7]]  # ids pass through
+    with pytest.raises(ValueError, match="bos="):
+        encode_all(bare, ["Answer: 5"])
+    model = tiny.model("gemma4")
+    ids = chat.encode(bare, GEMMA4, "Answer: 5")
+    np.testing.assert_array_equal(next_token_probs(model, bare, ["Answer: 5"], {"a": [5]}, bos=True),
+                                  next_token_probs(model, bare, [ids], {"a": [5]}))  # fmt: skip
+    assert generate(model, bare, ["Answer: 5"], max_new_tokens=3, bos=True) == generate(
+        model, bare, [ids], max_new_tokens=3
+    )
+    assert encode_all(gem, [[5, 6, 7]]) == [[5, 6, 7]]  # ids pass through, no bos needed
 
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_next_token_probs_match_the_softmax_and_do_not_depend_on_batching(family):
     model, tok = tiny.model(family), tiny.tokenizer("gemma4")
     cands = {"a": [30, 31, 31], "b": [40], "all": list(range(tiny.VOCAB))}
-    p8 = next_token_probs(model, tok, PROMPTS, cands)
-    p1 = next_token_probs(model, tok, PROMPTS, cands, bs=1)
+    p8 = next_token_probs(model, tok, PROMPTS, cands, bos=True)
+    p1 = next_token_probs(model, tok, PROMPTS, cands, bs=1, bos=True)
     assert p8.shape == (3, 3)
     assert np.allclose(p8, p1, atol=1e-5)
     assert np.allclose(p8[:, 2], 1.0, atol=1e-5)
-    ids, mask = hooks.pad_left(encode_all(tok, PROMPTS[:1]), 0)
+    ids, mask = hooks.pad_left(encode_all(tok, PROMPTS[:1], bos=True), 0)
     probs = hooks.forward(model, ids, mask).logits.softmax(-1)[0]
     assert np.isclose(p8[0, 0], float(probs[30] + probs[31]), atol=1e-6)
 
@@ -115,16 +132,16 @@ def test_next_token_probs_match_the_softmax_and_do_not_depend_on_batching(family
 def test_next_token_probs_with_edits_over_the_batch_or_per_chunk():
     model, tok = tiny.model("gemma2"), tiny.tokenizer("gemma4")
     cands = {"a": [30], "b": [40]}
-    clean = next_token_probs(model, tok, PROMPTS, cands, bs=2)
+    clean = next_token_probs(model, tok, PROMPTS, cands, bs=2, bos=True)
     whole = [Edit(1, replace_with(5), rows=torch.tensor([2]), start=-2)]
-    a = next_token_probs(model, tok, PROMPTS, cands, edits=whole, bs=2)
-    b = next_token_probs(model, tok, PROMPTS, cands, edits=whole, bs=3)
-    c = next_token_probs(model, tok, PROMPTS, cands, edits=lambda rows: hooks.for_rows(whole, rows), bs=1)
+    a = next_token_probs(model, tok, PROMPTS, cands, edits=whole, bs=2, bos=True)
+    b = next_token_probs(model, tok, PROMPTS, cands, edits=whole, bs=3, bos=True)
+    c = next_token_probs(model, tok, PROMPTS, cands, edits=lambda rows: hooks.for_rows(whole, rows), bs=1, bos=True)
     assert np.allclose(a, b, atol=1e-5) and np.allclose(a, c, atol=1e-5)
     assert np.array_equal(a[:2], clean[:2])
     assert not np.allclose(a[2], clean[2])
     with pytest.raises(ValueError, match="empty"):
-        next_token_probs(model, tok, PROMPTS, {"none": []})
+        next_token_probs(model, tok, PROMPTS, {"none": []}, bos=True)
 
 
 @pytest.mark.parametrize("family", FAMILIES)
@@ -151,10 +168,39 @@ def test_a_checkpoints_static_cache_setting_is_overridden(family):
     under an edit; the cache is forced dynamic, so the output equals the default's."""
     model, tok = tiny.model(family), tiny.tokenizer("gemma4")
     kw = {"max_new_tokens": 4, "edits_for": lambda rows: [Edit(1, identity, start=-1)]}
-    clean = generate(model, tok, PROMPTS[:2], **kw)
+    clean = generate(model, tok, PROMPTS[:2], **kw, bos=True)
     try:
         for ci in ("static", "sliding_window"):
             model.generation_config.cache_implementation = ci
-            assert generate(model, tok, PROMPTS[:2], **kw) == clean
+            assert generate(model, tok, PROMPTS[:2], **kw, bos=True) == clean
     finally:
         model.generation_config.cache_implementation = None
+
+
+@pytest.mark.parametrize("family", ["llama", "gemma4_mm"])
+def test_a_checkpoints_sampling_defaults_are_not_used(family):
+    """Review 5: transformers 5.26 fills every GenerationConfig field left None from model.generation_config, so a
+    checkpoint's repetition_penalty / no_repeat_ngram_size / min_p / top_k / suppress_tokens reached greedy and
+    sampled generation (measured on the tiny llama: repetition_penalty 5 and no_repeat_ngram_size 2 changed the greedy
+    output). Output with such defaults set must equal the output without them, and the checkpoint's config is kept."""
+    model, tok = tiny.model(family), tiny.tokenizer("qwen")
+
+    def greedy() -> list[list[str]]:
+        return generate(model, tok, PROMPTS[:2], max_new_tokens=12, bos=False)
+
+    def sampled() -> list[list[str]]:
+        return generate(model, tok, PROMPTS[:2], max_new_tokens=12, temperature=0.8, n=2, seed=3, bos=False)
+
+    clean = greedy(), sampled()
+    own = model.generation_config
+    saved = own.to_dict()
+    try:
+        used = tok(clean[0][0][0], add_special_tokens=False)["input_ids"][0]  # a token of the greedy output
+        own.update(
+            repetition_penalty=5.0, no_repeat_ngram_size=2, min_p=0.2, top_k=3, top_p=0.5, suppress_tokens=[used]
+        )
+        assert greedy() == clean[0] and sampled() == clean[1]
+        assert model.generation_config is own and own.repetition_penalty == 5.0
+    finally:
+        for k in ("repetition_penalty", "no_repeat_ngram_size", "min_p", "top_k", "top_p", "suppress_tokens"):
+            setattr(own, k, saved.get(k))

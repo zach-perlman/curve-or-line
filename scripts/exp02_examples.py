@@ -87,7 +87,8 @@ def abc_example(model: Any, tok: Any, spec: models.ModelSpec, item: Item, cap: i
     labels = [("*" if d else "") + (f"{v:.2f}" if a else "x") for v, d, a in zip(pbar, done, ok, strict=True)]
     body = text.index("\n", text.index("\nK:") + 1) + 1
     first_line = text.find("\n", body) + 1 or len(text)  # header + first line of music
-    cont = generate.generate(model, tok, [text[:first_line]], max_new_tokens=min(cap, need_tokens(item)))[0][0]
+    cont = generate.generate(model, tok, [text[:first_line]], max_new_tokens=min(cap, need_tokens(item)),
+                             bos=spec.bos)[0][0]  # fmt: skip
     try:
         bars = abc.parse(text[:first_line] + cont).bars
         valid = f"{sum(b['valid'] for b in bars)}/{len(bars)} bars valid (prompt + continuation)"

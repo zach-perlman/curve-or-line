@@ -244,7 +244,8 @@ frontier per arm, per-item distributions, patching (off-line sufficiency/necessi
 discreteness (sensitivity/occupancy), decision card. Both must open as Claude artifacts (self-contained HTML).
 
 ## Decisions already made (do not relitigate in code)
-- Reasoning OFF everywhere (`enable_thinking=False`; Gemma 4's empty thought block kept in the prompt).
+- Reasoning OFF everywhere (`enable_thinking=False`; Gemma 4's empty thought block kept in the prompt wherever its
+  template opens a model turn; after a tool result the template continues the open model turn and there is no block).
 - Primary Qwen3.6-27B; replication Gemma-4-31B-it on every rung (exp11-13 specs for both; Gate D in exp14), on one
   H200; CPU Qwen3.5-0.8B; controls Gemma-2-9B base (Simplex's prose line-position spiral, with their numbers
   re-computed: B1) and Qwen3-8B-Base (months, raw text; it replaces the chat Qwen3-8B). Gemma-4-31B base and

@@ -6,6 +6,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Callable
 from functools import cache
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -92,16 +93,22 @@ def _trained() -> Any:
     return tk
 
 
+GEMMA4_HUB = Path(__file__).parent / "fixtures" / "gemma4_chat_template.jinja"  # the real template's turn logic
+GEMMA4_TOOL_TOKENS = ["<|tool_call>", "<tool_call|>", "<|tool_response>", "<tool_response|>", "<|tool>", "<tool|>"]
+
+
 def tokenizer(kind: str) -> Any:
     """A fast tokenizer with offsets: kind "qwen" (no BOS), "gemma4" (BOS, template writes it; "gemma4_thought" also
-    emits the empty thought) or "gemma2" (BOS, no system role)."""
+    emits the empty thought; "gemma4_hub" has the real template's turn and tool logic and Gemma 4's tool tokens;
+    "gemma4_nobos" knows its BOS but, like the Hub Gemma 4 tokenizer, adds none with add_special_tokens) or "gemma2"
+    (BOS, no system role)."""
     from tokenizers import Tokenizer, processors
     from transformers import PreTrainedTokenizerFast
 
     tk = Tokenizer.from_str(_trained().to_str())
     bos = kind != "qwen"
     post: list[Any] = [processors.ByteLevel(trim_offsets=False)]
-    if bos:
+    if bos and kind != "gemma4_nobos":
         post.append(
             processors.TemplateProcessing(single="<bos> $A", special_tokens=[("<bos>", tk.token_to_id("<bos>"))])
         )
@@ -116,9 +123,14 @@ def tokenizer(kind: str) -> Any:
     templates = {
         "qwen": QWEN_TEMPLATE,
         "gemma4": GEMMA4_TEMPLATE.replace("EMIT_THOUGHT", "false"),
+        "gemma4_nobos": GEMMA4_TEMPLATE.replace("EMIT_THOUGHT", "false"),
         "gemma4_thought": GEMMA4_TEMPLATE.replace("EMIT_THOUGHT", "true"),
         "gemma2": GEMMA2_TEMPLATE,
     }
+    if kind == "gemma4_hub":
+        tok.add_special_tokens({"additional_special_tokens": GEMMA4_TOOL_TOKENS})  # pyright: ignore[reportArgumentType]
+        tok.chat_template = GEMMA4_HUB.read_text()
+        return tok
     tok.chat_template = templates[kind]
     return tok
 
@@ -149,13 +161,13 @@ def qwen35() -> Any:
 def _gemma4_text(**kw: Any) -> Any:
     from transformers import Gemma4TextConfig
 
-    return Gemma4TextConfig(
-        vocab_size=VOCAB, hidden_size=32, intermediate_size=64, num_hidden_layers=4, num_attention_heads=2,
-        num_key_value_heads=1, head_dim=16, hidden_size_per_layer_input=8,
-        vocab_size_per_layer_input=VOCAB, layer_types=["sliding_attention", "full_attention"] * 2, sliding_window=8,
-        max_position_embeddings=256, num_kv_shared_layers=2, final_logit_softcapping=30.0, pad_token_id=0,
-        bos_token_id=2, eos_token_id=1, **kw,
-    )  # fmt: skip
+    return Gemma4TextConfig(**{
+        "vocab_size": VOCAB, "hidden_size": 32, "intermediate_size": 64, "num_hidden_layers": 4,
+        "num_attention_heads": 2, "num_key_value_heads": 1, "head_dim": 16, "hidden_size_per_layer_input": 8,
+        "vocab_size_per_layer_input": VOCAB, "layer_types": ["sliding_attention", "full_attention"] * 2,
+        "sliding_window": 8, "max_position_embeddings": 256, "num_kv_shared_layers": 2, "final_logit_softcapping": 30.0,
+        "pad_token_id": 0, "bos_token_id": 2, "eos_token_id": 1, **kw,
+    })  # fmt: skip
 
 
 def _scaled(model: Any) -> Any:
@@ -172,6 +184,13 @@ def gemma4() -> Any:
     from transformers import Gemma4ForCausalLM
 
     return _scaled(Gemma4ForCausalLM(_gemma4_text()))
+
+
+def gemma4_w16() -> Any:
+    """gemma4 with a 16-token sliding window (suffixes longer than the window, starting mid-window)."""
+    from transformers import Gemma4ForCausalLM
+
+    return _scaled(Gemma4ForCausalLM(_gemma4_text(sliding_window=16)))
 
 
 def gemma4_mm() -> Any:
@@ -221,10 +240,11 @@ BUILDERS: dict[str, Callable[[], Any]] = {"qwen3_5": qwen35, "gemma4": gemma4, "
 
 @cache
 def model(name: str, dtype: torch.dtype = torch.float32) -> Any:
-    """A tiny model by family (BUILDERS, plus "gemma4_mm", "qwen3_5_mm"), seeded, eval mode, cached per session."""
+    """A tiny model by family (BUILDERS, plus "gemma4_mm", "qwen3_5_mm", "gemma4_w16"), seeded, eval mode, cached per
+    session."""
     _quiet()
     torch.manual_seed(0)
-    builders = {**BUILDERS, "gemma4_mm": gemma4_mm, "qwen3_5_mm": qwen35_mm}
+    builders = {**BUILDERS, "gemma4_mm": gemma4_mm, "qwen3_5_mm": qwen35_mm, "gemma4_w16": gemma4_w16}
     return builders[name]().to(dtype).eval()
 
 

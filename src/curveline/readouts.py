@@ -359,12 +359,14 @@ def next_probs(
     *,
     edits: Sequence[Edit] | Callable[[Tensor], Sequence[Edit]] = (),
     bs: int = 8,
+    bos: bool | None = None,
 ) -> np.ndarray:
     """[n, len(ro.labels)] probability of each label at the next position (digits: of each answer 0..max_n, reading
     after each appended tens digit; ro.follow: times P(its ids) after the appended tokens). One forward per appended
     variant reads both the prompt's last position and the appended one (equal to a forward on the prompt alone, by
-    causality: the edits cover the same tokens there). `edits` as for generate.next_token_probs."""
-    seqs = generate.encode_all(tok, prompts)
+    causality: the edits cover the same tokens there). `edits` and `bos` (text prompts) as for
+    generate.next_token_probs."""
+    seqs = generate.encode_all(tok, prompts, bos)
     apps = appended(tok, ro)
     if not apps:
         return combine(ro, generate.next_token_probs(model, tok, seqs, ro.candidates, edits=edits, bs=bs), [])
@@ -453,16 +455,23 @@ def probs_at(
 
 
 def values_of(
-    model: Any, tok: Any, prompts: Sequence[generate.Prompt], ros: Sequence[Readout], *, bs: int = 8
+    model: Any,
+    tok: Any,
+    prompts: Sequence[generate.Prompt],
+    ros: Sequence[Readout],
+    *,
+    bs: int = 8,
+    bos: bool | None = None,
 ) -> np.ndarray:
-    """Readout value of each prompt under its own readout (prompts with equal readouts share passes)."""
+    """Readout value of each prompt under its own readout (prompts with equal readouts share passes); `bos` for text
+    prompts (generate.encode_all)."""
     out = np.full(len(prompts), math.nan)
     groups: dict[tuple, list[int]] = {}
     for i, ro in enumerate(ros):
         groups.setdefault(ro.key, []).append(i)
     for idx in groups.values():
         ro = ros[idx[0]]
-        out[idx] = ro.value(next_probs(model, tok, [prompts[i] for i in idx], ro, bs=bs))
+        out[idx] = ro.value(next_probs(model, tok, [prompts[i] for i in idx], ro, bs=bs, bos=bos))
     return out
 
 

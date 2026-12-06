@@ -933,3 +933,87 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   needs (linepos/frontier.npz with affine, curve, oracle and unsteered; table.json; summary tasks.linepos margin,
   in_between, levels, planted.arc): checked in test_exp01_gate_a_runs_on_linepos_and_months. lanes preflight: an
   exp13 job's positive_control.run must be made by the plan (then `after` waits for it) or have finished ok.
+
+### gemma-cache
+
+- (6 Dec 2026) chat.render follows Gemma 4's real template after a tool result (google/gemma-4-31B-it
+  chat_template.jinja at Hub commit 842da379): there the template opens no model turn (the call and its result sit
+  inside the model's open turn), its generation prompt adds nothing, and the prompt ends at `<tool_response|>`.
+  render used to append `<|channel>thought\n<channel|>` there, so every Gemma budget row with k >= 1 (and every agent
+  step after the first, and vLLM requests built from them) ended off-template while k = 0 rows ended on it. Now the
+  block is added only where the generation prompt opens a model turn (still exactly once there). A prompt where it
+  opens none must end after a tool message, hold no block, and continue the model's turn: an assistant message
+  appended after it must render right at the prompt's end (a closed turn raises). chat.template_thought returns None
+  for such prompts (exp00 skips them, as for specs without a block). Fixture: tests/fixtures/gemma4_chat_template.jinja
+  (the real template minus the tool-declaration macros); tiny.tokenizer("gemma4_hub"). Tests:
+  test_chat.py::test_gemma4_hub_template_block_only_where_a_model_turn_opens,
+  ::test_gemma4_tool_final_prompt_must_end_inside_the_open_model_turn; test_real_chat_templates updated (model-marked,
+  not run on the VPS).
+- (6 Dec 2026) agent.run_episodes, Gemma 4 only: text the model writes before a tool call becomes its own assistant
+  message ahead of the tool-call message (content ""), instead of the tool-call message's `content`. Gemma 4's
+  template renders a tool-call message's content after the tool results and closes the turn (`...<tool_response|>Let
+  me look.<turn|>\n`), and its generation prompt then opens no turn, so the next step's prompt sat outside any model
+  turn (chat.render now raises on that). The template's own continuation rule (consecutive assistant messages are one
+  model turn) renders the separate message as `<|turn>model\nLet me look.<|tool_call>...<tool_response|>`, in the
+  order the model wrote it (whitespace around the text trimmed, as before). Dropping the text was the other option;
+  it would hide what the model wrote from its own next prompt. Qwen unchanged. Test:
+  test_agent.py::test_gemma4_text_before_a_call_keeps_the_next_prompt_in_the_model_turn.
+- (6 Dec 2026) scripts/check_cache.py, clean check: the old no-edit check could not fail (passes.measure_many sets
+  KL to exactly 0 for unedited rows; the whole-prompt path compares a clean forward with an identical one; every gate
+  is a mean over rows). Now, on every row set, both paths' unedited log-probs are kept and compared per row over the
+  full vocabulary: report["clean"][set] = {max_kl, p95_kl, mean_kl, worst_row, kl_ok, max_abs_dvalue,
+  p95_abs_dvalue, value_ok, ok}; PASS needs max KL(cached || whole) <= CLEAN_KL_MAX = 1e-3 nats (1/50 of the
+  smallest budget) and max |dvalue| <= 0.02 (Pinsker at 1e-3). The per-condition mean gates are unchanged;
+  `no_edit_ok` is gone (always true). Measured on the tiny Qwen3.5: a wrong cached prefix for one row of twelve
+  passes every per-condition gate (largest mean |dKL| 6.4e-6, limit 5e-5) and moves that row's clean KL to 2.3e-4,
+  against ~4e-8 when the cache is right. Tests: test_cache_check.py::test_box_check_fails_on_a_broken_cache
+  (monkeypatched cache.run; clean gate scaled to the tiny model), ::test_box_check_passes_when_both_paths_agree.
+- (6 Dec 2026) scripts/check_cache.py, new row sets and conditions: "source" (the decision rows under
+  source_affine_1: affine at lambda 1 on the budget digit only, Scope(at=digit, span=1), fitted on the digit's reads
+  at level N, at L or the last layer below Gemma 4's KV-shared tail; report["source_layer"]); "digits" (stated_left
+  rows, N 10..12, digits 0..19: two-digit second forward); "short" (months + lists p_end chat rows, 33-114 tokens on
+  the real tokenizers, each with its own readout) and "qa" (24 QA prompts, no readout). The P(verify), digits, short
+  and QA sets run no_edit, affine_1 and scope_affine_1 (CHECK_CONDITIONS, scope added). compare() takes digits= and
+  extra= {name: (rows, readouts or None)}; run_path accepts a per-row list as a condition. Real tokenizers (fetched
+  on the VPS): the digit-to-end suffix is 774 / 1185 / 1715 tokens (min / median / max, Qwen3.6, 36 rows) and 781 /
+  1112 / 1598 (Gemma 4; 23 of 36 rows past its 1024-token window). Tests: ::test_box_check_runs_the_source_token_
+  digits_and_short_rows, ::test_box_check_builds_budget_decision_rows (extended), ::test_box_check_rows_on_real_
+  tokenizers (model-marked; passed on the VPS with tokenizers only).
+- (6 Dec 2026) tests/test_cache.py::test_long_suffix_from_an_early_source_token[qwen3_5 | gemma4_w16, span 1 | None]:
+  a 140-token suffix after 10..109-token prefixes (Qwen3.5: 64-token DeltaNet chunks continuing from the cached
+  state; tiny.gemma4_w16, a 16-token sliding window); logits at three suffix positions within 1e-4 of the uncached
+  path, reads within rtol 1e-4 of their scale. No cache mismatch found: on the tiny Gemma 4 the cached-vs-uncached
+  read differences (up to 1.4e-4 at scale 9.4, layer 3, row end) match the uncached path's own batch-layout
+  differences (padded batch vs the row alone: up to 2.4e-4 at scale 9.4). A one-token edit 140 tokens back barely
+  reaches the row end in the tiny Gemma 4, uncached as well (exactly 0 at 40 back, 7.5e-8 at 60), so for span 1 the
+  test requires movement at the edited token and for span None at the end too.
+- (6 Dec 2026) generate.generate ignores the checkpoint's generation defaults, as its docstring said. transformers
+  5.26's _prepare_generation_config fills every field our GenerationConfig leaves None from model.generation_config
+  (then from global defaults), so a checkpoint's repetition_penalty, no_repeat_ngram_size, min_p, top_k,
+  suppress_tokens, ... reached do_sample=False runs (tiny llama: repetition_penalty 5 + no_repeat_ngram_size 2 changed
+  the greedy output). Several of those processors are off only while None, so explicit neutral values cannot pin them
+  all; generate now swaps in a bare GenerationConfig holding only the checkpoint's bos / eos / pad /
+  decoder_start ids for the duration of the call (restored in a finally) and keeps passing its own config. Greedy
+  and seeded sampled outputs no longer depend on the checkpoint's sampling fields. Test:
+  test_generate.py::test_a_checkpoints_sampling_defaults_are_not_used[llama | gemma4_mm].
+- (6 Dec 2026) Three test tolerances were float rounding, not bugs; now scale-aware, testing the same claims:
+  test_cache.py::test_reads_under_edits_match_uncached compares reads with tests/test_cache.py::_close_acts (max |got
+  - ref| <= 1e-5 x max |ref|) instead of atol 2e-5: Gemma 4 reads differ by up to 3.3e-5 at |h| ~5 (worst relative
+  5.5e-6 on this VPS; Qwen3.5 and Llama 1.3e-7). test_pipeline.py::test_zero_edits_change_nothing_through_the_steering_
+  pass: lambda 0 is an edit, not None, so the cached path runs it beside its clean member and KL is batch-position
+  rounding (up to 5.6e-16 measured): KL <= 1e-12 instead of bit-zero (readouts still allclose). test_readouts.py::
+  test_digit_readout_and_two_digit_answers: the one-pass digits (prompt + "1") vs the prompt alone differ by fp32
+  rounding (1.9e-7 relative): rtol 1e-6, as the test's other two comparisons, instead of the default 1e-7.
+- (6 Dec 2026) BOS for text prompts follows the ModelSpec, never the tokenizer's habit (research_report.md, Gemma
+  trap 1). generate.encode_all(tok, prompts, bos) and generate.generate / next_token_probs / token_probs_at and
+  readouts.next_probs / values_of take `bos` (spec.bos): text is encoded as chat.encode (exactly one BOS first iff
+  bos, none inside); text without bos raises; id lists pass through. Before, text took its BOS from chat.wants_bos,
+  and the Hub Gemma 4 tokenizer (842da379, also the pinned revision) adds no BOS with add_special_tokens, so Gemma 4
+  text prompts reached the model without one. Callers: pipeline.guard_scorer (Qwen3Guard: bos=gspec.bos) and
+  exp02_examples' abc continuation (bos=spec.bos) were the only src/scripts paths passing text; every other path
+  already passes ids from chat.encode / encode_with_offsets with spec.bos (prompts.make_rows / neutral_rows, passes,
+  cache jobs, agent episodes, readouts' second forward on ids, exp00, exp03-05) and vLLM gets prompt_token_ids from
+  sample.request (chat.encode), so it never tokenizes text. chat.wants_bos stays as a recorded habit only.
+  Tests: test_generate.py::test_strings_follow_spec_bos_not_the_tokenizers_habit and test_sample.py::test_gemma4_
+  requests_carry_exactly_one_bos_whatever_the_tokenizer_adds (tiny.tokenizer("gemma4_nobos"), configured like the Hub
+  Gemma 4 one); test_real_chat_templates / test_real_base_tokenizers assert the encoded ids instead of wants_bos.
