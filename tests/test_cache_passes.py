@@ -293,7 +293,12 @@ def test_budget_source_arm_matches_whole_prompts(tmp_path, monkeypatch):
                           prompts.splits(srows, every=3, offset=1, dev_frac=0.3, seed=0))  # fmt: skip
     pipeline.save_harvest(tmp_path / "digit", hs, items)
     io.write_json(tmp_path / "digit" / "done.json", {"status": "ok"})
-    p = {**pipeline.DEFAULTS, "source": {"harvest": str(tmp_path / "digit"), "shift": "k"}, "cluster": "template"}
+    p = {
+        **pipeline.DEFAULTS,
+        "source": {"harvest": str(tmp_path / "digit"), "shift": "k"},
+        "cluster": "template",
+        "k_pca": 3,
+    }  # too few items per level for the noise rule, which raises outside smoke runs (review 5)
     from dataclasses import replace
 
     ctx = pipeline.Ctx(model, None, replace(MODELS["qwen3.6-27b"], revision="t"), {it.id: it for it in items}, p, 0)

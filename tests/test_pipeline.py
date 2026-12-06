@@ -1216,7 +1216,12 @@ def test_source_arm_steers_the_stated_budget_at_the_digit(tmp_path):
                           prompts.splits(srows, every=3, offset=1, dev_frac=0.3, seed=0))  # fmt: skip
     pipeline.save_harvest(tmp_path / "digit", hs, items)
     io.write_json(tmp_path / "digit" / "done.json", {"status": "ok"})
-    p = {**pipeline.DEFAULTS, "source": {"harvest": str(tmp_path / "digit"), "shift": "k"}, "cluster": "template"}
+    p = {
+        **pipeline.DEFAULTS,
+        "source": {"harvest": str(tmp_path / "digit"), "shift": "k"},
+        "cluster": "template",
+        "k_pca": 3,
+    }  # too few items per level for the noise rule, which raises outside smoke runs (review 5)
     ctx = pipeline.Ctx(tiny.model("llama"), None, QWEN, {it.id: it for it in items}, p, 0)
     ev = [i for i in range(len(rows)) if split["test"][i] and split["train"][i]]
     eval_rows = [rows[i] for i in ev]
