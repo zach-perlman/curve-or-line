@@ -7,6 +7,10 @@ Conventions
   the template's block allowed) and item.prefill; the prompt must then hold the block exactly once.
   template_thought() says whether the template wrote it (exp00 checks that). Raw items (item.text, base models) are
   returned as they are.
+- Gemma 4's template opens no model turn after a tool result (the call and its result sit inside the model's open
+  turn): its generation prompt adds nothing and the prompt ends at "<tool_response|>". There no block is added and
+  none may be present; the last message must be a tool result and the template must continue the model's turn right
+  where the prompt ends (a closed turn, as from text after a call in `content`, is an error).
 - Tokenizers never add special tokens here: a chat template writes its own BOS, raw text gets one prepended. With
   spec.bos there is exactly one BOS, first; a BOS anywhere else is an error (a template BOS plus a prepended one).
 - Base checkpoints (spec.base: Gemma-2-9B, Gemma-4-31B, Qwen3.5-9B-Base, Qwen3-8B-Base) read raw text: their task
@@ -20,6 +24,7 @@ Conventions
 from __future__ import annotations
 
 from bisect import bisect_right
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -51,17 +56,45 @@ def _template(tok: Any, spec: ModelSpec, item: Item, add_generation_prompt: bool
     )
 
 
+def _opens_turn(tok: Any, spec: ModelSpec, item: Item, text: str) -> bool:
+    """Whether the template's generation prompt (the end of `text`) added anything: False for Gemma 4 after a tool
+    result, where the model continues its open turn."""
+    bare = _template(tok, spec, item, False)
+    if not text.startswith(bare):
+        raise ValueError(f"{spec.key}: the generation prompt rewrites the conversation in {item.id!r}")
+    return bool(text[len(bare) :].strip())
+
+
+def _check_open_turn(tok: Any, spec: ModelSpec, item: Item, text: str) -> None:
+    """A prompt whose template opened no model turn must end inside the model's open turn after a tool result: an
+    assistant message appended there must continue right at the prompt's end, and the prompt holds no block."""
+    assert item.messages is not None
+    if item.messages[-1]["role"] != "tool":
+        raise ValueError(f"{spec.key}: no model turn opened after a {item.messages[-1]['role']} message in {item.id!r}")
+    if spec.empty_thought in text:
+        raise ValueError(f"{spec.key}: an empty thought block inside the open model turn of {item.id!r}")
+    probe = "\x00probe"
+    more = replace(item, messages=[*item.messages, {"role": "assistant", "content": probe}])
+    if not _template(tok, spec, more, False).startswith(text + probe):
+        raise ValueError(f"{spec.key}: {item.id!r} ends outside an open model turn: {text[-80:]!r}")
+
+
 def template_thought(tok: Any, spec: ModelSpec, item: Item) -> bool | None:
     """Whether the chat template itself ends its generation prompt with spec.empty_thought (trailing whitespace
-    allowed); None when the spec expects no block or the item is raw text."""
+    allowed); None when the spec expects no block, the item is raw text, or the template opens no model turn (after
+    a tool result: render adds no block there either)."""
     if not spec.empty_thought or item.text is not None:
         return None
-    return _template(tok, spec, item, True).rstrip().endswith(spec.empty_thought)
+    text = _template(tok, spec, item, True)
+    if text.rstrip().endswith(spec.empty_thought):
+        return True
+    return False if _opens_turn(tok, spec, item, text) else None
 
 
 def render(tok: Any, spec: ModelSpec, item: Item, *, add_generation_prompt: bool = True) -> str:
     """The prompt text for one item: chat template with thinking off, empty thought block and prefill (chat items), or
-    item.text (raw items). Raises if the prompt does not hold the empty thought block exactly once."""
+    item.text (raw items). Raises if the prompt does not hold the empty thought block exactly once where the template
+    opens a model turn, or holds one where it continues the model's turn after a tool result (module docstring)."""
     if item.text is not None:
         if item.prefill:
             raise ValueError(f"raw item {item.id!r} carries a prefill; put the whole prompt in text")
@@ -71,6 +104,9 @@ def render(tok: Any, spec: ModelSpec, item: Item, *, add_generation_prompt: bool
         return text
     if spec.empty_thought:
         if not text.rstrip().endswith(spec.empty_thought):
+            if not _opens_turn(tok, spec, item, text):
+                _check_open_turn(tok, spec, item, text)
+                return text + item.prefill
             text += spec.empty_thought
         if text.count(spec.empty_thought) != 1:
             raise ValueError(f"{spec.key}: {text.count(spec.empty_thought)} empty thought blocks in {item.id!r}")

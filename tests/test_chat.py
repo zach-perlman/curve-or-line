@@ -12,8 +12,8 @@ TOOLS = [{"type": "function", "function": {"name": "lookup", "parameters": {"typ
 CALL = {"type": "function", "function": {"name": "lookup", "arguments": {"key": "a"}}}
 
 
-def chat_item(**kw) -> Item:
-    messages = [
+def chat_item(messages: list[dict] | None = None, **kw) -> Item:
+    messages = messages or [
         {"role": "system", "content": "You have a budget of 5 tool calls."},
         {"role": "user", "content": "Lookup the next pointer."},
         {"role": "assistant", "content": "", "tool_calls": [CALL]},
@@ -64,6 +64,38 @@ def test_gemma4_template_block_with_trailing_newline_is_not_doubled():
     twice.chat_template = twice.chat_template.replace("<|turn>model\n", "<|turn>model\n<|channel>thought\n<channel|>")
     with pytest.raises(ValueError, match="2 empty thought blocks"):
         chat.render(twice, GEMMA4, chat_item())
+
+
+def test_gemma4_hub_template_block_only_where_a_model_turn_opens():
+    """Review 5: Gemma 4's real template (fixture excerpt) opens no model turn after a tool result; render appended
+    the block there anyway, so k >= 1 budget rows ended differently from k = 0 rows."""
+    tok = tiny.tokenizer("gemma4_hub")
+    k0 = Item(id="k0", task="budget", template="t", messages=chat_item().messages[:2], tools=TOOLS, prefill="")
+    text = chat.render(tok, GEMMA4, k0)
+    assert text.endswith("Lookup the next pointer.<turn|>\n<|turn>model\n" + GEMMA4.empty_thought)
+    assert text.count(GEMMA4.empty_thought) == 1 and chat.template_thought(tok, GEMMA4, k0) is True
+    k1 = chat.render(tok, GEMMA4, chat_item(prefill="Calls"))
+    assert k1.endswith('<|tool_call>call:lookup{key:<|"|>a<|"|>}<tool_call|><|tool_response>response:lookup{value:<|"|>answer: 7<|"|>}<tool_response|>Calls')  # fmt: skip
+    assert GEMMA4.empty_thought not in k1 and chat.template_thought(tok, GEMMA4, chat_item()) is None
+    asked = chat_item(messages=[*chat_item().messages, {"role": "user", "content": "How many?"}])
+    assert chat.render(tok, GEMMA4, asked).endswith("How many?<turn|>\n<|turn>model\n" + GEMMA4.empty_thought)
+
+
+def test_gemma4_tool_final_prompt_must_end_inside_the_open_model_turn():
+    tok = tiny.tokenizer("gemma4_hub")
+    said = chat_item().messages
+    said[2] = {**said[2], "content": "Let me look."}  # the template puts it after the result and closes the turn
+    with pytest.raises(ValueError, match="outside an open model turn"):
+        chat.render(tok, GEMMA4, chat_item(messages=said))
+    blocked = chat_item().messages
+    blocked[3] = {**blocked[3], "content": "x " + GEMMA4.empty_thought}
+    with pytest.raises(ValueError, match="inside the open model turn"):
+        chat.render(tok, GEMMA4, chat_item(messages=blocked))
+    flat = tiny.tokenizer("gemma4_hub")
+    flat.chat_template = flat.chat_template.replace("{{- '<|turn>model\\n' -}}", "")  # opens no turn after a user
+    flat.chat_template = flat.chat_template.replace("{{- '<|channel>thought\\n<channel|>' -}}", "")
+    with pytest.raises(ValueError, match="no model turn opened after a user message"):
+        chat.render(flat, GEMMA4, chat_item(messages=chat_item().messages[:2]))
 
 
 def test_bos_exactly_once():
@@ -137,8 +169,11 @@ def test_real_chat_templates(key):
     assert (ids.count(tok.bos_token_id) == 1) if spec.bos else tok.bos_token_id not in ids
     if spec.family in ("qwen3_5", "qwen3"):
         assert "<think>\n\n</think>" in text
-    if spec.empty_thought:
-        assert text.count(spec.empty_thought) == 1
+    if spec.empty_thought:  # Gemma 4 continues its open turn after a tool result: no block; one after a user turn
+        assert spec.empty_thought not in text and text.endswith("<tool_response|>Calls left:")
+        k0 = chat_item(messages=chat_item().messages[:2])
+        assert chat.render(tok, spec, k0).endswith("<|turn>model\n" + spec.empty_thought)
+        assert chat.template_thought(tok, spec, k0)
     pos = chat.locate(tok, spec, text, {"seven": text.rindex("7")})
     assert "7" in tok.decode([ids[pos["seven"]]])
 

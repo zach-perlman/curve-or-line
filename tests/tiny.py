@@ -6,6 +6,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Callable
 from functools import cache
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -92,9 +93,14 @@ def _trained() -> Any:
     return tk
 
 
+GEMMA4_HUB = Path(__file__).parent / "fixtures" / "gemma4_chat_template.jinja"  # the real template's turn logic
+GEMMA4_TOOL_TOKENS = ["<|tool_call>", "<tool_call|>", "<|tool_response>", "<tool_response|>", "<|tool>", "<tool|>"]
+
+
 def tokenizer(kind: str) -> Any:
     """A fast tokenizer with offsets: kind "qwen" (no BOS), "gemma4" (BOS, template writes it; "gemma4_thought" also
-    emits the empty thought) or "gemma2" (BOS, no system role)."""
+    emits the empty thought; "gemma4_hub" has the real template's turn and tool logic and Gemma 4's tool tokens) or
+    "gemma2" (BOS, no system role)."""
     from tokenizers import Tokenizer, processors
     from transformers import PreTrainedTokenizerFast
 
@@ -119,6 +125,10 @@ def tokenizer(kind: str) -> Any:
         "gemma4_thought": GEMMA4_TEMPLATE.replace("EMIT_THOUGHT", "true"),
         "gemma2": GEMMA2_TEMPLATE,
     }
+    if kind == "gemma4_hub":
+        tok.add_special_tokens({"additional_special_tokens": GEMMA4_TOOL_TOKENS})  # pyright: ignore[reportArgumentType]
+        tok.chat_template = GEMMA4_HUB.read_text()
+        return tok
     tok.chat_template = templates[kind]
     return tok
 

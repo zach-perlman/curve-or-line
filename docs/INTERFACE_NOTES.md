@@ -872,3 +872,21 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
 - exp13 params.correction (refusal): exp08's run with guard_accuracy.json -> summary.json guard_correction
   {targets: {level: raw, corrected, corrected_pooled}, sampled: {arm|level: ...}} (analysis.guard_correction; levels
   matched by index; verdicts unchanged).
+
+## [review 5] (6 Dec 2026)
+
+### gemma-cache
+
+- (6 Dec 2026) chat.render follows Gemma 4's real template after a tool result (google/gemma-4-31B-it
+  chat_template.jinja at Hub commit 842da379): there the template opens no model turn (the call and its result sit
+  inside the model's open turn), its generation prompt adds nothing, and the prompt ends at `<tool_response|>`.
+  render used to append `<|channel>thought\n<channel|>` there, so every Gemma budget row with k >= 1 (and every agent
+  step after the first, and vLLM requests built from them) ended off-template while k = 0 rows ended on it. Now the
+  block is added only where the generation prompt opens a model turn (still exactly once there). A prompt where it
+  opens none must end after a tool message, hold no block, and continue the model's turn: an assistant message
+  appended after it must render right at the prompt's end (a closed turn raises). chat.template_thought returns None
+  for such prompts (exp00 skips them, as for specs without a block). Fixture: tests/fixtures/gemma4_chat_template.jinja
+  (the real template minus the tool-declaration macros); tiny.tokenizer("gemma4_hub"). Tests:
+  test_chat.py::test_gemma4_hub_template_block_only_where_a_model_turn_opens,
+  ::test_gemma4_tool_final_prompt_must_end_inside_the_open_model_turn; test_real_chat_templates updated (model-marked,
+  not run on the VPS).
