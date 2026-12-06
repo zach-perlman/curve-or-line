@@ -1039,6 +1039,15 @@ def test_an_unreached_target_does_not_turn_the_steerability_gate_into_the_error_
     assert "error drop" in analysis.steerability(m, ("affine",), 0.05, table=one["table"], n_boot=300, seed=0)["gate"]
 
 
+def test_a_missing_primary_budget_raises_in_confirmatory_runs():
+    """Review 5: primary_budget "anchor" without an anchor fell back to the first fixed budget, and exp13's Holm family
+    (named by budget) then silently dropped."""
+    b = analysis.budgets_of([0.05, 0.2], None)
+    assert analysis.primary(b, "anchor") == "kl_0.05" and analysis.primary(b, "kl_0.2", strict=True) == "kl_0.2"
+    with pytest.raises(ValueError, match="primary budget 'anchor'"):
+        analysis.primary(b, "anchor", strict=True)
+
+
 def test_a_missing_check_blocks_a_result_in_confirmatory_runs():
     """Review 5: an in-between test with fewer than 2 rows at a level (None) or no oracle arm (pre-check None) let
     "curve better" through ungated; confirmatory runs (strict) read it "undetermined: check missing"."""

@@ -1141,6 +1141,12 @@ def budgets_of(kl_budgets: Sequence[float], anchor: dict | None) -> dict[str, fl
     return out
 
 
-def primary(budgets: dict[str, float], name: str) -> str:
-    """The primary budget's name, else the first fixed one (no prompting arm: no anchor)."""
-    return name if name in budgets else next(iter(budgets))
+def primary(budgets: dict[str, float], name: str, *, strict: bool = False) -> str:
+    """The primary budget's name, else the first fixed one (no prompting arm: no anchor). `strict` (confirmatory
+    runs, review 5): a missing primary budget raises, since a fallback would silently drop the Holm family, which
+    names the primary budget."""
+    if name in budgets:
+        return name
+    if strict:
+        raise ValueError(f"primary budget {name!r} is not among {sorted(budgets)} (no anchor: no prompting arm KL?)")
+    return next(iter(budgets))

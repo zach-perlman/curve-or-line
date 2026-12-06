@@ -115,7 +115,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     sesoi = analysis.sesoi_of(spec, mg)
     gdir_a = gate_a_run(p["gate_a"], bool(p.get("smoke")))
     budgets = analysis.budgets_of(spec.kl_budgets, s12["anchor_kl"])
-    main_budget = analysis.primary(budgets, p["primary_budget"])
+    main_budget = analysis.primary(budgets, p["primary_budget"], strict=spec.confirmatory)  # raises if missing
     family = [(c, b) for c, b in p["family"] if b in budgets]
     kw = {
         "budgets": budgets,

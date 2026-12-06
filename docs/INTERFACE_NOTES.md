@@ -887,3 +887,6 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   in-between test (a level with < 2 rows: None) or edit-scope pre-check (no oracle arm: None) turns "curve better",
   the line side and "undetermined" into "undetermined: check missing" (in RESULTS); the pooled in-between is None
   when any level's is. sampled_override applies the same rule (analysis["strict"]).
+- 6 Dec 2026, analysis.primary(budgets, name, strict=False): strict raises when the primary budget is missing
+  (primary_budget "anchor" without an anchor); exp13 passes spec.confirmatory (its Holm family names the primary
+  budget and was dropped silently). exp12's sampled check and exp01 keep the fallback (exp13 then refuses).
