@@ -1,8 +1,9 @@
 """Batched readouts and generation with edits active, through the same block-output hooks as hooks.forward.
 
 Conventions
-- Prompts are token-id lists (chat.encode) or strings; a string is encoded as chat.encode does, the BOS taken from the
-  tokenizer's own habit (chat.wants_bos). Pass ids when positions matter: then they are yours.
+- Prompts are token-id lists (chat.encode) or strings; strings need `bos` (the ModelSpec's spec.bos: exactly one BOS
+  first, none inside, as chat.encode), never the tokenizer's own habit (Gemma 4's tokenizer adds no BOS with
+  add_special_tokens, while the model needs one). Pass ids when positions matter: then they are yours.
 - Each chunk of `bs` rows is left-padded on its own, so edits for chunks count positions from the prompt's end
   (negative starts; hooks module docstring).
 - Generation is plain greedy (temperature 0) or plain temperature sampling: the checkpoint's sampling defaults
@@ -28,9 +29,11 @@ from curveline.hooks import Edit
 Prompt = str | Sequence[int]
 
 
-def encode_all(tok: Any, prompts: Sequence[Prompt]) -> list[list[int]]:
-    bos = chat.wants_bos(tok)
-    return [chat.encode_with_offsets(tok, p, bos)[0] if isinstance(p, str) else list(p) for p in prompts]
+def encode_all(tok: Any, prompts: Sequence[Prompt], bos: bool | None = None) -> list[list[int]]:
+    """Token ids per prompt: ids pass through; text as chat.encode with spec.bos = `bos`, which text requires."""
+    if bos is None and any(isinstance(p, str) for p in prompts):
+        raise ValueError("text prompts need bos= (the model's spec.bos), not the tokenizer's habit")
+    return [chat.encode_with_offsets(tok, p, bool(bos))[0] if isinstance(p, str) else list(p) for p in prompts]
 
 
 def _pad_id(tok: Any) -> int:
@@ -49,13 +52,15 @@ def next_token_probs(
     *,
     edits: Sequence[Edit] | Callable[[Tensor], Sequence[Edit]] = (),
     bs: int = 8,
+    bos: bool | None = None,
 ) -> np.ndarray:
     """[n, len(candidates)] probability of each candidate token set (summed over its distinct ids) at the next
-    position. `edits` cover the whole batch (hooks.for_rows splits them) or are a function of the chunk's rows."""
+    position. `edits` cover the whole batch (hooks.for_rows splits them) or are a function of the chunk's rows; `bos`
+    for text prompts (encode_all)."""
     sets = [sorted(set(ids)) for ids in candidates.values()]
     if any(not s for s in sets):
         raise ValueError(f"empty candidate set in {list(candidates)}")
-    seqs = encode_all(tok, batch_texts)
+    seqs = encode_all(tok, batch_texts, bos)
     out = np.zeros((len(seqs), len(sets)))
     for c in range(0, len(seqs), bs):
         rows = torch.arange(c, min(c + bs, len(seqs)))
@@ -74,6 +79,7 @@ def token_probs_at(
     *,
     edits: Sequence[Edit] | Callable[[Tensor], Sequence[Edit]] = (),
     bs: int = 8,
+    bos: bool | None = None,
 ) -> list[np.ndarray]:
     """next_token_probs at several positions of ONE forward: reads = [(position, candidates), ...] with positions
     negative (from each prompt's end); returns [n, len(candidates)] per read. A readout that appends tokens (a tool
@@ -81,7 +87,7 @@ def token_probs_at(
     sets = [[sorted(set(ids)) for ids in cands.values()] for _, cands in reads]
     if any(not s for ss in sets for s in ss):
         raise ValueError("empty candidate set")
-    seqs = encode_all(tok, batch_texts)
+    seqs = encode_all(tok, batch_texts, bos)
     outs = [np.zeros((len(seqs), len(ss))) for ss in sets]
     pos = torch.tensor([p for p, _ in reads])
     for c in range(0, len(seqs), bs):
@@ -112,6 +118,7 @@ def generate(
     edits_for: Callable[[Tensor], Sequence[Edit]] | None = None,
     bs: int = 8,
     stop: Sequence[str] = (),
+    bos: bool | None = None,
 ) -> list[list[str]]:
     """n continuations per prompt ([len(texts)][n] strings), edits active on prompt and generated positions. Rows are
     the prompts repeated n times; edits_for(rows) gets each chunk's rows as indices into `texts` and returns that
@@ -121,7 +128,7 @@ def generate(
 
     if temperature < 0 or (temperature == 0 and n > 1):
         raise ValueError(f"need temperature > 0 for n > 1 samples (greedy repeats itself), got {temperature}, n={n}")
-    seqs = encode_all(tok, texts)
+    seqs = encode_all(tok, texts, bos)
     order = [i for i in range(len(seqs)) for _ in range(n)]
     sample = temperature > 0
     config = GenerationConfig(

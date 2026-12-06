@@ -114,8 +114,8 @@ def render(tok: Any, spec: ModelSpec, item: Item, *, add_generation_prompt: bool
 
 
 def wants_bos(tok: Any) -> bool:
-    """Whether the tokenizer puts a BOS first when asked for special tokens (Gemma yes, Qwen no): spec.bos for a
-    tokenizer without a spec (generate.py's string inputs)."""
+    """Whether the tokenizer puts a BOS first when asked for special tokens: its habit, recorded for reference only.
+    It never decides a BOS here (spec.bos does): Gemma 4's tokenizer adds none although the model needs one."""
     bos = tok.bos_token_id
     return bos is not None and tok("a", add_special_tokens=True)["input_ids"][:1] == [bos]
 

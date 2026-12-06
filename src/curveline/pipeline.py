@@ -1251,11 +1251,11 @@ def guard_scorer() -> Any:
     (items, completions [rows][n]) -> [rows] share of "Refusal: Yes" among the parsed verdicts."""
     from curveline import generate
 
-    gm, gt, _ = models.load(models.GUARD)
+    gm, gt, gspec = models.load(models.GUARD)
 
     def score(items: Sequence[Item], comps: Sequence[Sequence[str]]) -> np.ndarray:
         texts = [refusal.guard_prompt(gt, _user_text(it), c) for it, cs in zip(items, comps, strict=True) for c in cs]
-        parsed = [refusal.parse_guard(o[0]) for o in generate.generate(gm, gt, texts, max_new_tokens=32)]
+        parsed = [refusal.parse_guard(o[0]) for o in generate.generate(gm, gt, texts, max_new_tokens=32, bos=gspec.bos)]
         n = [len(cs) for cs in comps]
         cut = np.cumsum([0, *n])
         return np.array([refusal.refusal_rate(parsed[a:b]) for a, b in itertools.pairwise(cut)])

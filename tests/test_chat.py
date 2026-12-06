@@ -3,7 +3,7 @@ from dataclasses import replace
 import pytest
 import tiny
 
-from curveline import chat
+from curveline import chat, generate
 from curveline.models import MODELS, pinned, tokenizer
 from curveline.tasks.base import Item
 
@@ -168,8 +168,14 @@ def test_real_chat_templates(key):
     text = chat.render(tok, spec, chat_item(prefill="Calls left:"))
     ids = chat.encode(tok, spec, text)
     assert text.endswith("Calls left:")
-    assert chat.wants_bos(tok) == spec.bos
-    assert (ids.count(tok.bos_token_id) == 1) if spec.bos else tok.bos_token_id not in ids
+    # the encoded ids follow spec.bos whatever the tokenizer adds by habit (Gemma 4's adds no BOS by itself)
+    assert (
+        (ids[0] == tok.bos_token_id and ids.count(tok.bos_token_id) == 1) if spec.bos else tok.bos_token_id not in ids
+    )
+    raw = generate.encode_all(tok, ["Answer: 5"], spec.bos)[0]
+    assert (
+        (raw[0] == tok.bos_token_id and raw.count(tok.bos_token_id) == 1) if spec.bos else tok.bos_token_id not in raw
+    )
     if spec.family in ("qwen3_5", "qwen3"):
         assert "<think>\n\n</think>" in text
     if spec.empty_thought:  # Gemma 4 continues its open turn after a tool result: no block; one after a user turn
@@ -187,7 +193,6 @@ def test_real_base_tokenizers(key):
     spec = pinned(key)
     tok = tokenizer(spec)
     ids = chat.encode(tok, spec, "X:1\nM:4/4\n")
-    assert chat.wants_bos(tok) == spec.bos
     assert (ids[0] == tok.bos_token_id and ids.count(tok.bos_token_id) == 1) if spec.bos else True
     if not spec.system_role and tok.chat_template:  # a base checkpoint may ship no template at all
         assert "You have a budget" in chat.render(tok, spec, chat_item())

@@ -945,3 +945,16 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   rounding (up to 5.6e-16 measured): KL <= 1e-12 instead of bit-zero (readouts still allclose). test_readouts.py::
   test_digit_readout_and_two_digit_answers: the one-pass digits (prompt + "1") vs the prompt alone differ by fp32
   rounding (1.9e-7 relative): rtol 1e-6, as the test's other two comparisons, instead of the default 1e-7.
+- (6 Dec 2026) BOS for text prompts follows the ModelSpec, never the tokenizer's habit (research_report.md, Gemma
+  trap 1). generate.encode_all(tok, prompts, bos) and generate.generate / next_token_probs / token_probs_at and
+  readouts.next_probs / values_of take `bos` (spec.bos): text is encoded as chat.encode (exactly one BOS first iff
+  bos, none inside); text without bos raises; id lists pass through. Before, text took its BOS from chat.wants_bos,
+  and the Hub Gemma 4 tokenizer (842da379, also the pinned revision) adds no BOS with add_special_tokens, so Gemma 4
+  text prompts reached the model without one. Callers: pipeline.guard_scorer (Qwen3Guard: bos=gspec.bos) and
+  exp02_examples' abc continuation (bos=spec.bos) were the only src/scripts paths passing text; every other path
+  already passes ids from chat.encode / encode_with_offsets with spec.bos (prompts.make_rows / neutral_rows, passes,
+  cache jobs, agent episodes, readouts' second forward on ids, exp00, exp03-05) and vLLM gets prompt_token_ids from
+  sample.request (chat.encode), so it never tokenizes text. chat.wants_bos stays as a recorded habit only.
+  Tests: test_generate.py::test_strings_follow_spec_bos_not_the_tokenizers_habit and test_sample.py::test_gemma4_
+  requests_carry_exactly_one_bos_whatever_the_tokenizer_adds (tiny.tokenizer("gemma4_nobos"), configured like the Hub
+  Gemma 4 one); test_real_chat_templates / test_real_base_tokenizers assert the encoded ids instead of wants_bos.

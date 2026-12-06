@@ -99,15 +99,16 @@ GEMMA4_TOOL_TOKENS = ["<|tool_call>", "<tool_call|>", "<|tool_response>", "<tool
 
 def tokenizer(kind: str) -> Any:
     """A fast tokenizer with offsets: kind "qwen" (no BOS), "gemma4" (BOS, template writes it; "gemma4_thought" also
-    emits the empty thought; "gemma4_hub" has the real template's turn and tool logic and Gemma 4's tool tokens) or
-    "gemma2" (BOS, no system role)."""
+    emits the empty thought; "gemma4_hub" has the real template's turn and tool logic and Gemma 4's tool tokens;
+    "gemma4_nobos" knows its BOS but, like the Hub Gemma 4 tokenizer, adds none with add_special_tokens) or "gemma2"
+    (BOS, no system role)."""
     from tokenizers import Tokenizer, processors
     from transformers import PreTrainedTokenizerFast
 
     tk = Tokenizer.from_str(_trained().to_str())
     bos = kind != "qwen"
     post: list[Any] = [processors.ByteLevel(trim_offsets=False)]
-    if bos:
+    if bos and kind != "gemma4_nobos":
         post.append(
             processors.TemplateProcessing(single="<bos> $A", special_tokens=[("<bos>", tk.token_to_id("<bos>"))])
         )
@@ -122,6 +123,7 @@ def tokenizer(kind: str) -> Any:
     templates = {
         "qwen": QWEN_TEMPLATE,
         "gemma4": GEMMA4_TEMPLATE.replace("EMIT_THOUGHT", "false"),
+        "gemma4_nobos": GEMMA4_TEMPLATE.replace("EMIT_THOUGHT", "false"),
         "gemma4_thought": GEMMA4_TEMPLATE.replace("EMIT_THOUGHT", "true"),
         "gemma2": GEMMA2_TEMPLATE,
     }
