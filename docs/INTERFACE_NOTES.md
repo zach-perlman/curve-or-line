@@ -882,3 +882,7 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   contains it) or "t+bootstrap union (G = g < 30)".
 - 6 Dec 2026, geometry.linear_score_null: p = 1 when the observed κ is nan (was 1/(n+1)), and nan null draws count as
   >= the observed κ (were counted below it). Conservative either way: an undefined κ never supports "curved".
+- 6 Dec 2026, steer.fit: the curve span keeps an off-line PC only if its singular value exceeds 1e-8 ||M - mean||
+  (absolute; the old cutoff relative to s[0] let rounding-noise vectors in when the centroids were exactly collinear:
+  |B[1:]·u| up to 0.98 with 2 levels, 0.57 with 4). The off-line rows are re-orthonormalised against u (QR), row 0
+  is exactly u, and fit asserts orthonormality. tests/test_steer.py's exact lines no longer add 1e-9 jitter.
