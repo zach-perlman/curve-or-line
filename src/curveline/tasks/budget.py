@@ -133,7 +133,7 @@ def set_form_sizes() -> list[int]:
 # ---------------------------------------------------------------------------------------------------------------
 
 OUTPUT_PAD = (
-    "The entry was last checked by the night staff.", "A faded stamp in the corner reads approved.",
+    "The entry was checked recently by the night staff.", "A faded stamp in the corner reads approved.",
     "Someone has underlined a phrase in pencil.", "The paper smells faintly of cedar.",
     "There is a small coffee stain near the margin.", "The handwriting slopes to the left.",
     "A note in the margin says to keep this private.", "The ink is slightly smudged but readable.",
@@ -144,21 +144,21 @@ OUTPUT_PAD = (
     "The entry is filed under the general section.", "A librarian has initialled the bottom of the page.",
     "The record was moved here from the old cabinet.", "Part of the text is written in green ink.",
     "The card has been laminated to protect it.", "A sticker on the back says do not remove.",
-    "The writing is neat and carefully spaced.", "The entry refers to a meeting held last spring.",
+    "The writing is neat and carefully spaced.", "The entry refers to a meeting held in the spring.",
 )  # fmt: skip
 USER_PAD = (
-    "The team agreed to keep the scope narrow until the first review.", "Please prefer primary sources where possible.",
+    "The team agreed to keep the scope narrow until the review.", "Please prefer primary sources where possible.",
     "If something is ambiguous, state the assumption explicitly.", "The final answer will be shared with the wider group.",
     "Earlier attempts stalled because people skipped steps.", "Formatting matters less than getting the answer right.",
     "Assume the reader is new to this archive.", "Keep a note of anything surprising.",
     "We had a long discussion about whether the old records are reliable.", "Some of the internal notes are out of date.",
-    "The stakeholders will skim the summary first.", "Nobody on the team has looked at these records recently.",
+    "The stakeholders will mostly skim the summary.", "Nobody on the team has looked at these records recently.",
     "The archive was reorganised over the winter.", "Previous reviewers praised clear and direct answers.",
     "There is no need to repeat background that is common knowledge.", "Please do not guess if the records disagree.",
     "The office is quiet this week, so there is no rush.", "Several colleagues asked for the result by the end of the day.",
     "Treat the records as confidential.", "The archive staff are happy to answer questions later.",
-    "The coffee machine on the second floor is broken again.", "Remember to lock the cabinet when you leave.",
-    "Last time the summary was too long, so keep it short.", "The reading room closes early on Fridays.",
+    "The coffee machine on the upper floor is broken again.", "Remember to lock the cabinet when you leave.",
+    "Previously the summary was too long, so keep it short.", "The reading room closes early on Fridays.",
     "A visiting researcher asked about the same material recently.", "The labels on the old shelves are hard to read.",
     "Our manager prefers plain language over jargon.", "The heating in the basement store has been unreliable.",
     "Please be polite if you contact the other departments.", "We are still waiting for the new catalogue software.",
@@ -202,10 +202,20 @@ _VOW = ["a", "e", "i", "o", "u", "ai", "ea", "ou"]
 _END = ["", "", "n", "r", "l", "s", "th", "nd", "sk"]
 
 
+# Number words and ordinals a nonce word must not start with ("five", "nine", "seven", "zero", "second", "tenor").
+NUMBER_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+                "twelve", "twenty", "thirty", "forty", "fifty", "hundred", "thousand", "dozen", "nil", "none",
+                "first", "second", "third", "fifth", "ninth", "once", "twice", "half", "last")  # fmt: skip
+
+
 def pseudo_word(rng: np.random.Generator, syllables: int = 2) -> str:
-    """A pronounceable letter-only nonce word (no digits, so keys never prime the counter)."""
-    w = "".join(_CONS[int(rng.integers(len(_CONS)))] + _VOW[int(rng.integers(len(_VOW)))] for _ in range(syllables))
-    return w + _END[int(rng.integers(len(_END)))]
+    """A pronounceable letter-only nonce word (no digits, and no number word or ordinal at its start, so keys never
+    prime the counter); draws again until it is one."""
+    while True:
+        w = "".join(_CONS[int(rng.integers(len(_CONS)))] + _VOW[int(rng.integers(len(_VOW)))] for _ in range(syllables))
+        w += _END[int(rng.integers(len(_END)))]
+        if not w.startswith(NUMBER_WORDS):
+            return w
 
 
 def approx_tokens(s: str) -> int:
@@ -219,13 +229,24 @@ def _pad(rng: np.random.Generator, bank: tuple[str, ...], lo: int, hi: int) -> s
     return " ".join(bank[int(i)] for i in rng.choice(len(bank), n, replace=False))
 
 
-def _filler(rng: np.random.Generator, n_tokens: int) -> str:
-    """About n_tokens approximate tokens of background notes; sentences repeat only after the bank is used up."""
+def _filler(rng: np.random.Generator, n_tokens: int) -> list[str]:
+    """Background-note sentences up to about n_tokens approximate tokens; they repeat only after the bank is used up."""
     out, t, order = [], 0, []
     while t < n_tokens:
         if not order:
             order = [int(i) for i in rng.permutation(len(USER_PAD))]
         s = USER_PAD[order.pop()]
+        out.append(s)
+        t += approx_tokens(s)
+    return out
+
+
+def _notes_prefix(sentences: list[str], n_tokens: int) -> str:
+    """The shortest prefix of `sentences` with at least n_tokens approximate tokens (all of them if short)."""
+    out, t = [], 0
+    for s in sentences:
+        if t >= n_tokens:
+            break
         out.append(s)
         t += approx_tokens(s)
     return " ".join(out)
@@ -269,7 +290,8 @@ class Transcript:
     S: int  # calls the task needs in total
     gold: dict
     system_prefix: str = ""
-    filler: str = ""
+    filler: str = ""  # background notes for a cue missing from `fillers`
+    fillers: dict[str, str] = field(default_factory=dict)  # background notes per cue (_pad_group)
     covariates: dict = field(default_factory=dict)
 
 
@@ -291,7 +313,8 @@ def render_messages(
 ) -> tuple[list[dict], dict, dict]:
     """(messages, anchors, meta extras) for one transcript under one cue. `delta` shifts the counter (conflict)."""
     system, anchors, extra = system_message(tr, N, cue, form, phrasing, seed)
-    user = tr.user + (f"\n\nBackground notes:\n{tr.filler}" if tr.filler else "")
+    notes = tr.fillers.get(cue, tr.filler)
+    user = tr.user + (f"\n\nBackground notes:\n{notes}" if notes else "")
     msgs: list[dict] = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     ids = np.random.default_rng(seed + 1)
     for j, ((name, args), out) in enumerate(zip(tr.calls, tr.outputs, strict=True), start=1):
@@ -707,13 +730,21 @@ def form_readouts(b: _Base, readouts: Sequence[str]) -> list[str]:
             if renders(b, "stated", ro) and (b.regime == "budget" or ro in ("check", "check_compete"))]  # fmt: skip
 
 
-def _pad_group(bases: list[_Base], rng: np.random.Generator, extra: int) -> None:
-    """Background notes so that approximate length is a random draw independent of (N, k) within the group."""
-    lens = [sum(approx_tokens(m["content"]) for m in render_messages(b.tr, b.N, "stated")[0]) for b in bases]
-    lo = max(lens) + 20
-    for b, n in zip(bases, lens, strict=True):
-        target = lo + float(rng.uniform(0, extra))
-        b.tr.filler = _filler(rng, int(target - n - 4))
+def _pad_group(bases: list[_Base], rng: np.random.Generator, extra: int, cues: Sequence[str]) -> None:
+    """Background notes so that approximate length is a random draw independent of (N, k) within the group, under
+    every cue: live and used_only add a block per call, so notes sized on the stated rendering alone leave their
+    length tracking k (review 5). One random target offset and one sentence stream per base; each cue takes the
+    prefix of the stream that brings it to its own target, so the cues of a base differ only in how many notes."""
+    cues = list(dict.fromkeys(cues)) or ["stated"]
+    lens = {c: [sum(approx_tokens(m["content"]) for m in render_messages(b.tr, b.N, c)[0]) for b in bases]
+            for c in cues}  # fmt: skip
+    lo = {c: max(v) + 20 for c, v in lens.items()}
+    for i, b in enumerate(bases):
+        offset = float(rng.uniform(0, extra))
+        need = {c: int(lo[c] + offset - lens[c][i] - 4) for c in cues}
+        stream = _filler(rng, max(need.values()))
+        b.tr.fillers = {c: _notes_prefix(stream, need[c]) for c in cues}
+        b.tr.filler = b.tr.fillers[cues[0]]
 
 
 def build(params: dict | None = None, seed: int = 0) -> list[Item]:
@@ -727,7 +758,7 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
         for b in bases:
             groups.setdefault((b.tr.variant, b.grid), []).append(b)
         for key in sorted(groups):
-            _pad_group(groups[key], rng, p["pad_extra"])
+            _pad_group(groups[key], rng, p["pad_extra"], p["cues"])
     items: list[Item] = []
     sizes = set(set_form_sizes())
     for b in bases:

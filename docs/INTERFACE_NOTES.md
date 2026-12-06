@@ -916,3 +916,13 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   Any W&B error is a warning. wandb is imported lazily; dependency wandb>=0.31.3 (uv add --no-sync; uv.lock
   revision 3 -> 5 from the newer uv). tests/conftest.py drops WANDB_API_KEY for every test (the box .env and the
   VPS shell carry it).
+- (6 Dec) budget padding per cue: Transcript.fillers {cue: notes} (render_messages falls back to Transcript.filler
+  for a cue it lacks). _pad_group(bases, rng, extra, cues) sizes each cue's notes on that cue's own rendering, from
+  one random offset and one sentence stream per base (each cue takes a prefix, so a base's cues differ only in how
+  many notes they carry). Small build (N 3/6/9/12, per_cell 3, decision, n=90 per cue), corr(len_approx, k) at
+  seeds 0/1/2: before, stated +0.09/+0.04/-0.18, live +0.46/+0.43/+0.24, used_only +0.38/+0.34/+0.13, none
+  +0.09/+0.03/-0.19; after, every cue within +0.08/+0.02/-0.05. Builds with pad: true change content (new rng
+  stream); the user message minus its notes is unchanged per base.
+- (6 Dec) budget.NUMBER_WORDS: pseudo_word redraws any nonce word that starts with a number word or ordinal (seed 0,
+  200k draws before: "five", "seven", "second", and words starting zero/nine/five/ten/four/nil/dozen). Background
+  and output notes lose "first", "second" and "last" (four sentences reworded); "a few" and "several" stay.

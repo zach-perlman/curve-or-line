@@ -132,6 +132,37 @@ def test_digit_anchor_and_digit_free_forms(items):
     assert B.number_word(25) == "twenty-five" and B.number_word(30) == "thirty"
 
 
+def test_keys_and_notes_carry_no_number_words():
+    """Nonce words never start with a number word or ordinal (the generator can spell "five", "nine", "seven",
+    "zero", "second"), and the background / output notes name no ordinal."""
+    rng = np.random.default_rng(0)
+    words = [B.pseudo_word(rng) for _ in range(20000)]
+    assert not [w for w in words if w.startswith(B.NUMBER_WORDS)]
+    ordinal = re.compile(r"\b(first|second|third|last|once|twice|one|two|three)\b", re.IGNORECASE)
+    assert not [s for s in (*B.USER_PAD, *B.OUTPUT_PAD) if ordinal.search(s)]
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_padding_decorrelates_length_from_k_under_every_cue(seed):
+    """live and used_only add a block per call: notes sized per cue keep their length independent of k too (review
+    5: with notes sized on the stated rendering, corr(length, k) was 0.46 / 0.43 / 0.24 for live at seeds 0-2). A
+    base's notes under each cue are prefixes of one stream."""
+    cues = ["stated", "live", "used_only", "none"]
+    its = B.build({"N_main": [3, 6, 9, 12], "N_long": [], "per_cell": 3, "per_cell_task": 0, "multihop_per_cell": 0,
+                   "paraphrase_reps": 0, "form_reps": 0, "conflict_frac": 0.0, "cues": cues,
+                   "readouts": ["decision"]}, seed=seed)  # fmt: skip
+    for cue in cues:
+        sub = [i for i in its if i.id.endswith(f"-{cue}-decision") and i.meta["regime"] == "budget"]
+        k = [i.levels["k"] for i in sub]
+        assert len(sub) == 90 and abs(np.corrcoef(k, [i.levels["len_approx"] for i in sub])[0, 1]) < 0.15, cue
+    notes: dict[str, list[str]] = {}
+    for it in its:
+        notes.setdefault(it.meta["base"], []).append(it.msgs[1]["content"].split("Background notes:\n")[1])
+    for group in notes.values():
+        shortest = min(group, key=len)
+        assert all(n.startswith(shortest) for n in group)
+
+
 def test_padding_decorrelates_length_from_k():
     its = B.build({"N_main": [3, 4, 5, 6], "N_long": [], "per_cell": 6, "per_cell_task": 0, "multihop_per_cell": 0,
                    "paraphrase_reps": 0, "form_reps": 0, "cues": ["stated"], "readouts": ["decision"]}, seed=0)  # fmt: skip
@@ -156,7 +187,8 @@ def test_base_transcript_id_is_shared_by_every_rendering_and_only_by_it(items):
     and conflict renderings (each (N, k, rep) draws its own chain, so k-prefixes never share one)."""
     groups: dict[str, set] = {}
     for it in items:
-        groups.setdefault(it.meta["base"], set()).add((it.msgs[1]["content"], it.template, it.levels["k"]))
+        user = it.msgs[1]["content"].split("\n\nBackground notes:\n")[0]  # the notes are sized per cue
+        groups.setdefault(it.meta["base"], set()).add((user, it.template, it.levels["k"]))
     assert all(len(g) == 1 for g in groups.values())  # one transcript per base
     per_base = Counter(it.meta["base"] for it in items)
     assert min(per_base.values()) >= 6  # 3 cues x 2 readouts at least
