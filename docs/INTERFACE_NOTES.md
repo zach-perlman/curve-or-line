@@ -909,3 +909,7 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
 - 6 Dec 2026, exp12 pick_inputs(p): the pick's harvest and geometry globs each resolve to their own newest run;
   candidates.json's `harvest` (exp11) must now resolve to the same path as params.harvest, else ValueError before the
   model loads.
+- 6 Dec 2026, pipeline.span_k: the noise rule's ValueError gives k = 3 only in smoke runs (ctx.p["smoke"]); a full
+  run raises. The forced off-line PC (k >= 2, else curve == affine) stays; span_k / curve_k return "k_forced"
+  (n_above == 0). chosen_layer.json "k_forced" -> exp12 confirm_inputs / summary.json "k_forced" -> exp13
+  summary.json "k_forced" and a gate-note line ("degenerate comparison").

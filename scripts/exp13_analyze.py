@@ -237,6 +237,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "margin": s12.get("margin"),
             "positive_control": control,
             "patch_sufficiency": sufficiency,
+            "k_forced": s12.get("k_forced"),  # True: no off-line PC above noise, one forced in (degenerate comparison)
             "sampled": sampled,
             "guard_correction": corr,
             "budgets": budgets,
@@ -263,6 +264,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
          f"{(control.get('tasks') or {}).get('months', {}).get('planted_arc')} -> "
          f"{'passed' if control['passed'] else 'NOT passed: line enough cannot stand'}"),
         ("sampled check of the first-token proxy (sampled; steer run's sampled.json)", sampled["note"]),
+        ("curve span dimension forced (k_forced; the pick's chosen_layer.json)",
+         f"{s12.get('k_forced')}" + (": NO off-line PC above noise, one forced in, so line vs curve is degenerate"
+                                     if s12.get("k_forced") else "")),
         ("patch sufficiency, off-line part beyond norm-matched random by the floor (patch_sufficiency; patching.json "
          "beyond_random)", f"{sufficiency['note']} -> "
          f"{'curve better can stand' if sufficiency['passed'] else 'curve better reads ' + analysis.NOT_SUFFICIENT}"),

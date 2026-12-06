@@ -667,7 +667,7 @@ def curve_k(ctx: Ctx, h: Harvest, layer: int) -> dict[str, Any]:
     """The curve's span dimension at a layer (u counted): params.k_pca if a number, else ("auto") span_k on the DEV
     training-level rows. Computed once per layer (ctx.ks)."""
     if ctx.p["k_pca"] != "auto":
-        return {"k": int(ctx.p["k_pca"]), "rule": "fixed (params.k_pca)"}
+        return {"k": int(ctx.p["k_pca"]), "k_forced": False, "rule": "fixed (params.k_pca)"}
     if layer not in ctx.ks:
         m = h.split["dev"] & h.split["train"]
         ctx.ks[layer] = span_k(ctx, h.acts[layer][m], h.levels[m], [h.rows[i] for i in np.flatnonzero(m)])
@@ -676,16 +676,21 @@ def curve_k(ctx: Ctx, h: Harvest, layer: int) -> dict[str, Any]:
 
 def span_k(ctx: Ctx, X: np.ndarray, q: np.ndarray, rows: Sequence[Row]) -> dict[str, Any]:
     """1 + the off-line centroid PCs above split-half noise (geometry.offline_rank, clusters from the rows' items), at
-    least 1 and at most params.k_max - 1 of them; 3 when there are too few items per level for the noise rule."""
+    least 1 and at most params.k_max - 1 of them. At least one is deliberate (k = 1 would make the curve the line),
+    so with none above noise the comparison is degenerate: "k_forced" True says so (exp13 shows it). Too few items per
+    level for the noise rule: 3 in smoke runs only; a full run raises (review 5: any ValueError used to give 3)."""
     cl = units(ctx, rows)["cluster"]
     u = fit_arms(X, q, None, k_pca=1, seed=ctx.seed).direction
     try:
         r = geometry.offline_rank(X, q, cl, u, seed=ctx.seed)
-    except ValueError as e:  # fewer than 2 dev items at a level (smoke sizes): the default dimension
-        return {"k": 3, "rule": f"default 3: the noise rule needs >= 2 dev items per level ({e})"}
+    except ValueError as e:
+        if not ctx.p.get("smoke"):
+            raise ValueError(f"the curve's span dimension (noise rule on dev rows) failed: {e}") from e
+        return {"k": 3, "k_forced": False, "rule": f"default 3 (smoke): the noise rule failed ({e})"}
     k = 1 + max(1, min(r["n_above"], int(ctx.p["k_max"]) - 1))
-    return {"k": k, "n_above": r["n_above"], "rule": "1 + off-line PCs above split-half noise (dev rows)",
-            "signal": r["signal"].tolist(), "noise": r["noise"]}  # fmt: skip
+    return {"k": k, "n_above": r["n_above"], "k_forced": r["n_above"] < 1,
+            "rule": "1 + off-line PCs above split-half noise (dev rows)", "signal": r["signal"].tolist(),
+            "noise": r["noise"]}  # fmt: skip
 
 
 def _fit(ctx: Ctx, h: Harvest, layer: int, mask: np.ndarray) -> steer.Fit:

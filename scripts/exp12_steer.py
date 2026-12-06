@@ -73,7 +73,7 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
         raise ValueError(f"params.n_eval is null but {pdir}/chosen_layer.json froze no n_eval")
     return {"harvest": Path(chosen["harvest"]), "geometry": Path(chosen["geometry"]), "pick": pdir,
             "margin": chosen.get("margin"), "n_eval": chosen.get("n_eval"), "snap": chosen.get("snap"),
-            "k_pca": chosen.get("k_pca")}  # fmt: skip
+            "k_pca": chosen.get("k_pca"), "k_forced": chosen.get("k_forced")}  # fmt: skip
 
 
 def pick_inputs(p: dict) -> dict[str, Path]:
@@ -130,6 +130,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "geometry": str(gdir),
             "margin": out["margin"],  # frozen before any confirm: margins per level, pooled value, in-between test
             "k_pca": k["k"],  # the curve's span dimension (u included), by the noise rule on dev rows
+            "k_forced": bool(k.get("k_forced")),  # no off-line PC above noise: one forced in, a degenerate comparison
             "k_rule": k,
             "n_eval": size["n_eval"],  # rows for 80% power on the dev difference, in [params.n_eval, all test rows]
             "sizing": size,
@@ -296,6 +297,7 @@ def run_confirm(
         "n_eval": p["n_eval"],
         "snap": inputs["snap"],
         "k": out["k"],
+        "k_forced": inputs.get("k_forced") if inputs.get("k_forced") is not None else out["k"].get("k_forced"),
         "scope_layers": out["scope_layers"],
         "source": out["source"],
         "random_dirs": p["random_dirs"],

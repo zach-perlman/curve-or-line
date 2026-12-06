@@ -282,7 +282,9 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
 - Refusal: pilot a ~7-rung strictness ladder, keep rungs monotone within category; borderline/over-refusal data only,
   no CBRN/weapons; completions stay local; no refusal-lowering vectors published. Scorer Qwen3Guard-Gen-0.6B.
 - Arms (review 3, 5 Dec): the HEADLINE is affine vs curve in ONE edit form, both ACE projections from the same
-  reference (affine: the u-coordinate; curve: the span [u, off-line centroid PCs], k by the noise rule on dev rows).
+  reference (affine: the u-coordinate; curve: the span [u, off-line centroid PCs], k by the noise rule on dev rows;
+  at least one off-line PC, so with none above noise the pick records k_forced and exp13 shows it; the rule failing
+  raises outside smoke runs).
   Bounds and checks of the curve, in its form: oracle (ceiling), oracle_shift (full-space ceiling), snap (the
   neighbour chosen on dev rows by the pick), chord, curve_shuffled (negative). Controls: random (median of 10
   directions, each affine's edit along a random unit direction with the same reference and step schedule,

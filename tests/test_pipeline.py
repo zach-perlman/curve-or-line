@@ -1097,6 +1097,31 @@ def test_a_missing_check_blocks_a_result_in_confirmatory_runs():
     assert c["precheck"]["ok"] is None and c["verdict"] == "undetermined: check missing"
 
 
+def _span_ctx(per_level: int, smoke: bool) -> tuple[Any, np.ndarray, np.ndarray, list]:
+    """A straight level code (no off-line structure) on rows of one item each, `per_level` items per level."""
+    rng = np.random.default_rng(0)
+    q = np.repeat(np.arange(5.0), per_level)
+    X = np.outer(q, np.eye(8)[0]) + 0.05 * rng.normal(size=(len(q), 8))
+    items = [Item(id=f"i{j}", task="budget", template=f"t{j}", text="x", levels={"r": float(v)}, level_key="r")
+             for j, v in enumerate(q)]  # fmt: skip
+    rows = [prompts.Row(f"r{j}", it.id, it.template, "decision", float(v), [1], -1) for j, (it, v) in enumerate(zip(items, q, strict=True))]  # fmt: skip
+    p = {**pipeline.DEFAULTS, "cluster": "template", **({"smoke": True} if smoke else {})}
+    return pipeline.Ctx(None, None, QWEN, {it.id: it for it in items}, p, 0), X, q, rows
+
+
+def test_span_k_raises_outside_smoke_and_flags_a_forced_off_line_pc():
+    """Review 5: any ValueError of the noise rule set k = 3 in full runs; and k >= 2 is forced (else curve == line),
+    which a straight code makes a degenerate comparison: k_forced says so."""
+    ctx, X, q, rows = _span_ctx(1, smoke=False)  # one item per level: the split-half noise rule cannot run
+    with pytest.raises(ValueError, match="span dimension"):
+        pipeline.span_k(ctx, X, q, rows)
+    ctx, X, q, rows = _span_ctx(1, smoke=True)
+    assert pipeline.span_k(ctx, X, q, rows)["k"] == 3
+    ctx, X, q, rows = _span_ctx(40, smoke=False)
+    k = pipeline.span_k(ctx, X, q, rows)
+    assert k["n_above"] == 0 and k["k"] == 2 and k["k_forced"] is True
+
+
 def test_source_arm_steers_the_stated_budget_at_the_digit(tmp_path):
     """Budget source arm: the digit precedes the transcript, so its state codes N only. Planted: an N-curve at the
     digit (cos / sin in N), r = N - k at the decision row. The arm fits N on the digit rows of the main fit's items and
