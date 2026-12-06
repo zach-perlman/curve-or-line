@@ -85,6 +85,16 @@ When, in practice:
 - What does not overlap: two big-model jobs; a 100-105 GB exp12 job with anything over ~25 GB. Sharing fills idle
   time (loads, CPU phases, small jobs); it does not add compute, since two decoders split the card's bandwidth.
 
+Stopping and restarting. Ctrl-C, SIGTERM and SIGHUP (`tmux kill-session`, a closed ssh, `kill <runner pid>`) all
+stop every running job's process group and the download before the runner exits; only `kill -9` leaves them
+running. One runner per tree: `log/lanes.lock` holds the runner's pid and each running job's process group, so a
+second `make lanes` (with or without `--skip-done`) is refused while the first runs, and also after the first died
+by `kill -9` while its jobs still run (the message names them and the `kill -TERM -- -<pgid>` to stop them). A lock
+whose runner and jobs are gone is stale and taken over. A GPU job that is ready, whose lane is free and which finds
+no room while nothing else of the plan is on the card (something outside the plan holds memory: check
+`nvidia-smi`) fails as `stalled` after `stall_min` minutes (plan key, or `--stall-min`; default 30, 0 waits
+forever) and its dependants are skipped. Waiting behind the plan's own jobs never times out.
+
 ## W0: the dry run (step 0, before renting the H200)
 
 A cheap NVIDIA box with CUDA 13 (driver >= 580; RunPod: a CUDA 13 template; Vast: CUDA filter >= 13.0), any GPU with

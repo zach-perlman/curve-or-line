@@ -899,3 +899,11 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   session1 --pin-only, Hub API only) pinned the six session1 models to the Hub heads of 6 Dec. google/gemma-2-9b's
   config.json downloads with the HF_TOKEN in the VPS ~/.env at its pin, so that token's account has accepted the
   Gemma licence (the box .env gets the same token from scripts/box.sh setup).
+- (6 Dec) lanes: SIGTERM and SIGHUP stop the runner like Ctrl-C (lanes.Interrupted, a KeyboardInterrupt; every
+  running job's process group gets SIGTERM, then SIGKILL after 30 s). Runner.say ignores a closed stdout, so a dead
+  tee cannot skip the stop. log/lanes.lock (lanes.LOCK: pid, plan, since, jobs {id: pgid}) is taken with O_EXCL in
+  Lanes.run and removed at the end; lanes.check_lock (also run by main before the preflight, so `make lanes`'s
+  --check refuses too) refuses a live runner, and a dead runner's lock while any of its job groups is alive; a
+  lock with neither is stale and taken over. New job state "stalled" (lanes.FAILED = error, skipped, stalled; exit
+  1): a ready GPU job, lane free, no other plan job on the GPU, still no room (or no nvidia-smi reading) for
+  Plan.stall_min minutes (plan key stall_min, CLI --stall-min, default lanes.STALL_MIN = 30, 0 = never).
