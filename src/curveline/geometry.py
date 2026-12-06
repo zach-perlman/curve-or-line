@@ -179,6 +179,52 @@ def _draw_halves(design: _Design, w_item: np.ndarray, rng: np.random.Generator, 
     raise ValueError("could not split items so that every level appears in both halves; need >= 2 items per level")
 
 
+def _draw_halves_many(
+    design: _Design, w_item: np.ndarray, rng: np.random.Generator, n: int, max_tries: int = 100
+) -> np.ndarray:
+    """(n, J) independent _draw_halves draws at once (the same schemes; a draw missing a level in a half is redrawn)."""
+    present = np.flatnonzero(w_item > 0)
+    a = _item_level_counts(design, w_item)[present]
+    item_level = np.empty(design.J, dtype=int)
+    item_level[design.ii] = design.li
+    lev_p = item_level[present]
+    n_l = np.bincount(lev_p, minlength=design.L)
+    start = np.concatenate([[0], np.cumsum(n_l)[:-1]])
+    h = np.zeros((n, design.J), dtype=np.int8)
+    todo = np.arange(n)
+    for _ in range(max_tries):
+        k = len(todo)
+        key = rng.random((k, len(present)))
+        if design.nested:  # stratified by level: random order within each level, half of each level (odd: a coin)
+            order = np.argsort(lev_p[None] + key, axis=1)
+            rank = np.empty_like(order)
+            np.put_along_axis(rank, order, np.arange(len(present))[None] - start[lev_p[order]], axis=1)
+            n_a = n_l // 2 + (n_l % 2) * (rng.random((k, design.L)) < 0.5)
+            hp = np.where(rank < np.take_along_axis(n_a, np.broadcast_to(lev_p, (k, len(present))), 1), 1, -1)
+        else:  # a global random split of the items
+            hp = np.where(np.argsort(np.argsort(key, axis=1), axis=1) < len(present) // 2, 1, -1)
+        h[todo[:, None], present[None]] = hp
+        ok = np.all((hp == 1) @ a > 0, 1) & np.all((hp == -1) @ a > 0, 1)
+        todo = todo[~ok]
+        if len(todo) == 0:
+            return h
+    raise ValueError("could not split items so that every level appears in both halves; need >= 2 items per level")
+
+
+def _noise_coef_cells(
+    design: _Design, w_item: np.ndarray, h: np.ndarray, item_c: np.ndarray, level_c: np.ndarray
+) -> np.ndarray:
+    """_noise_coef for many halves h (n, J) at once, per (item, level) cell (P,) instead of per row: (n, P)."""
+    a = _item_level_counts(design, w_item)
+    A, B = (h == 1).astype(float), (h == -1).astype(float)
+    wa, wb = A @ a, B @ a
+    va, vb = (A @ a**2) / wa**2, (B @ a**2) / wb**2
+    f = np.sqrt((a**2).sum(0) / a.sum(0) ** 2 / (va + vb))
+    hc, w = h[:, item_c], w_item[item_c].astype(float)
+    coef = np.where(hc == 1, w / wa[:, level_c], np.where(hc == -1, -w / wb[:, level_c], 0.0))
+    return coef * f[:, level_c]
+
+
 def _half_scale(a: np.ndarray, h: np.ndarray) -> np.ndarray:
     """Per-level factor sqrt(V_full / (V_A + V_B)) that turns a half difference into a full-sample noise draw.
 
@@ -295,18 +341,21 @@ def curvature_index(M: ArrayLike) -> float:
 def _curv_batch(Mc: np.ndarray, Ec: np.ndarray, En2: np.ndarray) -> dict[str, np.ndarray]:
     """Naive and noise-corrected curvature statistics for a batch of centred centroids Mc (B, L, d).
 
-    Ec (S, L, d) is the centred noise stack and En2 (S,) its squared norms. The rank-1 fit absorbs the noise along
+    Ec (S, L, d) is the centred noise stack and En2 (S,) its squared norms, shared by the batch, or (B, S, L, d) and
+    (B, S): one stack per centroid matrix (the line-null's re-estimated noise). The rank-1 fit absorbs the noise along
     the fitted level pattern m and the fitted direction u, so the off-line noise is ||P_m⊥ E P_u⊥||^2 (split average).
     """
     U, s, Vt = np.linalg.svd(Mc, full_matrices=False)
     m, u = U[..., :, 0], Vt[..., 0, :]
     T = (s**2).sum(-1)
     O = T - s[..., 0] ** 2  # noqa: E741
-    mE = np.einsum("bl,sld->bsd", m, Ec, optimize=True)
-    Eu = np.einsum("sld,bd->bsl", Ec, u, optimize=True)
+    own = Ec.ndim == 4
+    mE = np.einsum("bl,bsld->bsd" if own else "bl,sld->bsd", m, Ec, optimize=True)
+    Eu = np.einsum("bsld,bd->bsl" if own else "sld,bd->bsl", Ec, u, optimize=True)
     mEu = np.einsum("bsd,bd->bs", mE, u)
-    noise_off = (En2[None] - (mE**2).sum(-1) - (Eu**2).sum(-1) + mEu**2).mean(-1)
-    noise_tot = En2.mean()
+    En2b = En2 if own else En2[None]
+    noise_off = (En2b - (mE**2).sum(-1) - (Eu**2).sum(-1) + mEu**2).mean(-1)
+    noise_tot = En2b.mean(-1)
     Tc, Oc = T - noise_tot, O - noise_off
     with np.errstate(invalid="ignore", divide="ignore"):
         kappa = np.where(Tc > 0, Oc / np.where(Tc > 0, Tc, 1.0), np.nan)
@@ -317,7 +366,7 @@ def _curv_batch(Mc: np.ndarray, Ec: np.ndarray, En2: np.ndarray) -> dict[str, np
         "total": T,
         "offline": O,
         "naive": O / np.maximum(T, _TINY),
-        "noise_total": np.full_like(T, noise_tot),
+        "noise_total": np.broadcast_to(noise_tot, T.shape).astype(float),
         "noise_offline": noise_off,
         "total_corr": Tc,
         "offline_corr": Oc,
@@ -481,9 +530,9 @@ def linear_score_null(
     draws, info = _pseudolabels(scores, design.li, n_null, rng)
     kap = np.array([_kappa_for_labels(X, design, lab, n_splits, rng, nuisance_basis) for lab in draws])
     out: dict[str, Any] = {"kappa_null": kap, "probe_r2": r2, **info}
-    if kappa_obs is not None:
-        k = np.where(np.isnan(kap), -np.inf, kap)
-        out["p"] = float((1 + np.sum(k >= kappa_obs)) / (1 + len(k)))
+    if kappa_obs is not None:  # conservative with nan: an undefined observed κ gives p = 1, an undefined draw counts
+        k = np.where(np.isnan(kap), np.inf, kap)  # as >= the observed one
+        out["p"] = 1.0 if math.isnan(kappa_obs) else float((1 + np.sum(k >= kappa_obs)) / (1 + len(k)))
     return out
 
 
@@ -560,7 +609,7 @@ class Curvature:
     noise_total: float  # expected noise part of `total`
     noise_offline: float  # expected noise part of `offline`
     tangent: dict[str, Any]  # tangent_profile (descriptive)
-    p_structure: float  # any between-level structure? (label permutation, or split-half sign flips)
+    p_structure: float  # any between-level structure? (label permutation, or item sign flips of the residuals)
     p_line: float  # leading direction above pure-noise PC1? (weak-signal guard)
     p_curve: float  # corrected off-line variance vs the line-null
     p_tangent: float  # pooled tangent cosine vs the line-null (descriptive)
@@ -627,6 +676,28 @@ def _bootstrap_weights(design: _Design, rng: np.random.Generator, max_tries: int
     raise ValueError("bootstrap failed to keep >= 2 items per level")
 
 
+def _residual_cells(
+    Xt: np.ndarray, design: _Design, Mt: np.ndarray, w0: np.ndarray, B: np.ndarray | None
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """The level-centred residuals summed per (item, level) cell: (S (P, d) leverage-corrected cell sums, cell item
+    (P,), cell level (P,), one row of each cell (P,)). Residuals are about the item-weighted centroids (with B, of the
+    joint level + nuisance fit). A cell's residual sum is scaled by 1/sqrt(1 - c), c its share of its level's weight,
+    so sign-flipped residuals have the centroid noise's variance (c = 1/n for n equal items)."""
+    w = w0[design.ii].astype(float)
+    X = Xt
+    if B is not None:
+        on = w > 0
+        X = np.zeros_like(Xt)
+        X[on] = _resid_nuisance(Xt[on], design.li[on], design.L, B[on], w[on])
+    R = np.where((w > 0)[:, None], X - Mt[design.li], 0.0)
+    cells, rep, cell_of = np.unique(design.ii * design.L + design.li, return_index=True, return_inverse=True)
+    item_c, level_c = cells // design.L, cells % design.L
+    S = sp.csr_matrix((np.ones(design.N), (cell_of.ravel(), np.arange(design.N))), shape=(len(cells), design.N)) @ R
+    a = _item_level_counts(design, w0)
+    c = a[item_c, level_c] / a.sum(0)[level_c]
+    return S / np.sqrt(np.clip(1 - c, _TINY, None))[:, None], item_c, level_c, rep
+
+
 def _line_null(
     Xt: np.ndarray,
     design: _Design,
@@ -637,38 +708,62 @@ def _line_null(
     rng: np.random.Generator,
     B: np.ndarray | None,
     w0: np.ndarray | None = None,
+    null_splits: int = 8,
 ) -> dict[str, Any]:
-    """Line-null: the rank-1 fit (fitted direction u, empirical possibly uneven spacing m) plus fresh split-half noise.
+    """Line-null: the rank-1 fit (fitted direction u, empirical possibly uneven spacing m) plus noise, with the noise
+    correction RE-ESTIMATED in every replicate (review 5: reusing the observed correction left out its variance, and
+    the null was anti-conservative with few items or clusters: 'curved' on 13% of planted lines at 3 items/level).
 
+    Replicate b is the data the line would give: centroids line + N_b and a noise stack from null_splits fresh split
+    halves, both from the level-centred residuals with each item's sign flipped at random (a wild cluster bootstrap:
+    items, the resampling unit, keep their rows' correlation across levels; _residual_cells), then the same corrected
+    statistics as the observed data. Vectorised over the (item, level) cells, in the span of the cell residuals and u.
+    With a nuisance, the residuals are those of the joint fit and the null does not refit the nuisance per half.
     The line variance is calibrated so null replicates' refitted PC1 variance matches the observed one (at low SNR
     PC1 also absorbs the largest noise direction). Also gives the sign-flip structure test and the weak-signal guard
     p_line (observed PC1 variance vs pure-noise PC1). Statistic for p_curve: corrected off-line variance (the ratio is
     unstable when the signal variance is small)."""
-    Ec = _center(E)
-    En2 = (Ec**2).sum((1, 2))
+    w0 = np.ones(design.J) if w0 is None else w0
     s1_obs = float(st["sv"][0, 0] ** 2)
     line_var = max(s1_obs - float(st["noise_total"][0] - st["noise_offline"][0]), 0.0)
-    unit = np.outer(st["m"][0], st["u"][0])
-    w0 = np.ones(design.J) if w0 is None else w0
-    e_null = _center(_centroids_and_noise(Xt, design, w0, n_null, rng, B)[1])
-    chunks = [slice(i, i + _CHUNK) for i in range(0, n_null, _CHUNK)]
+    S, item_c, level_c, rep = _residual_cells(Xt, design, Mt, w0, B)
+    m, u = st["m"][0], st["u"][0]
+    if S.shape[1] > len(S) + 1:  # coordinates of the cell residuals and u with the same inner products (every
+        Z = np.vstack([S, u[None]])  # replicate lives in their span): rows of U sqrt(lam), Z Z^T = U lam U^T
+        lam, U = np.linalg.eigh(Z @ Z.T)
+        keep = lam > lam[-1] * 1e-12
+        Y = U[:, keep] * np.sqrt(lam[keep])
+        S, u = Y[:-1], Y[-1]
+    cd = replace(design, li=level_c)  # cells as rows, for _level_sums
+    c0 = _centroid_coef(design, w0)[rep]
+    signs = rng.choice([-1.0, 1.0], size=(n_null, design.J))[:, item_c]  # (n_null, P)
+    halves = _draw_halves_many(design, w0, rng, n_null * null_splits)
+    ncoef = _noise_coef_cells(design, w0, halves, item_c, level_c).reshape(n_null, null_splits, -1)
+    noise = _center(_level_sums(cd, signs * c0, S))  # (n_null, L, k): centroid noise of every replicate
+    G0, z = noise @ noise.swapaxes(-1, -2), noise @ u
+    mm, mz = np.outer(m, m), m[None, :, None] * z[:, None, :]
 
-    def s1(stack: np.ndarray) -> np.ndarray:
-        return np.concatenate([np.linalg.svd(stack[c], compute_uv=False)[:, 0] ** 2 for c in chunks])
+    def s1_line(var: float) -> np.ndarray:  # PC1 variance of sqrt(var) m u^T + noise, from the L x L Gram
+        a = math.sqrt(var)
+        return np.linalg.eigvalsh(var * mm + a * (mz + mz.swapaxes(-1, -2)) + G0)[:, -1]
 
     for _ in range(4):
-        s1n = np.concatenate(
-            [np.linalg.svd(np.sqrt(line_var) * unit + e_null[c], compute_uv=False)[:, 0] ** 2 for c in chunks]
-        )
-        line_var = max(line_var + s1_obs - float(s1n.mean()), 0.0)
-    gn = _tangent_noise_gram(E)
+        line_var = max(line_var + s1_obs - float(s1_line(line_var).mean()), 0.0)
+    unit = math.sqrt(line_var) * np.outer(m, u)
+    P, k = S.shape
+    step = max(1, min(_CHUNK, int(1e7 // ((1 + null_splits) * design.L * k))))
     off, kap, tan = [], [], []
-    for c in chunks:
-        m_star = np.sqrt(line_var) * unit + e_null[c]
-        nl = _curv_batch(m_star, Ec, En2)
+    for i in range(0, n_null, step):
+        sg = signs[i : i + step]
+        coef = np.concatenate([np.broadcast_to(c0, (len(sg), 1, P)), ncoef[i : i + step]], 1) * sg[:, None, :]
+        Y = _level_sums(cd, coef.reshape(-1, P), S).reshape(len(sg), 1 + null_splits, design.L, k)
+        m_star = unit + _center(Y[:, 0])
+        Ec = _center(Y[:, 1:])
+        nl = _curv_batch(m_star, Ec, (Ec**2).sum((-2, -1)))
         off.append(nl["offline_corr"])
         kap.append(nl["kappa"])
-        dt = np.diff(m_star, axis=-2)
+        dt, et = np.diff(m_star, axis=-2), np.diff(Ec, axis=-2)
+        gn = np.einsum("bsid,bsjd->bij", et, et) / null_splits
         tan.append(_tangent_summary(dt @ dt.swapaxes(-1, -2) - gn)[1])
     off_null, tan_null = np.concatenate(off), np.concatenate(tan)
     tan_obs = tangent_profile(Mt, E)["mean_corrected"]
@@ -677,8 +772,8 @@ def _line_null(
     return {
         "p_curve": float((1 + np.sum(off_null >= st["offline_corr"][0])) / (1 + n_null)),
         "p_tangent": float((1 + np.sum(tan_null <= tan_obs)) / (1 + n_null)) if np.isfinite(tan_obs) else math.nan,
-        "p_signflip": float((1 + np.sum((e_null**2).sum((1, 2)) >= t_obs)) / (1 + n_null)),
-        "p_line": float((1 + np.sum(s1(e_null) >= s1_obs)) / (1 + n_null)),
+        "p_signflip": float((1 + np.sum(np.trace(G0, axis1=1, axis2=2) >= t_obs)) / (1 + n_null)),
+        "p_line": float((1 + np.sum(np.linalg.eigvalsh(G0)[:, -1] >= s1_obs)) / (1 + n_null)),
         "kappa_null": np.concatenate(kap),
     }
 
@@ -746,8 +841,9 @@ def curvature_test(
     """Line-vs-curve analysis of the level centroids (one-sided tests, p = (1 + #null >= obs) / (1 + #null)).
 
     p_structure: between-level variance vs shuffled labels (n_perm > 0; within-item shuffles when every item has >= 2
-    rows) or else vs split-half sign flips. p_line: weak-signal guard ('unresolved' when the leading direction is not
-    above pure-noise PC1). p_curve / p_tangent: vs the line-null. p_linear: vs the linear-score null (n_linear_null > 0).
+    rows) or else vs item sign flips of the residuals. p_line: weak-signal guard ('unresolved' when the leading
+    direction is not above pure-noise PC1). p_curve / p_tangent: vs the line-null (its replicates re-estimate the
+    noise correction). p_linear: vs the linear-score null (n_linear_null > 0).
     nuisance (n,) or (n, p): a cubic-spline function of it is regressed out jointly with one-hot(level) INSIDE the
     analysis and refitted within every split half. whitener: from spike_whitener(reference); the tests run in the
     whitened space, κ, its CI and the tangent profile stay Euclidean. n_perm = n_boot = n_linear_null = 0 is fast.

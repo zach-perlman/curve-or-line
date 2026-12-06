@@ -164,7 +164,8 @@ def fit(acts: np.ndarray, levels: np.ndarray, *, k_pca: int, ref_mask=None) -> F
     # eigenvalue on dev rows, geometry.offline_rank; at most k_max)
 def target(fit: Fit, point: str, level: float, rng=None) -> np.ndarray   # target points (POINTS)
     # curve: mean + span coordinates [step(level), natural spline of the off-line coordinates] @ pca (the u
-    #   coordinate uses the same PCHIP step as affine, so curve and affine agree on u at every level)
+    #   coordinate uses the same PCHIP step as affine, so curve and affine agree on u at every level; beyond the
+    #   training range the step extends the end secant, as chord does: review 5)
     # chord: straight between the two neighbouring training centroids; snap_lo / snap_hi: those two centroids
     # line_point: mean + step(level) u (validation and tests only); random: validate_geometry's null point only
 ARMS = ("random", "affine", "curve", "chord", "snap")
@@ -192,11 +193,13 @@ Prompting is an arm too, but it lives in the task (a prompt variant that states 
 `wilson(k, n)`, `cluster_bootstrap(values, clusters, stat, n_boot=10_000, seed, strata=None)`,
 `tost(ci90, sesoi) -> "equivalent" | "not equivalent"`,
 `superior(ci95_low, sesoi) -> bool`, `holm(pvals)`, `bh(pvals, q)`, `rogan_gladen(rate, sens, spec)`; fewer than 30
-clusters: the wider of the bootstrap and a t interval on cluster means decides (`small_g_ci`).
+clusters: the union [min lower, max upper] of the bootstrap and a t interval on cluster means decides
+(`small_g_ci`; review 5).
 
 ### geometry.py (port + extend /home/claude/curveline/geometry.py)
 Keep the validated functions (centroids with split-half, noise-corrected curvature index with structure test and
-line-null, linear-score null, tangent profile (descriptive), organisation tests incl. additive f(N)+g(k) vs r,
+line-null (review 5: every null replicate re-estimates the noise correction, from item sign-flipped residuals and fresh
+split halves), linear-score null, tangent profile (descriptive), organisation tests incl. additive f(N)+g(k) vs r,
 line+hinge, power analysis, whitening on separate reference activations, weak-signal guard). Expose a single
 `analyse(acts, levels, clusters, *, nuisance=None, reference=None, weights=None, seed) -> dict` that returns
 everything the gate note and explorer need as plain JSON-able values. Centroids and split-half noise are dense
@@ -287,9 +290,10 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   at least one off-line PC, so with none above noise the pick records k_forced and exp13 shows it; the rule failing
   raises outside smoke runs).
   Bounds and checks of the curve, in its form: oracle (ceiling), oracle_shift (full-space ceiling), snap (the
-  neighbour chosen on dev rows by the pick), chord, curve_shuffled (negative). Controls: random (median of 10
-  directions, each affine's edit along a random unit direction with the same reference and step schedule,
-  calibrated to the KL budgets), prompting, unsteered, QA accuracy beside KL. Variants: edit scope (params.scope:
+  neighbour chosen on dev rows by the pick), chord, curve_shuffled (negative). Controls: random (the median
+  direction by mean error of 10 directions, each affine's edit along a random unit direction with the same reference
+  and step schedule, calibrated to the KL budgets on a lambda grid extended past 1: params.random_lams; review 5),
+  prompting, unsteered, QA accuracy beside KL. Variants: edit scope (params.scope:
   affine / curve / oracle at layers L..L+4 x the last 3 tokens) and source token (params.source {harvest, shift}:
   budget's digit precedes the transcript and codes the stated N, not r, so affine / curve@source are fitted on N at
   the digit and edit that token only, toward N' = r* + k per row; rows whose N' falls outside the harvested N are not

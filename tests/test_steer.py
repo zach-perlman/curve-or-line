@@ -27,12 +27,11 @@ def _validation() -> ModuleType:
 VG = _validation()
 
 
-def _line_data(levels: np.ndarray, d: int = 8, n: int = 20, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
-    """Rows on an exact even line (no noise): centroid(l) = l * e_0."""
+def _line_data(levels: np.ndarray, d: int = 8, n: int = 20) -> tuple[np.ndarray, np.ndarray]:
+    """Rows on an exact even line (no noise, no jitter): centroid(l) = l * e_0."""
     q = np.repeat(levels, n).astype(float)
     X = np.zeros((len(q), d))
     X[:, 0] = q
-    X[:, 1:] = np.random.default_rng(seed).normal(0, 1e-9, (len(q), d - 1))
     return X, q
 
 
@@ -306,3 +305,43 @@ def test_random_arm_is_affines_edit_along_a_random_direction():
     assert steer.affine_coord(f, 2.5) - f.ref @ f.direction == pytest.approx(steer.ref_step(f, 2.5))
     half = steer.arm_fn(f, "random", 2.5, 0.5, rng=7)(h)
     np.testing.assert_allclose(half, h + 0.5 * (out - h), atol=1e-10)
+
+
+@pytest.mark.parametrize("n_levels", [2, 3, 4, 6])
+def test_exactly_collinear_centroids_give_a_span_of_u_alone(n_levels: int) -> None:
+    """Review 5: no jitter. Rounding noise off u must not enter the span (it broke curve ⊇ line)."""
+    for seed in range(3):
+        w = np.random.default_rng(seed).normal(size=16)
+        q = np.repeat(np.arange(n_levels, dtype=float), 5) * 0.7 + 1.3
+        X = q[:, None] * (w / np.linalg.norm(w)) + np.random.default_rng(seed + 9).normal(size=16) * 3
+        f = steer.fit(X, q, k_pca=3)
+        assert f.pca.shape == (1, 16) and np.array_equal(f.pca[0], f.direction)
+        h = np.random.default_rng(seed).normal(size=(3, 16))
+        a, c = steer.arm_fn(f, "affine", 1.5, 1.0)(h), steer.arm_fn(f, "curve", 1.5, 1.0)(h)
+        np.testing.assert_allclose(a, c, atol=1e-10)  # a line: the curve arm is the affine arm
+
+
+def test_curve_span_is_orthonormal_with_u_first() -> None:
+    rng = np.random.default_rng(0)
+    q = np.repeat(np.arange(7.0), 30)
+    X = rng.normal(size=(len(q), 12)) + np.outer(q, np.eye(12)[0]) + np.outer((q - 3) ** 2, np.eye(12)[1])
+    f = steer.fit(X, q, k_pca=4)
+    assert np.array_equal(f.pca[0], f.direction) and len(f.pca) == 4
+    np.testing.assert_allclose(f.pca @ f.pca.T, np.eye(4), atol=1e-12)
+
+
+@pytest.mark.parametrize(("steps", "slope"), [([0.0, 2.0, 3.0, 3.2], 0.2), ([0.0, 0.2, 1.0, 3.0], 2.0)])
+def test_extrapolation_extends_the_end_secant(steps: list[float], slope: float) -> None:
+    """Review 5: beyond the training range step() follows the end secant (as chord), for affine and the curve's u."""
+    lv = np.arange(4.0)
+    q = np.repeat(lv, 5)
+    X = np.zeros((len(q), 6))
+    X[:, 0] = np.repeat(steps, 5)
+    f = steer.fit(X, q, k_pca=1)
+    mean_u = f.mean @ f.direction
+    assert steer.step(f, 4.0) == pytest.approx(steps[-1] - np.mean(steps) + slope, abs=1e-12)
+    assert steer.step(f, -1.0) == pytest.approx(steps[0] - np.mean(steps) - (steps[1] - steps[0]), abs=1e-12)
+    h = np.zeros((2, 6))
+    assert steer.arm_fn(f, "affine", 4.0, 1.0)(h)[:, 0] == pytest.approx([steps[-1] + slope] * 2, abs=1e-12)
+    assert steer.target(f, "curve", 4.0) @ f.direction == pytest.approx(mean_u + steer.step(f, 4.0), abs=1e-12)
+    assert steer.target(f, "chord", 4.0)[0] == pytest.approx(steps[-1] + slope, abs=1e-12)

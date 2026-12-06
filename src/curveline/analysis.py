@@ -149,16 +149,41 @@ def organisation(
     return json.loads(io.dumps(out))
 
 
-def planted_line(acts: np.ndarray, levels: np.ndarray, *, spacing: str, seed: int, kappa: float = 0.15) -> np.ndarray:
-    """The same real activations with their level structure scrambled (rows permuted) plus a planted level code with
-    the real centroids' between-level variance, along random directions: a line evenly ("even") or log ("log") spaced
-    in level order (a curvature test must call it a line), or a mild arc ("arc": even positions g plus a quadratic
-    bend b (g^2 - mean) on a second direction, b set so the noise-free kappa equals `kappa`; a sensitive test must
-    call it curved)."""
+def _cluster_moves(clusters: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Source row of every row: each cluster's rows move, as a block in random order, onto the positions of a random
+    cluster of the same size (clusters spanning levels get their levels shuffled; clusters nested in a level move to
+    another level), so the shared cluster effect stays inside one cluster id."""
+    _, cid, size = np.unique(clusters, return_inverse=True, return_counts=True)
+    cid = cid.ravel()
+    rows = [np.flatnonzero(cid == c) for c in range(len(size))]
+    src = np.empty(len(cid), dtype=int)
+    for n in np.unique(size):
+        group = np.flatnonzero(size == n)
+        for dst, origin in zip(group, group[rng.permutation(len(group))], strict=True):
+            src[rows[dst]] = rng.permutation(rows[origin])
+    return src
+
+
+def planted_line(
+    acts: np.ndarray,
+    levels: np.ndarray,
+    *,
+    spacing: str,
+    seed: int,
+    kappa: float = 0.15,
+    clusters: np.ndarray | None = None,
+) -> np.ndarray:
+    """The same real activations with their level structure scrambled plus a planted level code with the real
+    centroids' between-level variance, along random directions: a line evenly ("even") or log ("log") spaced in level
+    order (a curvature test must call it a line), or a mild arc ("arc": even positions g plus a quadratic bend
+    b (g^2 - mean) on a second direction, b set so the noise-free kappa equals `kappa`; a sensitive test must call it
+    curved). Scrambling moves whole clusters (the geometry's resampling unit; _cluster_moves), so the control keeps
+    the within-cluster correlation the curvature test must handle (review 5); clusters=None moves single rows."""
     if spacing not in ("even", "log", "arc"):
         raise ValueError(f"spacing must be 'even', 'log' or 'arc', got {spacing!r}")
     rng = np.random.default_rng(seed)
-    X = np.asarray(acts, float)[rng.permutation(len(acts))]
+    src = rng.permutation(len(acts)) if clusters is None else _cluster_moves(np.asarray(clusters), rng)
+    X = np.asarray(acts, float)[src]
     lv, idx = np.unique(levels, return_inverse=True)
     pos = np.arange(len(lv), dtype=float) if spacing != "log" else np.log1p(np.arange(len(lv), dtype=float))
     g = (pos - pos.mean()) / pos.std()
@@ -636,6 +661,7 @@ def analyse_arms(
             if "directions" in v:
                 d = [x for x in v["directions"] if x is not None]
                 entry["arms"][a]["directions"] = {"n": len(v["directions"]), "mean_error": v["directions"],
+                                                  "chosen": v["median_direction"],
                                                   **({"min": min(d), "median": float(np.median(d)), "max": max(d)} if d else {})}  # fmt: skip
         for name, (x, y) in COMPARISONS.items():
             if x not in m or y not in m:
@@ -753,21 +779,14 @@ def random_dirs(res: dict[str, Any]) -> list[str]:
 
 
 def median_arm(ms: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """The random arm from its directions at one budget: per (target, row) pair the median error, value and QA
-    accuracy over directions; a target is unreached when most directions are."""
-    out = {k: np.nanmedian(np.stack([m[k] for m in ms]), 0) for k in ("error", "value", "acc_qa")}
-    status = {h: "unreached" if sum(m["status"][h] == "unreached" for m in ms) > len(ms) / 2 else "interpolated"
-              for h in ms[0]["status"]}  # fmt: skip
-    lams = {h: [m["lam"][h] for m in ms if m["lam"][h] is not None] for h in ms[0]["lam"]}
-    return {
-        **ms[0],
-        **out,
-        "lam": {h: float(np.median(v)) if v else None for h, v in lams.items()},
-        "status": status,
-        "reached": all(st != "unreached" for st in status.values()),
-        "unreached": [h for h, st in status.items() if st == "unreached"],
-        "directions": [float(np.nanmean(m["error"])) if np.isfinite(m["error"]).any() else None for m in ms],
-    }
+    """The random arm from its directions at one budget: the median DIRECTION by mean error over its (target, row)
+    pairs, a direction that some real edit achieves (review 5: the per-row median over directions was a composite
+    about 8% below a typical direction). A direction unreached at any target ranks last; with an even count the lower
+    of the two middle directions (the stricter control for affine). `median_direction` is its index."""
+    means = [float(np.nanmean(m["error"])) if np.isfinite(m["error"]).any() else None for m in ms]
+    rank = sorted(range(len(ms)), key=lambda k: (bool(ms[k]["unreached"]) or means[k] is None, means[k] or 0.0, k))
+    k = rank[(len(ms) - 1) // 2]
+    return {**ms[k], "directions": means, "median_direction": k}
 
 
 def best_part(ms: dict[str, dict[str, Any]]) -> dict[str, Any]:

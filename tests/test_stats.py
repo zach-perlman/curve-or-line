@@ -169,3 +169,13 @@ def test_decide_small_g_and_steerability_gate() -> None:
     assert gated["verdict"] == "not steerable" and gated["steerable"] is False
     better = stats.decide(np.random.default_rng(3).normal(0.5, 0.05, 4000), 0.1, steerable=False)
     assert better["verdict"] == "curve better"  # a real difference between arms needs no gate
+
+
+def test_small_g_takes_the_union_not_the_wider_interval() -> None:
+    # t interval (2.5 +- 1.519, wider) sits above a narrower bootstrap interval: the lower bound must not rise
+    values, clusters = np.repeat([1.0, 2.0, 3.0, 4.0], 3), np.repeat(np.arange(4), 3)
+    out = stats.small_g_ci((0.5, 3.0), values, clusters, 0.90)
+    assert out["ci"][0] == pytest.approx(0.5) and out["ci"][1] == pytest.approx(2.5 + 1.5191, abs=1e-3)
+    assert out["method"].startswith("t+bootstrap union (G = 4")
+    inside = stats.small_g_ci((0.0, 5.0), values, clusters, 0.90)  # t inside the bootstrap: bootstrap stands
+    assert inside["ci"] == [0.0, 5.0] and inside["method"] == "bootstrap"

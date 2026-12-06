@@ -493,6 +493,7 @@ def steer_eval(
     extra: dict[str, Callable[[float, float], Any]] | None = None,
     snap: dict[float, str] | None = None,
     random_dirs: int = 1,
+    random_lams: Sequence[float] = (),
     budgets: Sequence[float] = (),
     anchor_targets: Sequence[float] = (),
     calib_rows: int = 16,
@@ -510,9 +511,10 @@ def steer_eval(
     pick, else as both PARTS snap_lo and snap_hi); `extra` arms are (target, lam) -> an edit (EditFn or Scope) or a
     dict {row level: edit, "other": edit for the neutral and QA rows} or {"rows": [edit per row], "other": edit}
     (pipeline.extra_arms: oracle, oracle_shift, curve_shuffled, the scope and source variants). "random" runs as
-    random_0 .. random_{random_dirs - 1} (seeds seed + k; analysis takes the median), each direction at each target
-    only at the lambdas `calibrate` keeps for `budgets` plus the anchor (the prompting arm's mean KL on the `axis` rows
-    at `anchor_targets`) on `calib_rows` rows of the `axis` (every lambda when no budget is given).
+    random_0 .. random_{random_dirs - 1} (seeds seed + k; analysis takes the median direction), each direction at each
+    target only at the lambdas `calibrate` keeps for `budgets` plus the anchor (the prompting arm's mean KL on the
+    `axis` rows at `anchor_targets`) on `calib_rows` rows of the `axis` (every lambda when no budget is given); its grid
+    is `lams` plus `random_lams` (pipeline: past 1, so a direction can reach the top budget).
     Every steering condition is planned first, then the task, neutral and QA rows each run all of them in one
     measure_many (the prompt cache); the unsteered rows and the prompting arm's own prompts run whole."""
     n = len(rows)
@@ -561,16 +563,17 @@ def steer_eval(
         cal_rows = [(neutral if axis == "neutral" else rows)[i] for i in cal]
         cal_clean = (clean_n if axis == "neutral" else clean["lp"])[torch.as_tensor(cal)]
         hk = [(h, k) for h in targets for k in range(random_dirs)]
+        r_lams = sorted({*lams, *random_lams})
 
         def fn_at(h: float, k: int) -> Callable[[float], EditFn]:
             return lambda lam: steer.arm_fn(fit, "random", h, lam, rng=seed + k)
 
         uses = (
             _calibrate_many(
-                model, tok, cal_rows, cal_clean, [fn_at(h, k) for h, k in hk], lams, goal, layer=layer, bs=bs
+                model, tok, cal_rows, cal_clean, [fn_at(h, k) for h, k in hk], r_lams, goal, layer=layer, bs=bs
             )
             if goal
-            else [list(lams)] * len(hk)
+            else [r_lams] * len(hk)
         )
         for (h, k), use in zip(hk, uses, strict=True):
             for lam in use:

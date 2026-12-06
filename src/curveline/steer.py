@@ -107,7 +107,10 @@ def fit(
     u = u / norm
     off = (M - mean) - np.outer((M - mean) @ u, u)  # the centroids with the line direction projected out
     _, s, Vt = np.linalg.svd(off, full_matrices=False)
-    rank = int(np.sum(s > s[0] * 1e-10)) if s[0] > 0 else 0
+    # absolute cutoff: exactly collinear centroids leave only rounding noise off u, which a cutoff relative to s[0]
+    # let into the span (review 5)
+    rank = int(np.sum(s > 1e-8 * float(np.linalg.norm(M - mean))))
+    span = _span_with(u, Vt[: max(0, min(k_pca - 1, rank))])
     ref = X[ref_rows].mean(0) if ref_rows.any() else M[0]
     Xc = X[use] - X[use].mean(0)
     m = int(min(n_act_pcs, min(Xc.shape) - 1))
@@ -116,12 +119,23 @@ def fit(
         levels=lv,
         centroids=M,
         direction=u,
-        pca=np.vstack([u[None, :], Vt[: max(0, min(k_pca - 1, rank))]]),
+        pca=span,
         mean=mean,
         steps={float(a): float(b) for a, b in zip(lv, (M - mean) @ u, strict=True)},
         ref=ref,
         act_pcs=np.asarray(act_pcs, float),
     )
+
+
+def _span_with(u: np.ndarray, P: np.ndarray) -> np.ndarray:
+    """[u, P re-orthonormalised against u] (rows), with row 0 exactly u; asserts the rows are orthonormal."""
+    if len(P):
+        P = P - np.outer(P @ u, u)
+        Q, R = np.linalg.qr(P.T)
+        P = (Q * np.where(np.diag(R) < 0, -1.0, 1.0)).T  # same orientation as the PCs
+    B = np.vstack([u[None, :], P])
+    assert np.allclose(B @ B.T, np.eye(len(B)), atol=1e-8), "curve span is not orthonormal"
+    return B
 
 
 def _linear_extrapolation(f: Any, lo: float, hi: float, x: float) -> np.ndarray:
@@ -133,10 +147,17 @@ def _linear_extrapolation(f: Any, lo: float, hi: float, x: float) -> np.ndarray:
 
 
 def step(fit: Fit, level: float) -> float:
-    """Calibrated step at any level: shape-preserving (monotone) PCHIP through the training steps."""
+    """Calibrated step at any level: shape-preserving (monotone) PCHIP through the training steps; beyond the training
+    range, the end secant extended (as chord), not PCHIP's end derivative (review 5: that is 0 for saturating steps and
+    up to 3x the end secant for convex ones). Shared by affine, random and the curve's u-coordinate."""
     lv = fit.levels
-    f = PchipInterpolator(lv, [fit.steps[float(a)] for a in lv])
-    return float(_linear_extrapolation(f, float(lv[0]), float(lv[-1]), float(level)))
+    s = [fit.steps[float(a)] for a in lv]
+    x = float(level)
+    if lv[0] <= x <= lv[-1]:
+        return float(PchipInterpolator(lv, s)(x))
+    j = 0 if x < lv[0] else len(lv) - 1
+    k = 1 if j == 0 else j - 1
+    return float(s[j] + (s[j] - s[k]) / (lv[j] - lv[k]) * (x - lv[j]))
 
 
 def _curve(fit: Fit, level: float) -> np.ndarray:
