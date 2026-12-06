@@ -26,7 +26,8 @@ decision_rule: >-
   enough" and "line better" alike) also needs the steerability gate (the better arm's contrast efficacy over the
   held-out targets has a lower 95% bound above 0; else "not steerable", which also replaces "undetermined"), the line
   hitting the target (upper 90% bound of affine error - oracle error below the margin; else "both miss the target")
-  and the positive control (pipeline.controls_at: the Gate A run's months comparison re-read at THIS budget reads
+  and the positive control (pipeline.controls_at, params.positive_control: the Gemma-2-9B exp01 run's line-position comparison (a
+  real countdown, curved from layer 15) re-read at THIS budget reads
   "curve better" and its planted arc is curved; else "undetermined: positive control not passed"); otherwise
   "undetermined". Sanity check per budget: if the shuffled curve does not do worse than the curve (lower 95% bound of
   curve_shuffled - curve error above 0; PROPOSED), that budget's results become "invalid: shuffled curve not worse".
@@ -54,7 +55,7 @@ pilot_history: []
 deviations: []
 params:
   steer: results/exp12_steer/*_steer_budget_gemma4_31b_it_confirm
-  gate_a: results/exp01_known_curves/*_known_curves_gemma4_31b_it
+  positive_control: {source: linepos, run: results/exp01_known_curves/*_known_curves_gemma2_9b}  # countdown rungs (review 5)
   kl_axis: task
   primary_budget: anchor
   family: [[affine_vs_curve, anchor]]  # this run's primary pair; Holm across rungs and models in exp14

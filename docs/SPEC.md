@@ -312,8 +312,11 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   reached at the budget, lower 95% bound <= 0; replaces the line side and "undetermined"; fewer than two targets
   reached: the line side is "undetermined: steerability undefined"), and the line side ("line enough" and "line better" alike) must hit the
   target (affine - oracle upper 90% bound below the margin, else "both miss the target"); then the positive control
-  (Gate A's months "curve better" re-read at the rung's own primary budget, plus its planted arc called curved; else
-  the line side becomes "undetermined: positive control not passed"). In confirmatory runs a check that could not
+  (re-read at the rung's own primary budget, plus its planted arc called curved; else the line side becomes
+  "undetermined: positive control not passed"): Gate A's months "curve better" for confidence and refusal; for the
+  countdown rungs (budget, lists) line position on the Gemma-2-9B exp01 run (a real countdown, curved from layer 15;
+  exp13 params.positive_control {source: linepos}, review 5), since damage matching penalises curve edits and months'
+  strong circle could pass where a mild countdown bend reads "line enough". In confirmatory runs a check that could not
   be computed (in-between test or edit-scope pre-check None) blocks the result: "undetermined: check missing" (review
   5). Shuffled-curve sanity check per budget: if
   curve_shuffled does not do worse than the curve (lower 95% bound of their error difference <= 0), that budget's

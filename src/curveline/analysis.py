@@ -1020,7 +1020,8 @@ def design_effect(d: np.ndarray, clusters: np.ndarray, *, n_boot: int = 2000, se
 def positive_control(a: dict[str, Any], control: dict | None) -> dict[str, Any]:
     """Downgrade every gated verdict on the line side ("line enough", "line better"; pooled and per level; Holm's
     line_enough / line_better) to "undetermined: positive control not passed" unless `control` (pipeline.controls_at:
-    the Gate A run's months comparison read at this rung's primary budget, and its planted arc) passed. Returns the
+    the exp01 run's params.positive_control.source comparison (months or linepos) at this rung's primary budget, and
+    its planted arc) passed. Returns the
     control with `passed`; `a` is changed in place."""
     passed = bool(control) and bool(control.get("passed"))
     if not passed:

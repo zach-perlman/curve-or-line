@@ -233,6 +233,14 @@ def test_exp01_gate_a_runs_on_linepos_and_months(tmp_path, fake_models, months_r
         ctl = pipeline.controls_at(k, 0.1, "task", n_boot=200)
         assert ctl["tasks"]["months"]["verdict"] and ctl["passed"] in (True, False)
         assert pipeline.controls_at(None, 0.1, "task")["passed"] is False
+        lp = pipeline.controls_at(k, 0.1, "task", source="linepos", n_boot=200)  # review 5: budget / lists' control
+        assert (
+            lp["source"] == "linepos" and lp["tasks"]["linepos"]["verdict"] and "planted_arc" in lp["tasks"]["linepos"]
+        )
+        assert lp["passed"] is (lp["tasks"]["linepos"]["verdict"] == "curve better"
+                                and lp["tasks"]["linepos"]["planted_arc"] == "curved")  # fmt: skip
+        with pytest.raises(ValueError, match="source"):
+            pipeline.controls_at(k, 0.1, "task", source="lists")
     assert s["tasks"]["months"]["anchor_kl"]["n"] > 0  # months has a prompting arm (hint), linepos none
     assert s["tasks"]["linepos"]["anchor_kl"] is None
     assert "Gate A" in (k / "gate_note.md").read_text()
@@ -605,6 +613,21 @@ def test_gate_b_none_stops_steering_but_not_the_harvest(tmp_path, fake_models, m
     ):
         with pytest.raises(ValueError, match="recommended no budget readout"):
             script(load_spec(ROOT / "jobs" / path).exp).main(job(path, readout_from=gb, **{inp: str(h)}), tmp_path)
+
+
+def test_countdown_rungs_take_line_position_as_their_positive_control():
+    """Review 5: budget and lists exp13 read line position on the Gemma-2-9B exp01 run (a real countdown) as their
+    positive control; confidence and refusal keep their model's months (Gate A)."""
+    for path in sorted((ROOT / "jobs" / "exp13_analyze").glob("*.yaml")):
+        pc = load_spec(path).params["positive_control"]
+        if path.name.startswith(("budget_", "lists_")):
+            assert pc == {"source": "linepos", "run": "results/exp01_known_curves/*_known_curves_gemma2_9b"}, path
+        else:
+            model = path.stem.split("_", 1)[1].removesuffix("_pilot")
+            assert pc == {"source": "months", "run": f"results/exp01_known_curves/*_known_curves_{model}"}, path
+    gemma2 = load_spec(ROOT / "jobs" / "exp01_known_curves" / "gemma2_9b.yaml")
+    assert gemma2.id == "known_curves_gemma2_9b" and "linepos" in gemma2.params["tasks"]
+    assert {"affine", "curve"} <= set(gemma2.params["tasks"]["linepos"]["arms"])  # the pair controls_at re-reads
 
 
 def test_steering_and_analysis_refuse_several_seeds(tmp_path, monkeypatch):

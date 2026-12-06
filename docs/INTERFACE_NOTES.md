@@ -924,3 +924,12 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   mean difference) / (row variance / rows), floored at 1 (1 with < 3 rows or no spread). pipeline.size_confirm
   multiplies superiority_rows' rows by it (rows_iid kept; the floor params.n_eval and the cap, every test row at
   training levels, unchanged) and returns deff and design_effect; chosen_layer.json gains "deff".
+- 6 Dec 2026, positive control for the countdown rungs (Zach's design): exp13 params.gate_a is replaced by
+  params.positive_control {source: months | linepos, run: <exp01 run glob>} (default {source: months, run: null});
+  pipeline.controls_at(gate_dir, budget, axis, *, source="months") passes iff the `source` task re-read at the
+  rung's primary budget reads "curve better" and its planted arc is curved (pipeline.CONTROL_SOURCES; another source
+  raises). budget_* and lists_* exp13 specs: {source: linepos, run: *_known_curves_gemma2_9b}; confidence_* and
+  refusal_*: {source: months, run: their model's exp01 run}. exp01's linepos task already writes what controls_at
+  needs (linepos/frontier.npz with affine, curve, oracle and unsteered; table.json; summary tasks.linepos margin,
+  in_between, levels, planted.arc): checked in test_exp01_gate_a_runs_on_linepos_and_months. lanes preflight: an
+  exp13 job's positive_control.run must be made by the plan (then `after` waits for it) or have finished ok.

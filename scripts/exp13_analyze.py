@@ -17,9 +17,13 @@ of their error difference <= 0), that budget's results become "invalid: shuffled
 (exp12's dev-row test) is shown beside every curve verdict ("curve better (discrete-like)"; label), never gating.
 Controls (random, unsteered, prompting vs affine; chord, snap, curve_shuffled, oracle vs curve; oracle_shift vs
 oracle; snap vs oracle) are labelled "<y> beats <x>" / "equivalent". Holm across params.family on the pooled verdicts
-(line enough: p_equiv; line better: p_line_better; curve better: p_superior). Positive control (params.gate_a, an
-exp01 run): pipeline.controls_at re-reads that run's months comparison at THIS rung's primary budget; the line side
-stands only if months reads "curve better" there and its planted arc is curved. Patch sufficiency (review 5): "curve
+(line enough: p_equiv; line better: p_line_better; curve better: p_superior). Positive control
+(params.positive_control = {source, run}: an exp01 run and its task, review 5): pipeline.controls_at re-reads that
+run's `source` comparison at THIS rung's primary budget; the line side stands only if it reads "curve better" there
+and its planted arc is curved. source "months": Gate A's months on the model's own exp01 run (confidence, refusal);
+"linepos": line position on the Gemma-2-9B exp01 run (a real countdown, curved from layer 15), for the countdown
+rungs (budget, lists), since damage matching penalises curve edits and months' strong circle could pass where a
+mild countdown bend would read "line enough". Patch sufficiency (review 5): "curve
 better" stands only if the steer run's patch test passed (patching.json beyond_random: the off-line part beats
 norm-matched random steps by the floor), else "curve better (off-line part not sufficient)", not conclusive in exp14
 (analysis.patch_sufficiency). First-token proxies: the sampled
@@ -46,7 +50,7 @@ import numpy as np
 from curveline import analysis, io, pages, pipeline, plotting, report, stats
 from curveline.run import JobSpec, get_logger
 
-DEFAULTS: dict[str, Any] = {"steer": None, "gate_a": None, "correction": None}
+DEFAULTS: dict[str, Any] = {"steer": None, "positive_control": {"source": "months", "run": None}, "correction": None}
 FAMILY_ARMS = {k: analysis.COMPARISONS[k] for k in analysis.GATED}
 
 
@@ -75,13 +79,13 @@ def sizing(res: dict[str, Any], m: dict[str, dict[str, Any]], sesoi: float, seed
     return {"equivalence": out, "superiority": sup}
 
 
-def gate_a_run(pattern: str | None, smoke: bool) -> Path | None:
-    """The Gate A run (exp01) whose months positive control gates "line enough"; None (logged, so "line enough" cannot
-    stand) when params.gate_a is unset or no finished run matches it yet."""
+def control_run(pattern: str | None, smoke: bool) -> Path | None:
+    """The exp01 run whose positive control (params.positive_control) gates the line side; None (logged, so the line
+    side cannot stand) when params.positive_control.run is unset or no finished run matches it yet."""
     try:
         return pipeline.resolve_run(pattern, smoke=smoke) if pattern else None
     except FileNotFoundError as e:
-        get_logger("exp13_analyze").warning(f"no Gate A run ({e}): no positive control, so no 'line enough'")
+        get_logger("exp13_analyze").warning(f"no positive-control run ({e}): so no 'line enough' / 'line better'")
         return None
 
 
@@ -117,7 +121,10 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     table = io.read_json(sdir / "table.json")
     mg = s12.get("margin") or {}
     sesoi = analysis.sesoi_of(spec, mg)
-    gdir_a = gate_a_run(p["gate_a"], bool(p.get("smoke")))
+    pc = p["positive_control"]
+    if pc.get("source") not in pipeline.CONTROL_SOURCES:
+        raise ValueError(f"params.positive_control.source must be one of {pipeline.CONTROL_SOURCES}, got {pc}")
+    gdir_a = control_run(pc.get("run"), bool(p.get("smoke")))
     budgets = analysis.budgets_of(spec.kl_budgets, s12["anchor_kl"])
     main_budget = analysis.primary(budgets, p["primary_budget"], strict=spec.confirmatory)  # raises if missing
     family = [(c, b) for c, b in p["family"] if b in budgets]
@@ -142,7 +149,10 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         required=bool(s12.get("sampled_required")),
     )  # fmt: skip
     control = analysis.positive_control(
-        a, pipeline.controls_at(gdir_a, budgets[main_budget], p["kl_axis"], n_boot=min(p["n_boot"], 2000), seed=seed)
+        a,
+        pipeline.controls_at(
+            gdir_a, budgets[main_budget], p["kl_axis"], source=pc["source"], n_boot=min(p["n_boot"], 2000), seed=seed
+        ),
     )
     ext = (
         analysis.analyse_arms(analysis.subset(res, [s12["extrap_level"]]), **kw)
@@ -259,9 +269,10 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     )
     numbers = [
         (f"margin (sesoi; margin from the pick: {s12.get('margin')})", f"{sesoi:.4g}"),
-        (f"positive control, months re-read at this rung's primary budget (positive_control; {control.get('run')})",
-         f"{(control.get('tasks') or {}).get('months', {}).get('verdict')}, planted arc "
-         f"{(control.get('tasks') or {}).get('months', {}).get('planted_arc')} -> "
+        (f"positive control, {pc['source']} re-read at this rung's primary budget (positive_control; "
+         f"{control.get('run')})",
+         f"{(control.get('tasks') or {}).get(pc['source'], {}).get('verdict')}, planted arc "
+         f"{(control.get('tasks') or {}).get(pc['source'], {}).get('planted_arc')} -> "
          f"{'passed' if control['passed'] else 'NOT passed: line enough cannot stand'}"),
         ("sampled check of the first-token proxy (sampled; steer run's sampled.json)", sampled["note"]),
         ("curve span dimension forced (k_forced; the pick's chosen_layer.json)",

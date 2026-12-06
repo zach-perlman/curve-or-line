@@ -1225,15 +1225,25 @@ def discreteness_dev(ctx: Ctx, h: Harvest, layer: int, fit: steer.Fit) -> dict[s
                         bs=ctx.p["bs"])  # fmt: skip
 
 
-def controls_at(gate_dir: Path | None, budget: float, axis: str, *, n_boot: int = 2000, seed: int = 0) -> dict:
-    """The Gate A positive controls read at a rung's own primary budget (B3): each exp01 task's affine vs curve
+CONTROL_SOURCES = ("months", "linepos")  # exp13 params.positive_control.source: the exp01 task that must read "curve"
+
+
+def controls_at(
+    gate_dir: Path | None, budget: float, axis: str, *, source: str = "months", n_boot: int = 2000, seed: int = 0
+) -> dict:
+    """The positive controls of an exp01 run read at a rung's own primary budget (B3): each task's affine vs curve
     (pooled over its held-out levels, with its own margins and gates) re-read from its frontier at KL = `budget` on
-    the `axis` rows, plus the planted arc's geometry verdict. passed = months reads "curve better" there AND its
-    planted arc (a mild bend in the same real activations) is called curved. No Gate A run: not passed."""
+    the `axis` rows, plus the planted arc's geometry verdict. passed = the `source` task reads "curve better" there
+    AND its planted arc (a mild bend in the same real activations) is called curved. `source` (review 5): "months"
+    (Gate A's months, the default: confidence, refusal) or "linepos" (the Gemma-2-9B run's line position, a real
+    countdown curved from layer 15: the positive control of the countdown rungs, budget and lists). No run: not
+    passed."""
+    if source not in CONTROL_SOURCES:
+        raise ValueError(f"positive control source must be one of {CONTROL_SOURCES}, got {source!r}")
     if gate_dir is None:
-        return {"passed": False, "note": "no Gate A run"}
+        return {"passed": False, "source": source, "note": "no positive-control run"}
     summ = io.read_json(gate_dir / "summary.json")
-    out: dict[str, Any] = {"run": str(gate_dir), "budget": budget, "axis": axis, "tasks": {}}
+    out: dict[str, Any] = {"run": str(gate_dir), "budget": budget, "axis": axis, "source": source, "tasks": {}}
     for name, t in summ.get("tasks", {}).items():
         tdir = gate_dir / name
         if not (tdir / "frontier.npz").exists():
@@ -1256,8 +1266,10 @@ def controls_at(gate_dir: Path | None, budget: float, axis: str, *, n_boot: int 
         arc = t.get("planted", {}).get("arc", {})
         out["tasks"][name] = {"verdict": c.get("verdict"), "estimate": c.get("estimate"), "ci95": c.get("ci95"),
                               "sesoi": mg["value"], "planted_arc": arc.get("verdict")}  # fmt: skip
-    months = out["tasks"].get("months", {})
-    out["passed"] = months.get("verdict") == "curve better" and months.get("planted_arc") == "curved"
+    ctl = out["tasks"].get(source, {})
+    out["passed"] = ctl.get("verdict") == "curve better" and ctl.get("planted_arc") == "curved"
+    if source not in out["tasks"]:
+        out["note"] = f"the run has no {source} task with a frontier"
     return out
 
 

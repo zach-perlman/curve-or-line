@@ -54,7 +54,7 @@ pilot_history: []
 deviations: []
 params:
   steer: results/exp12_steer/*_steer_refusal_qwen36_confirm
-  gate_a: results/exp01_known_curves/*_known_curves_qwen36
+  positive_control: {source: months, run: results/exp01_known_curves/*_known_curves_qwen36}  # Gate A's months
   kl_axis: task
   primary_budget: anchor
   family: [[affine_vs_curve, anchor]]  # this run's primary pair; Holm across rungs and models in exp14
