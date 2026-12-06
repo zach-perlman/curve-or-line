@@ -383,6 +383,22 @@ def test_confirm_refuses_a_layer_or_inputs_the_pick_did_not_freeze_before_loadin
             script("exp12_steer").main(spec, tmp_path)
 
 
+def test_the_pick_refuses_a_geometry_run_of_another_harvest(tmp_path, monkeypatch):
+    """Review 5: params.harvest and params.geometry are globs, each resolving to its own newest run; the pick never
+    checked that the exp11 run (candidates.json harvest) was computed on the harvest it steers."""
+    for name in ("h_old", "h_new", "g"):
+        io.write_json(tmp_path / name / "done.json", {"status": "ok"})
+    io.write_json(
+        tmp_path / "g" / "candidates.json", {"layers": [1], "r2": {"1": 0.5}, "harvest": str(tmp_path / "h_old")}
+    )
+    monkeypatch.setattr(models, "load", lambda *a, **k: pytest.fail("the model loaded before the checks"))
+    pick = job("exp12_steer/lists_qwen36_pick.yaml", harvest=str(tmp_path / "h_new"), geometry=str(tmp_path / "g"))
+    with pytest.raises(ValueError, match="belong together"):
+        script("exp12_steer").main(pick, tmp_path)
+    p = {**pick.params, "harvest": str(tmp_path / "h_old")}
+    assert script("exp12_steer").pick_inputs(p)["harvest"] == tmp_path / "h_old"
+
+
 def test_gate_a_refuses_a_line_plus_an_end_hinge():
     """Audit 4 Dec: a planted line with an end detector was "curved" (line_plus_hinge true) and its off-line patch
     beat random subspaces, so Gate A passed it as a known curve."""

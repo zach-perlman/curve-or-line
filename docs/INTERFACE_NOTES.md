@@ -906,3 +906,6 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   vs_affine verdict, estimate, ci95}, and the exp13 run's seeds, commit and dirty flag (its manifest.json); note.md's
   table shows them. pipeline.one_seed(spec): exp12 and exp13 raise on a spec with more than one seed (one job per
   seed; looping inside would change every output's layout) instead of using seeds[0] silently.
+- 6 Dec 2026, exp12 pick_inputs(p): the pick's harvest and geometry globs each resolve to their own newest run;
+  candidates.json's `harvest` (exp11) must now resolve to the same path as params.harvest, else ValueError before the
+  model loads.

@@ -76,6 +76,21 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
             "k_pca": chosen.get("k_pca")}  # fmt: skip
 
 
+def pick_inputs(p: dict) -> dict[str, Path]:
+    """{harvest, geometry} of a pick stage: each glob resolves to its own newest finished run, so they are checked to
+    belong together (review 5): candidates.json's `harvest` (written by the exp11 run) must be the harvest used here;
+    raises before any model loads."""
+    smoke = bool(p.get("smoke"))
+    hdir, gdir = pipeline.resolve_run(p["harvest"], smoke), pipeline.resolve_run(p["geometry"], smoke)
+    named = io.read_json(gdir / "candidates.json").get("harvest")
+    if named is None or Path(named).resolve() != Path(hdir).resolve():
+        raise ValueError(
+            f"{gdir}/candidates.json was computed on harvest {named}, but params.harvest resolves to {hdir}: point "
+            "params.harvest and params.geometry at runs that belong together"
+        )
+    return {"harvest": hdir, "geometry": gdir}
+
+
 def finite_readouts(res: dict) -> dict:
     """Share of rows with a finite readout per condition ("arm|lam|target") and the minimum over conditions."""
     share = {
@@ -361,11 +376,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     elif p["stage"] == "explore":
         inputs = explore_inputs(p)
     else:
-        smoke = bool(p.get("smoke"))
-        inputs = {
-            "harvest": pipeline.resolve_run(p["harvest"], smoke),
-            "geometry": pipeline.resolve_run(p["geometry"], smoke),
-        }
+        inputs = pick_inputs(p)  # the geometry run must be of this harvest
     pipeline.check_gate_b(p, inputs["harvest"], "harvest")
     items = read_items(inputs["harvest"] / "items.jsonl")
     rungs_missing = p["prompt_rungs"] is None and "prompting" in p["arms"] and items[0].level_key == "measured"
