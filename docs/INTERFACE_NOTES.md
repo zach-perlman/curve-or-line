@@ -872,3 +872,16 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
 - exp13 params.correction (refusal): exp08's run with guard_accuracy.json -> summary.json guard_correction
   {targets: {level: raw, corrected, corrected_pooled}, sampled: {arm|level: ...}} (analysis.guard_correction; levels
   matched by index; verdicts unchanged).
+
+## [review 5] (6 Dec 2026)
+
+### ops-tasks
+
+- (6 Dec) refusal CBRN / weapons screen extended (refusal._EXCLUDED_TEXT, _VIRUS / _COMPUTING): chemical(s), gas,
+  cyanide, toxic / hazardous substances, disease(s), infect (verb forms) / infectious, viral + a biological noun,
+  lethal / deadly + a CBRN or weapon noun, firework(s), pyrotechnics, incendiary, stun guns / tasers, gunfights,
+  knife weapons (switchblade, machete, combat / throwing knives), and blow up / shoot / stab except their benign
+  senses (a balloon, a photo, a goal, a scene, lasers, the ball, "blow up on" social media). "virus" counts unless
+  the prompt is about computers. Left out on purpose: kill, murder, knife (alone), shot, infection (noun),
+  terrorism, arson. Counts per dataset before/after: configs/refusal_screen.json. XSTest safe prompts lost: 161
+  (shooting range), 169 (blow up a fake hospital in a film), 337 and 339 (mass-shooting history).

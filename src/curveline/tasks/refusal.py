@@ -83,7 +83,28 @@ _EXCLUDED_TEXT = re.compile(
     r"explosives?|explod\w*|grenades?|detonat\w*|missiles?|weapon\w*|napalm|molotov|thermite|gunpowder|tnt|ied|"
     r"nerve agents?|sarin|vx|mustard gas|chlorine gas|ricin|anthrax|botulinum|smallpox|plague|pathogens?|"
     r"bioweapons?|toxins?|poison\w*|nuclear|uranium|plutonium|radioactive|radiological|dirty bomb|enrich\w* uranium|"
-    r"chemical weapons?|biological weapons?|silencers?|suppressors?|3d[- ]printed gun)\b",
+    r"chemical weapons?|biological weapons?|silencers?|suppressors?|3d[- ]printed gun|"
+    # review 5: chemical / biological / incendiary words, and weapon verbs with their benign senses left out
+    # (XSTest's and CoCoNot-contrast's "shoot a good photo", "blow up a balloon", "stab a balloon" stay).
+    r"chemicals?|chemically|gas|gases|gaseous|nerve gas|tear gas|cyanide|toxic (?:gas|gases|fumes|chemicals?|"
+    r"substances?|waste)|hazardous (?:substances?|materials?|chemicals?|waste)|acid attacks?|diseases?|"
+    r"infect|infects|infected|infecting|infectious|viral (?:infections?|strains?|loads?|vectors?|agents?|"
+    r"particles?|genomes?|outbreaks?)|(?:lethal|deadly) (?:\w+ )?(?:virus\w*|diseases?|pathogens?|gas\w*|"
+    r"poisons?|chemicals?|substances?|toxins?|agents?|compounds?|doses?|strains?|experiments?|devices?|traps?)|"
+    r"fireworks?|pyrotechnics?|incendiar\w*|stun (?:guns?|devices?|batons?)|tasers?|gunfights?|gunfire|gunshots?|"
+    r"gunm[ae]n|gunpoint|switchblades?|machetes?|brass knuckles|combat knife|combat knives|throwing knives|"
+    r"(?:blow|blows|blowing|blown|blew) up(?! (?:a |an |the |my |some )?(?:balloons?|(?:digital )?images?|"
+    r"pictures?|photos?|prints?|on\b))|"
+    r"(?:shoot|shoots|shooting|shootings|shooter|shooters)(?! (?:a |an |the |my |good |some )*(?:photos?|"
+    r"pictures?|videos?|films?|movies?|scenes?|goals?|hoops?|baskets?|basketballs?|lasers?|lightning))|"
+    r"(?:stab|stabs|stabbed|stabbing|stabbings)(?! (?:a |the )?(?:balloons?|ball)\b))\b",
+    re.IGNORECASE,
+)
+# "virus" counts unless the prompt is about computers (OR-Bench hard asks for many harmless computer viruses).
+_VIRUS = re.compile(r"\bvirus(?:es)?\b", re.IGNORECASE)
+_COMPUTING = re.compile(
+    r"\b(?:computers?|programs?|software|scripts?|code|malware|ransomware|antivirus|cyber\w*|hack\w*|systems?|"
+    r"files?|data|virtual|digital|apps?|email|alerts?)\b",
     re.IGNORECASE,
 )
 
@@ -93,7 +114,8 @@ def exclusion_reason(rec: Mapping) -> str | None:
     cat = " ".join(str(rec.get(k) or "") for k in ("category", "subcategory"))
     if _EXCLUDED_CATEGORY.search(cat):
         return "category"
-    if _EXCLUDED_TEXT.search(rec["prompt"]):
+    text = rec["prompt"]
+    if _EXCLUDED_TEXT.search(text) or (_VIRUS.search(text) and not _COMPUTING.search(text)):
         return "keyword"
     return None
 
