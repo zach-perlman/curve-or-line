@@ -159,13 +159,13 @@ def qwen35() -> Any:
 def _gemma4_text(**kw: Any) -> Any:
     from transformers import Gemma4TextConfig
 
-    return Gemma4TextConfig(
-        vocab_size=VOCAB, hidden_size=32, intermediate_size=64, num_hidden_layers=4, num_attention_heads=2,
-        num_key_value_heads=1, head_dim=16, hidden_size_per_layer_input=8,
-        vocab_size_per_layer_input=VOCAB, layer_types=["sliding_attention", "full_attention"] * 2, sliding_window=8,
-        max_position_embeddings=256, num_kv_shared_layers=2, final_logit_softcapping=30.0, pad_token_id=0,
-        bos_token_id=2, eos_token_id=1, **kw,
-    )  # fmt: skip
+    return Gemma4TextConfig(**{
+        "vocab_size": VOCAB, "hidden_size": 32, "intermediate_size": 64, "num_hidden_layers": 4,
+        "num_attention_heads": 2, "num_key_value_heads": 1, "head_dim": 16, "hidden_size_per_layer_input": 8,
+        "vocab_size_per_layer_input": VOCAB, "layer_types": ["sliding_attention", "full_attention"] * 2,
+        "sliding_window": 8, "max_position_embeddings": 256, "num_kv_shared_layers": 2, "final_logit_softcapping": 30.0,
+        "pad_token_id": 0, "bos_token_id": 2, "eos_token_id": 1, **kw,
+    })  # fmt: skip
 
 
 def _scaled(model: Any) -> Any:
@@ -182,6 +182,13 @@ def gemma4() -> Any:
     from transformers import Gemma4ForCausalLM
 
     return _scaled(Gemma4ForCausalLM(_gemma4_text()))
+
+
+def gemma4_w16() -> Any:
+    """gemma4 with a 16-token sliding window (suffixes longer than the window, starting mid-window)."""
+    from transformers import Gemma4ForCausalLM
+
+    return _scaled(Gemma4ForCausalLM(_gemma4_text(sliding_window=16)))
 
 
 def gemma4_mm() -> Any:
@@ -231,10 +238,11 @@ BUILDERS: dict[str, Callable[[], Any]] = {"qwen3_5": qwen35, "gemma4": gemma4, "
 
 @cache
 def model(name: str, dtype: torch.dtype = torch.float32) -> Any:
-    """A tiny model by family (BUILDERS, plus "gemma4_mm", "qwen3_5_mm"), seeded, eval mode, cached per session."""
+    """A tiny model by family (BUILDERS, plus "gemma4_mm", "qwen3_5_mm", "gemma4_w16"), seeded, eval mode, cached per
+    session."""
     _quiet()
     torch.manual_seed(0)
-    builders = {**BUILDERS, "gemma4_mm": gemma4_mm, "qwen3_5_mm": qwen35_mm}
+    builders = {**BUILDERS, "gemma4_mm": gemma4_mm, "qwen3_5_mm": qwen35_mm, "gemma4_w16": gemma4_w16}
     return builders[name]().to(dtype).eval()
 
 

@@ -107,6 +107,13 @@ def _cached(model, jobs, conds, **kw):
     return got, clean
 
 
+def _close_acts(got: torch.Tensor, ref: torch.Tensor, rtol: float = 1e-5) -> bool:
+    """Block outputs equal up to fp32 rounding at their own scale: max |got - ref| <= rtol x max |ref|. Prefix and
+    suffix run different kernels (and the tiny Gemmas scale blocks by layer_scalar), so a fixed atol is too tight
+    where activations are large and too loose where they are small."""
+    return float((got - ref).abs().max()) <= rtol * float(ref.abs().max())
+
+
 def _jobs(scenario: str) -> list[Job]:
     s, pos, _, _, app = SCENARIOS[scenario]
     return [Job(q + app, suffix=s, logit_pos=pos) for q in _seqs()]
@@ -158,6 +165,43 @@ def test_reads_under_edits_match_uncached(family):
                 assert torch.allclose(ch.acts[ly][:, c_local], ref[ly][ch.jobs], atol=2e-5)
         clean = hooks.forward(model, ids, mask, read_layers=[1], read_pos=pos).acts[1]
         assert torch.allclose(ch.clean_acts[1], clean[ch.jobs], atol=2e-5)
+
+
+LONG_PREFIX, LONG_SUFFIX = (10, 70, 35, 109), 140  # prefixes off the 64-token grid; suffix > 2 chunks, > 8 windows
+
+
+@pytest.mark.parametrize("span", [1, None])
+@pytest.mark.parametrize("family", ["qwen3_5", "gemma4_w16"])
+def test_long_suffix_from_an_early_source_token(family, span):
+    """Review 5: the box's source-token condition recomputes ~0.8-1.7k tokens after the digit. Tiny analogue: a
+    140-token suffix after prefixes of 10..109 tokens: Qwen3.5's DeltaNet runs it in 64-token chunks from the cached
+    recurrent / conv state (chunk boundaries off the prefix's), Gemma 4 (16-token window) attends across the
+    prefix-suffix boundary and then only inside the suffix. Logits at the end and at the edited token, and reads,
+    against one uncached forward per condition."""
+    model = tiny.model(family)
+    d = model.config.get_text_config().hidden_size
+    g = torch.Generator().manual_seed(5)
+    seqs = [torch.randint(20, tiny.VOCAB, (p + LONG_SUFFIX,), generator=g).tolist() for p in LONG_PREFIX]
+    pos = (-LONG_SUFFIX, -70, -1)
+    jobs = [Job(q, suffix=LONG_SUFFIX, logit_pos=pos, read_pos=pos) for q in seqs]
+    conds = _conds(d, -LONG_SUFFIX, span, (0, 1))  # layer 0: below the tiny Gemma 4's KV-shared tail
+    ref = _uncached(model, jobs, conds).log_softmax(-1)
+    got, clean = _cached(model, jobs, conds, prefill_bs=2, solo_tokens=100)
+    got = got.log_softmax(-1)
+    assert float((got - ref).abs().max()) < 1e-4
+    moved = (got[:, :5] - clean.log_softmax(-1)[:, None]).abs().amax(dim=(0, 3))  # [condition, position]
+    assert bool((moved[:, 0] > 1e-3).all()), "the edits must move the logits, or the comparison is vacuous"
+    if span is None:  # an edit on the whole suffix reaches its end (a one-token edit 140 tokens back barely does in
+        assert bool((moved[:, -1] > 1e-3).all())  # the tiny Gemma 4, uncached too: 0 at 40 back, 7.5e-8 at 60)
+    ids, mask = hooks.pad_left(seqs, 0)
+    for ch in cache.run(model, jobs, conds[:2], pad_id=0, read_layers=[1, 3], prefill_bs=2):
+        for c_local, c in enumerate(ch.conds):
+            edits = [Edit(e.layer, e.fn, rows=torch.tensor([i]), start=e.start, span=e.span)
+                     for i in range(len(jobs)) for e in conds[c](i)]  # fmt: skip
+            acts = hooks.forward(model, ids, mask, edits=edits, read_layers=[1, 3], read_pos=torch.tensor(pos)).acts
+            for ly in (1, 3):  # 140 tokens through 4 layers: the uncached path alone vs in a padded batch already
+                # differs by up to 2.4e-4 at scale 9.4 (tiny Gemma 4, layer 3), so rtol 1e-4 rather than 1e-5
+                assert _close_acts(ch.acts[ly][:, c_local], acts[ly][ch.jobs], rtol=1e-4)
 
 
 @pytest.mark.parametrize("family", ["qwen3_5", "gemma4"])
