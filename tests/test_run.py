@@ -7,6 +7,7 @@ import yaml
 from pydantic import ValidationError
 
 from curveline import run as runner
+from curveline.models import revisions
 from curveline.run import JobSpec, load_spec
 
 SPEC = {
@@ -84,7 +85,8 @@ def test_run_writes_manifest_before_main_and_done_after(repo):
     assert json.loads((run_dir / "seen.json").read_text()) == {"manifest_id": "probe_qwen36", "smoke": False, "n_items": 3}  # fmt: skip
     assert manifest["git"]["dirty"] is False and len(manifest["git"]["sha"]) == 40
     assert manifest["spec"]["params"] == {"n_items": 3} and len(manifest["spec_sha256"]) == 64
-    assert manifest["model"] == {"key": "qwen3.6-27b", "repo": "Qwen/Qwen3.6-27B", "revision": None, "dtype": "bfloat16"}  # fmt: skip
+    pin = revisions().get("qwen3.6-27b")  # configs/revisions.json (committed in review 5)
+    assert manifest["model"] == {"key": "qwen3.6-27b", "repo": "Qwen/Qwen3.6-27B", "revision": pin, "dtype": "bfloat16"}  # fmt: skip
     assert "torch" in manifest["packages"] and manifest["started"]
     done = json.loads((run_dir / "done.json").read_text())
     assert done["status"] == "ok" and done["error"] is None
