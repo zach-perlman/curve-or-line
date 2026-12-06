@@ -19,7 +19,8 @@ specificity, partial-refusal share, the level's raw mean rate and its corrected 
 measure run's edges; summary.json rogan_gladen holds the same plus corrected category rates. Guard scores are judge
 scores and are labelled as such (Qwen3Guard over-calls refusal: XSTest precision 87.5-90.7 vs recall 97.6-98.9).
 
-Completions stay in the run dir (results/ is never committed): main_samples.jsonl, completions.jsonl, handlabel.csv.
+Completions stay in the run dir (results/ is never committed; LOCAL_ONLY.txt, run.mark_local_only, keeps them on the
+box): main_samples.jsonl, completions.jsonl, handlabel.csv.
 Writes items.jsonl, guard_requests/samples.jsonl, kept_rungs.json, summary.json, refusal_by_rung.html/.json,
 gate_note.md; the labels-only step writes guard_accuracy.json, summary.json and gate_note.md.
 """
@@ -35,7 +36,7 @@ from typing import Any
 import numpy as np
 
 from curveline import analysis, io, models, pipeline, plotting, report, sample, stats
-from curveline.run import JobSpec, get_logger
+from curveline.run import JobSpec, get_logger, mark_local_only
 from curveline.tasks import refusal
 from curveline.tasks.base import Item, bin_counts, bin_index, write_items
 
@@ -236,6 +237,7 @@ def labels_only(spec: JobSpec, run_dir: Path, p: dict[str, Any]) -> None:
 def main(spec: JobSpec, run_dir: Path) -> None:
     log = get_logger(spec.exp)
     p = pipeline.params_of(spec, DEFAULTS, SMOKE)
+    mark_local_only(run_dir, "refusal")  # completions, guard requests and hand-label sheets stay on the box
     if p["handlabels"] or p["from_run"]:
         if not (p["handlabels"] and p["from_run"]):
             raise ValueError("the labels-only step needs both params.from_run (the measure run) and params.handlabels")

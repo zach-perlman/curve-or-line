@@ -343,7 +343,8 @@ bash scripts/box.sh pull                  # after every session
 - Vast has no persistent network volume like RunPod's: destroying the box loses `/workspace`. Pull after every
   session, and `restore` onto each new box; each new box re-downloads the session's weights (~175 GB for session1,
   configs/prefetch.txt).
-- `pull` never copies a directory holding `LOCAL_ONLY.txt`, nor the completion files (`completions.jsonl`,
+- `pull` never copies a directory holding `LOCAL_ONLY.txt` (run.mark_local_only: every exp08 run, exp02 refusal
+  examples, exp12 refusal runs with the sampled check), nor the completion files (`completions.jsonl`,
   `*_samples.jsonl`, `*_requests.jsonl`, `handlabel*`, `examples.*`) of any run dir whose path names refusal; read
   those on the box. Anything matching that appears on the box during a pull is deleted from the VPS copy after it.
 - Do not use the sprint repo's `scripts/gpu.sh` here: its `rsync --delete --exclude .git` strips `.git` (run.py then

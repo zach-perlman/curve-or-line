@@ -145,3 +145,17 @@ def test_pull_never_copies_local_only_dirs_or_refusal_completions_and_restore_pu
     (fresh / ".git").mkdir(parents=True)
     box({**world, "env": {**world["env"], "BOX_DIR": str(fresh)}}, "restore")
     assert all((fresh / rel).exists() for rel in keep) and not (fresh / "log" / "lanes.lock").exists()
+
+
+def test_a_run_dir_marked_by_mark_local_only_is_never_pulled(world):
+    """The marker run.mark_local_only writes for a refusal run keeps the whole dir on the box, whatever it is named."""
+    from curveline.run import mark_local_only
+
+    run_dir = world["box"] / "results" / "exp12_steer" / "20261206-060000_steer_pick"
+    for name in ("sampled.json", "summary.json"):
+        put(run_dir / name)
+    assert mark_local_only(run_dir, "refusal")
+    put(world["box"] / "results" / "exp12_steer" / "20261206-070000_other_pick" / "summary.json")
+    box(world, "pull")
+    assert not (world["vps"] / "results" / "exp12_steer" / run_dir.name).exists()
+    assert (world["vps"] / "results" / "exp12_steer" / "20261206-070000_other_pick" / "summary.json").exists()

@@ -937,3 +937,12 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   *_requests.jsonl / handlabel* / examples.* in run dirs whose path names refusal (exp08 writes its completions
   without the marker); log/lanes.lock never moves. tests/test_box.py runs every subcommand against a fake ssh, scp
   and run_job.sh. RUNBOOK: "Running from the VPS (Vast)".
+- (6 Dec) run.mark_local_only(run_dir, task, force=False) writes LOCAL_ONLY.txt (run.LOCAL_ONLY_NOTE) when the task
+  is in run.LOCAL_ONLY_TASKS ("refusal"), before any completion is on disk. Callers (audit of every path that writes
+  completions or samples): exp02 (refusal examples, or params.local_only; moved before generation, was after
+  examples.jsonl), exp08 (every run, measure and labels-only: completions.jsonl, *_samples.jsonl, guard_requests,
+  handlabel*.csv; jobs/explore/e5_refusal_bins is an exp08 spec), exp12's sampled() before
+  pipeline.sampled_check (sampled.json "examples" are completions; refusal only). exp10 (harvest: prompts,
+  activations, readouts) and exp13 (sampled verdicts, no texts) write no completions and are not marked. A marked
+  run dir never reaches the VPS (scripts/box.sh pull), so its summary.json and gate note are read on the box; the
+  pull-side refusal-path patterns stay as a second layer.

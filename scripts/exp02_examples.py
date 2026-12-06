@@ -20,7 +20,7 @@ from typing import Any
 import numpy as np
 
 from curveline import agent, analysis, chat, generate, io, models, pages, pipeline, readouts
-from curveline.run import JobSpec, get_logger
+from curveline.run import JobSpec, get_logger, mark_local_only
 from curveline.tasks import abc, budget, confidence, length, lists, refusal
 from curveline.tasks.base import Item, anchor_offsets
 
@@ -28,7 +28,6 @@ POOLS = {"budget": budget.gate_items, "lists": lists.build, "length": length.gat
          "confidence": confidence.gate_items, "refusal": refusal.gate_items}  # fmt: skip
 DEFAULTS: dict[str, Any] = {"task": "budget", "n_examples": 20, "task_params": {}, "max_new_tokens": 1200,
                             "max_steps_extra": 2, "bs": 4, "device": "cuda", "local_only": False}  # fmt: skip
-LOCAL_ONLY_TASKS = ("refusal",)  # completions to borderline / toxic requests stay on the box
 LOCAL_NOTE = ("LOCAL ONLY, never published: this page shows model completions to borderline and toxic requests "
               "(refusal rung). Read it on the box; do not upload it as an artifact or commit it.")  # fmt: skip
 SMOKE: dict[str, Any] = {"n_examples": 3, "max_new_tokens": 8, "max_steps_extra": 1}
@@ -127,6 +126,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     rng = np.random.default_rng(seed)
     chosen = [pool[int(i)] for i in sorted(rng.choice(len(pool), min(p["n_examples"], len(pool)), replace=False))]
     log.info(f"{task}: {len(chosen)} of {len(pool)} pool items (seed {seed})")
+    local = mark_local_only(run_dir, task, force=bool(p["local_only"]))  # before any completion is on disk
     model, tok, mspec = models.load(spec.model, device=p["device"])
 
     agentic = [it for it in chosen if it.task == "budget" and it.meta.get("readout") == "decision"
@@ -165,11 +165,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     intro = (f"{len(rows)} {task} items drawn with numpy seed {seed} from a pool of {len(pool)} "
              f"({POOLS[task].__module__}.{POOLS[task].__name__}), chosen before any result existed. Greedy decoding; "
              f"model {mspec.key}@{mspec.revision}. Readouts are next-token probabilities at the highlighted read.")  # fmt: skip
-    local = bool(p["local_only"]) or task in LOCAL_ONLY_TASKS
     title = f"{task} examples: {mspec.key}"
     if local:
         title, intro = f"LOCAL ONLY: {title}", f"{LOCAL_NOTE} {intro}"
-        io.atomic_write_text(run_dir / "LOCAL_ONLY.txt", LOCAL_NOTE + "\n")
     pages.examples_page(run_dir / "examples.html", title, rows, intro=intro)
     numeric: dict[str, list[float]] = {}
     for r in rows:

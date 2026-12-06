@@ -305,3 +305,10 @@ def test_wandb_errors_never_fail_a_run(repo, monkeypatch, caplog):
     with pytest.raises(RuntimeError, match="boom"):  # the job's own error, not W&B's
         runner.run(other, root=repo)
     assert "W&B: finish failed" in caplog.text
+
+
+@pytest.mark.parametrize(("task", "force", "marked"), [("refusal", False, True), ("budget", False, False),
+                                                       ("confidence", True, True)])  # fmt: skip
+def test_mark_local_only_is_keyed_off_the_task(tmp_path, task, force, marked):
+    assert runner.mark_local_only(tmp_path, task, force=force) is marked
+    assert (tmp_path / "LOCAL_ONLY.txt").exists() is marked

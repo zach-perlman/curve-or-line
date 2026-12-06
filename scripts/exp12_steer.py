@@ -46,7 +46,7 @@ from typing import Any
 import numpy as np
 
 from curveline import analysis, io, models, pages, passes, pipeline, plotting, report
-from curveline.run import JobSpec, get_logger
+from curveline.run import JobSpec, get_logger, mark_local_only
 from curveline.tasks.base import read_items
 
 DEFAULTS = {"stage": "pick", "harvest": None, "geometry": None, "layer": None, "pick": None}
@@ -313,6 +313,7 @@ def sampled(ctx: pipeline.Ctx, h: pipeline.Harvest, out: dict, budgets: list[flo
     a failure is recorded (exp13 then keeps the proxy verdicts and says the check is missing), never fatal."""
     named = analysis.budgets_of(budgets, out["anchor_kl"])
     name = analysis.primary(named, ctx.p["primary_budget"])
+    mark_local_only(run_dir, next(iter(ctx.items.values())).task)  # sampled.json holds completions ("examples")
     try:
         samp = pipeline.sampled_check(ctx, h, out, named[name], sesoi=mg.get("value")) or {"note": "not a proxy"}
     except Exception as e:  # recorded, never fatal

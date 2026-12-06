@@ -282,6 +282,7 @@ def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch)
     assert s["handlabel"] is None and not (out / "handlabel.csv").exists()  # the sheet comes from the measure run
     rows = io.read_jsonl(out / "completions.jsonl")
     assert len(rows) == s["n_completions"] and all("refusal" in r for r in rows)
+    assert (out / "LOCAL_ONLY.txt").exists()  # completions stay on the box (scripts/box.sh pull skips the dir)
     occ = s["occupancy"]["0"]
     per = io.read_jsonl(out / "per_item.jsonl")
     assert sum(occ["all"]) == sum(r["rung"] == 0 for r in per) and "items per refusal-rate bin" in (out / "gate_note.md").read_text()  # fmt: skip
@@ -320,6 +321,7 @@ def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch)
     again = run(labels, tmp_path / "labels")
     rg, ga = io.read_json(again / "summary.json")["rogan_gladen"], io.read_json(again / "guard_accuracy.json")
     assert io.read_json(again / "summary.json")["mode"] == "labels_only" and ga["run"] == str(m)
+    assert (m / "LOCAL_ONLY.txt").exists() and (again / "LOCAL_ONLY.txt").exists()
     assert rg["n_labelled"] > 0 and rg["sensitivity"]["rate"] == 1.0 and rg["specificity"]["rate"] == 1.0
     assert ga["edges"] == edges and set(ga["levels"]) == {str(b) for b in range(len(edges) - 1)}
     assert ga["pooled"]["partial_share"]["k"] == 1 and ga["levels_cfg"] == {"quantiles": 3, "min_rows": 2}
@@ -471,6 +473,7 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     assert arms["affine"]["to_prompting"]["n"] > 0
     samp = io.read_json(c / "sampled.json")  # A7: completions sampled under each headline arm at the primary budget
     assert samp["budget_name"] == "anchor" and "error" not in samp, samp.get("error")
+    assert not (c / "LOCAL_ONLY.txt").exists()  # confidence completions may leave the box; refusal ones may not
     assert {"unsteered", "prompting|1", "affine|1", "curve|1"} <= set(samp["arms"])
     assert all(len(v["rate"]) == len(samp["rows"]) == len(v["proxy"]) for v in samp["arms"].values())
     assert s["sampled"]["applied"] is not samp["calibrated"]  # an uncalibrated proxy hands the verdict to the samples

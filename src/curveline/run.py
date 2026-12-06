@@ -334,6 +334,21 @@ def run(spec_path: str | Path, *, smoke: bool = False, root: Path | None = None)
     return run_dir
 
 
+LOCAL_ONLY_TASKS = ("refusal",)  # tasks whose completions (to borderline / toxic requests) never leave the box
+LOCAL_ONLY_NOTE = ("LOCAL ONLY: this run dir holds model completions to borderline and toxic requests. Read them on "
+                   "the box; never copy them off it, publish them or commit them (scripts/box.sh pull skips this "
+                   "directory).")  # fmt: skip
+
+
+def mark_local_only(run_dir: Path, task: str, *, force: bool = False) -> bool:
+    """Write LOCAL_ONLY.txt into run_dir when `task`'s completions must stay on the box (or `force`); returns whether
+    it did. Call it before the first completion is written, so a pull never sees one without the marker."""
+    if not force and task not in LOCAL_ONLY_TASKS:
+        return False
+    io.atomic_write_text(Path(run_dir) / "LOCAL_ONLY.txt", LOCAL_ONLY_NOTE + "\n")
+    return True
+
+
 WANDB_PROJECT = "curve-or-line"
 
 
