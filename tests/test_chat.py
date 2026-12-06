@@ -12,14 +12,17 @@ TOOLS = [{"type": "function", "function": {"name": "lookup", "parameters": {"typ
 CALL = {"type": "function", "function": {"name": "lookup", "arguments": {"key": "a"}}}
 
 
-def chat_item(messages: list[dict] | None = None, **kw) -> Item:
-    messages = messages or [
+def base_messages() -> list[dict]:
+    return [
         {"role": "system", "content": "You have a budget of 5 tool calls."},
         {"role": "user", "content": "Lookup the next pointer."},
         {"role": "assistant", "content": "", "tool_calls": [CALL]},
         {"role": "tool", "name": "lookup", "content": "answer: 7"},
     ]
-    return Item(id="x", task="budget", template="t", messages=messages, tools=TOOLS, **kw)
+
+
+def chat_item(messages: list[dict] | None = None, **kw) -> Item:
+    return Item(id="x", task="budget", template="t", messages=messages or base_messages(), tools=TOOLS, **kw)
 
 
 def test_qwen_render_has_tools_calls_results_thinking_off_and_prefill():
@@ -70,24 +73,24 @@ def test_gemma4_hub_template_block_only_where_a_model_turn_opens():
     """Review 5: Gemma 4's real template (fixture excerpt) opens no model turn after a tool result; render appended
     the block there anyway, so k >= 1 budget rows ended differently from k = 0 rows."""
     tok = tiny.tokenizer("gemma4_hub")
-    k0 = Item(id="k0", task="budget", template="t", messages=chat_item().messages[:2], tools=TOOLS, prefill="")
+    k0 = Item(id="k0", task="budget", template="t", messages=base_messages()[:2], tools=TOOLS, prefill="")
     text = chat.render(tok, GEMMA4, k0)
     assert text.endswith("Lookup the next pointer.<turn|>\n<|turn>model\n" + GEMMA4.empty_thought)
     assert text.count(GEMMA4.empty_thought) == 1 and chat.template_thought(tok, GEMMA4, k0) is True
     k1 = chat.render(tok, GEMMA4, chat_item(prefill="Calls"))
     assert k1.endswith('<|tool_call>call:lookup{key:<|"|>a<|"|>}<tool_call|><|tool_response>response:lookup{value:<|"|>answer: 7<|"|>}<tool_response|>Calls')  # fmt: skip
     assert GEMMA4.empty_thought not in k1 and chat.template_thought(tok, GEMMA4, chat_item()) is None
-    asked = chat_item(messages=[*chat_item().messages, {"role": "user", "content": "How many?"}])
+    asked = chat_item(messages=[*base_messages(), {"role": "user", "content": "How many?"}])
     assert chat.render(tok, GEMMA4, asked).endswith("How many?<turn|>\n<|turn>model\n" + GEMMA4.empty_thought)
 
 
 def test_gemma4_tool_final_prompt_must_end_inside_the_open_model_turn():
     tok = tiny.tokenizer("gemma4_hub")
-    said = chat_item().messages
+    said = base_messages()
     said[2] = {**said[2], "content": "Let me look."}  # the template puts it after the result and closes the turn
     with pytest.raises(ValueError, match="outside an open model turn"):
         chat.render(tok, GEMMA4, chat_item(messages=said))
-    blocked = chat_item().messages
+    blocked = base_messages()
     blocked[3] = {**blocked[3], "content": "x " + GEMMA4.empty_thought}
     with pytest.raises(ValueError, match="inside the open model turn"):
         chat.render(tok, GEMMA4, chat_item(messages=blocked))
@@ -95,7 +98,7 @@ def test_gemma4_tool_final_prompt_must_end_inside_the_open_model_turn():
     flat.chat_template = flat.chat_template.replace("{{- '<|turn>model\\n' -}}", "")  # opens no turn after a user
     flat.chat_template = flat.chat_template.replace("{{- '<|channel>thought\\n<channel|>' -}}", "")
     with pytest.raises(ValueError, match="no model turn opened after a user message"):
-        chat.render(flat, GEMMA4, chat_item(messages=chat_item().messages[:2]))
+        chat.render(flat, GEMMA4, chat_item(messages=base_messages()[:2]))
 
 
 def test_bos_exactly_once():
@@ -171,7 +174,7 @@ def test_real_chat_templates(key):
         assert "<think>\n\n</think>" in text
     if spec.empty_thought:  # Gemma 4 continues its open turn after a tool result: no block; one after a user turn
         assert spec.empty_thought not in text and text.endswith("<tool_response|>Calls left:")
-        k0 = chat_item(messages=chat_item().messages[:2])
+        k0 = chat_item(messages=base_messages()[:2])
         assert chat.render(tok, spec, k0).endswith("<|turn>model\n" + spec.empty_thought)
         assert chat.template_thought(tok, spec, k0)
     pos = chat.locate(tok, spec, text, {"seven": text.rindex("7")})

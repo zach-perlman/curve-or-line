@@ -167,9 +167,14 @@ def test_a_checkpoints_sampling_defaults_are_not_used(family):
     sampled generation (measured on the tiny llama: repetition_penalty 5 and no_repeat_ngram_size 2 changed the greedy
     output). Output with such defaults set must equal the output without them, and the checkpoint's config is kept."""
     model, tok = tiny.model(family), tiny.tokenizer("qwen")
-    greedy = {"max_new_tokens": 12}
-    sampled = {"max_new_tokens": 12, "temperature": 0.8, "n": 2, "seed": 3}
-    clean = generate(model, tok, PROMPTS[:2], **greedy), generate(model, tok, PROMPTS[:2], **sampled)
+
+    def greedy() -> list[list[str]]:
+        return generate(model, tok, PROMPTS[:2], max_new_tokens=12)
+
+    def sampled() -> list[list[str]]:
+        return generate(model, tok, PROMPTS[:2], max_new_tokens=12, temperature=0.8, n=2, seed=3)
+
+    clean = greedy(), sampled()
     own = model.generation_config
     saved = own.to_dict()
     try:
@@ -177,8 +182,7 @@ def test_a_checkpoints_sampling_defaults_are_not_used(family):
         own.update(
             repetition_penalty=5.0, no_repeat_ngram_size=2, min_p=0.2, top_k=3, top_p=0.5, suppress_tokens=[used]
         )
-        assert generate(model, tok, PROMPTS[:2], **greedy) == clean[0]
-        assert generate(model, tok, PROMPTS[:2], **sampled) == clean[1]
+        assert greedy() == clean[0] and sampled() == clean[1]
         assert model.generation_config is own and own.repetition_penalty == 5.0
     finally:
         for k in ("repetition_penalty", "no_repeat_ngram_size", "min_p", "top_k", "top_p", "suppress_tokens"):
