@@ -52,6 +52,7 @@ from curveline.analysis import (
     behaviour,
     best_part,
     contrast_efficacy,
+    design_effect,
     dev_r2,
     fit_arms,
     in_between,
@@ -824,16 +825,20 @@ def dev_anchor(ctx: Ctx, h: Harvest, task: str) -> dict[str, Any] | None:
 def size_confirm(ctx: Ctx, h: Harvest, layer: int, *, kl: float, margin_value: float) -> dict[str, Any]:
     """The confirm's pre-registered size (round 4): the headline difference (affine - curve error) and its per-row SD
     on DEV training-level rows toward training levels at KL `kl`; n_eval = rows for 80% power to show that difference
-    exceeds the margin (analysis.superiority_rows, for a row averaged over the confirm's held-out targets), floored at
-    params.n_eval and capped at every test row at training levels; the cap when the dev difference is not above the
-    margin (or a budget is unreached)."""
+    exceeds the margin (analysis.superiority_rows, for a row averaged over the confirm's held-out targets), times the
+    design effect of the dev clusters (analysis.design_effect: the decision bootstraps over clusters, so iid rows
+    were optimistic; review 5), floored at params.n_eval and capped at every test row at training levels; the cap
+    when the dev difference is not above the margin (or a budget is unreached)."""
     res = dev_eval(ctx, h, layer, ["affine", "curve"], h.split["train_levels"])
     a, c = (at_budget(res, arm, kl, ctx.p["kl_axis"]) for arm in ("affine", "curve"))
     d = (a["error"] - c["error"]).reshape(len(h.split["train_levels"]), -1)
     out = superiority_rows(d, margin_value, len(h.split["heldout_levels"]))
+    de = design_effect(d, np.asarray(res["cluster"]), n_boot=min(int(ctx.p["n_boot"]), 2000), seed=ctx.seed)
+    rows = None if out["rows"] is None else math.ceil(out["rows"] * de["deff"])
     cap, floor = int((h.split["test"] & h.split["train"]).sum()), int(ctx.p["n_eval"])
-    n = cap if out["rows"] is None else min(cap, max(floor, out["rows"]))
-    return {**out, "kl": kl, "n_eval": n, "cap": cap, "floor": floor}
+    n = cap if rows is None else min(cap, max(floor, rows))
+    return {**out, "rows_iid": out["rows"], "rows": rows, "deff": de["deff"], "design_effect": de, "kl": kl,
+            "n_eval": n, "cap": cap, "floor": floor}  # fmt: skip
 
 
 def choose_snap(ctx: Ctx, h: Harvest, layer: int, *, kl: float) -> dict[str, str]:

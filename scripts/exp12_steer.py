@@ -139,6 +139,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "k_forced": bool(k.get("k_forced")),  # no off-line PC above noise: one forced in, a degenerate comparison
             "k_rule": k,
             "n_eval": size["n_eval"],  # rows for 80% power on the dev difference, in [params.n_eval, all test rows]
+            "deff": size["deff"],  # the dev clusters' design effect the size includes (review 5)
             "sizing": size,
             "size_kl": out["size_kl"],  # the budget sizing and snap used: the dev anchor, else 0.2 nats
             "snap": snap,  # snap's neighbour per confirm target, chosen on dev rows

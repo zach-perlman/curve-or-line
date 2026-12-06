@@ -1001,6 +1001,22 @@ def superiority_rows(d: np.ndarray, margin: float, n_targets: int, power: float 
             "from_rows": n}  # fmt: skip
 
 
+def design_effect(d: np.ndarray, clusters: np.ndarray, *, n_boot: int = 2000, seed: int = 0) -> dict[str, Any]:
+    """How much the decision's cluster bootstrap widens the row-mean's variance over the iid one (review 5: the confirm
+    was sized as if rows were independent): from differences d [targets, rows] (rows with any nan dropped) averaged
+    per row, deff = variance of the cluster-bootstrap mean (stats.cluster_bootstrap, as the decision resamples) /
+    (row variance / rows), floored at 1."""
+    D = np.asarray(d, float)
+    ok = np.isfinite(D).all(0)
+    r, c = D[:, ok].mean(0), np.asarray(clusters)[ok]
+    if len(r) < 3 or np.allclose(r, r[0], rtol=0, atol=1e-12):  # no spread: the ratio is noise over noise
+        return {"deff": 1.0, "note": "too few rows or no spread: 1", "n_rows": len(r)}
+    iid = float(r.var(ddof=1)) / len(r)
+    boot = float(np.var(stats.cluster_bootstrap(r, c, np.mean, n_boot, seed), ddof=1))
+    return {"deff": max(1.0, boot / iid), "ratio": boot / iid, "var_cluster": boot, "var_iid": iid,
+            "n_rows": len(r), "n_clusters": len(np.unique(c))}  # fmt: skip
+
+
 def positive_control(a: dict[str, Any], control: dict | None) -> dict[str, Any]:
     """Downgrade every gated verdict on the line side ("line enough", "line better"; pooled and per level; Holm's
     line_enough / line_better) to "undetermined: positive control not passed" unless `control` (pipeline.controls_at:

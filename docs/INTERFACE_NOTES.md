@@ -920,3 +920,7 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   frozen) use it; explore computes it on dev rows on the spot. The target (each held-out level's measured rate over
   every harvested row) is unchanged. The four confidence / refusal pick specs gain params.sampled {target_field}
   (never run: editable).
+- 6 Dec 2026, analysis.design_effect(d [targets, rows], clusters): deff = var(cluster-bootstrap mean of the per-row
+  mean difference) / (row variance / rows), floored at 1 (1 with < 3 rows or no spread). pipeline.size_confirm
+  multiplies superiority_rows' rows by it (rows_iid kept; the floor params.n_eval and the cap, every test row at
+  training levels, unchanged) and returns deff and design_effect; chosen_layer.json gains "deff".

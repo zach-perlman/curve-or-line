@@ -837,6 +837,40 @@ def test_pick_sizes_the_confirm_and_chooses_snap_on_dev_rows(monkeypatch):
     assert snap == {"1": "snap_lo", "4": "snap_lo"}
 
 
+def test_the_confirm_size_carries_the_dev_clusters_design_effect(monkeypatch):
+    """Review 5: the size treated rows as independent while the decision bootstraps over clusters (e.g. meta.base);
+    with rows in clusters of 8 sharing their affine - curve difference, the iid size is far too small."""
+    lv = np.repeat(np.arange(7.0), 40)
+    rows = [prompts.Row(f"r{i}", f"r{i}", "t", "decision", float(q), [1]) for i, q in enumerate(lv)]
+    split = {"train_levels": [0.0, 2.0, 3.0, 5.0, 6.0], "heldout_levels": [1.0, 4.0], "extrap_level": None,
+             "train": ~np.isin(lv, [1.0, 4.0]), "test": np.arange(len(lv)) % 2 == 0}  # fmt: skip
+    h = pipeline.Harvest(rows, [], [], {}, {}, {}, split)
+    ctx = pipeline.Ctx(None, None, QWEN, {}, {**pipeline.DEFAULTS, "n_eval": 10, "kl_axis": "neutral"}, 0)
+    n, rng = 80, np.random.default_rng(3)
+
+    def dev_eval(ctx: Any, h: Any, layer: int, arms: Any, targets: Any, clustered: bool = True) -> dict:
+        cl = np.arange(n) // 8 if clustered else np.arange(n)
+        shared = rng.normal(0, 0.3, n // 8)[np.arange(n) // 8] if clustered else rng.normal(0, 0.3, n)
+        conds = [(a, lam, t) for t in targets for a in arms for lam in (0.5, 1.0)]
+        err = np.stack(
+            [np.full(n, 0.5 if a == "affine" else 0.1) + (shared if a == "affine" else 0) for a, _, t in conds]
+        )
+        return {"arm": np.array([c[0] for c in conds]), "lam": np.array([c[1] for c in conds]),
+                "target": np.array([c[2] for c in conds]), "error": err, "value": err,
+                "kl_neutral": np.outer([c[1] for c in conds], np.ones(3)), "template": cl, "cluster": cl,
+                "row": np.arange(n)}  # fmt: skip
+
+    monkeypatch.setattr(pipeline, "dev_eval", dev_eval)
+    size = pipeline.size_confirm(ctx, h, 0, kl=0.75, margin_value=0.3)
+    assert size["deff"] > 3 and size["design_effect"]["n_clusters"] == 10
+    assert size["rows"] == math.ceil(size["rows_iid"] * size["deff"]) and size["n_eval"] == min(
+        size["cap"], max(10, size["rows"])
+    )
+    monkeypatch.setattr(pipeline, "dev_eval", lambda *a: dev_eval(*a, clustered=False))
+    iid = pipeline.size_confirm(ctx, h, 0, kl=0.75, margin_value=0.3)
+    assert 1.0 <= iid["deff"] < 1.3  # independent rows: about 1
+
+
 def test_sampled_unit_margins_are_frozen_on_dev_rows():
     """Review 5: the sampled-unit margins (they decide when the proxy is uncalibrated) were computed at confirm time
     from every harvested row, test rows included; the pick now freezes them on dev training-level rows."""

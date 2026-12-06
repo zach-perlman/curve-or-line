@@ -296,7 +296,8 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   confirm: `source: null`). Dropped: the
   line_point / curve_point pair, the additive arm, persistence, the nuisance floor. No gradient-optimised line. The
   layer rule scores the better of affine and curve contrast efficacy (runner-up reported); the pick also sizes the
-  confirm (80% power for the dev affine - curve difference to exceed the margin, 300 rows up to every test row) and
+  confirm (80% power for the dev affine - curve difference to exceed the margin, times the dev clusters' design
+  effect (review 5), 300 rows up to every test row) and
   chooses snap's neighbour, both at the dev anchor (the prompting arm's KL on dev rows, pipeline.dev_anchor; 0.2
   nats without one).
 - Geometry guards (review 4): nuisance removal inside the analysis is on (params.nuisance: budget len_approx, lists
