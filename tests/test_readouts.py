@@ -90,7 +90,8 @@ def test_digit_readout_and_two_digit_answers(tok):
     assert p.shape == (2, 20) and (p >= 0).all()
     first = generate.next_token_probs(model, tok, prompts, ro.candidates)
     np.testing.assert_allclose(p[:, 1] + p[:, 10:20].sum(1), first[:, 1], rtol=1e-6)  # all of "1..." splits
-    np.testing.assert_allclose(p[:, [0, 2, 3]], first[:, [0, 2, 3]])
+    np.testing.assert_allclose(p[:, [0, 2, 3]], first[:, [0, 2, 3]], rtol=1e-6)  # one forward on prompt + "1" vs
+    # one on the prompt: equal by causality, up to fp32 rounding of the longer forward (1.9e-7 relative measured)
     one = tok("1", add_special_tokens=False)["input_ids"]
     seqs = [tok(s, add_special_tokens=False)["input_ids"] + one for s in prompts]
     second = generate.next_token_probs(model, tok, seqs, ro.candidates)

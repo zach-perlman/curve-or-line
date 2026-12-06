@@ -937,3 +937,11 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   decoder_start ids for the duration of the call (restored in a finally) and keeps passing its own config. Greedy
   and seeded sampled outputs no longer depend on the checkpoint's sampling fields. Test:
   test_generate.py::test_a_checkpoints_sampling_defaults_are_not_used[llama | gemma4_mm].
+- (6 Dec 2026) Three test tolerances were float rounding, not bugs; now scale-aware, testing the same claims:
+  test_cache.py::test_reads_under_edits_match_uncached compares reads with tests/test_cache.py::_close_acts (max |got
+  - ref| <= 1e-5 x max |ref|) instead of atol 2e-5: Gemma 4 reads differ by up to 3.3e-5 at |h| ~5 (worst relative
+  5.5e-6 on this VPS; Qwen3.5 and Llama 1.3e-7). test_pipeline.py::test_zero_edits_change_nothing_through_the_steering_
+  pass: lambda 0 is an edit, not None, so the cached path runs it beside its clean member and KL is batch-position
+  rounding (up to 5.6e-16 measured): KL <= 1e-12 instead of bit-zero (readouts still allclose). test_readouts.py::
+  test_digit_readout_and_two_digit_answers: the one-pass digits (prompt + "1") vs the prompt alone differ by fp32
+  rounding (1.9e-7 relative): rtol 1e-6, as the test's other two comparisons, instead of the default 1e-7.

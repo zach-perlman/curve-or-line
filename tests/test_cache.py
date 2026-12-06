@@ -161,10 +161,10 @@ def test_reads_under_edits_match_uncached(family):
             edits = [Edit(e.layer, e.fn, rows=torch.tensor([int(i)]), start=e.start)
                      for i in range(len(jobs)) for e in conds[c](i)]  # fmt: skip
             ref = hooks.forward(model, ids, mask, edits=edits, read_layers=[1, 2], read_pos=pos).acts
-            for ly in (1, 2):
-                assert torch.allclose(ch.acts[ly][:, c_local], ref[ly][ch.jobs], atol=2e-5)
+            for ly in (1, 2):  # rtol 1e-5 of the reads' scale (the tiny Gemma 4: 3.3e-5 at max |h| ~5 measured)
+                assert _close_acts(ch.acts[ly][:, c_local], ref[ly][ch.jobs])
         clean = hooks.forward(model, ids, mask, read_layers=[1], read_pos=pos).acts[1]
-        assert torch.allclose(ch.clean_acts[1], clean[ch.jobs], atol=2e-5)
+        assert _close_acts(ch.clean_acts[1], clean[ch.jobs])
 
 
 LONG_PREFIX, LONG_SUFFIX = (10, 70, 35, 109), 140  # prefixes off the 64-token grid; suffix > 2 chunks, > 8 windows
