@@ -147,10 +147,17 @@ def _linear_extrapolation(f: Any, lo: float, hi: float, x: float) -> np.ndarray:
 
 
 def step(fit: Fit, level: float) -> float:
-    """Calibrated step at any level: shape-preserving (monotone) PCHIP through the training steps."""
+    """Calibrated step at any level: shape-preserving (monotone) PCHIP through the training steps; beyond the training
+    range, the end secant extended (as chord), not PCHIP's end derivative (review 5: that is 0 for saturating steps and
+    up to 3x the end secant for convex ones). Shared by affine, random and the curve's u-coordinate."""
     lv = fit.levels
-    f = PchipInterpolator(lv, [fit.steps[float(a)] for a in lv])
-    return float(_linear_extrapolation(f, float(lv[0]), float(lv[-1]), float(level)))
+    s = [fit.steps[float(a)] for a in lv]
+    x = float(level)
+    if lv[0] <= x <= lv[-1]:
+        return float(PchipInterpolator(lv, s)(x))
+    j = 0 if x < lv[0] else len(lv) - 1
+    k = 1 if j == 0 else j - 1
+    return float(s[j] + (s[j] - s[k]) / (lv[j] - lv[k]) * (x - lv[j]))
 
 
 def _curve(fit: Fit, level: float) -> np.ndarray:

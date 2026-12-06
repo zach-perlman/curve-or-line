@@ -164,7 +164,8 @@ def fit(acts: np.ndarray, levels: np.ndarray, *, k_pca: int, ref_mask=None) -> F
     # eigenvalue on dev rows, geometry.offline_rank; at most k_max)
 def target(fit: Fit, point: str, level: float, rng=None) -> np.ndarray   # target points (POINTS)
     # curve: mean + span coordinates [step(level), natural spline of the off-line coordinates] @ pca (the u
-    #   coordinate uses the same PCHIP step as affine, so curve and affine agree on u at every level)
+    #   coordinate uses the same PCHIP step as affine, so curve and affine agree on u at every level; beyond the
+    #   training range the step extends the end secant, as chord does: review 5)
     # chord: straight between the two neighbouring training centroids; snap_lo / snap_hi: those two centroids
     # line_point: mean + step(level) u (validation and tests only); random: validate_geometry's null point only
 ARMS = ("random", "affine", "curve", "chord", "snap")

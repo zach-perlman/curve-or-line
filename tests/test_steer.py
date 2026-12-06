@@ -328,3 +328,20 @@ def test_curve_span_is_orthonormal_with_u_first() -> None:
     f = steer.fit(X, q, k_pca=4)
     assert np.array_equal(f.pca[0], f.direction) and len(f.pca) == 4
     np.testing.assert_allclose(f.pca @ f.pca.T, np.eye(4), atol=1e-12)
+
+
+@pytest.mark.parametrize(("steps", "slope"), [([0.0, 2.0, 3.0, 3.2], 0.2), ([0.0, 0.2, 1.0, 3.0], 2.0)])
+def test_extrapolation_extends_the_end_secant(steps: list[float], slope: float) -> None:
+    """Review 5: beyond the training range step() follows the end secant (as chord), for affine and the curve's u."""
+    lv = np.arange(4.0)
+    q = np.repeat(lv, 5)
+    X = np.zeros((len(q), 6))
+    X[:, 0] = np.repeat(steps, 5)
+    f = steer.fit(X, q, k_pca=1)
+    mean_u = f.mean @ f.direction
+    assert steer.step(f, 4.0) == pytest.approx(steps[-1] - np.mean(steps) + slope, abs=1e-12)
+    assert steer.step(f, -1.0) == pytest.approx(steps[0] - np.mean(steps) - (steps[1] - steps[0]), abs=1e-12)
+    h = np.zeros((2, 6))
+    assert steer.arm_fn(f, "affine", 4.0, 1.0)(h)[:, 0] == pytest.approx([steps[-1] + slope] * 2, abs=1e-12)
+    assert steer.target(f, "curve", 4.0) @ f.direction == pytest.approx(mean_u + steer.step(f, 4.0), abs=1e-12)
+    assert steer.target(f, "chord", 4.0)[0] == pytest.approx(steps[-1] + slope, abs=1e-12)

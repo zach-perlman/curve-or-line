@@ -886,3 +886,8 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   (absolute; the old cutoff relative to s[0] let rounding-noise vectors in when the centroids were exactly collinear:
   |B[1:]·u| up to 0.98 with 2 levels, 0.57 with 4). The off-line rows are re-orthonormalised against u (QR), row 0
   is exactly u, and fit asserts orthonormality. tests/test_steer.py's exact lines no longer add 1e-9 jitter.
+- 6 Dec 2026, steer.step: beyond the training range the calibrated step extends the END SECANT of the training steps
+  (as chord does), not PCHIP's end derivative. Shared by affine, random (ref_step) and the curve's u-coordinate, so
+  the headline pair stays comparable at an extrapolated level. Steps [0, 2, 3, 3.2] at level 4: affine target 3.2 ->
+  3.4 (PCHIP end slope 0); [0, 0.2, 1, 3]: 5.6 -> 5.0. The curve's off-line coordinates keep the natural spline's
+  tangent extension. This changes the extrapolation level's target (reported separately in the plan).
