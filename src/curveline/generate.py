@@ -144,9 +144,12 @@ def generate(
     torch.manual_seed(seed)
     outs: list[list[str]] = [[] for _ in seqs]
     own = model.generation_config
-    model.generation_config = GenerationConfig(  # nothing of the checkpoint's left to fill unset fields (docstring)
+    # nothing of the checkpoint's left to fill unset fields (docstring); setattr: nn.Module's typed __setattr__ only
+    # takes tensors and modules, but the model keeps its generation config as a plain attribute
+    bare = GenerationConfig(
         **{k: getattr(own, k) for k in ("bos_token_id", "eos_token_id", "pad_token_id", "decoder_start_token_id")}
     )
+    setattr(model, "generation_config", bare)  # noqa: B010
     try:
         for c in range(0, len(order), bs):
             rows = torch.tensor(order[c : c + bs])
