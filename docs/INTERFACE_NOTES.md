@@ -896,3 +896,15 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   analysis._cluster_moves), not single rows, so the planted line / arc keeps the within-cluster correlation the
   curvature test has to handle. exp01 passes its geometry clusters (params.cluster_by). Clusters whose size no other
   cluster shares only have their rows shuffled in place (nested in one level, such a cluster keeps its level).
+- 6 Dec 2026, random arm (passes.steer_eval random_lams, pipeline params.random_lams, analysis.median_arm). (a) The
+  random arm's lambda grid is params.lams plus params.random_lams = [1.5, 2, 3, 4, 6, 8, 12, 16, 24, 32] (smoke: [4]).
+  Rule: continue the grid past 1 by about x1.5 per step, capped at 32; calibration (calib_rows) sees the whole grid
+  and keeps only the lambdas bracketing each budget (one more each side), so in the full run a direction stops one
+  lambda past the top budget, and one that is still below the top budget at 32 stays "capped" ("within budget").
+  Why: at lambda 1 a random edit's size is |ref·v + step'(level) - h·v|, set by where the reference sits along v,
+  not by what affine needs, and the grid stopped at 1, so random was often scored "within budget" at a lower KL,
+  flattering affine. Calibration costs (10 + 10) / 10 = 2x its old forward passes (calib_rows rows only); the full
+  rows still run only the kept lambdas. (b) median_arm takes the median DIRECTION by mean error over its (target, row)
+  pairs (lower middle for an even count; a direction unreached at any target ranks last), not the per-pair median
+  over directions (a composite no direction achieves). The arm's status, lam and errors are that direction's; arms
+  entry directions gains "chosen" (its index).

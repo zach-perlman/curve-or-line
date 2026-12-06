@@ -286,9 +286,10 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
 - Arms (review 3, 5 Dec): the HEADLINE is affine vs curve in ONE edit form, both ACE projections from the same
   reference (affine: the u-coordinate; curve: the span [u, off-line centroid PCs], k by the noise rule on dev rows).
   Bounds and checks of the curve, in its form: oracle (ceiling), oracle_shift (full-space ceiling), snap (the
-  neighbour chosen on dev rows by the pick), chord, curve_shuffled (negative). Controls: random (median of 10
-  directions, each affine's edit along a random unit direction with the same reference and step schedule,
-  calibrated to the KL budgets), prompting, unsteered, QA accuracy beside KL. Variants: edit scope (params.scope:
+  neighbour chosen on dev rows by the pick), chord, curve_shuffled (negative). Controls: random (the median
+  direction by mean error of 10 directions, each affine's edit along a random unit direction with the same reference
+  and step schedule, calibrated to the KL budgets on a lambda grid extended past 1: params.random_lams; review 5),
+  prompting, unsteered, QA accuracy beside KL. Variants: edit scope (params.scope:
   affine / curve / oracle at layers L..L+4 x the last 3 tokens) and source token (params.source {harvest, shift}:
   budget's digit precedes the transcript and codes the stated N, not r, so affine / curve@source are fitted on N at
   the digit and edit that token only, toward N' = r* + k per row; rows whose N' falls outside the harvested N are not

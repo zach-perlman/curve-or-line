@@ -628,6 +628,7 @@ def analyse_arms(
             if "directions" in v:
                 d = [x for x in v["directions"] if x is not None]
                 entry["arms"][a]["directions"] = {"n": len(v["directions"]), "mean_error": v["directions"],
+                                                  "chosen": v["median_direction"],
                                                   **({"min": min(d), "median": float(np.median(d)), "max": max(d)} if d else {})}  # fmt: skip
         for name, (x, y) in COMPARISONS.items():
             if x not in m or y not in m:
@@ -736,21 +737,14 @@ def random_dirs(res: dict[str, Any]) -> list[str]:
 
 
 def median_arm(ms: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """The random arm from its directions at one budget: per (target, row) pair the median error, value and QA
-    accuracy over directions; a target is unreached when most directions are."""
-    out = {k: np.nanmedian(np.stack([m[k] for m in ms]), 0) for k in ("error", "value", "acc_qa")}
-    status = {h: "unreached" if sum(m["status"][h] == "unreached" for m in ms) > len(ms) / 2 else "interpolated"
-              for h in ms[0]["status"]}  # fmt: skip
-    lams = {h: [m["lam"][h] for m in ms if m["lam"][h] is not None] for h in ms[0]["lam"]}
-    return {
-        **ms[0],
-        **out,
-        "lam": {h: float(np.median(v)) if v else None for h, v in lams.items()},
-        "status": status,
-        "reached": all(st != "unreached" for st in status.values()),
-        "unreached": [h for h, st in status.items() if st == "unreached"],
-        "directions": [float(np.nanmean(m["error"])) if np.isfinite(m["error"]).any() else None for m in ms],
-    }
+    """The random arm from its directions at one budget: the median DIRECTION by mean error over its (target, row)
+    pairs, a direction that some real edit achieves (review 5: the per-row median over directions was a composite
+    about 8% below a typical direction). A direction unreached at any target ranks last; with an even count the lower
+    of the two middle directions (the stricter control for affine). `median_direction` is its index."""
+    means = [float(np.nanmean(m["error"])) if np.isfinite(m["error"]).any() else None for m in ms]
+    rank = sorted(range(len(ms)), key=lambda k: (bool(ms[k]["unreached"]) or means[k] is None, means[k] or 0.0, k))
+    k = rank[(len(ms) - 1) // 2]
+    return {**ms[k], "directions": means, "median_direction": k}
 
 
 def best_part(ms: dict[str, dict[str, Any]]) -> dict[str, Any]:

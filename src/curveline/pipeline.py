@@ -138,12 +138,16 @@ DEFAULTS: dict[str, Any] = {
     "behaviour_by": None,
     "period": None,
     "arms": ["prompting", "random", "affine", "curve", "chord", "snap", "oracle", "oracle_shift", "curve_shuffled"],
-    "random_dirs": 10,  # the random arm's directions; analysis uses their median
+    "random_dirs": 10,  # the random arm's directions; analysis uses the median direction (by mean error)
     "calib_rows": 16,  # rows (of the KL axis) on which each random direction's lambdas are calibrated to the budgets
     "prompt_rungs": None,  # natural-variation rungs: {target bin: ladder rung} of the prompting arm (else the target)
     "size_kl": None,  # pick: KL budget of the dev sizing and the snap choice (None: the dev anchor, else 0.2 nats)
     "qa_items": 100,  # held-out QA rows for the capability-damage metric (tasks/qa.py); 0: none
     "lams": [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0],
+    # the random arm's grid continues past lams (x ~1.5 per step, capped at 32): at lambda 1 its edit size is set by
+    # where the reference sits along v, so it may not reach the top KL budget. Calibration keeps only the lambdas that
+    # bracket each budget, so a direction runs up to one lambda past the top budget; one still below it at 32 is capped
+    "random_lams": [1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0],
     "kl_axis": "task",  # the damage axis budgets are read on: next-token KL on the task rows ("neutral": neutral prompts)
     "scope": None,  # {layers: 5, back: 2}: oracle / affine / curve also at layers L..L+4 x the last 3 tokens (@scope)
     "source": None,  # {harvest: run (glob) of the same items read at the source token, shift}: source_arms
@@ -187,6 +191,7 @@ SMOKE: dict[str, Any] = {
     "n_patch": 6,
     "n_random": 1,
     "random_dirs": 2,
+    "random_lams": [4.0],
     "qa_items": 4,
     "discreteness": {"rows": 2, "per_step": 1, "n_random": 1},
     "n_examples": 2,
@@ -1102,6 +1107,7 @@ def confirm(
         extra=extra_arms(ctx, h, fit, layer, fit_mask, targets, rows=rows, scope=scope, source=source),
         snap=None if snap is None else {float(k): v for k, v in snap.items()},
         random_dirs=p["random_dirs"],
+        random_lams=p["random_lams"],
         budgets=budgets,
         anchor_targets=held,
         calib_rows=p["calib_rows"],

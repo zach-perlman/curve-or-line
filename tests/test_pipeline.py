@@ -551,18 +551,28 @@ def test_line_enough_needs_the_months_positive_control():
     assert a["holm"][0]["comparison"] == "affine_vs_curve" and len(a["holm"]) == 1  # Holm over the primary set
 
 
-def test_random_arm_is_the_median_of_its_directions():
+def test_random_arm_is_the_median_direction():
+    """Review 5: the median DIRECTION by mean error (one real edit), not the per-row median over directions."""
     grid = {0.05: 1.0, 0.1: 2.0}
-    res = _arms_res({f"random_{k}": g for k, g in enumerate((0.0, 0.2, 0.9))} | {"affine": 0.5}, grid)
+    res = _arms_res({f"random_{k}": g for k, g in enumerate((0.9, 0.0, 0.2, 0.5))} | {"affine": 0.9}, grid)
+    rng = np.random.default_rng(3)
+    for k in (2, 3):  # scramble two directions' rows: a per-row median would match no direction
+        for c in np.flatnonzero(res["arm"] == f"random_{k}"):
+            res["error"][c] = rng.permutation(res["error"][c])
     m = analysis.arms_at(res, 1.5)
-    each = [analysis.at_budget(res, f"random_{k}", 1.5)["error"] for k in range(3)]
-    np.testing.assert_allclose(m["random"]["error"], np.median(np.stack(each), 0))
-    a = analysis.analyse_arms(res, budgets={"b": 1.5}, sesoi=0.1, table=TABLE, n_boot=200, axis="neutral")
+    each = [analysis.at_budget(res, f"random_{k}", 1.5)["error"] for k in range(4)]
+    assert m["random"]["median_direction"] == 3  # by mean error, gains 0.9 < 0.5 < 0.2 < 0.0: lower middle = 0.5
+    np.testing.assert_allclose(m["random"]["error"], each[3])
+    assert not np.allclose(np.median(np.stack(each), 0), each[3])
+    a = analysis.analyse_arms(res, budgets={"b": 1.5}, sesoi=0.02, table=TABLE, n_boot=200, axis="neutral")
     d = a["by_budget"]["b"]["arms"]["random"]["directions"]
-    assert d["n"] == 3 and d["min"] < d["median"] < d["max"]
+    assert d["n"] == 4 and d["chosen"] == 3 and d["min"] < d["median"] < d["max"]
+    res_u = _arms_res({"random_0": 0.9, "random_1": 0.0, "random_2": 0.2}, {0.05: 1.0, 0.1: 2.0})
+    res_u["kl_neutral"][res_u["arm"] == "random_0"] += 10.0  # random_0 unreached at 1.5: ranks last
+    assert analysis.arms_at(res_u, 1.5)["random"]["median_direction"] == 1  # else 2 (gains 0.9, 0.2, 0.0)
     assert a["by_budget"]["b"]["comparisons"]["random_vs_affine"]["verdict"] in ("affine beats random", "undetermined")
     fr = analysis.frontier(res)
-    assert "random" in fr and not any(k.startswith("random_") for k in fr) and fr["random"]["directions"] == 3
+    assert "random" in fr and not any(k.startswith("random_") for k in fr) and fr["random"]["directions"] == 4
 
 
 def test_capability_accuracy_is_read_at_the_budget():
@@ -1137,3 +1147,29 @@ def test_planted_line_moves_whole_clusters(nested):
     _, M, _ = geometry.level_centroids(acts[:, [J]], q)
     moved = geometry.level_centroids(acts[analysis._cluster_moves(cl, np.random.default_rng(1))][:, [J]], q)[1]
     assert np.std(moved) < 0.5 * np.std(M)  # the real level code is scrambled
+
+
+def test_random_arm_grid_extends_past_one(monkeypatch):
+    """Review 5: the random arm's lambda grid continues past 1 (params.random_lams), so a direction whose lambda-1 edit
+    is small can still reach the top KL budget; calibration sees the whole grid."""
+    assert min(pipeline.DEFAULTS["random_lams"]) > max(pipeline.DEFAULTS["lams"]) == 1.0
+    model, tok = tiny.model("llama"), tiny.tokenizer("qwen")
+    rows = prompts.make_rows(tok, QWEN, _budget_items(4), read="decision")
+    ros = [readouts.for_item(tok, QWEN, it, "p_call") for it in _budget_items(4)]
+    nrows = prompts.neutral_rows(tok, QWEN, prompts.neutral_items(QWEN, 4), positions=1)
+    acts = passes.harvest(model, tok, rows, [1], {})[0][1]
+    fit = analysis.fit_arms(acts, prompts.levels_of(rows), None, k_pca=2)
+    table = readouts.behaviour_table(np.linspace(0, 1, len(rows)), prompts.levels_of(rows))
+    seen = []
+
+    def cal(model, tok, rows, clean, fn_ats, lams, budgets, **k):
+        seen.append(list(lams))
+        return [[1.0, 4.0, 8.0]] * len(fn_ats)  # as if the top budget sits between lambda 4 and 8
+
+    monkeypatch.setattr(passes, "_calibrate_many", cal)
+    res = passes.steer_eval(model, tok, layer=1, fit=fit, rows=rows, ros=ros, neutral=nrows, targets=[1.0],
+                            arms=["random", "affine"], lams=[0.1, 1.0], random_lams=[2.0, 4.0, 8.0], table=table,
+                            random_dirs=1, budgets=[1e-3], calib_rows=3, bs=4)  # fmt: skip
+    assert seen == [[0.1, 1.0, 2.0, 4.0, 8.0]]
+    assert sorted(res["lam"][res["arm"] == "random_0"].tolist()) == [1.0, 4.0, 8.0]
+    assert sorted(res["lam"][res["arm"] == "affine"].tolist()) == [0.1, 1.0]  # other arms keep lams
