@@ -344,6 +344,7 @@ def explore_inputs(p: dict) -> dict[str, Any]:
 
 
 def main(spec: JobSpec, run_dir: Path) -> None:
+    seed = pipeline.one_seed(spec)  # raises before any model loads
     p = pipeline.gate_b_params(pipeline.params_of(spec, {**pipeline.DEFAULTS, **DEFAULTS}, pipeline.SMOKE),
                                steering=True)  # fmt: skip
     if p["stage"] not in STAGES:
@@ -371,7 +372,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     if p["stage"] == "confirm" and rungs_missing:  # natural-variation bins: the prompting arm needs a ladder rung
         raise ValueError("params.prompt_rungs is not set: a ladder rung per held-out bin (prompting arm)")
     model, tok, mspec = models.load(spec.model)
-    ctx = pipeline.Ctx(model, tok, mspec, {it.id: it for it in items}, p, spec.seeds[0])
+    ctx = pipeline.Ctx(model, tok, mspec, {it.id: it for it in items}, p, seed)
     if p["stage"] == "pick":
         run_pick(ctx, inputs["harvest"], inputs["geometry"], run_dir, spec)
     else:

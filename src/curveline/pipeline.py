@@ -303,6 +303,16 @@ def check_keys(params: dict[str, Any], known: Any, where: str = "params") -> Non
         raise ValueError(f"{where}: unknown keys {unknown}; known: {sorted(known)}")
 
 
+def one_seed(spec: Any) -> int:
+    """The run's one seed (review 5): exp12 and exp13 use a single seed, so a spec listing several raises rather than
+    running the first alone (one job per seed instead)."""
+    if len(spec.seeds) != 1:
+        raise ValueError(
+            f"{spec.id}: seeds {spec.seeds}: this experiment runs one seed per job; write one spec per seed"
+        )
+    return int(spec.seeds[0])
+
+
 def params_of(spec: Any, defaults: dict[str, Any], smoke: dict[str, Any]) -> dict[str, Any]:
     """defaults <- spec.params, then (smoke runs: spec.smoke or params.smoke) <- `smoke` <- params.smoke_params; dict
     values are merged one level deep, so a smoke override can shrink task_params without restating them. Keys that

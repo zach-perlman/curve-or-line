@@ -482,11 +482,18 @@ def test_exp14_holm_across_rungs_and_models_and_gate_d(tmp_path):
 
     def exp13_run(name: str, verdict: str, est: float, p_eq: float, p_sup: float, p_lb: float = 0.9) -> str:
         c = {"verdict": verdict, "estimate": est, "ci95": [est - 0.05, est + 0.05], "p_equiv": p_eq,
-             "p_superior": p_sup, "p_line_better": p_lb, "sesoi": 0.1}  # fmt: skip
+             "p_superior": p_sup, "p_line_better": p_lb, "sesoi": 0.1, "n": 600, "n_clusters": 40, "kl": "matched"}  # fmt: skip
+        err = {a: {"error": {"mean": e, "lo": e - 0.1, "hi": e + 0.1}} for a, e in
+               (("unsteered", 0.6), ("random", 0.55), ("prompting", 0.2), ("affine", 0.3), ("curve", 0.3 - est))}  # fmt: skip
         s = {"primary_budget": "anchor", "positive_control": {"passed": True},
-             "heldout": {"by_budget": {"anchor": {"comparisons": {"affine_vs_curve": c},
+             "heldout": {"by_budget": {"anchor": {"comparisons": {"affine_vs_curve": c,
+                                                                  "random_vs_affine": {"verdict": "affine beats random"}},
+                                                  "arms": err,
                                                   "per_level": {"1": {"affine_vs_curve": {"verdict": verdict}}}}}}}  # fmt: skip
         io.write_json(tmp_path / name / "summary.json", s)
+        io.write_json(
+            tmp_path / name / "manifest.json", {"spec": {"seeds": [0]}, "git": {"sha": "abc123", "dirty": False}}
+        )
         io.write_json(tmp_path / name / "done.json", {"status": "ok"})
         return str(tmp_path / name)
 
@@ -537,6 +544,11 @@ def test_exp14_holm_across_rungs_and_models_and_gate_d(tmp_path):
     assert "confidence/qwen3.6-27b" not in s["holm"] and "confidence/qwen3.6-27b" in s["excluded"]
     assert s["gate_D"]["confidence"]["result"] == "inconclusive"  # not "not replicated" from the opposite-sign CIs
     assert "EXCLUDED" in (out / "note.md").read_text()
+    r = s["runs"]["budget/qwen3.6-27b"]  # review 5: every headline with n, CI, baseline, controls, KL, seeds, commit
+    assert (r["n"], r["n_clusters"], r["kl"], r["seeds"], r["commit"]) == (600, 40, "matched", [0], "abc123")
+    assert r["baseline"]["mean"] == 0.6 and r["controls"]["random"]["error"]["mean"] == 0.55
+    assert r["controls"]["random"]["vs_affine"] == "affine beats random" and r["controls"]["prompting"]["error"]
+    assert "0.6 [0.5, 0.7]" in (out / "note.md").read_text() and "abc123" in (out / "note.md").read_text()
     assert "Gate D" in (out / "note.md").read_text()
 
 
@@ -577,6 +589,15 @@ def test_gate_b_none_stops_steering_but_not_the_harvest(tmp_path, fake_models, m
     ):
         with pytest.raises(ValueError, match="recommended no budget readout"):
             script(load_spec(ROOT / "jobs" / path).exp).main(job(path, readout_from=gb, **{inp: str(h)}), tmp_path)
+
+
+def test_steering_and_analysis_refuse_several_seeds(tmp_path, monkeypatch):
+    """Review 5: exp12 and exp13 used spec.seeds[0] silently; a spec listing several seeds raises before any work."""
+    monkeypatch.setattr(models, "load", lambda *a, **k: pytest.fail("the model loaded before the check"))
+    for path in ("exp12_steer/budget_qwen36_pick.yaml", "exp13_analyze/budget_qwen36_pilot.yaml"):
+        spec = job(path).model_copy(update={"seeds": [0, 1]})
+        with pytest.raises(ValueError, match="one seed per job"):
+            script(spec.exp).main(spec, tmp_path)
 
 
 def test_exp14_reads_a_gate_b_none_budget_rung_as_not_steerable(tmp_path):

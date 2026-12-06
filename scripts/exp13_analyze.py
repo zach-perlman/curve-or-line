@@ -107,8 +107,8 @@ def decision_text(a: dict[str, Any], budget: str) -> tuple[str, str]:
 
 def main(spec: JobSpec, run_dir: Path) -> None:
     log = get_logger(spec.exp)
+    seed = pipeline.one_seed(spec)
     p = pipeline.params_of(spec, {**pipeline.DEFAULTS, **DEFAULTS}, pipeline.SMOKE)
-    seed = spec.seeds[0]
     sdir = pipeline.resolve_run(p["steer"], smoke=bool(p.get("smoke")))
     p = pipeline.gate_b_params(p, steering=True)  # budget: refuses when Gate B recommended none
     pipeline.check_gate_b(p, sdir, "steer run")

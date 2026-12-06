@@ -901,3 +901,8 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   check missing"; the proxy's verdict kept as proxy_verdict), Holm flags False, return {"missing": True}. exp14
   (chosen: exclude, not refuse) drops such a run's p-values (outside Holm), sets Gate D for its rung to
   "inconclusive" with a note, and lists it under summary.json "excluded" and an EXCLUDED block in note.md.
+- 6 Dec 2026, exp14 headline rows add n (pairs), n_clusters, kl ("matched" / "within budget"), baseline (the
+  unsteered error at the primary budget, mean_ci), errors {affine, curve}, controls {random, prompting: error,
+  vs_affine verdict, estimate, ci95}, and the exp13 run's seeds, commit and dirty flag (its manifest.json); note.md's
+  table shows them. pipeline.one_seed(spec): exp12 and exp13 raise on a spec with more than one seed (one job per
+  seed; looping inside would change every output's layout) instead of using seeds[0] silently.

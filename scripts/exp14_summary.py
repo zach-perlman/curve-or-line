@@ -38,12 +38,21 @@ THRESH = {"line enough": ("p_equiv_holm", 0.05), "line better": ("p_line_better_
 
 
 def headline(sdir: Path) -> dict[str, Any]:
-    """The pooled primary comparison and its per-level verdicts at the run's primary budget. A run whose steer run
+    """The pooled primary comparison and its per-level verdicts at the run's primary budget, with what every headline
+    carries (AGENTS.md): n and clusters, the CIs, the baseline (unsteered error), the controls (random and prompting:
+    their errors and their pairs with affine), the KL note, and the exp13 run's seeds and commit (manifest.json). A run whose steer run
     required the sampled check (exp13 summary sampled.missing) is "excluded": its p-values are dropped, so it is
     outside Holm, and Gate D reads its rung "inconclusive"."""
     s = io.read_json(sdir / "summary.json")
     entry = s["heldout"]["by_budget"][s["primary_budget"]]
     c = entry["comparisons"].get("affine_vs_curve", {})
+    arms, cmp = entry.get("arms", {}), entry.get("comparisons", {})
+    man = io.read_json(sdir / "manifest.json") if (sdir / "manifest.json").exists() else {}
+
+    def control(arm: str, pair: str) -> dict[str, Any]:  # the arm's error at the budget and its pair with affine
+        return {"error": (arms.get(arm) or {}).get("error"), "vs_affine": (cmp.get(pair) or {}).get("verdict"),
+                "estimate": (cmp.get(pair) or {}).get("estimate"), "ci95": (cmp.get(pair) or {}).get("ci95")}  # fmt: skip
+
     row = {
         "run": str(sdir),
         "budget": s["primary_budget"],
@@ -56,6 +65,18 @@ def headline(sdir: Path) -> dict[str, Any]:
         "p_equiv": c.get("p_equiv"),
         "p_superior": c.get("p_superior"),
         "p_line_better": c.get("p_line_better"),
+        "n": c.get("n"),  # (target, row) pairs
+        "n_clusters": c.get("n_clusters"),
+        "kl": c.get("kl"),  # "matched" or "within budget" (an arm capped below the budget)
+        "baseline": (arms.get("unsteered") or {}).get("error"),  # the unsteered error (mean_ci)
+        "errors": {a: (arms.get(a) or {}).get("error") for a in ("affine", "curve")},
+        "controls": {
+            "random": control("random", "random_vs_affine"),
+            "prompting": control("prompting", "prompting_vs_affine"),
+        },
+        "seeds": (man.get("spec") or {}).get("seeds"),
+        "commit": (man.get("git") or {}).get("sha"),
+        "dirty": (man.get("git") or {}).get("dirty"),
         "per_level": {h: d.get("affine_vs_curve", {}).get("verdict") for h, d in entry.get("per_level", {}).items()},
         "positive_control": (s.get("positive_control") or {}).get("passed"),
         "sampled": s.get("sampled"),
@@ -183,12 +204,23 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         log.warning(f"EXCLUDED from Holm and Gate D: {excluded}")
     io.write_json(run_dir / "summary.json", {"runs": rows, "holm": family, "gate_D": gate_d, "references": refs,
                                              "excluded": excluded, "rule": spec.decision_rule})  # fmt: skip
-    lines = [f"# Headline across rungs and models ({spec.id})", "", "| rung/model | verdict | Holm verdict |",
-             "| --- | --- | --- |"]  # fmt: skip
-    lines += [
-        f"| {k} | {r.get('label', r['verdict'])} | {r.get('family', {}).get('verdict', 'n/a')} |"
-        for k, r in rows.items()
-    ]
+
+    def err(x: Any) -> str:
+        return "n/a" if not x or x.get("mean") is None else f"{x['mean']:.3g} [{x['lo']:.3g}, {x['hi']:.3g}]"
+
+    lines = [f"# Headline across rungs and models ({spec.id})", "",
+             "| rung/model | verdict | Holm verdict | affine - curve [95% CI] | n (clusters) | unsteered error | "
+             "random error | prompting error | KL | seeds @ commit |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]  # fmt: skip
+    for k, r in rows.items():
+        ci = r.get("ci95") or [None, None]
+        est = "n/a" if r.get("estimate") is None or None in ci else f"{r['estimate']:.3g} [{ci[0]:.3g}, {ci[1]:.3g}]"
+        ctl = r.get("controls") or {}
+        lines.append(
+            f"| {k} | {r.get('label', r['verdict'])} | {r.get('family', {}).get('verdict', 'n/a')} | {est} | "
+            f"{r.get('n', 'n/a')} ({r.get('n_clusters', 'n/a')}) | {err(r.get('baseline'))} | "
+            f"{err((ctl.get('random') or {}).get('error'))} | {err((ctl.get('prompting') or {}).get('error'))} | "
+            f"{r.get('kl', 'n/a')} | {r.get('seeds', 'n/a')} @ {str(r.get('commit') or 'n/a')[:10]} |"
+        )
     if excluded:
         lines += ["", "**EXCLUDED from Holm and Gate D** (their verdicts rest on an unchecked first-token proxy):",
                   *[f"- {k}: {why}" for k, why in excluded.items()]]  # fmt: skip
