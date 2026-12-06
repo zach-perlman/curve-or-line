@@ -892,3 +892,6 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   under `<source>_<split>_first<n>.jsonl`, never under the full split's name. File names are unchanged, so a
   data/raw/ file fetched before the pins is still used: delete data/raw/ on a box that fetched unpinned (checked
   6 Dec: at the pins, all five refusal files are byte-identical to the current heads).
+- (6 Dec) configs/refusal_screen.json: the screen's counts per dataset before/after (review 4's screen vs this
+  one, at the pins), the excluded ids with their reason, and the kept OR-Bench toxic ids (ids only, no prompt
+  text). The kept toxic prompts themselves go to data/review/kept_toxic.txt (gitignored, local only) for Zach.

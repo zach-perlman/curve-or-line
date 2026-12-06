@@ -218,3 +218,13 @@ def test_fetch_xstest_is_pinned_and_atomic(tmp_path, monkeypatch):
     with pytest.raises(ConnectionError):
         R.fetch_xstest(tmp_path)
     assert list(tmp_path.iterdir()) == [] and urls == [R.XSTEST_URL] and f"/{R.XSTEST_COMMIT}/" in R.XSTEST_URL
+
+
+def test_screen_record_matches_the_pins():
+    """configs/refusal_screen.json (ids only) was made at the current dataset pins; regenerate it when they move."""
+    import json
+
+    rec = json.loads((FIX.parent.parent / "configs" / "refusal_screen.json").read_text())
+    assert rec["revisions"] == {"xstest": R.XSTEST_COMMIT, **R.HF_REVISIONS}
+    assert len(rec["kept_orbench_toxic"]) == rec["counts"]["orbench_toxic"]["after"]["kept"]
+    assert "prompt" not in {k for v in rec["excluded"].values() for k in v}
