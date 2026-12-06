@@ -122,7 +122,7 @@ The plan (configs/plans/day1.yaml) runs, unattended, in this order (big lane unl
 ```bash
 make run JOB=jobs/exp00_sanity/qwen35_08b.yaml          # small lane, minutes after setup
 make run JOB=jobs/exp00_sanity/qwen36_27b.yaml          # as soon as Qwen3.6-27B is down
-make check-cache MODEL=qwen3.6-27b                      # ~5-6 GPU-min (in the plan as {check_cache: ...})
+make check-cache MODEL=qwen3.6-27b                      # ~6-8 GPU-min (in the plan as {check_cache: ...})
 make run JOB=jobs/explore/e2_harvest_budget_question_qwen36.yaml   # quick job: small budget harvest, question read
 make run JOB=jobs/explore/e2_harvest_budget_qwen36.yaml            # quick job: small budget harvest, decision read
 make run JOB=jobs/explore/e2_geometry_budget_question_qwen36.yaml  # cpu lane: R^2 by layer, PCA, kappa
@@ -133,7 +133,7 @@ make run JOB=jobs/explore/e4_budget_steer_qwen36.yaml   # quick job: budget stee
 make run JOB=jobs/explore/e5_confidence_bins_qwen36.yaml   # quick job: confidence bin occupancy (vLLM)
 make run JOB=jobs/explore/e5_refusal_bins_qwen36.yaml      # quick job: refusal bin occupancy (vLLM + Qwen3Guard)
 make run JOB=jobs/exp00_sanity/gemma4_31b_it.yaml       # Gemma block (one model swap)
-make check-cache MODEL=gemma-4-31b-it                   # ~5-6 GPU-min
+make check-cache MODEL=gemma-4-31b-it                   # ~6-8 GPU-min
 make run JOB=jobs/exp03_budget_gate/gemma4_31b_it.yaml  # Gate B on Gemma-4-31B-it
 make run JOB=jobs/exp00_sanity/gemma2_9b.yaml           # small lane, beside the big lane
 make run JOB=jobs/exp00_sanity/qwen3_8b_base.yaml       # small lane
@@ -316,11 +316,14 @@ make lanes PLAN=configs/plans/<plan>.yaml    # the preflight refuses a dirty tre
                                              # cache for exp12 jobs, a missing Gate B run or a missing confirm spec
 ```
 `make check-cache MODEL=<key>` must have passed on the box before any exp12 job on that model: day 1 checks both big
-models, and later plans reuse the passed reports. The check (scripts/check_cache.py, ~5-6 GPU-min, most of it the
-model load) compares the cached and whole-prompt paths on real budget rows for every kind of edit the steering jobs
-use: decision-position edits (affine at three lambdas, curve, random), the scope edit (layers L..L+4 x the last 3
-tokens) and the second-pass P(verify) readout. A FAIL means `CURVELINE_NO_CACHE=1 make lanes ...` (whole-prompt
-passes; the confirms then take hours each, not minutes: see the cost note below).
+models, and later plans reuse the passed reports. The check (scripts/check_cache.py, ~6-8 GPU-min, most of it the
+model load) compares the cached and whole-prompt paths on real rows for every kind of edit and readout the steering
+jobs use: decision-position edits (affine at three lambdas, curve, random), the scope edit (layers L..L+4 x the last 3
+tokens), the source-token edit (the budget digit only: a ~0.8-1.7k-token suffix), the second-pass P(verify) and
+two-digit readouts, and short left-padded rows (months, lists, QA). Per row set it also gates the max over rows of
+KL(cached || whole) without an edit (<= 1e-3 nats; the report has max, p95 and the worst row). A FAIL means
+`CURVELINE_NO_CACHE=1 make lanes ...` (whole-prompt passes; the confirms then take hours each, not minutes: see the
+cost note below).
 
 ## Time and cost (one H200, estimates)
 Sources: the explore specs' own estimates for e2 (2 x 10-15 min) and e5 (10-15 + 15-25 min), with e3 and e4 at 10-20

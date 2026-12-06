@@ -899,3 +899,32 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   order the model wrote it (whitespace around the text trimmed, as before). Dropping the text was the other option;
   it would hide what the model wrote from its own next prompt. Qwen unchanged. Test:
   test_agent.py::test_gemma4_text_before_a_call_keeps_the_next_prompt_in_the_model_turn.
+- (6 Dec 2026) scripts/check_cache.py, clean check: the old no-edit check could not fail (passes.measure_many sets
+  KL to exactly 0 for unedited rows; the whole-prompt path compares a clean forward with an identical one; every gate
+  is a mean over rows). Now, on every row set, both paths' unedited log-probs are kept and compared per row over the
+  full vocabulary: report["clean"][set] = {max_kl, p95_kl, mean_kl, worst_row, kl_ok, max_abs_dvalue,
+  p95_abs_dvalue, value_ok, ok}; PASS needs max KL(cached || whole) <= CLEAN_KL_MAX = 1e-3 nats (1/50 of the
+  smallest budget) and max |dvalue| <= 0.02 (Pinsker at 1e-3). The per-condition mean gates are unchanged;
+  `no_edit_ok` is gone (always true). Measured on the tiny Qwen3.5: a wrong cached prefix for one row of twelve
+  passes every per-condition gate (largest mean |dKL| 6.4e-6, limit 5e-5) and moves that row's clean KL to 2.3e-4,
+  against ~4e-8 when the cache is right. Tests: test_cache_check.py::test_box_check_fails_on_a_broken_cache
+  (monkeypatched cache.run; clean gate scaled to the tiny model), ::test_box_check_passes_when_both_paths_agree.
+- (6 Dec 2026) scripts/check_cache.py, new row sets and conditions: "source" (the decision rows under
+  source_affine_1: affine at lambda 1 on the budget digit only, Scope(at=digit, span=1), fitted on the digit's reads
+  at level N, at L or the last layer below Gemma 4's KV-shared tail; report["source_layer"]); "digits" (stated_left
+  rows, N 10..12, digits 0..19: two-digit second forward); "short" (months + lists p_end chat rows, 33-114 tokens on
+  the real tokenizers, each with its own readout) and "qa" (24 QA prompts, no readout). The P(verify), digits, short
+  and QA sets run no_edit, affine_1 and scope_affine_1 (CHECK_CONDITIONS, scope added). compare() takes digits= and
+  extra= {name: (rows, readouts or None)}; run_path accepts a per-row list as a condition. Real tokenizers (fetched
+  on the VPS): the digit-to-end suffix is 774 / 1185 / 1715 tokens (min / median / max, Qwen3.6, 36 rows) and 781 /
+  1112 / 1598 (Gemma 4; 23 of 36 rows past its 1024-token window). Tests: ::test_box_check_runs_the_source_token_
+  digits_and_short_rows, ::test_box_check_builds_budget_decision_rows (extended), ::test_box_check_rows_on_real_
+  tokenizers (model-marked; passed on the VPS with tokenizers only).
+- (6 Dec 2026) tests/test_cache.py::test_long_suffix_from_an_early_source_token[qwen3_5 | gemma4_w16, span 1 | None]:
+  a 140-token suffix after 10..109-token prefixes (Qwen3.5: 64-token DeltaNet chunks continuing from the cached
+  state; tiny.gemma4_w16, a 16-token sliding window); logits at three suffix positions within 1e-4 of the uncached
+  path, reads within rtol 1e-4 of their scale. No cache mismatch found: on the tiny Gemma 4 the cached-vs-uncached
+  read differences (up to 1.4e-4 at scale 9.4, layer 3, row end) match the uncached path's own batch-layout
+  differences (padded batch vs the row alone: up to 2.4e-4 at scale 9.4). A one-token edit 140 tokens back barely
+  reaches the row end in the tiny Gemma 4, uncached as well (exactly 0 at 40 back, 7.5e-8 at 60), so for span 1 the
+  test requires movement at the edited token and for span None at the end too.

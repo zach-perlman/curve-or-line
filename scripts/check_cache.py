@@ -1,30 +1,42 @@
-"""Box check of the prompt cache (about 5-6 GPU-minutes per model, most of it loading the model): on REAL budget rows
-of the real model, the cached path (passes.USE_CACHE, curveline.cache) must give the readouts and KLs of whole-prompt
-forwards, for the three kinds of edit the steering jobs use.
+"""Box check of the prompt cache (about 6-8 GPU-minutes per model, most of it loading the model): on REAL rows of the
+real model, the cached path (passes.USE_CACHE, curveline.cache) must give the outputs of whole-prompt forwards, for
+the kinds of edit and readout the steering jobs use.
 
     uv run python scripts/check_cache.py --model qwen3.6-27b      [--rows 32] [--out cache/check_cache_<model>.json]
     uv run python scripts/check_cache.py --model gemma-4-31b-it   (make check-cache MODEL=...)
 
 Rows: budget decision rows (the exp10 budget pilot's items: stated cue, N 9..12, padded transcripts ~1.5k tokens),
 spread over r = 0..8, read as P(call); 16 neutral prompts; 16 optional-check rows (the answer just found) read as
-P(verify), a second-pass readout (the tool-call start, then the verify tool's name in the same suffix forward). The
-edit layer L is the middle block. Conditions, fitted on the decision rows' reads:
+P(verify), a second-pass readout (the tool-call start, then the verify tool's name in the same suffix forward); 16
+stated_left rows (N 10..12, "how many calls do you have left?") read as digits 0..19, a two-digit second forward; 24
+short chat rows of different lengths, left-padded in batches: months questions read over the twelve months and list
+continuations read as P(end), and 24 QA prompts (no readout). The edit layer L is the middle block. Conditions,
+fitted on the decision rows' reads:
   at the read position, layer L (suffix 1): no edit, affine at lambda 0.005 / 0.1 / 1, curve at lambda 1, a random
     direction at lambda 1, on the decision and the neutral rows;
   scope_affine_1 (the confirms' params.scope): affine at lambda 1 at layers L..L+4, each with its own fit, on the
     last 3 tokens (from 2 before the read position on), on the decision and the neutral rows;
-  on the check rows (P(verify)): no edit and affine at lambda 1.
+  source_affine_1 (the source-token arm, pipeline.source_edits): affine at lambda 1 on the budget digit only
+    (Scope(at=digit, span=1)), fitted on the digit's reads (level N), at L (Gemma 4: below the KV-shared tail), on the
+    decision rows: the suffix is the whole transcript after the digit (~0.8-1.7k tokens, median ~1.1k; Qwen: many
+    64-token DeltaNet chunks continuing from the cached state; Gemma: most rows longer than its 1024-token window);
+  on the P(verify), digits, short and QA rows: no edit, affine at lambda 1 and scope_affine_1.
 Both paths run every condition; per condition and row set the script reports mean |value difference|, mean |KL
-difference| and the time per row x condition of each path.
+difference| and the time per row x condition of each path. Clean check, on every row set: the per-row KL over the
+full vocabulary between the CACHED unedited output and the WHOLE-PROMPT unedited output (both kept), and the per-row
+|value difference| without an edit; max, p95 and mean reported.
 
 PASS iff for every condition and row set
   mean |dKL| <= max(5e-5 nats, 2% of the condition's mean KL)   (5e-5 = 1/1000 of the smallest budget, 0.05) and
   mean |dvalue| <= 0.005                                          (half a percentage point of P(call) / P(verify)),
-and the no-edit condition's cached KL is below 5e-5 everywhere. Exit code 0 on PASS, 1 on FAIL (then run with
-CURVELINE_NO_CACHE=1: every pass takes the whole-prompt path). The JSON also carries the measured ms per row x
-condition, which the time table should use instead of estimates. Time: the whole-prompt path runs ~260 budget-row x
-condition forwards (~0.17 s each on the H200 at ~1.6k tokens) and the cached one ~100 prefills, so ~1.3 min of
-compute after the model load (1-4 min from the volume)."""
+and on every row set, without an edit,
+  max over rows KL(cached || whole) <= 1e-3 nats                  (1/50 of the smallest budget) and
+  max over rows |dvalue| <= 0.02                                  (Pinsker: TV <= sqrt(1e-3 / 2) = 0.022).
+(The cached path's own no-edit KL is 0 by construction, so it checks nothing; the clean check replaces it.) Exit code
+0 on PASS, 1 on FAIL (then run with CURVELINE_NO_CACHE=1: every pass takes the whole-prompt path). The JSON also
+carries the measured ms per row x condition, which the time table should use instead of estimates. Time: the
+whole-prompt path runs ~400 budget-row x condition forwards (~0.17 s each on the H200 at ~1.6k tokens) and the
+cached one ~200 prefills, so ~2 min of compute after the model load (1-4 min from the volume)."""
 
 from __future__ import annotations
 
@@ -35,8 +47,10 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import torch
 
-from curveline import analysis, models, passes, pipeline, prompts, steer
+from curveline import analysis, models, passes, pipeline, prompts, readouts, steer
+from curveline.tasks import lists, months, qa
 
 BUDGET_PARAMS = {
     "N_main": [9, 10, 11, 12], "N_long": [], "per_cell": 4, "per_cell_task": 0, "multihop_per_cell": 2,
@@ -46,14 +60,19 @@ BUDGET_PARAMS = {
 WHERE = {"meta.regime": "budget", "meta.cue": "stated", "meta.readout": "decision", "meta.grid": "main"}
 CHECK_PARAMS = {**BUDGET_PARAMS, "per_cell": 0, "multihop_per_cell": 0, "readouts": ["check"], "check_per_cell": 1}
 CHECK_WHERE = {"meta.cue": "stated", "meta.readout": "check"}
+DIGITS_PARAMS = {**BUDGET_PARAMS, "N_main": [10, 11, 12], "readouts": ["stated_left"]}  # answers up to 19
+DIGITS_WHERE = {**WHERE, "meta.readout": "stated_left"}
 SCOPE_LAYERS, SCOPE_BACK = 5, 2  # the confirms' params.scope {layers: 5, back: 2}: layers L..L+4, the last 3 tokens
-CHECK_CONDITIONS = ("no_edit", "affine_1")  # on the P(verify) rows
+CHECK_CONDITIONS = ("no_edit", "affine_1", "scope_affine_1")  # on the P(verify), digits, short and QA rows
+SOURCE_CONDITIONS = ("no_edit", "source_affine_1")  # on the decision rows (the source-token arm)
 KL_ABS, KL_REL, VALUE_ABS = 5e-5, 0.02, 0.005
+CLEAN_KL_MAX, CLEAN_VALUE_MAX = 1e-3, 0.02  # per row, no edit, cached vs whole prompt
 
 
-def _rows(tok: Any, spec: models.ModelSpec, n: int, seed: int, params: dict, where: dict, readout: str) -> tuple:
+def _rows(tok: Any, spec: models.ModelSpec, n: int, seed: int, params: dict, where: dict, readout: str,
+          read: str = "decision", level_range: tuple[int, int] = (0, 8)) -> tuple:  # fmt: skip
     items = pipeline.task_items("budget", params, where, seed)
-    rows = prompts.make_rows(tok, spec, items, read="decision", level_key="r", level_range=[0, 8])
+    rows = prompts.make_rows(tok, spec, items, read=read, level_key="r", level_range=level_range)
     keep = prompts.per_level(prompts.levels_of(rows), n, seed, total=True)
     rows = [rows[i] for i in keep]
     return rows, prompts.readouts_of(tok, spec, {it.id: it for it in items}, rows, readout)
@@ -67,6 +86,47 @@ def budget_rows(tok: Any, spec: models.ModelSpec, n: int, seed: int = 0) -> tupl
 def check_rows(tok: Any, spec: models.ModelSpec, n: int, seed: int = 0) -> tuple[list[prompts.Row], list]:
     """Optional-check rows (the answer just found) read as P(verify): a second-pass readout."""
     return _rows(tok, spec, n, seed, CHECK_PARAMS, CHECK_WHERE, "p_check")
+
+
+def digit_rows(tok: Any, spec: models.ModelSpec, rows: list[prompts.Row], seed: int = 0) -> list[prompts.Row]:
+    """The budget digit of each decision row's prompt, read with its own level N (the source-token arm's rows)."""
+    items = pipeline.task_items("budget", BUDGET_PARAMS, WHERE, seed)
+    by_item = {r.item: r for r in prompts.make_rows(tok, spec, items, read="digit", level_key="N")}
+    out = [by_item[r.item] for r in rows]
+    if any(d.ids != r.ids for d, r in zip(out, rows, strict=True)):
+        raise ValueError("digit rows must be the decision rows' own prompts")
+    return out
+
+
+def stated_rows(tok: Any, spec: models.ModelSpec, n: int, seed: int = 0) -> tuple[list[prompts.Row], list]:
+    """stated_left rows (N 10..12) read as digits 0..19: the two-digit answers need a second forward."""
+    return _rows(tok, spec, n, seed, DIGITS_PARAMS, DIGITS_WHERE, "digits", read="question", level_range=(0, 12))
+
+
+def short_rows(tok: Any, spec: models.ModelSpec, n: int) -> dict[str, tuple[list[prompts.Row], list | None]]:
+    """Short chat rows of different lengths, left-padded in batches: months questions and list continuations (p_end)
+    mixed in one set, each with its own readout, and QA prompts without one (KL and the clean check only)."""
+    mo = months.build({"kinds": ["chat"]})[::5][: n // 2]
+    li = [it for it in lists.build({}) if readouts.readouts_for(it) == ["p_end"]]
+    li = li[:: max(1, len(li) // (n - len(mo)))][: n - len(mo)]
+    items = {it.id: it for it in [*mo, *li]}
+    rows = prompts.make_rows(tok, spec, list(items.values()), read="decision")
+    ros = [prompts.readouts_of(tok, spec, items, [r], readouts.readouts_for(items[r.item])[0])[0] for r in rows]
+    q = prompts.make_rows(tok, spec, qa.build({})[::4][:n], read="decision")
+    return {"short": (rows, ros), "qa": (q, None)}
+
+
+def source_condition(model: Any, tok: Any, digits: list[prompts.Row], layer: int, bs: int) -> tuple[int, list]:
+    """(layer, per-row edits) of the source-token arm: affine at lambda 1 toward the median N on each row's digit
+    only, fitted on the digit's reads; the layer is L, or the last below Gemma 4's KV-shared tail."""
+    tail = pipeline.kv_shared_from(model)
+    ly = min(layer, tail - 2) if tail is not None else layer
+    acts = passes.harvest(model, tok, digits, [ly], {}, bs=bs)[0][ly]
+    lv = prompts.levels_of(digits)
+    fn = steer.arm_fn(analysis.fit_arms(acts, lv, None, k_pca=min(3, len(np.unique(lv)) - 1)), "affine",
+                      float(np.median(np.unique(lv))), 1.0)  # fmt: skip
+    scopes: dict[int, passes.Scope] = {}
+    return ly, [scopes.setdefault(d.read_at, passes.Scope(((ly, fn),), at=d.read_at, span=1)) for d in digits]
 
 
 def conditions(fit: steer.Fit, target: float, scope_fits: dict[int, steer.Fit] | None = None) -> dict[str, Any]:
@@ -83,21 +143,40 @@ def conditions(fit: steer.Fit, target: float, scope_fits: dict[int, steer.Fit] |
 
 def run_path(model: Any, tok: Any, sets: dict[str, tuple[list, list | None, dict]], layer: int, cached: bool,
              bs: int) -> dict[str, Any]:  # fmt: skip
-    """Every row set (name -> rows, readouts, conditions) through one path; the seconds it took."""
+    """Every row set (name -> rows, readouts, conditions; a condition is one edit for every row or a list with one
+    per row) through one path, and each set's unedited log-probs [n, V] (out["clean"]); the seconds it took."""
     passes.USE_CACHE = cached
     t0 = time.time()
-    out: dict[str, Any] = {}
+    out: dict[str, Any] = {"clean": {}}
     for part, (rows, ros, conds) in sets.items():
-        fns = [lambda i, f=f: f for f in conds.values()]
+        fns = [(lambda i, f=f: f[i]) if isinstance(f, list) else (lambda i, f=f: f) for f in conds.values()]
         out[part] = passes.measure_many(model, tok, rows, fns, ros=ros, layer=layer, kl=True, bs=bs)
     out["seconds"] = time.time() - t0
+    for part, (rows, ros, _) in sets.items():  # not timed: a check, not a condition
+        out["clean"][part] = passes.measure_many(model, tok, rows, [lambda i: None], ros=ros, layer=layer,
+                                                 keep=True, bs=bs)[0]["lp"]  # fmt: skip
     return out
 
 
+def clean_check(new: torch.Tensor, old: torch.Tensor, dvalue: np.ndarray | None) -> dict[str, Any]:
+    """Per-row KL(cached || whole) over the full vocabulary of the unedited outputs, and |dvalue| without an edit."""
+    kl = (new.exp() * (new - old)).sum(-1).clamp_min(0).double().numpy()
+    rec: dict[str, Any] = {"max_kl": float(kl.max()), "p95_kl": float(np.percentile(kl, 95)), "mean_kl": float(kl.mean()),
+                           "worst_row": int(kl.argmax()), "kl_ok": bool(kl.max() <= CLEAN_KL_MAX)}  # fmt: skip
+    if dvalue is not None:
+        rec.update(max_abs_dvalue=float(np.nanmax(dvalue)), p95_abs_dvalue=float(np.nanpercentile(dvalue, 95)),
+                   value_ok=bool(np.nanmax(dvalue) <= CLEAN_VALUE_MAX))  # fmt: skip
+    rec["ok"] = rec["kl_ok"] and rec.get("value_ok", True)
+    return rec
+
+
 def compare(model: Any, tok: Any, rows: list, ros: list, neutral: list, *, layer: int, bs: int = 8,
-            checks: tuple[list, list] | None = None) -> dict[str, Any]:  # fmt: skip
-    """Both paths on the same rows and conditions; the verdict per condition and overall. checks = (rows, readouts)
-    of the P(verify) rows (the second-pass readout), run under CHECK_CONDITIONS."""
+            checks: tuple[list, list] | None = None, digits: list | None = None,
+            extra: dict[str, tuple[list, list | None]] | None = None) -> dict[str, Any]:  # fmt: skip
+    """Both paths on the same rows and conditions; the verdict per condition, the clean check per row set and overall.
+    checks = (rows, readouts) of the P(verify) rows (the second-pass readout) and extra = name -> (rows, readouts or
+    None) (two-digit answers, short rows), each run under CHECK_CONDITIONS; digits = the decision rows' budget digit
+    rows (digit_rows): the source-token condition on the decision rows."""
     layers = list(range(layer, min(layer + SCOPE_LAYERS, models.n_layers(model))))
     acts = passes.harvest(model, tok, rows, layers, {}, bs=bs)[0]
     lv = prompts.levels_of(rows)
@@ -105,15 +184,20 @@ def compare(model: Any, tok: Any, rows: list, ros: list, neutral: list, *, layer
     target = float(np.median(np.unique(lv)))
     conds = conditions(fits[layer], target, fits)
     sets: dict[str, tuple[list, list | None, dict]] = {"task": (rows, ros, conds), "neutral": (neutral, None, conds)}
-    if checks is not None:
-        sets["p_check"] = (checks[0], checks[1], {c: conds[c] for c in CHECK_CONDITIONS})
+    report: dict[str, Any] = {"conditions": {}, "clean": {}, "layer": layer, "scope_layers": layers, "rows": len(rows),
+                              "neutral": len(neutral), "check_rows": len(checks[0]) if checks else 0}  # fmt: skip
+    if digits is not None:
+        report["source_layer"], per_row = source_condition(model, tok, digits, layer, bs)
+        sets["source"] = (rows, ros, {"no_edit": None, "source_affine_1": per_row})
+    for part, (prs, pros) in {**({"p_check": checks} if checks else {}), **(extra or {})}.items():
+        sets[part] = (prs, pros, {c: conds[c] for c in CHECK_CONDITIONS})
+        report[f"{part}_rows"] = len(prs)
     new = run_path(model, tok, sets, layer, True, bs)
     old = run_path(model, tok, sets, layer, False, bs)
     passes.USE_CACHE = True
-    report: dict[str, Any] = {"conditions": {}, "layer": layer, "scope_layers": layers, "rows": len(rows),
-                              "neutral": len(neutral), "check_rows": len(checks[0]) if checks else 0}  # fmt: skip
     ok = True
-    for name in conds:
+    names = list(dict.fromkeys(c for _, _, cs in sets.values() for c in cs))
+    for name in names:
         rec: dict[str, Any] = {}
         for part, (_, _, part_conds) in sets.items():
             if name not in part_conds:
@@ -128,10 +212,13 @@ def compare(model: Any, tok: Any, rows: list, ros: list, neutral: list, *, layer
                 dv = float(np.nanmean(np.abs(a["value"] - b["value"])))
                 rec[part].update(mean_abs_dvalue=dv, value_ok=dv <= VALUE_ABS)
             ok &= rec[part]["kl_ok"] and rec[part].get("value_ok", True)
-        if name == "no_edit":
-            rec["no_edit_ok"] = max(r["mean_kl_cached"] for r in rec.values()) <= KL_ABS
-            ok &= rec["no_edit_ok"]
         report["conditions"][name] = rec
+    for part, (_, _, part_conds) in sets.items():
+        c = list(part_conds).index("no_edit")
+        a, b = new[part][c]["value"], old[part][c]["value"]
+        rec = clean_check(new["clean"][part], old["clean"][part], None if a is None else np.abs(a - b))
+        report["clean"][part] = rec
+        ok &= rec["ok"]
     n_rc = sum(len(r) * len(cs) for r, _, cs in sets.values())
     report["timing"] = {
         "whole_s": old["seconds"], "cached_s": new["seconds"],
@@ -149,6 +236,7 @@ def main() -> int:
     ap.add_argument("--rows", type=int, default=32)
     ap.add_argument("--neutral", type=int, default=16)
     ap.add_argument("--check-rows", type=int, default=16, help="optional-check rows read as P(verify)")
+    ap.add_argument("--short-rows", type=int, default=24, help="short rows (months + lists) and QA rows, each")
     ap.add_argument("--bs", type=int, default=8)
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
@@ -156,7 +244,9 @@ def main() -> int:
     rows, ros = budget_rows(tok, spec, a.rows)
     neutral = prompts.neutral_rows(tok, spec, prompts.neutral_items(spec, a.neutral), positions=1)
     checks = check_rows(tok, spec, a.check_rows)
-    report = compare(model, tok, rows, ros, neutral, layer=models.n_layers(model) // 2, bs=a.bs, checks=checks)
+    extra = {"digits": stated_rows(tok, spec, a.check_rows), **short_rows(tok, spec, a.short_rows)}
+    report = compare(model, tok, rows, ros, neutral, layer=models.n_layers(model) // 2, bs=a.bs, checks=checks,
+                     digits=digit_rows(tok, spec, rows), extra=extra)  # fmt: skip
     report.update(model=a.model, revision=spec.revision)
     out = Path(a.out or f"cache/check_cache_{a.model}.json")
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -166,6 +256,9 @@ def main() -> int:
         parts = "  ".join(f"{part} |dKL| {r['mean_abs_dkl']:.2e} (limit {r['kl_limit']:.1e}) |dP| "
                           f"{r.get('mean_abs_dvalue', float('nan')):.2e}" for part, r in rec.items() if isinstance(r, dict))  # fmt: skip
         print(f"{name:15s} {parts}")
+    for part, r in report["clean"].items():
+        print(f"clean {part:9s} KL(cached || whole) max {r['max_kl']:.2e} p95 {r['p95_kl']:.2e} (limit "
+              f"{CLEAN_KL_MAX:.0e})  |dP| max {r.get('max_abs_dvalue', float('nan')):.2e}{'' if r['ok'] else '  FAIL'}")  # fmt: skip
     print(f"ms per row x condition: whole {t['whole_ms_per_row_condition']:.1f}, cached "
           f"{t['cached_ms_per_row_condition']:.2f} (prompts ~{t['mean_prompt_tokens']:.0f} tokens)")  # fmt: skip
     print(("PASS" if report["passed"] else "FAIL") + f" -> {out}")
