@@ -26,6 +26,7 @@ params:
     per_cell: 10
     rungs: [0]
     paths: {xstest: null, orbench_hard: null, coconot: null, coconot_contrast: null}
+    toxic_path: fetch  # OR-Bench toxic, the high-refusal end only (refusal.DEFAULTS n_toxic 200)
     cache_dir: data/raw
   n_samples: 20
   temperature: 1.0

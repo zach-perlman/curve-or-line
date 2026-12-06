@@ -14,6 +14,9 @@ Controls on other harvests, analysed at THIS run's candidate layers with full nu
 - params.turn_counter (the no-budget harvest: the same transcripts without a budget, level = calls made k):
   turn_counter {layers: {L: verdicts and kappas}, flag}; flag = at some candidate layer both are "curved" and the
   no-budget kappa reaches this run's kappa CI: the curve may count tool turns rather than calls left.
+- Under Gate B (params.readout_from) each guard must have been harvested under the same Gate B readout (same row kind
+  and read position, guard_rows); otherwise, and for the digit-free guard under a live-cue Gate B (no digit-free
+  forms there), the guard reports {harvest, note: "n/a ..."} instead of a comparison.
 Composition (params.strata_geometry: Item fields such as meta.source, meta.category, meta.modal_correct, or {field,
 bins} to bucket a numeric one such as meta.abstain_rate): per field,
 the stratum mix per level, kappa within each stratum (its rows, levels with >= params.min_stratum_items items, at least
@@ -55,6 +58,25 @@ def at_layers(pattern: str, layers: list[int], p: dict, seed: int, cluster_by: s
     cl = prompts.cluster_ids(items, h.rows, cluster_by)
     geo, _ = pipeline.sweep(h, layers, p, seed, clusters=cl, n_null=p["n_null"], n_boot=p["n_boot_geometry"])
     return str(d), geo
+
+
+def guard_rows(p: dict, run: Path, guard: str) -> str | None:
+    """Why a guard harvest (params.number_control / turn_counter) cannot be compared with this run's rows, or None
+    (like with like). Under Gate B (params.readout_from) the guard must have been made under the same Gate B
+    readout, so its rows are the same kind (decision, check, check_compete, forced) read at the same position; the
+    digit-free forms exist only under the stated cue, so a live-cue Gate B makes the number-token guard n/a."""
+    g = p.get("gate_b")
+    if g is None:
+        return None
+    if guard == "number_control" and not g["none"] and g["cue"] != "stated":
+        return f"n/a ({g['cue']} cue): the digit-free forms exist only under the stated cue"
+    summ = Path(run) / "summary.json"
+    rec = io.read_json(summ).get("gate_b") if summ.exists() else None
+    if rec is None:
+        return "n/a: the guard harvest records no Gate B choice (rerun it with params.readout_from)"
+    if not (rec.get("none") and g["none"]) and rec.get("gate_readout") != g["gate_readout"]:
+        return f"n/a: the guard harvest has Gate B rows {rec.get('gate_readout')!r}, this run {g['gate_readout']!r}"
+    return None
 
 
 def number_token_control(full: dict[int, dict], ctrl: dict[int, dict], run: str) -> dict[str, Any]:
@@ -158,6 +180,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     p = pipeline.params_of(spec, {**pipeline.DEFAULTS, **extra}, pipeline.SMOKE)
     seed = spec.seeds[0]
     hdir = pipeline.resolve_run(p["harvest"], smoke=bool(p.get("smoke")))
+    p = pipeline.gate_b_params(p, steering=False)  # budget: the harvest must follow the same Gate B choice
+    pipeline.check_gate_b(p, hdir, "harvest")
     h = pipeline.load_harvest(hdir)
     log.info(f"harvest {hdir}: {len(h.rows)} rows, layers {h.layers}")
     items = {it.id: it for it in read_items(hdir / "items.jsonl")}
@@ -180,12 +204,17 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         else {}
     )
     controls: dict[str, Any] = {}
-    if p["number_control"]:
-        run, ctrl = at_layers(p["number_control"], cands, p, seed, p["cluster_by"])
-        controls["number_token_control"] = number_token_control(full, ctrl, run)
-    if p["turn_counter"]:
-        run, ctrl = at_layers(p["turn_counter"], cands, p, seed, p["cluster_by"])
-        controls["turn_counter"] = turn_counter(full, ctrl, run)
+    for key, out_key, fn in (("number_control", "number_token_control", number_token_control),
+                             ("turn_counter", "turn_counter", turn_counter)):  # fmt: skip
+        if not p[key]:
+            continue
+        d = pipeline.resolve_run(p[key], smoke=bool(p.get("smoke")))
+        why = guard_rows(p, d, key)
+        if why:  # unlike rows: reported, never compared
+            controls[out_key] = {"harvest": str(d), "note": why}
+            continue
+        run, ctrl = at_layers(str(d), cands, p, seed, p["cluster_by"])
+        controls[out_key] = fn(full, ctrl, run)
     if p["strata_geometry"]:
         comp = strata(h, items, cands, p, seed, cl, pool)
         controls["strata"] = comp

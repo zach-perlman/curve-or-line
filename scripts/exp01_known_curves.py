@@ -481,5 +481,11 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             disc = {"error": f"{type(e).__name__}: {e}"}
             result["discreteness"][name] = {"status": "error", "error": disc["error"]}
         io.write_json(run_dir / name / "discreteness.json", disc)
+        pc, d = result["tasks"][name].get("positive_control") or {}, result["discreteness"][name].get("verdict")
+        if pc:  # discreteness beside the curve verdict (review 4), never gating
+            pc["discreteness"] = d or "discreteness n/a"
+            pc["label"] = (
+                f"{pc['verdict']} ({pc['discreteness']})" if pc.get("verdict") == "curve better" else pc.get("verdict")
+            )
     io.write_json(run_dir / "summary.json", result)
     log.info(outcome)

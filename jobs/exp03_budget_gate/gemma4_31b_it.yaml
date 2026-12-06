@@ -64,6 +64,7 @@ hypotheses:
     numbers: {digit: 0.95, word: 0.9, set: 0.6}
     prior: 0.5
 decision_rule: >-
+  PROPOSED (Zach approves the gradedness rule, monotone_tol 0.02, the gap test and the order below before the run).
   Mechanical, from summary.json. Behaviour verdicts per cue (cues.<cue>.verdict, descriptive since review 3): the
   P(call) drop at k = N (lower 95% bound of p_call_drop above the SESOI 0.10) and verbal accuracy (Wilson lower
   bound >= 0.50 and above the echo-N rate); over-budget and stop-at-budget rates have no threshold. Gradedness
@@ -74,7 +75,9 @@ decision_rule: >-
   (1) the stated cue's graded behaviour readout among p_call, p_check and p_check_compete whose slope CI lies
   farthest from 0; (2) else the live cue's graded p_call ("stated ignored": steering targets from the live cue);
   (3) else, the live counter being ignored too, the forced-choice fallback: p_forced graded under the stated cue,
-  else under the live cue; (4) else the budget rung stops here and the null is reported with its controls.
+  else under the live cue; (4) else recommended_primary is "none": steering for the budget rung stops, and the
+  harvest and geometry still run as a "represented but ignored" study (is calls left in the activations although
+  behaviour ignores it?).
   summary.json "outcome" names the branch. Model choice (Gate B runs on Qwen3.6-27B and Gemma-4-31B-it,
   jobs/exp03_budget_gate/gemma4_31b_it.yaml, same rule): the primary model is the one whose recommended primary
   comes earliest in the order above (stated before live before forced); on a tie Qwen3.6-27B stays; if Gemma-4-31B-it
@@ -104,6 +107,7 @@ params:
   compete_per_cell: 10  # competing-check transcripts per (N, k) (stated cue)
   b_range: [1, 7]  # lookups the competing check's second trail needs: the sensible rate rises over r = 1..8
   heldout_r: [1, 4]  # the harvest's held-out levels: gaps next to them must be non-zero
+  monotone_tol: 0.02  # PROPOSED: no step of the mean by r against the slope's sign larger than this
   cues: [stated, live, used_only]
   forms: [word, set]
   form_gate_reps: 3

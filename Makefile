@@ -78,7 +78,7 @@ dryrun:             ## step 0 on a cheap CUDA-13 GPU (~$2): setup, tests, vLLM, 
 	@echo ">> dry run passed. Commit and push the pins, then stop this box and rent the H200 (make day1):"
 	@echo "   git add configs/revisions.json && git commit -m 'Pin model revisions' && git push"
 
-day1:               ## first H200 session: setup, then sanity, cache check, explore e1-e5 and Gate B through the lanes (tmux)
+day1:               ## first H200 session: setup, then sanity, cache checks, Gate B and the day-1 quick jobs (lanes, tmux)
 	SESSION=session1 MODELS=qwen3.5-0.8b bash infra/setup_box.sh
 	$(MAKE) test-model
 	$(MAKE) lanes PLAN=configs/plans/day1.yaml

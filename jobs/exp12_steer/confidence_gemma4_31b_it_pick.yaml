@@ -19,9 +19,10 @@ decision_rule: >-
   score >= 0.9 x max (runner-up reported). Frozen in chosen_layer.json before any confirm: the margins (per held-out
   and extrapolation level, half its behaviour step to the nearest training level in unsteered dev behaviour; pooled = their mean), the in-between
   test per held-out level (every harvested row's unsteered behaviour: the bracket not flat and both steps above a
-  quarter of the gap), the curve dimension k (1 + the off-line centroid PCs above split-half noise on dev rows, at most
+  quarter of the gap, PROPOSED), the curve dimension k (1 + the off-line centroid PCs above split-half noise on dev rows, at most
   7), the confirm size (80% superiority power on the dev affine - curve difference, 300 to every test row) and snap's
-  neighbour per target on dev rows.
+  neighbour per target on dev rows, both read at the dev anchor budget (the prompting arm's KL on dev rows; 0.2 nats
+  without one).
 controls:
   - hooks.self_test before any steering
   - fit on dev training-level rows only; test items and held-out levels never steered here
@@ -44,9 +45,9 @@ params:
   readout: p_abstain
   target: behaviour
   kl_axis: task
-  pick_kl: 0.05
-  size_kl: 0.2
-  rule_frac: 0.9
+  pick_kl: 0.05  # PROPOSED: the layer rule's KL
+  size_kl: null  # sizing and snap at the dev anchor (the prompting arm's KL on dev rows); PROPOSED fallback 0.2 nats
+  rule_frac: 0.9  # PROPOSED: within 90% of the best score
   n_pick: 100
   lams: [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
   k_pca: auto

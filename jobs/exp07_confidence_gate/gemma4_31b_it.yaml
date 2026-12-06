@@ -31,6 +31,7 @@ hypotheses:
     numbers: {filler_minus_distractors: "95% CI inside +-0.05 or covering 0"}
     prior: 0.5
 decision_rule: >-
+  PROPOSED (the thresholds min_rungs 5 and min_spread 0.3; Zach approves before the run).
   Kept rungs = refusal.monotone_rungs on minus mean agreement per source (TriviaQA, PopQA, NQ-Swap), tolerance 0.02,
   over the nominal rungs without the filler control. The gate passes iff at least 5 rungs are kept and the pooled mean
   agreement of the kept rungs spans at least 0.3 (ladder.json "passed"). Kept rungs, in measured order, become the
@@ -63,6 +64,6 @@ params:
   max_model_len: 8192
   confident: 0.8
   tol: 0.02
-  min_rungs: 5
-  min_spread: 0.3
+  min_rungs: 5  # PROPOSED: rungs kept monotone in agreement
+  min_spread: 0.3  # PROPOSED: agreement range over the kept rungs
   n_boot: 10000

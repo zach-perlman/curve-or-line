@@ -61,7 +61,7 @@ from curveline.analysis import (
     subset,
     superiority_rows,
 )
-from curveline.passes import Scope, discreteness, harvest, patching, sample_completions, steer_eval
+from curveline.passes import Scope, discreteness, harvest, measure, patching, sample_completions, steer_eval
 from curveline.prompts import (
     Row,
     cluster_ids,
@@ -109,6 +109,10 @@ DEFAULTS: dict[str, Any] = {
     "max_reads": None,
     "row_where": None,  # {covariate: [lo, hi]} (None = open): keep rows whose per-read covariates lie inside, e.g. line >= 3
     "per_level": None,
+    # budget (review 4): Gate B's recommended primary from an exp03 run sets the readout and, with by_readout
+    # ({exp03 readout: {read, where, task_params}}), the harvest's rows; gate_b_params
+    "readout_from": None,
+    "by_readout": None,
     "layers": "all",
     "readouts": [],
     "split": {"every": 3, "offset": 1, "extrap": None, "dev_frac": 0.3, "dev_by": "item"},
@@ -137,7 +141,7 @@ DEFAULTS: dict[str, Any] = {
     "random_dirs": 10,  # the random arm's directions; analysis uses their median
     "calib_rows": 16,  # rows (of the KL axis) on which each random direction's lambdas are calibrated to the budgets
     "prompt_rungs": None,  # natural-variation rungs: {target bin: ladder rung} of the prompting arm (else the target)
-    "size_kl": None,  # pick: KL budget of the dev sizing and the snap choice (None: the spec's largest budget)
+    "size_kl": None,  # pick: KL budget of the dev sizing and the snap choice (None: the dev anchor, else 0.2 nats)
     "qa_items": 100,  # held-out QA rows for the capability-damage metric (tasks/qa.py); 0: none
     "lams": [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0],
     "kl_axis": "task",  # the damage axis budgets are read on: next-token KL on the task rows ("neutral": neutral prompts)
@@ -212,6 +216,68 @@ def resolve_run(pattern: str | Path, smoke: bool = False) -> Path:
         if ok:
             return ok[-1]  # run dirs start with a sortable stamp
     raise FileNotFoundError(f"no finished run matches {patterns}")
+
+
+GATE_B_READOUT = {"p_check_compete": "p_check"}  # exp03's readout name -> the readout that reads it on harvest rows
+GATE_B_NONE = (None, "none")
+
+
+def gate_b_params(p: dict[str, Any], *, steering: bool) -> dict[str, Any]:
+    """Budget readouts follow Gate B (review 4): with params.readout_from (an exp03 run, dir or glob), its
+    summary.json recommended_primary {cue, readout} sets params.readout (p_check_compete reads as p_check) and, with
+    params.by_readout (the spec's pre-registered rows per Gate B readout: {read, where, task_params}), the harvest's
+    read, item filter (where, plus meta.cue = Gate B's cue unless the row pins its own), task_params (plus cues =
+    [that cue] unless the row pins its own: the guard harvests keep "none" / "stated") and readouts. Gate
+    B "none": steering stages (exp12, exp13: steering=True) refuse; the harvest and geometry keep the spec's own rows
+    (decision rows, p_call) as the "represented but ignored" study. p["gate_b"] records the choice; without
+    readout_from p is returned unchanged."""
+    if not p.get("readout_from"):
+        return p
+    run = resolve_run(p["readout_from"], smoke=bool(p.get("smoke")))
+    rec = io.read_json(run / "summary.json")["recommended_primary"]
+    none = rec.get("readout") in GATE_B_NONE or rec.get("cue") in GATE_B_NONE
+    g = {"run": str(run), "cue": rec.get("cue"), "gate_readout": rec.get("readout"), "why": rec.get("why"),
+         "none": none, "readout": None if none else GATE_B_READOUT.get(rec["readout"], rec["readout"])}  # fmt: skip
+    if none:
+        if steering:
+            raise ValueError(f"Gate B ({run}) recommended no budget readout ('none'): steering for the budget rung "
+                             f"stops ({rec.get('why')})")  # fmt: skip
+        return {**p, "gate_b": g}
+    out = {**p, "gate_b": g, "readout": g["readout"]}
+    rows = (p.get("by_readout") or {}).get(g["gate_readout"])
+    if p.get("by_readout") and rows is None:
+        raise ValueError(f"params.by_readout has no rows for Gate B's readout {g['gate_readout']!r}")
+    if rows:  # a row's own meta.cue / cues win: the no-budget guard pins "none", the digit-free guard "stated"
+        out.update(read=rows["read"], readouts=[g["readout"]], where={"meta.cue": g["cue"], **rows["where"]},
+                   task_params={**p["task_params"], "cues": [g["cue"]], **rows.get("task_params", {})})  # fmt: skip
+    return out
+
+
+def gate_b_branch(rec: dict[str, Any]) -> int:
+    """The position of a Gate B recommended_primary in exp03's pre-registered order (0: a stated-cue behaviour readout,
+    1: live p_call, 2: stated p_forced, 3: live p_forced, 4: none); the budget's primary model is the one whose Gate B
+    comes earliest (a tie keeps the default; exp03 spec, decision_rule)."""
+    cue, ro = rec.get("cue"), rec.get("readout")
+    order = [("stated", ("p_call", "p_check", "p_check_compete")), ("live", ("p_call",)), ("stated", ("p_forced",)),
+             ("live", ("p_forced",))]  # fmt: skip
+    return next((i for i, (c, names) in enumerate(order) if cue == c and ro in names), len(order))
+
+
+def check_gate_b(p: dict[str, Any], run: Path, what: str) -> None:
+    """Refuse a stage whose input run (`what`: a harvest or steer run dir; its summary.json gate_b) was made under
+    another Gate B choice than this stage's params.readout_from gives (Gate B rerun in between, or a spec pointing at
+    another model's gate). Without params.readout_from: no check."""
+    mine = p.get("gate_b")
+    if mine is None:
+        return
+    summ = Path(run) / "summary.json"
+    recorded = io.read_json(summ).get("gate_b") if summ.exists() else None
+    if recorded is None:
+        raise ValueError(f"{what} {run} records no Gate B choice, but params.readout_from is set: rerun it with it")
+    keys = ("cue", "gate_readout")
+    if any(mine.get(k) != recorded.get(k) for k in keys) and not (mine["none"] and recorded.get("none")):
+        raise ValueError(f"{what} {run} was made under Gate B {[recorded.get(k) for k in keys]}, this stage reads "
+                         f"{[mine.get(k) for k in keys]} ({mine['run']})")  # fmt: skip
 
 
 def patch_floor(p: dict[str, Any], sesoi: float) -> float:
@@ -714,6 +780,32 @@ def pick(
     }
 
 
+def dev_anchor(ctx: Ctx, h: Harvest, task: str) -> dict[str, Any] | None:
+    """The anchor budget on DEV rows (review 4), for the pick's sizing and snap choice: the prompting arm's mean KL
+    at the held-out targets on the params.kl_axis rows (task: params.n_pick dev training-level rows; neutral: the
+    neutral prompts carrying the same words), as the confirm's anchor_kl is on test rows. None (the caller falls back
+    to 0.2 nats) without a prompting arm, for natural-variation rungs before params.prompt_rungs is set (their
+    prompting arm is a ladder rung), or without finite KL."""
+    p, held = ctx.p, list(h.split["heldout_levels"])
+    natural = ctx.items[h.rows[0].item].level_key == "measured"
+    if "prompting" not in p["arms"] or not held or (natural and p["prompt_rungs"] is None):
+        return None
+    _, rows, ros = _eval_rows(ctx, h, h.split["dev"] & h.split["train"], p["n_pick"], ctx.seed)
+    arm, arm_n = prompt_arm_rows(ctx, h, rows, held, task)
+    if p["kl_axis"] == "neutral":
+        neutral = [h.neutral[i] for i in h.decision()]
+        clean = measure(ctx.model, ctx.tok, neutral, keep=True, bs=p["bs"])["lp"]
+        kl = [measure(ctx.model, ctx.tok, arm_n[t], clean=clean, bs=p["bs"])["kl"] for t in held if t in arm_n]
+    else:
+        clean = measure(ctx.model, ctx.tok, rows, ros=ros, keep=True, bs=p["bs"])["lp"]
+        kl = [measure(ctx.model, ctx.tok, arm[t], ros=ros, clean=clean, bs=p["bs"])["kl"] for t in held if t in arm]
+    v = np.concatenate(kl) if kl else np.zeros(0)
+    v = v[np.isfinite(v)]
+    if not len(v):
+        return None
+    return {"mean": float(v.mean()), "n": len(v), "axis": p["kl_axis"], "targets": held}
+
+
 def size_confirm(ctx: Ctx, h: Harvest, layer: int, *, kl: float, margin_value: float) -> dict[str, Any]:
     """The confirm's pre-registered size (round 4): the headline difference (affine - curve error) and its per-row SD
     on DEV training-level rows toward training levels at KL `kl`; n_eval = rows for 80% power to show that difference
@@ -1044,6 +1136,7 @@ def confirm(
         bs=p["bs"],
         clusters=u["cluster"][pidx],
         strata=u["stratum"][pidx] if "stratum" in u else None,
+        **necessity_rows(ctx, h, by),
     )
     return {
         "res": res,
@@ -1074,6 +1167,18 @@ def confirm(
             "edited_rows": edited,
         },
     }
+
+
+def necessity_rows(ctx: Ctx, h: Harvest, by: np.ndarray | None) -> dict[str, Any]:
+    """patching's necessity inputs: real prompts AT the held-out levels from test items (params.n_patch of them,
+    spread over levels; None: every one), with their readouts, behaviour covariate and bootstrap units."""
+    m = h.split["test"] & h.split["heldout"]
+    if not m.any():
+        return {}
+    idx, rows, ros = _eval_rows(ctx, h, m, ctx.p["n_patch"], ctx.seed)
+    u = units(ctx, rows)
+    return {"nec_rows": rows, "nec_ros": ros, "nec_by": None if by is None else by[idx],
+            "nec_clusters": u["cluster"], "nec_strata": u.get("stratum")}  # fmt: skip
 
 
 def anchor_kl(

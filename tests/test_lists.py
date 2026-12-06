@@ -146,3 +146,17 @@ def test_kept_conditions_limit_the_exhaustion_items():
                      "kept": kept}, 0)  # fmt: skip
     conds = {(it.meta["set"], f"{it.meta['order']}/{it.meta['format']}") for it in items}
     assert conds == {("planets", "any/commas"), ("days", "canonical/bullets")}
+
+
+def test_meta_base_is_one_per_underlying_list():
+    """Audit B A3: every cut and both formats of one list share meta.base (the dev/test unit); lists differ."""
+    items = L.build({"sets": ["planets", "days"], "orders": ["any", "canonical"], "n_any": 2, "formats": ["bullets", "commas"],
+                     "instructed_pools": ["fruits"], "instructed_K": [4, 5], "readouts": ["decision", "stated_left"]}, 0)  # fmt: skip
+    by_base: dict[str, set] = {}
+    for it in items:
+        by_base.setdefault(it.meta["base"], set()).add(tuple(it.gold["order_list"]))
+    assert all(len(v) == 1 for v in by_base.values())  # one list per base
+    fmts = {b: {it.meta["format"] for it in items if it.meta["base"] == b} for b in by_base}
+    assert all(f == {"bullets", "commas"} for f in fmts.values())  # both formats share it
+    exh_any = {it.meta["base"] for it in items if it.meta["kind"] == "exhaustion" and it.meta["order"] == "any"}
+    assert len(exh_any) == 2 * 2  # two sets x two random orders

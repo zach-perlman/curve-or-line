@@ -1,0 +1,12 @@
+# The budget pilot on Gemma-4-31B-it through the layer pick, with its months control: W1 when Gemma leads (merged
+# with week1.yaml), W5 when it is the replica (merged with replication.yaml). Harvests and geometry always run; the
+# pick only if Gate B found a graded readout (when: gate_b; "none" marks it not_needed).
+session: session1
+headroom_gb: 6
+jobs:
+  - jobs/exp10_harvest/budget_gemma4_31b_it_pilot.yaml
+  - jobs/exp10_harvest/budget_digitfree_gemma4_31b_it_pilot.yaml   # number-token control
+  - jobs/exp10_harvest/budget_nobudget_gemma4_31b_it_pilot.yaml    # turn-counter control
+  - jobs/exp11_geometry/budget_gemma4_31b_it_pilot.yaml            # cpu lane
+  - {job: jobs/exp12_steer/budget_gemma4_31b_it_pick.yaml, when: gate_b}
+  - jobs/exp01_known_curves/gemma4_31b_it.yaml   # months on Gemma: the positive control its budget exp13 reads

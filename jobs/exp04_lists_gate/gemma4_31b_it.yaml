@@ -36,6 +36,7 @@ hypotheses:
     numbers: {exact_count_min: 0.85}
     prior: 0.7
 decision_rule: >-
+  PROPOSED (the thresholds min_kept_sets 8, min_kept_K 4, K_range 7..50 and min_instructed_exact 0.8; Zach approves before the run).
   Mechanical, from kept_sets.json and summary.json verdict: a (set, order, format) condition is kept iff its greedy
   enumeration is exact (no omission, no extra, no duplicate; nothing deduplicated) and the set's count answer equals
   K. Roles (review 3): any-order exhaustion and instructed "List K X" lists are primary; canonical and alphabetical
@@ -63,9 +64,9 @@ params:
   instructed_K: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
   reps: 2
   tokens_per_item: 12
-  min_kept_sets: 8
-  min_kept_K: 4
-  K_range: [7, 50]
-  min_instructed_exact: 0.8
+  min_kept_sets: 8  # PROPOSED: sets that must keep an any-order condition
+  min_kept_K: 4  # PROPOSED: distinct K (or instructed K) in K_range
+  K_range: [7, 50]  # PROPOSED: K above the harvest's max_left 6
+  min_instructed_exact: 0.8  # PROPOSED: exact-count rate for an instructed K to count
   bs: 8
   device: cuda

@@ -58,7 +58,7 @@ params:
   level_range: [0, 6]
   layers: all
   readouts: [p_end]
-  split: {every: 3, offset: 1, extrap: max, dev_frac: 0.3, dev_by: item}
+  split: {every: 3, offset: 1, extrap: max, dev_frac: 0.3, dev_by: meta.base}  # one list's cuts and formats on one side
   cluster: template  # the closed set or open pool
   strata: meta.kind
   neutral_positions: 16

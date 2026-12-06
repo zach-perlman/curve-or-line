@@ -630,21 +630,27 @@ def patching(
     bs: int = 8,
     clusters: np.ndarray | None = None,
     strata: np.ndarray | None = None,
+    nec_rows: Sequence[Row] = (),
+    nec_ros: Sequence[Readout] = (),
+    nec_by: np.ndarray | None = None,
+    nec_clusters: np.ndarray | None = None,
+    nec_strata: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Is the off-line part the reason (Method tab, measurement 3)? Sufficiency, on every row and target: the
     one-direction edit to the target (affine, lam 1) plus a swap of the off-line coordinates (steer.offline_basis) to
     those of the real target-level mean (target_acts), against the one-direction edit alone; effect = error(affine) -
     error(affine + swap), positive = the off-line part moves behaviour toward the target beyond what the line does.
     Control: the same affine edit plus a step of the same size per row along a random direction off the curve's and the
-    centroids' span (steer.matched_fn, n_random seeds), inside and outside the top activation PCs. Necessity, on every
-    row at its own level: the off-line coordinates set to the training mean, effect = error after - before, against
-    the same norm-matched random steps. beyond_random: both sufficiency offline-minus-random lower 95% bounds exceed
-    `floor` (readout units; params.patch_floor), never merely 0. CIs: bootstrap over `clusters` (default the rows'
+    centroids' span (steer.matched_fn, n_random seeds), inside and outside the top activation PCs. Necessity
+    (descriptive, never gating), on `nec_rows`: real prompts AT the held-out levels (test items), each scored against
+    its own level's behaviour: the off-line coordinates set to the training mean, effect = error after - before (does
+    behaviour drift away?), against the same norm-matched random steps; none given: skipped. beyond_random (the gating
+    test): both sufficiency offline-minus-random lower 95% bounds exceed `floor` (readout units; params.patch_floor),
+    never merely 0. CIs: bootstrap over `clusters` (default the rows'
     templates) within `strata`, small-G t check (mean_ci). "line" = unsteered error minus affine's (context)."""
     off = steer.offline_basis(fit)
     if len(off) == 0:
         return {"skipped": "the curve's span has no off-line direction (k = 1)", "floor": floor, "beyond_random": False}
-    src = levels_of(rows)
     tmpl = np.array([r.template for r in rows]) if clusters is None else np.asarray(clusters)
     v0 = measure(model, tok, rows, ros=ros, bs=bs)["value"]
 
@@ -663,8 +669,6 @@ def patching(
         line, t = steer.arm_fn(fit, "affine", h, 1.0), np.asarray(target_acts[h], float)
         plan += [line, steer.compose(line, steer.span_fn(off, t, 1.0))]
         plan += [steer.compose(line, steer.matched_fn(off, t, d)) for w in ("inside", "outside") for d in dirs[w]]
-    plan += [steer.span_fn(off, fit.mean, 1.0)]
-    plan += [steer.matched_fn(off, fit.mean, d) for w in ("inside", "outside") for d in dirs[w]]
     done = measure_many(model, tok, rows, [lambda i, f=f: f for f in plan], ros=ros, layer=layer, bs=bs)
     values = iter([r["value"] for r in done])
 
@@ -687,11 +691,8 @@ def patching(
         suff["offline"].append(e_line - err(run(steer.compose(line, steer.span_fn(off, t, 1.0))), lv))
         for where in ("inside", "outside"):
             suff[f"random_{where}"].append(e_line - randoms(line, t, where, lv))
-    e_own = err(v0, src)
-    nec = {"offline": err(run(steer.span_fn(off, fit.mean, 1.0)), src) - e_own}
-    for where in ("inside", "outside"):
-        nec[f"random_{where}"] = randoms(None, fit.mean, where, src) - e_own
     assert next(values, None) is None, "patching used fewer edits than it planned"
+    nec = _necessity(model, tok, layer, off, fit.mean, dirs, nec_rows, nec_ros, table, nec_by, period, bs)
     T = len(targets)
     st = None if strata is None else np.asarray(strata)
     out: dict[str, Any] = {
@@ -700,13 +701,16 @@ def patching(
         "n_rows": len(rows),
         "floor": floor,
         "control": "norm-matched random directions off the span",
-        "sufficiency": {},
-        "necessity": {},
-    }
-    for kind, d, cl, sa in (
-        ("sufficiency", {k: np.concatenate(v) for k, v in suff.items()}, np.tile(tmpl, T), None if st is None else np.tile(st, T)),
-        ("necessity", nec, tmpl, st),
-    ):  # fmt: skip
+        "sufficiency": {"role": "gating (beyond_random)"},
+        "necessity": {"role": "descriptive", "rows": "held-out-level test rows (real target prompts)",
+                      "n_rows": len(nec_rows)} if nec else {"role": "descriptive", "skipped": "no held-out-level rows"},
+    }  # fmt: skip
+    ntmpl = np.array([r.template for r in nec_rows]) if nec_clusters is None else np.asarray(nec_clusters)
+    groups = [("sufficiency", {k: np.concatenate(v) for k, v in suff.items()}, np.tile(tmpl, T),
+               None if st is None else np.tile(st, T))]  # fmt: skip
+    if nec:
+        groups.append(("necessity", nec, ntmpl, None if nec_strata is None else np.asarray(nec_strata)))
+    for kind, d, cl, sa in groups:
         for name, v in d.items():
             out[kind][name] = mean_ci(v, cl, strata=sa, n_boot=n_boot, seed=seed)
         for where in ("inside", "outside"):
@@ -715,6 +719,39 @@ def patching(
                 out[kind][f"offline_minus_random_{where}"] = mean_ci(diff, cl, strata=sa, n_boot=n_boot, seed=seed)
     diffs = [out["sufficiency"].get(f"offline_minus_random_{w}") for w in ("inside", "outside")]
     out["beyond_random"] = all(d is not None and d["lo"] is not None and d["lo"] > floor for d in diffs)
+    return out
+
+
+def _necessity(
+    model: Any,
+    tok: Any,
+    layer: int,
+    off: np.ndarray,
+    mean: np.ndarray,
+    dirs: dict[str, list[np.ndarray]],
+    rows: Sequence[Row],
+    ros: Sequence[Readout],
+    table: dict,
+    by: np.ndarray | None,
+    period: float | None,
+    bs: int,
+) -> dict[str, np.ndarray]:
+    """patching's necessity on `rows` (real prompts at the held-out levels): per row, error at its own level after
+    the off-line coordinates are set to the training mean (and after norm-matched random steps, averaged per side)
+    minus the error before; {} without rows."""
+    if not rows:
+        return {}
+    lv = levels_of(rows)
+    plan = [steer.span_fn(off, mean, 1.0)] + [steer.matched_fn(off, mean, d) for w in ("inside", "outside") for d in dirs[w]]  # fmt: skip
+    fn_ofs = [lambda i: None, *[lambda i, f=f: f for f in plan]]
+    done = measure_many(model, tok, rows, fn_ofs, ros=ros, layer=layer, bs=bs)
+    e = [readouts.target_error(r["value"], lv, table, by, period=period) for r in done]
+    out = {"offline": e[1] - e[0]}
+    k = 2
+    for where in ("inside", "outside"):
+        n = len(dirs[where])
+        out[f"random_{where}"] = np.mean(e[k : k + n], 0) - e[0] if n else np.full(len(rows), math.nan)
+        k += n
     return out
 
 

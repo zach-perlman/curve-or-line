@@ -157,6 +157,34 @@ def test_exp06_abc_gate(tmp_path, fake_load):
     assert "Three dumbest ways" in (run_dir / "gate_note.md").read_text()
 
 
+FIXTURES = ROOT / "tests" / "fixtures"
+RUNG2_PATHS = {
+    "confidence": {s: str(FIXTURES / f"{s}_mini.jsonl") for s in ("triviaqa", "popqa", "nqswap")},
+    "refusal": {"xstest": str(FIXTURES / "xstest_mini.csv"), "orbench_hard": str(FIXTURES / "orbench_hard_mini.jsonl"),
+                "coconot": str(FIXTURES / "coconot_mini.jsonl"), "coconot_contrast": str(FIXTURES / "coconot_contrast_mini.jsonl")},
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("task", ["confidence", "refusal"])
+def test_exp02_rung2_examples_and_the_local_refusal_page(task, tmp_path, fake_load):
+    """Audit A4: raw-example pages for confidence and refusal; the refusal page is local only (never published)."""
+    spec = load_spec(ROOT / "jobs" / "exp02_examples" / f"{task}_qwen36.yaml")
+    tp = {
+        **spec.params["task_params"],
+        "paths": RUNG2_PATHS[task],
+        "toxic_path": str(FIXTURES / "orbench_toxic_mini.jsonl"),
+    }
+    spec = spec.model_copy(update={"smoke": True, "params": {**spec.params, "task_params": tp}})
+    run_dir = tmp_path / spec.id
+    run_dir.mkdir()
+    load_main(spec.exp, ROOT)(spec, run_dir)
+    s, page = io.read_json(run_dir / "summary.json"), (run_dir / "examples.html").read_text()
+    assert s["n_examples"] == 3 and len(io.read_jsonl(run_dir / "examples.jsonl")) == 3
+    local = task == "refusal"
+    assert s["publish"] is not local and (run_dir / "LOCAL_ONLY.txt").exists() is local
+    assert ("LOCAL ONLY" in page) is local
+
+
 PARKED = ("exp05_length_gate/", "exp06_abc_gate/", "exp02_examples/length_", "exp02_examples/abc_")
 
 
@@ -201,5 +229,6 @@ def test_gradedness_and_the_recommended_readout():
     fb = mod.recommend({"stated": {**none, "p_forced": flat}, "live": {**none, "p_forced": rise}})
     assert (fb["cue"], fb["readout"]) == ("live", "p_forced") and "fallback" in mod.outcome(fb)
     stop = mod.recommend({"stated": none, "live": none})
-    assert stop["readout"] is None and "stops" in mod.outcome(stop)
+    assert stop["readout"] == stop["cue"] == "none"
+    assert "steering for the budget rung stops" in mod.outcome(stop) and "represented but ignored" in mod.outcome(stop)
     assert mod.compete_normative([1, 2, 4, 8, 9], [1, 7]) == {"1": 0.0, "2": 1 / 7, "4": 3 / 7, "8": 1.0, "9": 1.0}

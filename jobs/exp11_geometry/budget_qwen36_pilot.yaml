@@ -4,7 +4,7 @@ model: qwen3.6-27b
 confirmatory: false
 gpu_gb: 0
 question: >-
-  At which layers of Qwen3.6-27B is calls left r = N - k (0..8, stated-once cue, decision point) readable, and is its level code a line or curved there, against the line-null, the linear-score null?
+  At which layers of Qwen3.6-27B is calls left r = N - k (0..8, under the cue and readout Gate B recommends) readable, and is its level code a line or curved there, against the line-null, the linear-score null?
 why_it_matters: >-
   The candidate layers feed the pick's layer rule (exp12), and a curved code is the precondition for the curve arm to beat the one-direction arm at held-out levels; a decodable but straight code predicts "line enough".
 hypotheses:
@@ -28,7 +28,8 @@ controls:
   - "kappa without each end level (line + hinge rival)"
   - "number-token control: the digit-free forms (word, set) analysed at these layers"
   - "turn counter (C5): the no-budget harvest (same transcripts, no budget; level = calls made k) at these layers; flag if the same curve appears"
-  - "organisation test additive f(N) + g(k) vs one-hot(r)"
+  - "organisation test additive f(N) + g(k) vs one-hot(N - k)"
+  - "nuisance removed inside the analysis (geometry.analyse nuisance = len_approx: a spline fitted jointly with the level means, its estimation error carried into the noise)"
 n:
   n_null_sweep: 200
   n_null: 1000
@@ -51,7 +52,9 @@ params:
   n_null: 1000
   n_boot_geometry: 1000
   n_candidates: 6
-  bh_q: 0.1
+  bh_q: 0.1  # PROPOSED: FDR of the exploratory sweep
   organisation: {"additive": ["N", "k"]}
+  nuisance: ["len_approx"]
   number_control: "results/exp10_harvest/*_harvest_budget_digitfree_qwen36_pilot"
   turn_counter: "results/exp10_harvest/*_harvest_budget_nobudget_qwen36_pilot"
+  readout_from: "results/exp03_budget_gate/*_budget_gate_qwen36"  # Gate B: the harvest must have been made under the same choice (checked; runs on 'none')

@@ -11,6 +11,9 @@ task_params.answers_from (confidence, format "commit"): a measurement run (exp07
 modal_answer fills the task's `answers` param (the model's own answer in the two-phase conversation).
 task_params.kept_from (lists): an exp04 run whose kept_sets.json "kept" ({set: ["order/format", ...]}) becomes the
 task's `kept` param and its sets the `sets` param (only conditions the model enumerated exactly).
+params.readout_from (budget): Gate B's recommended primary (an exp03 run) picks the rows of params.by_readout (read,
+item filter, task params) and the readout (pipeline.gate_b_params; summary.json gate_b); Gate B "none" keeps the
+spec's own rows (decision, p_call) as the "represented but ignored" study.
 
 Marker reads (linepos, abc) whose token runs past the read character are dropped (prompts.make_rows) and counted
 per item and in total: summary.json and harvest.json dropped_reads.
@@ -45,7 +48,7 @@ def task_params(p: dict) -> dict:
 
 def main(spec: JobSpec, run_dir: Path) -> None:
     log = get_logger(spec.exp)
-    p = pipeline.params_of(spec, pipeline.DEFAULTS, pipeline.SMOKE)
+    p = pipeline.gate_b_params(pipeline.params_of(spec, pipeline.DEFAULTS, pipeline.SMOKE), steering=False)
     seed = spec.seeds[0]
     model, tok, mspec = models.load(spec.model)
     items = pipeline.task_items(p["task"], task_params(p), p["where"], seed)
@@ -126,5 +129,6 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "test_items": len(set(h.items[s["test"]])),
             "nan_readouts": {k: int(np.isnan(v).sum()) for k, v in h.values.items()},
             "dropped_reads": h.dropped_reads(),
+            "gate_b": p.get("gate_b"),  # budget: Gate B's readout and the rows it chose (params.readout_from)
         },
     )

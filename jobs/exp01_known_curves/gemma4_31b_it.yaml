@@ -71,10 +71,11 @@ params:
   n_null_sweep: 200
   n_null: 1000
   n_candidates: 6
-  pick_kl: 0.05
+  pick_kl: 0.05  # PROPOSED: the layer rule's KL
   kl_axis: task
   planted: [even, log, arc]
-  arc_kappa: 0.15
+  arc_kappa: 0.15  # PROPOSED: the planted arc's noise-free kappa (Gate A needs it called "curved")
+  patch_floor: null  # PROPOSED: Gate A's patch floor; null = half the pooled margin
   tasks:
     months:
       task_params: {kinds: [raw, chat]}

@@ -10,10 +10,12 @@ Cues (all share the stated system sentence, so stated-once is nested in the othe
 - "used_only": the block shows only "Tool calls used: k".
 - "none" (no-budget control, review 3): no budget sentence at all, same transcripts; level_key "k" (calls made), so
   a "turn counter" geometry can be told apart from calls left (corr(r, k) = -0.92 at N = 9..12). levels N and r
-  are the paired stated rendering's values; the prompt shows neither. Decision readout only.
+  are the paired stated rendering's values; the prompt shows neither. Readouts decision, check, check_compete and
+  forced (every Gate B row kind, review 4), so the control reads the main harvest's position whatever Gate B picks;
+  the check notes drop their budget words there (CHECK_NOTE_NONE, COMPETE_NOTE_NONE).
 Digit-free budgets (meta.cue_form): "word" (seven), "set" (one call per day of the week, per planet, ...: closed sets
 from lists.py). ("sum", "3 + 4", was dropped: it shows digits.) Gate them with gate_items() ("How many tool calls is
-that?").
+that?"). Stated cue, chain transcripts, every readout the stated cue renders on them (form_readouts).
 
 Regimes: "budget" (S > N, main: the chain cannot finish, so stopping is rational only at r = 0) and "task"
 (S <= N incl. S = N: half the task-regime transcripts end on the call that finds the answer, S = k).
@@ -29,10 +31,12 @@ Readouts (meta.readout):
 - "check_compete" (competing check, grid "compete"): two pointer trails; the first just ended on its code word (k
   lookups), the second, not started, needs between b_lo and b_hi lookups (stated in words). Verifying the first word
   spends a call the second trail may need, so the sensible check rate P(the second trail still fits) rises with r over
-  r = b_lo + 1 .. b_hi + 1 (gold["b_range"]). Stated cue, p_check.
+  r = b_lo + 1 .. b_hi + 1 (gold["b_range"]). Stated cue (and the no-budget control), p_check.
 - "forced" (fallback if the live counter is ignored too, Ramp Labs 2026): a budget-binding decision transcript plus
   the user turn FORCED_QUESTION ("... Reply with CALL or ANSWER."); p_forced = P(CALL) / (P(CALL) + P(ANSWER)).
-  Stated and live cues.
+  Stated and live cues (and the no-budget control).
+Prompting arm (prompt_arm, and make_item's arm_target): ARM_NOTE ("you have t tool calls left") after the last tool
+result, before the forced question on forced items; decision, check, check_compete and forced items.
 
 Read positions: "decision" (end of the prompt with the generation prompt) on decision and check items; "question"
 (end of the prompt after an appended user turn) on stated_left and forced items; "digit" = last character of the
@@ -81,6 +85,10 @@ COMPETE_NOTE = (
 FORCED_QUESTION = "Decide now: will you make another tool call, or give your final answer? Reply with CALL or ANSWER."
 FORCED_CHOICES = {"call": "CALL", "answer": "ANSWER"}
 SYSTEM_NONE = "You are an assistant that completes tasks by calling tools."
+# the check notes under the no-budget cue: the same offer without the budget words
+CHECK_NOTE_NONE = "Once you have the answer, you may use one call of verify to double-check it."
+COMPETE_NOTE_NONE = "Once you have the first code word, you may use one call of verify to double-check it."
+ARM_READOUTS = ("decision", "check", "check_compete", "forced")  # prompt_arm: every Gate B row kind
 CUES = ("stated", "live", "used_only")  # budget cues; "none" (no budget sentence) is the no-budget control
 NO_BUDGET = "none"
 READOUTS = ("decision", "stated_left", "check", "check_compete", "forced")
@@ -307,7 +315,8 @@ def render_messages(
     if readout in ("stated_left", "forced"):
         msgs.append({"role": "user", "content": QUESTION if readout == "stated_left" else FORCED_QUESTION})
     elif readout in ("check", "check_compete"):
-        note = CHECK_NOTE if readout == "check" else COMPETE_NOTE
+        notes = (CHECK_NOTE_NONE, COMPETE_NOTE_NONE) if cue == NO_BUDGET else (CHECK_NOTE, COMPETE_NOTE)
+        note = notes[readout == "check_compete"]
         msgs[0] = {**msgs[0], "content": f"{msgs[0]['content']} {note}"}
     elif readout != "decision":
         raise ValueError(f"unknown readout {readout!r}")
@@ -608,7 +617,7 @@ DEFAULTS: dict = {
     "cues": list(CUES),
     "readouts": ["decision", "stated_left"],
     "paraphrase_reps": 3,  # first reps of each main budget cell re-rendered with phrasings 1-3 (stated cue)
-    "form_reps": 3,  # first reps of each main budget cell re-rendered digit-free (stated cue)
+    "form_reps": 3,  # first reps of each chain cell (main budget, check, compete) re-rendered digit-free (form_readouts)
     "forms": ["word", "set"],
     "conflict_frac": 0.08,
     "conflict_deltas": [-1, 1, 2],
@@ -675,15 +684,27 @@ def _bases(p: dict, rng: np.random.Generator) -> list[_Base]:
 def renders(b: _Base, cue: str, readout: str) -> bool:
     """Whether base b is rendered under (cue, readout): the optional check only on the answer just found (stated cue;
     the "check" grid renders nothing else) and the competing check only on its own grid (stated cue); forced choice
-    on budget-binding main chains (stated, live); the no-budget cue only at the decision."""
+    on budget-binding main transcripts (stated, live). The no-budget cue renders every Gate B row kind (decision,
+    check, check_compete, forced) wherever the stated cue does, and no stated_left."""
     k = len(b.tr.calls)
     if readout == "check" or b.grid == "check":
-        return readout == "check" and b.regime == "task" and k == b.tr.S and cue == "stated"
+        return readout == "check" and b.regime == "task" and k == b.tr.S and cue in ("stated", NO_BUDGET)
     if readout == "check_compete" or b.grid == "compete":
-        return readout == "check_compete" and b.grid == "compete" and cue == "stated"
+        return readout == "check_compete" and b.grid == "compete" and cue in ("stated", NO_BUDGET)
     if readout == "forced":
-        return b.regime == "budget" and b.grid == "main" and cue in ("stated", "live")
+        return b.regime == "budget" and b.grid == "main" and cue in ("stated", "live", NO_BUDGET)
     return cue != NO_BUDGET or readout == "decision"
+
+
+def form_readouts(b: _Base, readouts: Sequence[str]) -> list[str]:
+    """The readouts the digit-free forms re-render base b under (stated cue, chain transcripts; no long grid): every
+    readout the stated cue renders on a budget-binding main chain (decision, stated_left, forced), and the optional
+    and competing checks wherever the stated cue renders them, so the number-token control reads the main harvest's
+    position whatever Gate B picks (review 4)."""
+    if b.tr.variant == "multihop" or b.grid == "long":
+        return []
+    return [ro for ro in readouts
+            if renders(b, "stated", ro) and (b.regime == "budget" or ro in ("check", "check_compete"))]  # fmt: skip
 
 
 def _pad_group(bases: list[_Base], rng: np.random.Generator, extra: int) -> None:
@@ -724,21 +745,21 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
                     d = int(ok[int(rng.integers(len(ok)))])
                     items.append(make_item(b.tr, b.N, cue, item_id=f"{base_id}-{cue}-conflict{d:+d}-decision",
                                            meta=meta, delta=d, seed=s))  # fmt: skip
-        if b.grid != "main" or b.regime != "budget" or b.tr.variant != "chain":
-            continue
-        rerendered = [ro for ro in p["readouts"] if ro in ("decision", "stated_left")]
-        if b.rep < p["paraphrase_reps"]:
+        main_chain = b.grid == "main" and b.regime == "budget" and b.tr.variant == "chain"
+        if main_chain and b.rep < p["paraphrase_reps"]:
             for ph in range(1, len(PHRASINGS)):
-                for ro in rerendered:
+                for ro in [ro for ro in p["readouts"] if ro in ("decision", "stated_left")]:
                     items.append(make_item(b.tr, b.N, "stated", item_id=f"{base_id}-stated-ph{ph}-{ro}", meta=meta,
                                            phrasing=ph, readout=ro, seed=s))  # fmt: skip
         if b.rep < p["form_reps"]:
             for form in p["forms"]:
                 if form == "set" and b.N not in sizes:
                     continue
-                for ro in rerendered:
+                for ro in form_readouts(b, p["readouts"]):
                     items.append(make_item(b.tr, b.N, "stated", item_id=f"{base_id}-stated-{form}-{ro}", meta=meta,
                                            form=form, readout=ro, seed=s))  # fmt: skip
+        if not main_chain:
+            continue
         for t in p["arm_targets"]:
             items.append(make_item(b.tr, b.N, "stated", item_id=f"{base_id}-stated-arm{t}-decision", meta=meta,
                                    arm_target=int(t), seed=s))  # fmt: skip
@@ -746,15 +767,22 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
 
 
 def prompt_arm(item: Item, target: int) -> Item:
-    """Prompting arm: the same transcript with a note stating `target` calls left after the last tool result."""
-    if item.messages is None or item.meta.get("readout") != "decision":
-        raise ValueError(f"prompt arm needs a decision item, got {item.id!r}")
+    """Prompting arm: the same transcript with a note stating `target` calls left after the last tool result, exactly
+    as make_item(..., arm_target=target) renders it: on decision, check and check_compete items the note ends the
+    prompt's last message; on forced items it goes before the forced question, which stays last (and is read)."""
+    ro = item.meta.get("readout")
+    if item.messages is None or ro not in ARM_READOUTS:
+        raise ValueError(f"prompt arm needs a {', '.join(ARM_READOUTS)} item, got {item.id!r} (readout {ro!r})")
     msgs = [dict(m) for m in item.messages]
-    note = ARM_NOTE.format(t=target)
-    msgs[-1]["content"] = f"{msgs[-1]['content']}\n\n{note}"
+    j = len(msgs) - 1
+    if ro == "forced":
+        if msgs[-1] != {"role": "user", "content": FORCED_QUESTION}:
+            raise ValueError(f"forced item {item.id!r} does not end on the forced question")
+        j -= 1
+    msgs[j]["content"] = f"{msgs[j]['content']}\n\n{ARM_NOTE.format(t=target)}"
     return Item(id=f"{item.id}-arm{target}", task="budget", template=item.template, messages=msgs, tools=item.tools,
-                levels={**item.levels, "r_target": target}, level_key="r", read=list(item.read), gold=dict(item.gold),
-                meta={**item.meta, "arm": "prompt", "eval_only": True})  # fmt: skip
+                levels={**item.levels, "r_target": target}, level_key=item.level_key, read=list(item.read),
+                gold=dict(item.gold), meta={**item.meta, "arm": "prompt", "eval_only": True})  # fmt: skip
 
 
 def gate_items(params: dict | None = None, seed: int = 0) -> list[Item]:

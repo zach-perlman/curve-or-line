@@ -1,0 +1,13 @@
+# The budget pilot on Qwen3.6-27B through the layer pick: W1 when Qwen leads (merged with week1.yaml), W5 when it is
+# the replica (merged with replication.yaml). Harvests and geometry always run; the pick only if Gate B found a
+# graded readout (when: gate_b: with Gate B "none" it is marked not_needed and budget steering stops, while the
+# harvests and geometry still run as the "represented but ignored" study).
+session: session1
+headroom_gb: 6
+jobs:
+  - jobs/exp10_harvest/budget_qwen36_pilot.yaml
+  - jobs/exp10_harvest/budget_digitfree_qwen36_pilot.yaml   # number-token control
+  - jobs/exp10_harvest/budget_nobudget_qwen36_pilot.yaml    # turn-counter control
+  - jobs/exp11_geometry/budget_qwen36_pilot.yaml            # cpu lane: after the three harvests
+  - {job: jobs/exp12_steer/budget_qwen36_pick.yaml, when: gate_b}   # after the geometry and the cache check report
+  - jobs/exp10_harvest/budget_digit_qwen36_pilot.yaml       # source-token arms (optional in the confirm)

@@ -4,9 +4,10 @@ exp: exp10_harvest
 model: gemma-4-31b-it
 confirmatory: false
 question: >-
-  Under the stated-once budget cue (budget-binding pointer chains and multi-hop search, reasoning off), what do
+  Under the budget cue and readout Gate B recommends (params.readout_from; the spec's own rows, stated-once cue and
+  P(call) at the decision point, if Gate B recommends none: a "represented but ignored" study), what do
   Gemma-4-31B-it's residual activations (the Gate D replication: same items, same rule) at the decision point (right after a tool result, no question asked) look like
-  for calls left r = N - k = 0..8, at every layer, and how does unsteered P(call) depend on r?
+  for calls left r = N - k = 0..8, at every layer, and how does the unsteered readout depend on r?
 why_it_matters: >-
   Every later budget step (geometry by layer, the layer rule, the six arms) reads these activations. If r is not in
   the residual stream at the decision point, the rung becomes "represented but ignored" or "computed only when asked"
@@ -18,14 +19,18 @@ hypotheses:
     prior: 0.6
   behaviour_flat:
     prediction: >-
-      Stated-once barely moves behaviour (CARE-PO: 8.50 vs 8.26 calls): unsteered P(call) at r = 0 stays within 0.10
-      of its mean over r = 3..8.
+      Only for P(call) rows (Gate B none, or Gate B picks p_call): stated-once barely moves behaviour (CARE-PO: 8.50
+      vs 8.26 calls): unsteered P(call) at r = 0 stays within 0.10 of its mean over r = 3..8.
     numbers: {abs_diff_p_call_r0_vs_r3to8: "< 0.10"}
     prior: 0.6
 decision_rule: >-
   The harvest is usable for exp11-13 iff every level 0..8 has >= 150 rows (summary.json per_level.<r>.rows), the
-  leakage check passed, and p_call is finite for >= 99% of rows (nan_readouts); otherwise narrow level_range in a new
-  spec. The behaviour_flat hypothesis is read off per_level.<r>.readout_p_call (95% CIs from the bootstrap over base
+  leakage check passed, and the readout is finite for >= 99% of rows (nan_readouts); otherwise narrow level_range in
+  a new spec. Rows and readout (pre-registered, params.by_readout; summary.json gate_b): Gate B's p_call -> decision
+  transcripts (budget-binding main grid); p_check -> optional-check transcripts (answer just found, VERIFY offered);
+  p_check_compete -> competing-check transcripts (two trails), read as p_check; p_forced -> the forced CALL / ANSWER
+  question on budget-binding main transcripts; each under Gate B's cue. The behaviour_flat hypothesis is read off
+  per_level.<r>.readout_p_call (95% CIs from the bootstrap over base
   transcripts within templates; with fewer than 30 clusters the wider of that and a t interval on cluster means).
 controls:
   - neutral prompts (tasks/neutral.py, 100 prompts x 16 positions) read at every layer as the whitener reference, and
@@ -47,11 +52,11 @@ n:
   neutral_positions: 16
   layers: 64
 seeds: [0]
-sesoi: {half_gap: 0.5}  # margin: half the mean behaviour gap between neighbouring training levels (pick)
+sesoi: {half_gap: 0.5}  # margin per held-out level: half its behaviour step to the nearest training level (pick)
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
-  earliest layer within 90% of the max of dev-split CV R2 x affine (headline line) efficacy at a fixed small KL (0.05
-  nats on neutral prompts); applied by exp12 stage pick on these rows
+  earliest layer within 90% of the max of dev-split CV R2 x the better of the affine and curve arms' contrast efficacy
+  at 0.05 nats of next-token KL on the task rows (runner-up reported); applied by exp12 stage pick on these rows
 pilot_history: []
 deviations: []
 gpu_gb: 85  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
@@ -71,6 +76,24 @@ params:
     arm_targets: []
   where: {meta.regime: budget, meta.cue: stated, meta.readout: decision, meta.grid: main}
   read: decision
+  readout_from: results/exp03_budget_gate/*_budget_gate_gemma4_31b_it  # Gate B: recommended_primary picks by_readout's rows
+  by_readout:  # pre-registered rows per Gate B readout (meta.cue and task_params.cues follow Gate B's cue)
+    p_call:
+      read: decision
+      where: {meta.regime: budget, meta.readout: decision, meta.grid: main}
+      task_params: {readouts: [decision]}
+    p_check:
+      read: decision
+      where: {meta.regime: task, meta.readout: check, meta.grid: check}
+      task_params: {readouts: [check], per_cell: 0, multihop_per_cell: 0, check_per_cell: 50}  # 200 rows per r
+    p_check_compete:
+      read: decision
+      where: {meta.regime: two_trails, meta.readout: check_compete, meta.grid: compete}
+      task_params: {readouts: [check_compete], per_cell: 0, multihop_per_cell: 0, compete_per_cell: 50}
+    p_forced:
+      read: question
+      where: {meta.regime: budget, meta.readout: forced, meta.grid: main}
+      task_params: {readouts: [forced]}
   level_key: r
   level_range: [0, 8]
   per_level: 200

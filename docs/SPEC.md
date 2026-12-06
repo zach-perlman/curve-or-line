@@ -250,7 +250,19 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   re-computed: B1) and Qwen3-8B-Base (months, raw text; it replaces the chat Qwen3-8B). Gemma-4-31B base and
   Qwen3.5-9B (+ Base) only serve the parked rungs (ABC, length): their exp00 specs stay, they are in no download
   session. Qwen3.8-27B is dropped.
-- Budget: stated-once cue is PRIMARY (live counter and a "used: k" variant are conditions); transcripts from both
+- Budget: the cue and readout follow Gate B (review 4): every budget exp10-13 spec reads params.readout_from (its
+  model's exp03 run); recommended_primary {cue, readout} picks the harvest's pre-registered rows (params.by_readout:
+  p_call -> decision transcripts, p_check -> optional-check transcripts, p_check_compete -> competing-check
+  transcripts read as p_check, p_forced -> the forced CALL / ANSWER question) and the readout; a later stage refuses
+  a harvest or steer run made under another choice (pipeline.check_gate_b). Gate B "none": exp12 / exp13 refuse; the
+  harvest and exp11 run on the spec's own decision rows and p_call ("represented but ignored"). The digit-free and
+  no-budget guards take the same Gate B rows (their by_readout mirrors the main harvest's) under their own pinned cue
+  (stated in word / set forms; none), so exp11 compares like with like (exp11 guard_rows); under a live-cue Gate B
+  the digit-free guard is n/a (no digit-free forms there). The budget's reference model in exp14 / Gate D is the model whose Gate B
+  comes earliest in exp03's order (pipeline.gate_b_branch; a tie keeps Qwen3.6-27B); a model whose Gate B is "none"
+  has no budget steering runs (lanes: not_needed) and exp14 reads its budget rung as "not steerable (Gate B: no
+  readout)", outside Holm. Before review 4: the stated-once
+  cue was PRIMARY (live counter and a "used: k" variant are conditions); transcripts from both
   pointer chains (exactly S calls needed; S > N budget-binding main, S <= N task-binding control) and templated
   multi-hop tasks. Readouts: stated calls left (digit distribution after "How many tool calls do you have left?",
   secondary), P(another call vs answer), P(verify call) on optional-check transcripts (p_check) and its competing
@@ -278,19 +290,36 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   affine / curve / oracle at layers L..L+4 x the last 3 tokens) and source token (params.source {harvest, shift}:
   budget's digit precedes the transcript and codes the stated N, not r, so affine / curve@source are fitted on N at
   the digit and edit that token only, toward N' = r* + k per row; rows whose N' falls outside the harvested N are not
-  edited and are blanked, so the pair compares edited rows only). Dropped: the
+  edited and are blanked, so the pair compares edited rows only; an OPTIONAL, EXPLORATORY variant, off in every
+  confirm: `source: null`). Dropped: the
   line_point / curve_point pair, the additive arm, persistence, the nuisance floor. No gradient-optimised line. The
   layer rule scores the better of affine and curve contrast efficacy (runner-up reported); the pick also sizes the
-  confirm (80% power for the dev affine - curve difference to exceed the margin, 300 rows up to every test row).
-- Decision (review 3): a verdict per held-out level, margin = half the behaviour step from that level to its nearest
-  training level, read off the line through its bracketing training levels (pooled: their mean), frozen by the pick. Matched KL on the task rows (params.kl_axis "task"; neutral reported; "within
-  budget" when an arm is capped; budgets below the lambda grid: no verdict). Gates in order: edit too local (the oracle
-  cannot move behaviour by the margin), no in-between target (analysis.in_between on unsteered behaviour), not
-  steerable (contrast efficacy lower 95% bound <= 0), and for "line enough" the line must hit the target (affine -
-  oracle upper 90% bound below the margin, else "both miss the target"); then the positive control (Gate A's months
-  "curve better" re-read at the rung's own primary budget, plus its planted arc called curved). First-token proxies
-  (p_refuse, p_abstain) are checked against sampled completions (params.sampled, A7): uncalibrated, the sampled rate
-  decides. Holm across rungs x models and Gate D in exp14. Cluster bootstrap over base transcripts within templates
+  confirm (80% power for the dev affine - curve difference to exceed the margin, 300 rows up to every test row) and
+  chooses snap's neighbour, both at the dev anchor (the prompting arm's KL on dev rows, pipeline.dev_anchor; 0.2
+  nats without one).
+- Geometry guards (review 4): nuisance removal inside the analysis is on (params.nuisance: budget len_approx, lists
+  e = items so far); lists get the organisation test additive f(K) + g(e) vs one-hot(items left); the Gemma budget
+  geometry gets the digit-free and no-budget controls too.
+- Decision (review 3, order and line side review 4): a verdict per held-out level, margin = half the behaviour step
+  from that level to its nearest training level, read off the line through its bracketing training levels (pooled:
+  their mean), frozen by the pick. Matched KL on the task rows (params.kl_axis "task"; neutral reported; "within
+  budget" when an arm is capped). Gates in order: unreached (a budget below the lambda grid: no verdict), no
+  in-between target (analysis.in_between on unsteered behaviour), edit too local (the FULL oracle edit, lambda 1,
+  cannot move behaviour by the margin: analysis.precheck), not steerable (contrast efficacy lower 95% bound <= 0;
+  replaces the line side and "undetermined"), and the line side ("line enough" and "line better" alike) must hit the
+  target (affine - oracle upper 90% bound below the margin, else "both miss the target"); then the positive control
+  (Gate A's months "curve better" re-read at the rung's own primary budget, plus its planted arc called curved; else
+  the line side becomes "undetermined: positive control not passed"). Shuffled-curve sanity check per budget: if
+  curve_shuffled does not do worse than the curve (lower 95% bound of their error difference <= 0), that budget's
+  results become "invalid: shuffled curve not worse". Discreteness is reported beside every curve verdict ("curve
+  better (discrete-like)": the comparison's label; never gating). First-token proxies (p_refuse, p_abstain) are
+  checked against sampled completions (params.sampled, A7): uncalibrated, the sampled rate decides. Refusal: with
+  hand labels (exp13 params.correction: exp08's guard_accuracy.json) Rogan-Gladen corrected rates per level and per
+  sampled arm are reported beside the raw guard rates (verdicts unchanged). The patch test: sufficiency (on the eval
+  rows, against norm-matched random steps, above the floor) gates; necessity runs on held-out-level test rows (the
+  real target prompts) and is descriptive. Holm across rungs x models in exp14 (line enough: p_equiv; line better:
+  p_line_better; curve better: p_superior) and Gate D (the line side and "curve better" are the two conclusive
+  sides). Cluster bootstrap over base transcripts within templates
   (budget); per-template estimates and leave-one-template-out verdicts reported. Months: dev/test split by problem.
 - Verification: VERIFIED.md cards + standalone recompute scripts (stdlib only, no repo imports) + ~10 fixed-seed
   examples per claim; job YAML with pilot history and deviations log.

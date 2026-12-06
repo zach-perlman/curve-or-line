@@ -7,7 +7,7 @@ model: qwen3.6-27b
 confirmatory: true
 gpu_gb: 100  # cached steering batches fill the declared room; leaves <=30 GB + headroom for the small lane
 question: >-
-  At the frozen layer, how close does each arm bring Qwen3.6-27B's readout (p_call) to the behaviour of real items at the held-out levels (1, 4; 8 as extrapolation), at what next-token KL on the task rows, and does the off-line part pass the patch test?
+  At the frozen layer, how close does each arm bring Qwen3.6-27B's readout (Gate B's recommended primary) to the behaviour of real items at the held-out levels (1, 4; 8 as extrapolation), at what next-token KL on the task rows, and does the off-line part pass the patch test?
 why_it_matters: >-
   These per-row readouts and KLs are what exp13 compares per held-out level. The headline arms share one hook, layer, position rule, lambda grid and edit form; the curve's span contains the line's direction, so the two differ only in the off-line coordinates.
 hypotheses:
@@ -23,9 +23,9 @@ controls:
   - oracle (the true held-out centroid in the curve's span), oracle_shift (the full-space centroid shift), chord, snap (dev-chosen neighbour), curve_shuffled (negative)
   - random = median of 10 random directions in affine's form, calibrated to the KL budgets and the anchor
   - edit-scope variant (params.scope, B2) - affine, curve and oracle at layers L..L+4 on the last 3 tokens
-  - the patch test on every eval row - affine + off-line swap vs affine alone, against norm-matched random steps inside and outside the top PCs; floor = half the pooled margin (PROPOSED)
+  - the patch test - sufficiency (gating) on every eval row - affine + off-line swap vs affine alone, against norm-matched random steps inside and outside the top PCs; floor = half the pooled margin (PROPOSED); necessity (descriptive) on held-out-level test rows, the real target prompts
   - QA top-1 accuracy (100 held-out prompts) and KL on neutral prompts beside the task KL
-  - Spokes-style discreteness on dev rows in the model's dtype (arc-length grid, span form, Hellinger over the readout's labels + other, random-orthogonal control, occupancy; pre-registered "discrete-like" criterion)
+  - Spokes-style discreteness on dev rows in the model's dtype (arc-length grid, span form, Hellinger over the readout's labels + other, random-orthogonal control, occupancy; pre-registered "discrete-like" criterion with PROPOSED thresholds (a sensitivity minimum near >= 75% of the interior knots, contrast >= 2 and >= 2x the random control, occupancy RMS < 0.5 of the knot spacing); reported beside the curve verdicts, never gating)
 n:
   test_rows: "from the pick (chosen_layer.json n_eval)"
   lambdas: 10
@@ -41,7 +41,7 @@ params:
   stage: confirm
   pick: results/exp12_steer/*_steer_budget_qwen36_pick
   layer: null  # FILL IN from the pick run's chosen_layer.json (checked against it)
-  readout: p_call
+  readout_from: results/exp03_budget_gate/*_budget_gate_qwen36  # Gate B's recommended primary sets the readout; refuses 'none'
   target: behaviour
   kl_axis: task
   arms: [prompting, random, affine, curve, chord, snap, oracle, oracle_shift, curve_shuffled]
@@ -56,7 +56,8 @@ params:
   k_pca: auto  # the pick's frozen k
   fit_on: all
   scope: {layers: 5, back: 2}
-  # source-token arms: the digit precedes the transcript, so it codes the stated budget N, not r; affine / curve@source
+  # OPTIONAL, EXPLORATORY variant, off in the pre-registration: source-token arms. The digit precedes the transcript,
+  # so it codes the stated budget N, not r; affine / curve@source
   # are fitted on N there and edit the digit only, toward N' = r* + k (the budget that leaves r* after the row's k
   # calls); rows whose N' falls outside the harvested N are not edited (blanked; edited_rows in summary.json)
   source: null  # set {harvest: results/exp10_harvest/*_harvest_budget_digit_qwen36_pilot, shift: k} to run them

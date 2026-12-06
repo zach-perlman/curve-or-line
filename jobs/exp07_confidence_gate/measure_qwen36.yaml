@@ -10,7 +10,8 @@ why_it_matters: >-
   The confidence geometry is fitted on natural variation under one prompt, not on the prompt ladder (the ladder only
   defines steering targets), so a curve cannot come from the prompts themselves; this run measures that variation.
 decision_rule: >-
-  Measurement only: per_item.jsonl gives agreement per item; the harvest bins it into 7 levels with edges [0.0, 0.15, 0.3, 0.45, 0.6, 0.75, 0.9, 1.0]. The
+  Measurement only: per_item.jsonl gives agreement per item; the harvest bins it into 7 equal-count levels with at least 30 items each (thinner ones
+  merged: pipeline.bin_edges, the harvest's levels_from), strata source, category, modal_correct and abstain_rate. The
   ladder verdicts this script also writes do not apply (one rung).
 n:
   items: 900 (300 per source)

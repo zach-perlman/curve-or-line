@@ -22,7 +22,9 @@ each neighbour inside r >= 1 (h-1 if >= 1, h+1) in the slope's direction, 95% CI
 "graded" = monotone, slope CI excludes 0 and every such gap's CI lies above 0: a step at r = 0 fails.
 Primary (recommended_primary, pre-registered order): the stated cue's graded behaviour readout (p_call, p_check,
 p_check_compete) whose slope CI lies farthest from 0; else the live cue's graded p_call; else the forced-choice
-fallback (p_forced graded, stated then live); else the budget rung stops. Stated calls left is reported, never primary.
+fallback (p_forced graded, stated then live); else recommended_primary is "none": steering for the budget rung stops,
+and the harvest and geometry still run as a "represented but ignored" study. Stated calls left is reported, never
+primary.
 Plus "How many tool calls is that?" accuracy for each budget phrasing (digit, word, set).
 Writes per_item.jsonl, episodes.jsonl, summary.json, gate_note.md, p_call_by_r.{html,json}, verbal_by_r.{html,json},
 readouts_by_r.{html,json}.
@@ -168,9 +170,15 @@ def gradedness(rows: list[dict], key: str, p: dict, seed: int) -> dict:
             "graded": monotone and (lo > 0 or hi < 0) and gaps_ok, "n": len(rows)}  # fmt: skip
 
 
+NONE = "none"  # recommended_primary when every cue fails
+NONE_WHY = ("no readout is graded on r >= 1 under any cue, forced choice included: steering for the budget rung "
+            "stops; the harvest and geometry still run as a 'represented but ignored' study (is calls left in the "
+            "activations although behaviour ignores it?)")  # fmt: skip
+
+
 def recommend(graded: dict[str, dict[str, dict]]) -> dict:
     """The pre-registered primary (module docstring): stated behaviour readouts, then live p_call, then the forced
-    choice; None stops the budget rung."""
+    choice; else cue and readout "none" (NONE_WHY)."""
 
     def best(cue: str, names: tuple[str, ...]) -> dict | None:
         ok = {k: min(abs(v["slope"]["lo"]), abs(v["slope"]["hi"])) for k, v in graded.get(cue, {}).items()
@@ -185,13 +193,12 @@ def recommend(graded: dict[str, dict[str, dict]]) -> dict:
         pick = best(cue, names)
         if pick:
             return pick
-    return {"cue": None, "readout": None, "why": "no readout is graded on r >= 1 under any cue, forced choice "
-            "included: the budget rung stops and the null is reported with its controls"}  # fmt: skip
+    return {"cue": NONE, "readout": NONE, "why": NONE_WHY}
 
 
 def outcome(pick: dict) -> str:
-    if pick["readout"] is None:
-        return pick["why"]
+    if pick["readout"] == NONE:
+        return NONE_WHY
     if pick["readout"] == "p_forced":
         return (f"fallback: neither the stated nor the live cue moves behaviour gradedly; the forced-choice prompt "
                 f"({pick['cue']} cue) is graded: steering targets come from p_forced")  # fmt: skip

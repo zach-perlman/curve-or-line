@@ -12,6 +12,8 @@ and instructed lists ("List K X", a random subset) need a count: "primary".
 Balance (params.max_left = L): only lists with K > L, cut at items_left = 0..L, so every level draws one cut from
 every list, i.e. the same mix of set sizes and sets at every level (without it only big sets reach high levels).
 params.kept ({set: ["order/format", ...]}, exp04's kept_sets.json) limits exhaustion items to the kept conditions.
+meta.base names the underlying list (set or pool subset, order, rep): every cut and both formats share it, so dev/test
+splits by it (exp10 split.dev_by: meta.base) never put prefixes of one list on both sides.
 Scoring never deduplicates: omissions, extras and duplicates are reported separately.
 """
 
@@ -398,7 +400,8 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
                             user=user_prompt(cs.ask, order, fmt, cs), order_list=lst, fmt=fmt, e_min=p["e_min"],
                             readouts=p["readouts"], gold={"members": list(cs.members), "aliases": cs.aliases},
                             meta={"kind": "exhaustion", "set": name, "order": order, "rep": rep,
-                                  "role": role("exhaustion", order)}, max_left=p["max_left"],
+                                  "role": role("exhaustion", order), "base": f"lists-exh-{name}-{order}{rep}"},
+                            max_left=p["max_left"],
                         )  # fmt: skip
     if "instructed" in p["kinds"]:
         for pool in p["instructed_pools"]:
@@ -414,7 +417,9 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
                                 order_list=lst, fmt=fmt, e_min=p["e_min"], readouts=p["readouts"],
                                 gold={"members": list(POOLS[pool]), "aliases": {}},
                                 meta={"kind": "instructed", "set": pool, "order": order, "rep": rep,
-                                      "role": role("instructed", order)}, max_left=p["max_left"],
+                                      "role": role("instructed", order),
+                                      "base": f"lists-ins-{pool.replace(' ', '_')}-K{K}-{order}{rep}"},
+                                max_left=p["max_left"],
                             )  # fmt: skip
     return items
 

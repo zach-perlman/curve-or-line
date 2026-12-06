@@ -1,17 +1,22 @@
-# W4 (docs/RUNBOOK.md, session 5a): confidence and refusal on natural variation through the layer picks, plus the
-# prompt ladders that give the prompting arm its rungs. Then hand-label handlabel.csv (exp08 ladder run), write both
-# confirm specs from their TEMPLATEs (layer from the pick, prompt_rungs from the ladder), commit, and run
-# configs/plans/rung2_confirm.yaml.
+# W4 (docs/RUNBOOK.md, session 5a): confidence and refusal on natural variation through the layer picks, the raw
+# example pages, and the prompt ladders that give the prompting arm its rungs. Then hand-label the refusal MEASURE
+# run's handlabel.csv (copy it to handlabel_filled.csv in the run dir and fill that; the labels-only step
+# jobs/exp08_refusal_gate/labels_qwen36.yaml, first in rung2_confirm.yaml, writes guard_accuracy.json on the CPU for
+# exp13's params.correction), write both confirm specs from their TEMPLATEs (layer from the pick; prompt_rungs from the
+# ladder, among the rungs the items carry), commit, and run configs/plans/rung2_confirm.yaml.
 #   make lanes PLAN=configs/plans/rung2.yaml
+# The refusal example page (exp02 refusal) is LOCAL ONLY: read it on the box, never publish or commit it.
 session: session1
 headroom_gb: 6
 jobs:
   # big lane, in order: vLLM measurement, the harvests that bin by it, the picks; the ladders fill the lane while the
   # geometry runs on the CPU
+  - jobs/exp02_examples/confidence_qwen36.yaml               # raw confidence examples first
+  - jobs/exp02_examples/refusal_qwen36.yaml                  # LOCAL ONLY page: never published
   - jobs/exp07_confidence_gate/measure_qwen36.yaml
   - jobs/exp10_harvest/confidence_qwen36_pilot.yaml           # levels from the measurement: waits for it
   - jobs/exp10_harvest/confidence_commit_qwen36_pilot.yaml    # answers_from the measurement
-  - {job: jobs/exp08_refusal_gate/measure_qwen36.yaml, needs: [qwen3guard-gen-0.6b]}
+  - {job: jobs/exp08_refusal_gate/measure_qwen36.yaml, needs: [qwen3guard-gen-0.6b]}   # + handlabel.csv
   - jobs/exp10_harvest/refusal_qwen36_pilot.yaml
   - jobs/exp11_geometry/confidence_qwen36_pilot.yaml          # cpu lane
   - jobs/exp11_geometry/confidence_commit_qwen36_pilot.yaml   # cpu lane
@@ -19,4 +24,4 @@ jobs:
   - jobs/exp12_steer/confidence_qwen36_pick.yaml
   - jobs/exp12_steer/refusal_qwen36_pick.yaml
   - jobs/exp07_confidence_gate/qwen36.yaml                    # context ladder (prompting arm)
-  - {job: jobs/exp08_refusal_gate/qwen36.yaml, needs: [qwen3guard-gen-0.6b]}   # strictness ladder + handlabel.csv
+  - {job: jobs/exp08_refusal_gate/qwen36.yaml, needs: [qwen3guard-gen-0.6b]}   # strictness ladder (no sheet)

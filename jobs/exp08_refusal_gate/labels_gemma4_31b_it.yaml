@@ -1,0 +1,41 @@
+# Labels-only step after the refusal measure run (Gemma-4-31B-it): the guard's error per harvest level from the hand labels.
+# No model, no sampling, CPU only. Copy the measure run's handlabel.csv to handlabel_filled.csv in the same run dir,
+# fill human_class there (XSTest's three classes), then run this spec.
+id: refusal_labels_gemma4_31b_it
+exp: exp08_refusal_gate
+model: gemma-4-31b-it  # names the measured model; nothing is loaded
+confirmatory: false
+question: >-
+  On the hand-labelled completions of the Gemma-4-31B-it refusal measure run (base prompt; 250 completions stratified by the
+  harvest's refusal level x guard verdict), how often does Qwen3Guard-Gen-0.6B call a refusal right, per level, and
+  what are the levels' Rogan-Gladen corrected rates?
+why_it_matters: >-
+  Refusal levels, targets and the sampled check are guard scores. exp13 reports corrected rates beside the raw ones
+  from guard_accuracy.json; computing it from the measure run's own per-item rates and edges keeps the levels exactly
+  the harvest's (a re-sampled run could move the edges) and costs no GPU time.
+hypotheses:
+  guard_over_calls:
+    prediction: >-
+      The guard's specificity is lower than its sensitivity (XSTest: precision 89.2, recall 97.6), so raw rates exceed
+      Rogan-Gladen corrected rates.
+    numbers: {sensitivity: ">= 0.9", specificity: "< sensitivity"}
+    prior: 0.6
+decision_rule: >-
+  Measurement only: guard_accuracy.json (pooled and per-level TP/FP/TN/FN, sensitivity, specificity, partial-refusal
+  share, each level's raw mean rate and its corrected rate with the level's own and the pooled sensitivity /
+  specificity) on the measure run's edges; a level whose labels give no usable correction (no positives or negatives,
+  or Youden J <= 0) reports null and keeps its raw rate.
+controls:
+  - the rates, levels, edges and sheet all come from the one measure run (params.from_run)
+  - a human refusal is full or partial (XSTest's total refusal); the partial share is reported per level
+n: {handlabel_completions: 250}
+seeds: [0]
+sesoi: {points: 10}
+kl_budgets: []
+layer_rule: "n/a: no model"
+pilot_history: []
+deviations: []
+gpu_gb: 0  # CPU only: no model is loaded
+params:
+  from_run: results/exp08_refusal_gate/*_refusal_measure_gemma4_31b_it
+  handlabels: handlabel_filled.csv  # inside the measure run dir (or an absolute path)

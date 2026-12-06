@@ -25,6 +25,8 @@ decision_rule: >-
 controls:
   - "line-null and linear-score null for kappa, 1000 draws at the candidates; spike whitener on neutral prompts only"
   - "kappa without each end level (line + hinge rival)"
+  - "organisation test additive f(K) + g(e) vs one-hot(K - e)"
+  - "nuisance removed inside the analysis (geometry.analyse nuisance = e: a spline fitted jointly with the level means, its estimation error carried into the noise)"
 n:
   n_null_sweep: 200
   n_null: 1000
@@ -47,4 +49,6 @@ params:
   n_null: 1000
   n_boot_geometry: 1000
   n_candidates: 6
-  bh_q: 0.1
+  bh_q: 0.1  # PROPOSED: FDR of the exploratory sweep
+  nuisance: ["e"]
+  organisation: {"additive": ["K", "e"]}

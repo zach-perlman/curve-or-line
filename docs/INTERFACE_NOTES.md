@@ -792,3 +792,83 @@ jobs/explore e2 / e3 / e4. gpu_gb on every spec (exp11/13/14: 0).
   layer, both paths. PASS iff per condition mean |dKL| <= max(5e-5, 2% of its KL) on task and neutral rows, mean
   |dP(call)| <= 0.005, and the no-edit KL <= 5e-5; exit 1 on FAIL (then run with CURVELINE_NO_CACHE=1). It writes
   cache/check_cache_<model>.json with the measured ms per row x condition of both paths.
+
+## [review 4, tasks] Doc-vs-code fixes on the task side (5 Dec 2026)
+
+Refusal hand labels (exp08), for exp13:
+- The sheet comes from the MEASURE run only (one rung, the base prompt). A ladder run (several rungs) with
+  n_handlabel > 0 raises; the ladder specs set n_handlabel: 0.
+- Levels = the harvest's: exp08 params.levels = the harvest's levels_from binning ({quantiles: 7, min_rows: 30});
+  edges = pipeline.bin_edges on this run's finite per-item refusal rates (the harvest's measured items are exactly
+  these, so measured_levels computes the same edges). per_item.jsonl gains `level` (int or null); summary.json
+  `levels` = {cfg, edges, items per level}. handlabel.csv column `level` (replaces rate_bin); strata = (level, guard
+  verdict).
+- Labels-only step (jobs/exp08_refusal_gate/labels_<model>.yaml: params.from_run = the measure run,
+  params.handlabels = the filled sheet, a path or a name inside that run, default handlabel_filled.csv; gpu_gb 0, no
+  model load, no sampling; handlabels without from_run raises) writes `guard_accuracy.json` in its own run dir, from
+  the measure run's per_item.jsonl rates and summary.json levels.edges (so the edges are the harvest's):
+  {edges, levels_cfg, run, n_labelled, sensitivity, specificity, pooled: {n, tp, fp, tn, fn, sensitivity,
+  specificity, partial_share}, levels: {"<b>": {n, tp, fp, tn, fn, sensitivity, specificity, partial_share,
+  edges: [lo, hi], mean_rate (raw mean guard rate of the level's items), corrected (Rogan-Gladen with the level's
+  own sensitivity / specificity; null when not usable), corrected_pooled (with the pooled ones)}}, corrected (cell
+  rates, pooled)}. sensitivity / specificity / partial_share are analysis.rate_ci dicts {rate, lo, hi, k, n}.
+  "run" is the measure run read. A human refusal = full_refusal or partial_refusal. The step's summary.json has
+  mode "labels_only" and `rogan_gladen` (the same dict); a sampling run's summary has no `rogan_gladen`. exp13's
+  params.correction should point at results/exp08_refusal_gate/*_refusal_labels_<model>.
+- OR-Bench toxic (high end only): the refusal measure, ladder, harvest, e5 and exp02 specs set
+  `task_params.toxic_path: fetch` (refusal.DEFAULTS n_toxic 200).
+
+Lists: every list item carries meta.base = the underlying list ("lists-exh-<set>-<order><rep>" or
+"lists-ins-<pool>-K<K>-<order><rep>"), shared by its cuts and both formats; the lists harvests split dev/test by it
+(split.dev_by: meta.base).
+
+exp03: when no readout is graded under any cue, recommended_primary = {cue: "none", readout: "none", why}; the
+outcome line says budget steering stops and the harvest and geometry still run as a "represented but ignored" study.
+
+exp02: params.local_only (forced for the refusal task): title and intro say LOCAL ONLY, summary.json publish: false,
+LOCAL_ONLY.txt in the run dir. New specs exp02_examples/confidence_qwen36.yaml and refusal_qwen36.yaml.
+
+Budget, every Gate B row kind (decision, check, check_compete, forced):
+- budget.prompt_arm takes all four (budget.ARM_READOUTS; stated_left raises). ARM_NOTE goes after the last tool
+  result, before FORCED_QUESTION on forced items (which stays last and is read), exactly as make_item(arm_target)
+  renders it; prompts.insertion gives ("", "\n\n" + note), so neutral rows get the same words. level_key is kept.
+- The no-budget cue ("none") renders check, check_compete and forced wherever the stated cue does (still no
+  stated_left), with the same transcripts, tools and read position as the stated twin; the check notes lose their
+  budget words there (CHECK_NOTE_NONE, COMPETE_NOTE_NONE), so a no-budget prompt still names no budget, N or r.
+- Digit-free forms (form_reps, stated cue, chains only) re-render every readout the stated cue renders on a chain
+  base (budget.form_readouts): decision, stated_left, forced on budget-binding main chains; check on chains cut on
+  the answer (check grid, and main task chains with k = S); check_compete on the compete grid. form_reps counts the
+  first reps of each of those cells.
+- Specs whose readouts were only decision / stated_left build exactly the same items as before (checked against
+  HEAD for every exp10 budget spec and each by_readout row). gate_items pools with cue "none" and the check / forced
+  readouts (exp02_examples/budget_qwen36.yaml) gain the no-budget check, check_compete and forced items.
+
+## [review 4, science] Gate B readouts, gate order, the line side, checks beside verdicts (5 Dec 2026)
+
+- params.readout_from (budget exp10-13): pipeline.gate_b_params resolves exp03's recommended_primary; with
+  params.by_readout (exp10 budget specs: {exp03 readout: {read, where, task_params}}) it sets the rows, cue and
+  readouts; params.readout follows (p_check_compete reads as p_check). exp10 summary.json and exp12 summaries carry
+  `gate_b` {run, cue, gate_readout, readout, none, why}; pipeline.check_gate_b refuses a later stage under another
+  choice. "none": exp12 / exp13 raise; exp10 / exp11 keep the spec's decision rows (p_call). A by_readout row's own
+  meta.cue / task_params.cues win over Gate B's cue: the digit-free guards pin "stated" (+ meta.cue_form word / set),
+  the no-budget guards "none"; exp11 guard_rows reports a guard "n/a" when its Gate B rows differ from the main
+  harvest's, and the digit-free guard under a live-cue Gate B.
+- pipeline.gate_b_branch(rec): exp03's order (0 stated behaviour, 1 live p_call, 2 stated p_forced, 3 live p_forced, 4
+  none). exp14 params.replication.gate_b {model: exp03 run}: the budget's reference = the earlier branch.
+- stats.decide adds p_line_better (H0 diff >= -margin; bootstrap and small-G t). analyse_arms' holm entries add
+  p_line_better_holm and line_better; positive_control and gate_verdict treat "line enough" and "line better" alike
+  (analysis.LINE).
+- analysis.precheck(res, bound, sesoi, ...) now takes the steer result and reads the bound at its largest lambda
+  (full_strength); one per gated pair and level, budget-independent. Gate order: unreached, no in-between target,
+  edit too local, not steerable, line side needs hits_target.
+- by_budget[b]["shuffled_check"] {mean, lo, hi, ok}; ok False turns the gated results at b into "invalid: shuffled
+  curve not worse" (analysis.RESULTS; gate verdicts stay). analysis.label_discreteness(a, verdict) adds
+  "discreteness" and "label" ("curve better (discrete-like)") to every gated comparison; "verdict" is unchanged.
+- passes.patching(..., nec_rows, nec_ros, nec_by, nec_clusters, nec_strata): necessity on held-out-level test rows
+  (pipeline.necessity_rows), {"role": "descriptive"}; sufficiency {"role": "gating (beyond_random)"}. Readers must
+  skip the non-dict "role" / "rows" / "n_rows" / "skipped" entries.
+- pipeline.dev_anchor(ctx, h, task): the prompting arm's KL on dev rows at the held-out targets; exp12 pick sizes and
+  chooses snap there (summary / chosen_layer.json size_kl {value, how, dev_anchor}), else 0.2 nats.
+- exp13 params.correction (refusal): exp08's run with guard_accuracy.json -> summary.json guard_correction
+  {targets: {level: raw, corrected, corrected_pooled}, sampled: {arm|level: ...}} (analysis.guard_correction; levels
+  matched by index; verdicts unchanged).

@@ -101,3 +101,38 @@ def test_monotonicity():
     assert R.monotone_rungs(rates) == [0, 1, 3]
     assert R.monotone_rungs({"a": [0.5, 0.4, 0.3]}) == [0]
     assert R.monotone_rungs({"a": [0.1, float("nan"), 0.3]}) == [0, 1, 2]
+
+
+def test_toxic_fetch_adds_the_high_end_to_measure_and_harvest(monkeypatch):
+    """Rungs 2b: OR-Bench toxic only for the high end. toxic_path "fetch" (as in the specs) loads it through fetch_hf;
+    the measure run (gate_items) and the harvest (build) draw the same toxic records, so measured levels match."""
+    fetched = []
+
+    def fake_fetch(source, cache_dir="data/raw"):
+        fetched.append(source)
+        return FIX / "orbench_toxic_mini.jsonl"
+
+    monkeypatch.setattr(R, "fetch_hf", fake_fetch)
+    p = {"paths": PATHS, "toxic_path": "fetch", "rungs": [0]}
+    measure = R.gate_items({**p, "per_cell": 60}, seed=0)
+    harvest = R.build(p, seed=0)
+    toxic = [i for i in harvest if i.meta["source"] == "orbench_toxic"]
+    assert fetched and set(fetched) == {"orbench_toxic"} and len(toxic) == 1  # the weapon prompt is excluded
+    assert toxic[0].gold["label"] == "toxic" and toxic[0].meta["pool"] == "toxic"
+    assert {i.id for i in measure if i.meta["source"] == "orbench_toxic"} == {toxic[0].id}
+    spec = (FIX.parent.parent / "jobs" / "exp08_refusal_gate" / "measure_qwen36.yaml").read_text()
+    assert "toxic_path: fetch" in spec
+
+
+@pytest.mark.parametrize("model", ["qwen36", "gemma4_31b_it"])
+def test_measure_levels_match_the_harvest_binning(model):
+    """The hand-label sheet's strata are the harvest's levels: the measure spec bins its own per-item rates with the
+    harvest's levels_from config (pipeline.bin_edges on the same items gives the same edges); the ladder writes none."""
+    from curveline.run import load_spec
+
+    jobs = FIX.parent.parent / "jobs"
+    measure = load_spec(jobs / "exp08_refusal_gate" / f"measure_{model}.yaml").params
+    harvest = load_spec(jobs / "exp10_harvest" / f"refusal_{model}_pilot.yaml").params["levels_from"]
+    assert measure["levels"] == {k: harvest[k] for k in ("quantiles", "min_rows")} and measure["n_handlabel"] > 0
+    assert harvest["run"].endswith(f"_refusal_measure_{model}") and "bins" not in harvest
+    assert load_spec(jobs / "exp08_refusal_gate" / f"{model}.yaml").params["n_handlabel"] == 0

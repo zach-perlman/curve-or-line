@@ -239,17 +239,31 @@ ALL = {"N_main": [3, 4], "N_long": [], "per_cell": 2, "per_cell_task": 2, "multi
        "conflict_frac": 0.0, "pad": False}  # fmt: skip
 
 
+def twin(items, it, **kw):
+    """The stated, digit, phrasing-0 rendering of it's base transcript under the same readout (or kw's)."""
+    want = {"cue": "stated", "readout": it.meta["readout"], "cue_form": "digit", "phrasing": 0, "conflict": False, **kw}
+    return next(i for i in items if i.meta["base"] == it.meta["base"] and all(i.meta[k] == v for k, v in want.items()))
+
+
 def test_no_budget_cue_drops_the_budget_and_keeps_the_transcripts():
-    """Review 3: the no-budget control renders the same transcripts with no budget sentence; its level is k."""
+    """Review 3: the no-budget control renders the same transcripts with no budget sentence; its level is k. Review 4:
+    every Gate B row kind (decision, check, check_compete, forced), read where the stated twin is read."""
     items = B.build(ALL, 0)
     none = [i for i in items if i.meta["cue"] == "none"]
-    assert none and {i.meta["readout"] for i in none} == {"decision"} and all(i.level_key == "k" for i in none)
+    assert {i.meta["readout"] for i in none} == {"decision", "check", "check_compete", "forced"}
+    assert all(i.level_key == "k" for i in none)
+    notes = {"decision": "", "forced": "", "check": f" {B.CHECK_NOTE_NONE}", "check_compete": f" {B.COMPETE_NOTE_NONE}"}
     for it in none:
-        assert it.msgs[0]["content"] == B.SYSTEM_NONE and it.read == ["decision"] and not it.meta["anchors"]
-        twin = next(i for i in items if i.meta["base"] == it.meta["base"] and i.meta["cue"] == "stated"
-                    and i.meta["readout"] == "decision" and i.meta["cue_form"] == "digit" and i.meta["phrasing"] == 0)  # fmt: skip
-        assert twin.msgs[1:] == it.msgs[1:] and twin.q == it.levels["r"]
-        assert not re.search(r"\d|budget", json.dumps(it.msgs))
+        ro = it.meta["readout"]
+        assert it.msgs[0]["content"] == B.SYSTEM_NONE + notes[ro] and not it.meta["anchors"]
+        tw = twin(items, it)
+        assert (
+            tw.msgs[1:] == it.msgs[1:] and tw.q == it.levels["r"] and tw.read[0] == it.read[0] and tw.tools == it.tools
+        )
+        assert it.read == it.read[:1] and not re.search(r"\d|budget", json.dumps(it.msgs))
+    stated = [i for i in items if i.meta["cue"] == "stated" and i.meta["readout"] != "stated_left"
+              and i.meta["cue_form"] == "digit" and i.meta["phrasing"] == 0]  # fmt: skip
+    assert len(none) == len(stated)  # every stated rendering of a Gate B row kind has its no-budget twin
 
 
 def test_forced_choice_items_ask_call_or_answer_on_budget_binding_chains():
@@ -257,7 +271,7 @@ def test_forced_choice_items_ask_call_or_answer_on_budget_binding_chains():
 
     items = B.build(ALL, 0)
     forced = [i for i in items if i.meta["readout"] == "forced"]
-    assert forced and {i.meta["cue"] for i in forced} == {"stated", "live"}
+    assert forced and {i.meta["cue"] for i in forced} == {"stated", "live", "none"}
     assert all(i.meta["regime"] == "budget" and i.meta["grid"] == "main" for i in forced)
     it = forced[0]
     assert it.msgs[-1] == {"role": "user", "content": B.FORCED_QUESTION} and it.read[0] == "question"
@@ -268,7 +282,7 @@ def test_competing_check_spends_a_call_the_second_trail_may_need():
     from curveline import readouts
 
     items = B.build(ALL, 0)
-    comp = [i for i in items if i.meta["readout"] == "check_compete"]
+    comp = [i for i in items if i.meta["readout"] == "check_compete" and i.meta["cue"] != "none"]
     assert comp and all(i.meta["cue"] == "stated" and i.meta["grid"] == "compete" for i in comp)
     assert not [i for i in items if i.meta["grid"] == "compete" and i.meta["readout"] != "check_compete"]
     assert {(i.levels["N"], i.levels["k"]) for i in comp} == {(N, k) for N in (3, 4) for k in range(1, N + 1)}
@@ -292,3 +306,65 @@ def test_budget_digit_and_counter_anchors_on_every_budget_item():
         if it.meta["cue"] in ("live", "used_only") and it.levels["k"] >= 1:
             a = anchors["counter"]
             assert it.msgs[a["msg"]]["content"][a["start"] : a["end"]] == str(int(it.levels["r"]))
+
+
+def _arm_transcript(kind: str) -> B.Transcript:
+    rng, tpl = np.random.default_rng(3), B.CHAIN_TEMPLATES[1]
+    if kind == "check":
+        return B.chain_transcript(rng, 3, 3, tpl)  # task regime, cut on the answer
+    if kind == "check_compete":
+        return B.compete_transcript(rng, 3, tpl, (1, 7))
+    return B.chain_transcript(rng, 6, 3, tpl)  # budget-binding (S > N = 5)
+
+
+@pytest.mark.parametrize("kind", ["decision", "check", "check_compete", "forced"])
+def test_prompt_arm_states_the_target_on_every_gate_b_row_kind(kind):
+    """Review 4: Gate B may pick p_call, p_check, p_check_compete or p_forced; the prompting arm (exp12 pick's dev
+    anchor and the confirm arm) adds ARM_NOTE after the last tool result on each, as make_item(arm_target) renders it,
+    and the neutral rows get the same added words (prompts.insertion)."""
+    from curveline.prompts import insertion
+
+    tr = _arm_transcript(kind)
+    it = B.make_item(tr, 5, "stated", item_id="x", meta={}, readout=kind, seed=1)
+    arm = B.prompt_arm(it, 2)
+    ref = B.make_item(tr, 5, "stated", item_id="x", meta={}, readout=kind, arm_target=2, seed=1)
+    assert arm.msgs == ref.msgs and arm.tools == ref.tools and arm.read == ref.read == it.read
+    assert {k: v for k, v in arm.levels.items() if k != "len_approx"} == {
+        k: v for k, v in ref.levels.items() if k != "len_approx"}  # fmt: skip
+    assert arm.levels["r_target"] == 2 and arm.meta["arm"] == "prompt" and arm.meta["eval_only"]
+    note = "\n\n" + B.ARM_NOTE.format(t=2)
+    changed = [j for j, (a, b) in enumerate(zip(it.msgs, arm.msgs, strict=True)) if a != b]
+    last_tool = max(j for j, m in enumerate(it.msgs) if m["role"] == "tool")
+    assert changed == [last_tool] and arm.msgs[last_tool]["content"] == it.msgs[last_tool]["content"] + note
+    assert insertion(it, arm) == ("", note)
+    if kind == "forced":
+        assert arm.msgs[-1] == {"role": "user", "content": B.FORCED_QUESTION} and arm.read[0] == "question"
+    else:
+        assert arm.msgs[-1]["content"].endswith(note) and arm.read[0] == "decision"
+    if kind.startswith("check"):
+        assert arm.tools is not None and arm.tools[-1]["function"]["name"] == "verify"
+
+
+def test_prompt_arm_refuses_the_stated_left_question():
+    it = next(i for i in B.build(ALL, 0) if i.meta["readout"] == "stated_left")
+    with pytest.raises(ValueError, match="prompt arm needs"):
+        B.prompt_arm(it, 2)
+
+
+def test_digit_free_forms_render_every_gate_b_row_kind():
+    """Review 4: the number-token control re-renders every stated-cue row kind digit-free (decision, stated_left and
+    forced on budget-binding main chains; the optional and competing checks), read where its digit twin is read."""
+    items = B.build(ALL, 0)
+    free = [i for i in items if i.meta["cue_form"] != "digit"]
+    assert {i.meta["readout"] for i in free} == set(B.READOUTS)
+    for it in free:
+        tw = twin(items, it)
+        assert it.meta["cue"] == "stated" and it.meta["variant"] in ("chain", "compete") and it.meta["grid"] != "long"
+        assert tw.msgs[1:] == it.msgs[1:] and tw.read == it.read and tw.tools == it.tools
+        assert not re.search(r"\d", it.msgs[0]["content"])
+        if it.meta["readout"] in ("check", "check_compete"):
+            assert it.msgs[0]["content"].endswith(B.CHECK_NOTE if it.meta["readout"] == "check" else B.COMPETE_NOTE)
+    assert not [i for i in free if i.meta["regime"] == "task" and i.meta["readout"] != "check"]
+    old = B.build({**ALL, "readouts": ["decision", "stated_left"]}, 0)  # decision-only specs: the same items as before
+    assert {i.id for i in old if i.meta["cue_form"] != "digit"} == {
+        i.id for i in free if i.meta["readout"] in ("decision", "stated_left")}  # fmt: skip

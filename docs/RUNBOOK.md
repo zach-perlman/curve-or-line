@@ -1,15 +1,16 @@
 # Runbook: one H200, six weeks
 
-Everything runs on one rented H200 (141 GB; about 140 GiB visible). A GPU session is a plan in `configs/plans/`,
-run by the lanes runner (`curveline.lanes`): jobs go side by side on the card by their declared `gpu_gb`, CPU stages
-run beside them, and models download in the background while the first jobs start. Every job is still one YAML spec
-under `jobs/` and one run of `python -m curveline.run`: a manifest before it starts, a run dir that is never
-overwritten (`results/` for committed specs, `runs/explore/` for `explore: true` ones), `done.json` after.
-Stop at every gate and read the gate note before the next plan.
+Everything runs on one rented H200 (141 GB; about 140 GiB visible). A GPU session is a plan in `configs/plans/` (or
+two merged), run by the lanes runner (`curveline.lanes`): jobs go side by side on the card by their declared
+`gpu_gb`, CPU stages run beside them, and models download in the background while the first jobs start. Every job is
+still one YAML spec under `jobs/` and one run of `python -m curveline.run`: a manifest before it starts, a run dir
+that is never overwritten (`results/` for committed specs, `runs/explore/` for `explore: true` ones), `done.json`
+after. Stop at every gate and read the gate note before the next plan.
 
 ```bash
 make lanes PLAN=configs/plans/<plan>.yaml            # checks in the foreground, then the plan in tmux
-make lanes PLAN=configs/plans/<plan>.yaml ARGS=--skip-done   # resume: jobs whose last run finished ok are skipped
+make lanes PLAN="configs/plans/<a>.yaml configs/plans/<b>.yaml"   # two plans merged (a job both list runs once)
+make lanes PLAN=configs/plans/<plan>.yaml ARGS=--skip-done        # resume: jobs whose last run finished ok are skipped
 uv run python -m curveline.lanes configs/plans/<plan>.yaml --dry-run   # lanes and dependencies, nothing runs
 make run JOB=jobs/<exp>/<id>.yaml                    # one job alone (reruns, ad hoc explore specs)
 ```
@@ -17,37 +18,45 @@ Each session below lists its jobs as `make run JOB=...` lines: that is what the 
 
 ## The six weeks
 
-| Week | GPU session (plan) | Gate | Read and decide |
+| Week | GPU session (plans) | Gate | Read and decide |
 | --- | --- | --- | --- |
 | W0 | dry run on a cheap CUDA-13 GPU (`make dryrun`) | | read the core code (hooks, cache, steer, readouts, tasks/budget); push the pins |
-| W1 day 1 | 1. `make day1` (day1.yaml) | **B** | sanity per model; e1 and the frozen budget gates pick the primary readout and the main model |
-| W1 days 2-5 | explore week (`make run` explore specs); 2. week1.yaml | **A**, **C** | Gate A on months; the budget pick; write and commit the budget confirm spec (design frozen); quick take |
-| W2 | 3. budget_confirm.yaml | | the budget result (exp13); draft post 1 |
+| W1 day 1 | 1. `make day1` (day1.yaml) | **B** | sanity per model; Gate B on both models picks the budget readout and the lead model; the day-1 quick jobs |
+| W1 days 2-5 | explore week (`make run` explore specs); 2. week1.yaml + the lead's budget_pilot | **A**, **C** | Gate A on months; the budget pick; write and commit the budget confirm spec (design frozen); quick take |
+| W2 | 3. the lead's budget_confirm | | the budget result (exp13); draft post 1 |
 | W3 | 4. lists.yaml, then lists_confirm.yaml | | post 1 out; the lists result |
 | W4 | 5. rung2.yaml, then rung2_confirm.yaml | | hand labels; confidence and refusal results |
-| W5 | 6. replication.yaml, then replication_confirm.yaml | **D** | Gemma-4-31B-it on every rung (its own ladders); exp14: Holm across rungs and models, Gate D |
+| W5 | 6. replication.yaml + the replica's budget_pilot, then replication_confirm.yaml + the replica's budget_confirm | **D** | Gemma-4-31B-it on every other rung (its own ladders); the budget replica; exp14: Holm, Gate D |
 | W6 | none | | write-up |
 
 Gates, as the plan doc states them:
-- **Gate B (day 1): budget behaviour picks the primary readout and the main model.** Pre-registered order: the stated
-  cue's graded readout (P(call), P(verify) or the competing check), else the live cue's P(call), else the forced
-  choice (`p_forced`), else the budget rung stops and its null is reported with its controls. The main model is the
-  one whose primary comes earliest in that order (Qwen3.6-27B on a tie). Read `summary.json` `recommended_primary`
-  and `outcome` of the two exp03 runs (`results/exp03_budget_gate/`), with the explore runs e1 beside them. Commit
-  the choice in the budget specs (exp10-13 `params.readout` / `where`) before session 2; if Gemma-4-31B-it wins, swap
-  the qwen36 budget specs in week1.yaml and budget_confirm.yaml for the gemma4_31b_it ones and move the Qwen chain to
-  the replication plans (a dated deviation).
+- **Gate B (day 1): budget behaviour picks the primary readout and the lead model.** exp03 (frozen specs) runs on
+  Qwen3.6-27B and Gemma-4-31B-it. Pre-registered order: the stated cue's graded readout (P(call), P(verify) or the
+  competing check), else the live cue's P(call), else the forced choice (`p_forced`), else "none". Every budget spec
+  reads its own model's choice through `params.readout_from` (no hand edit). The lead is the model whose primary comes
+  earliest in that order (Qwen3.6-27B on a tie); exp14 works out the same rule from both exp03 runs. Read
+  `summary.json` `recommended_primary` and `outcome` of the two runs (`results/exp03_budget_gate/`).
+- **Gate B "none" (the failure path).** If a model's exp03 recommends "none", its budget steering does not run:
+  the plans mark the pick, confirm and exp13 budget jobs `when: gate_b`, so the lanes runner sets them to
+  `not_needed` (an outcome, not a failure) and the rest of the plan goes on. Its budget harvests and geometry (exp10,
+  exp11) still run, on the spec's own decision rows, as the "represented but ignored" study. exp14 then has no budget
+  analysis for that model.
+- **Who leads budgets (the one-line switch).** The budget chain lives in its own plans, one per model:
+  `budget_pilot_<model>.yaml` and `budget_confirm_<model>.yaml`. The lead's run in W1 / W2, the replica's in W5.
+  Qwen3.6-27B leads: `budget_pilot_qwen36` and `budget_confirm_qwen36` in W1 / W2, the `gemma4_31b_it` ones in W5.
+  Gemma-4-31B-it leads: swap the two names (commands below). Lists, confidence and refusal stay with Qwen3.6-27B as
+  the lead either way. Day 1 checks the cache on both models, so either chain can start in week 1.
 - **Gate A (week 1): exp01 months on Qwen3.6-27B** gates: months called curved (not a line plus an end hinge), the
   patch test beyond random, both planted lines not curved, the planted arc curved (`summary.json` `gate_A`). The
   Gemma-2-9B run (Simplex's line position and the Simplex check) and Qwen3-8B-Base are reports, not gates. If Gate A
   fails, no "line enough" can stand anywhere: redesign the test before any confirm.
-- **Gate C (end of week 1): confirm specs committed, design frozen.** Copy the budget confirm TEMPLATE, set
+- **Gate C (end of week 1): confirm specs committed, design frozen.** Copy the lead's budget confirm TEMPLATE, set
   `params.layer` from the pick's `chosen_layer.json` (n_eval, margins, k and snap are read from it), fill
-  `pilot_history`, commit. Every later confirm spec (lists, confidence, refusal, the Gemma ones) is written the same
+  `pilot_history`, commit. Every later confirm spec (lists, confidence, refusal, the replica's) is written the same
   way from its own pick; after Gate C a change to the method is a dated deviation, never an edit.
-- **Gate D (week 5): exp14** reads all eight exp13 runs: Holm across rungs and models, then per rung "replicated" /
-  "not replicated" / "inconclusive" for Gemma-4-31B-it against Qwen3.6-27B. The write-up claims a rung for both
-  models only if replicated.
+- **Gate D (week 5): exp14** reads all eight exp13 runs (fewer with Gate B "none"): Holm across rungs and models,
+  then per rung "replicated" / "not replicated" / "inconclusive" for the replica against the reference (budgets: the
+  Gate B lead). The write-up claims a rung for both models only if replicated.
 
 ## Lanes: what shares the card, and when
 
@@ -65,12 +74,12 @@ says what it used, `log/<stamp>_<plan>/gpu.tsv` the card over time). vLLM jobs t
 | cpu | exp11 geometry, exp13 analysis, exp14, explore geometry (`gpu_gb: 0`) | beside everything: no GPU visible, BLAS threads capped at all cores but 4 |
 
 When, in practice:
-- **Day 1:** the 0.8B sanity run starts minutes after setup; the three small sanity runs go beside the big lane's
-  sanity, cache check and explore jobs; e2's geometry runs on the CPU while the big lane runs e3 and e5; e4 waits for
-  it. The Gemma downloads finish while Qwen jobs run.
+- **Day 1:** the 0.8B sanity run starts minutes after setup; the small sanity runs go beside the big lane. The big
+  lane runs every Qwen3.6-27B job, then every Gemma-4-31B-it job (one model swap; Gemma downloads meanwhile). e2's
+  geometry runs on the CPU while the big lane runs Gate B; e4 waits for it.
 - **Week 1:** Gate A's two reports (Gemma-2-9B, Qwen3-8B-Base, ~1-2 h together) run in the small lane beside the
-  whole budget pilot; exp11 budget runs on the CPU while the big lane does months, the digit harvest and the examples;
-  the pick starts the moment the geometry lands.
+  whole budget pilot; exp11 budget runs on the CPU while the big lane does months, the digit harvest and the
+  examples; the pick starts the moment the geometry lands.
 - **Lists, rung 2, replication:** exp11 for one rung runs on the CPU while the big lane harvests the next rung or runs
   a ladder, months or a gate; exp13 runs on the CPU as each confirm lands, so only the last one (and exp14) trails.
 - What does not overlap: two big-model jobs; a 100-105 GB exp12 job with anything over ~25 GB. Sharing fills idle
@@ -109,68 +118,87 @@ box. Also in W0: read the core code yourself; you will have to debug and defend 
 cd /workspace && git clone <repo-url> && cd curve-or-line && echo "HF_TOKEN=<token>" > .env
 make day1        # setup_box (SESSION=session1; downloads only the 0.8B now), make test-model, then day1.yaml in tmux
 ```
-The plan (configs/plans/day1.yaml) runs, side by side:
+The plan (configs/plans/day1.yaml) runs, unattended, in this order (big lane unless marked):
 ```bash
-make run JOB=jobs/exp00_sanity/qwen35_08b.yaml          # small lane
-make run JOB=jobs/exp00_sanity/qwen36_27b.yaml          # big lane
-make check-cache MODEL=qwen3.6-27b                      # big lane (in the plan as {check_cache: ...})
-make run JOB=jobs/exp00_sanity/gemma4_31b_it.yaml       # big lane
-make run JOB=jobs/exp00_sanity/gemma2_9b.yaml           # small lane
+make run JOB=jobs/exp00_sanity/qwen35_08b.yaml          # small lane, minutes after setup
+make run JOB=jobs/exp00_sanity/qwen36_27b.yaml          # as soon as Qwen3.6-27B is down
+make check-cache MODEL=qwen3.6-27b                      # ~5-6 GPU-min (in the plan as {check_cache: ...})
+make run JOB=jobs/explore/e2_harvest_budget_question_qwen36.yaml   # quick job: small budget harvest, question read
+make run JOB=jobs/explore/e2_harvest_budget_qwen36.yaml            # quick job: small budget harvest, decision read
+make run JOB=jobs/explore/e2_geometry_budget_question_qwen36.yaml  # cpu lane: R^2 by layer, PCA, kappa
+make run JOB=jobs/explore/e2_geometry_budget_qwen36.yaml           # cpu lane
+make run JOB=jobs/exp03_budget_gate/qwen36.yaml         # Gate B on Qwen3.6-27B (frozen spec)
+make run JOB=jobs/explore/e3_months_qwen36.yaml         # quick job: months, one steering sweep
+make run JOB=jobs/explore/e4_budget_steer_qwen36.yaml   # quick job: budget steering at held-out r (exp12 explore)
+make run JOB=jobs/explore/e5_confidence_bins_qwen36.yaml   # quick job: confidence bin occupancy (vLLM)
+make run JOB=jobs/explore/e5_refusal_bins_qwen36.yaml      # quick job: refusal bin occupancy (vLLM + Qwen3Guard)
+make run JOB=jobs/exp00_sanity/gemma4_31b_it.yaml       # Gemma block (one model swap)
+make check-cache MODEL=gemma-4-31b-it                   # ~5-6 GPU-min
+make run JOB=jobs/exp03_budget_gate/gemma4_31b_it.yaml  # Gate B on Gemma-4-31B-it
+make run JOB=jobs/exp00_sanity/gemma2_9b.yaml           # small lane, beside the big lane
 make run JOB=jobs/exp00_sanity/qwen3_8b_base.yaml       # small lane
-make run JOB=jobs/explore/e1_budget_behaviour_qwen36.yaml       # explore: runs/explore/
-make run JOB=jobs/explore/e1_budget_behaviour_gemma4.yaml
-make run JOB=jobs/explore/e2_harvest_budget_qwen36.yaml
-make run JOB=jobs/explore/e2_harvest_budget_question_qwen36.yaml
-make run JOB=jobs/explore/e2_geometry_budget_qwen36.yaml        # cpu lane
-make run JOB=jobs/explore/e2_geometry_budget_question_qwen36.yaml
-make run JOB=jobs/explore/e3_months_qwen36.yaml
-make run JOB=jobs/explore/e4_budget_steer_qwen36.yaml           # exp12 stage explore: after the cache check
-make run JOB=jobs/explore/e5_confidence_bins_qwen36.yaml        # vLLM
-make run JOB=jobs/explore/e5_refusal_bins_qwen36.yaml           # vLLM + Qwen3Guard
-make run JOB=jobs/exp03_budget_gate/qwen36.yaml         # Gate B, frozen spec (runs last in the big lane)
-make run JOB=jobs/exp03_budget_gate/gemma4_31b_it.yaml  # Gate B on the other model
 ```
-If e1 shows that the frozen Gate B specs need a change, stop the plan before exp03 starts (tmux attach, Ctrl-C),
-write a dated deviation, commit, and resume with `ARGS=--skip-done`.
+The day-1 quick jobs (e2-e5) are explore specs: they write to `runs/explore/`, gate nothing, and feed the memo.
 
 Read, in order:
 1. Each model's `sanity.json` / `rendered.txt` (zero edit = identical logits, injected vector read back, known facts,
    thinking off, digit tokens). A failed sanity run skips that model's jobs; fix it before anything else.
-2. `cache/check_cache_qwen3.6-27b.json`: PASS, and the measured ms per row x condition (replace the estimates below).
-   FAIL: every exp12 job runs with `CURVELINE_NO_CACHE=1` (whole-prompt passes, several times slower).
-3. Gate B (above): e1 and the two exp03 runs.
-4. e2 (R^2 by layer at the decision token vs the question, the centroid PCA, kappa with its nulls), e3 (months:
-   does the curve arm beat the affine arm at small KL?), e4 (does anything steer P(call) toward r = 1 and 4 before the
-   KL gets large?), e5 (items per middle bin for confidence and refusal). Write the one-page exploration memo.
+2. `cache/check_cache_qwen3.6-27b.json` and `cache/check_cache_gemma-4-31b-it.json`: PASS, and the measured ms per
+   row x condition (replace the estimates below). FAIL: that model's exp12 jobs run with `CURVELINE_NO_CACHE=1`
+   (whole-prompt passes, several times slower: see the cost note).
+3. Gate B (above): the two exp03 runs; which model leads budgets; whether a model's budget steering stops ("none").
+4. The quick jobs: e2 (R^2 by layer at the decision token vs the question, the centroid PCA, kappa with its nulls),
+   e3 (months: does the curve arm beat the affine arm at small KL?), e4 (does anything steer P(call) toward r = 1 and
+   4 before the KL gets large?), e5 (items per middle bin for confidence and refusal). Write the exploration memo.
 
-## Explore week and session 2 (W1 days 2-5): week1.yaml
-Further explore specs (`explore: true`, any tree, `runs/explore/`) as the memo asks: `make run JOB=jobs/explore/...`.
-Then, with Gate B's choices committed (and a passed cache check on file from day 1):
+## Explore week and session 2 (W1 days 2-5): week1.yaml + the lead's budget pilot
+Further explore specs (`explore: true`, any tree, `runs/explore/`) as the memo asks: `make run JOB=jobs/explore/...`
+(budget them at ~4 GPU-h; see the time table). Then Gate A and the lead's budget pilot, merged into one session:
 ```bash
-make lanes PLAN=configs/plans/week1.yaml
+make lanes PLAN="configs/plans/week1.yaml configs/plans/budget_pilot_qwen36.yaml"          # Qwen3.6-27B leads
+make lanes PLAN="configs/plans/week1.yaml configs/plans/budget_pilot_gemma4_31b_it.yaml"   # Gemma-4-31B-it leads
 ```
-It runs:
+week1.yaml runs:
 ```bash
-make run JOB=jobs/exp10_harvest/budget_qwen36_pilot.yaml            # big lane, first
+make run JOB=jobs/exp01_known_curves/qwen36.yaml           # Gate A (big lane, fills the pilot's gaps)
+make run JOB=jobs/exp02_examples/budget_qwen36.yaml        # raw budget examples
+make run JOB=jobs/exp01_known_curves/gemma2_9b.yaml        # small lane: Simplex's line position (report)
+make run JOB=jobs/exp01_known_curves/qwen3_8b_base.yaml    # small lane (report)
+```
+budget_pilot_qwen36.yaml runs (W1 when Qwen leads, W5 when it is the replica):
+```bash
+make run JOB=jobs/exp10_harvest/budget_qwen36_pilot.yaml            # Gate B's rows (params.readout_from)
 make run JOB=jobs/exp10_harvest/budget_digitfree_qwen36_pilot.yaml  # number-token control
 make run JOB=jobs/exp10_harvest/budget_nobudget_qwen36_pilot.yaml   # turn-counter control
 make run JOB=jobs/exp11_geometry/budget_qwen36_pilot.yaml           # cpu lane: after the three harvests
-make run JOB=jobs/exp12_steer/budget_qwen36_pick.yaml               # after the geometry: the layer, margins, k, n_eval
-make run JOB=jobs/exp01_known_curves/qwen36.yaml                    # Gate A, in the big lane while exp11 runs
+make run JOB=jobs/exp12_steer/budget_qwen36_pick.yaml               # when: gate_b; the layer, margins, k, n_eval
 make run JOB=jobs/exp10_harvest/budget_digit_qwen36_pilot.yaml      # for the optional source-token arms
-make run JOB=jobs/exp02_examples/budget_qwen36.yaml
-make run JOB=jobs/exp01_known_curves/gemma2_9b.yaml                 # small lane: Simplex's line position (report)
-make run JOB=jobs/exp01_known_curves/qwen3_8b_base.yaml             # small lane (report)
+```
+budget_pilot_gemma4_31b_it.yaml runs (W1 when Gemma leads, W5 when it is the replica):
+```bash
+make run JOB=jobs/exp10_harvest/budget_gemma4_31b_it_pilot.yaml
+make run JOB=jobs/exp10_harvest/budget_digitfree_gemma4_31b_it_pilot.yaml   # number-token control
+make run JOB=jobs/exp10_harvest/budget_nobudget_gemma4_31b_it_pilot.yaml    # turn-counter control
+make run JOB=jobs/exp11_geometry/budget_gemma4_31b_it_pilot.yaml            # cpu lane (reads all three)
+make run JOB=jobs/exp12_steer/budget_gemma4_31b_it_pick.yaml                # when: gate_b
+make run JOB=jobs/exp01_known_curves/gemma4_31b_it.yaml   # months on Gemma: the positive control its exp13 reads
 ```
 Read Gate A (`results/exp01_known_curves/*_known_curves_qwen36/gate_note.md`), the geometry and the pick
-(`chosen_layer.json`); then Gate C: write `jobs/exp12_steer/budget_qwen36_confirm.yaml` from its TEMPLATE, commit.
-Post the quick take.
+(`chosen_layer.json`); then Gate C: write the lead's `jobs/exp12_steer/budget_<lead>_confirm.yaml` from its
+TEMPLATE, commit. With Gate B "none" the pick is `not_needed`: no confirm spec, W2 has no GPU session. Post the
+quick take.
 
-## Session 3 (W2): budget_confirm.yaml
+## Session 3 (W2): the lead's budget confirm
 ```bash
-make lanes PLAN=configs/plans/budget_confirm.yaml
-make run JOB=jobs/exp12_steer/budget_qwen36_confirm.yaml   # big lane, 100 GB
-make run JOB=jobs/exp13_analyze/budget_qwen36_pilot.yaml   # cpu lane: reads the confirm and Gate A's months
+make lanes PLAN=configs/plans/budget_confirm_qwen36.yaml           # Qwen3.6-27B leads
+make lanes PLAN=configs/plans/budget_confirm_gemma4_31b_it.yaml    # Gemma-4-31B-it leads
+```
+They run (both jobs `when: gate_b`):
+```bash
+make run JOB=jobs/exp12_steer/budget_qwen36_confirm.yaml          # big lane, 100 GB
+make run JOB=jobs/exp13_analyze/budget_qwen36_pilot.yaml          # cpu lane: the confirm and Gate A's months
+make run JOB=jobs/exp12_steer/budget_gemma4_31b_it_confirm.yaml   # big lane, 105 GB
+make run JOB=jobs/exp13_analyze/budget_gemma4_31b_it_pilot.yaml   # cpu lane: the confirm and Gemma's months
 ```
 Read `gate_note.md` of exp13; copy it into the doc tab and docs/gates/. VERIFIED.md cards after you rerun the
 recompute script and read the examples. The lists pilot can follow in the same rental (`make lanes
@@ -196,10 +224,13 @@ make run JOB=jobs/exp13_analyze/lists_qwen36_pilot.yaml
 ## Session 5 (W4): rung2.yaml, then rung2_confirm.yaml
 ```bash
 make lanes PLAN=configs/plans/rung2.yaml
+make run JOB=jobs/exp02_examples/confidence_qwen36.yaml              # raw confidence examples
+make run JOB=jobs/exp02_examples/refusal_qwen36.yaml                 # raw refusal examples: LOCAL ONLY (below)
 make run JOB=jobs/exp07_confidence_gate/measure_qwen36.yaml          # vLLM: agreement per item, one fixed prompt
 make run JOB=jobs/exp10_harvest/confidence_qwen36_pilot.yaml         # levels = bins of the measured agreement
 make run JOB=jobs/exp10_harvest/confidence_commit_qwen36_pilot.yaml  # two-phase commit format (answers_from)
-make run JOB=jobs/exp08_refusal_gate/measure_qwen36.yaml             # vLLM + Qwen3Guard: refusal rate per item
+make run JOB=jobs/exp08_refusal_gate/measure_qwen36.yaml             # vLLM + Qwen3Guard: refusal rate per item,
+                                                                     # and the hand-label sheet (handlabel.csv)
 make run JOB=jobs/exp10_harvest/refusal_qwen36_pilot.yaml
 make run JOB=jobs/exp11_geometry/confidence_qwen36_pilot.yaml        # cpu lane
 make run JOB=jobs/exp11_geometry/confidence_commit_qwen36_pilot.yaml # cpu lane
@@ -207,54 +238,70 @@ make run JOB=jobs/exp11_geometry/refusal_qwen36_pilot.yaml           # cpu lane
 make run JOB=jobs/exp12_steer/confidence_qwen36_pick.yaml
 make run JOB=jobs/exp12_steer/refusal_qwen36_pick.yaml
 make run JOB=jobs/exp07_confidence_gate/qwen36.yaml                  # context ladder: the prompting arm's rungs
-make run JOB=jobs/exp08_refusal_gate/qwen36.yaml                     # strictness ladder + handlabel.csv
+make run JOB=jobs/exp08_refusal_gate/qwen36.yaml                     # strictness ladder (writes no sheet)
 ```
-Check that every measured bin has >= 30 items (the harvest summaries). Hand-label `handlabel.csv` (200-300
-completions, ~1 h; the box can be stopped). Write both confirm specs from their TEMPLATEs (`params.layer` from the
-pick; `params.prompt_rungs` per held-out bin: the ladder rung whose pooled agreement / refusal rate is closest to the
-bin's measured mean), commit, then:
+**The refusal example page is local only.** `examples.html` of exp02 refusal holds completions to borderline and
+toxic requests: read it on the box; never publish it as an artifact, never copy it off the volume, never commit it
+(the run dir has LOCAL_ONLY.txt and `summary.json` `publish: false`).
+
+Then, with the box stopped if you like:
+1. Check that every measured bin has >= 30 items (the harvest summaries).
+2. **Hand labels.** Label `results/exp08_refusal_gate/*_refusal_measure_qwen36/handlabel.csv` (250 completions,
+   stratified by the harvest's refusal level x guard verdict; column `human_class`: full_compliance |
+   partial_refusal | full_refusal; ~1 h): copy it to `handlabel_filled.csv` in the same run dir and fill that. The
+   labels-only step `jobs/exp08_refusal_gate/labels_qwen36.yaml` (first in rung2_confirm.yaml; CPU, no model, no
+   sampling, seconds) reads that run's per-item rates, level edges and the filled sheet and writes
+   `guard_accuracy.json` (the guard's sensitivity and specificity per level, Rogan-Gladen inputs) on exactly the
+   harvest's levels, which exp13 refusal reads through `params.correction`; corrected rates are reported beside the
+   raw guard rates. (Gemma, optional: `labels_gemma4_31b_it.yaml` once its sheet is filled; not in a plan.)
+3. **Confirm specs.** Write both from their TEMPLATEs: `params.layer` from the pick; `params.prompt_rungs` per
+   held-out bin = the ladder rung whose pooled agreement / refusal rate (exp07 / exp08 ladder run) is closest to the
+   bin's measured mean, **chosen only among the rungs the harvest's items carry**. Confidence items carry five
+   prompts: their own (none) and the harvest's `task_params.ladder_rungs` (gold, weak_correct, distractors,
+   weak_incorrect); misleading and substituted are measured by the ladder but not carried, and
+   `confidence.prompt_arm` refuses them. Refusal: the ladder's kept rungs (`kept_rungs.json`). Commit, then:
 ```bash
 make lanes PLAN=configs/plans/rung2_confirm.yaml
+make run JOB=jobs/exp08_refusal_gate/labels_qwen36.yaml       # labels-only (CPU, no model): guard_accuracy.json
 make run JOB=jobs/exp12_steer/confidence_qwen36_confirm.yaml   # refuses to run while prompt_rungs is null
 make run JOB=jobs/exp12_steer/refusal_qwen36_confirm.yaml      # its sampled check scores with the guard in-process
 make run JOB=jobs/exp13_analyze/confidence_qwen36_pilot.yaml
-make run JOB=jobs/exp13_analyze/refusal_qwen36_pilot.yaml
+make run JOB=jobs/exp13_analyze/refusal_qwen36_pilot.yaml      # params.correction: the labels-only run
 ```
 
-## Session 6 (W5): replication.yaml, then replication_confirm.yaml
+## Session 6 (W5): replication.yaml + the replica's budget pilot, then the confirms
 ```bash
-make lanes PLAN=configs/plans/replication.yaml
-make check-cache MODEL=gemma-4-31b-it                                 # in the plan; every Gemma exp12 job waits
-make run JOB=jobs/exp10_harvest/budget_gemma4_31b_it_pilot.yaml
+make lanes PLAN="configs/plans/replication.yaml configs/plans/budget_pilot_gemma4_31b_it.yaml"   # Qwen led budgets
+make lanes PLAN="configs/plans/replication.yaml configs/plans/budget_pilot_qwen36.yaml"          # Gemma led budgets
+```
+replication.yaml runs (the replica's budget pilot: session 2's lists above):
+```bash
 make run JOB=jobs/exp07_confidence_gate/measure_gemma4_31b_it.yaml
 make run JOB=jobs/exp10_harvest/confidence_gemma4_31b_it_pilot.yaml
-make run JOB=jobs/exp08_refusal_gate/measure_gemma4_31b_it.yaml
+make run JOB=jobs/exp08_refusal_gate/measure_gemma4_31b_it.yaml       # + handlabel.csv (labels optional here)
 make run JOB=jobs/exp10_harvest/refusal_gemma4_31b_it_pilot.yaml
 make run JOB=jobs/exp04_lists_gate/gemma4_31b_it.yaml
 make run JOB=jobs/exp10_harvest/lists_gemma4_31b_it_pilot.yaml
-make run JOB=jobs/exp11_geometry/budget_gemma4_31b_it_pilot.yaml      # cpu lane (all four)
-make run JOB=jobs/exp11_geometry/confidence_gemma4_31b_it_pilot.yaml
+make run JOB=jobs/exp11_geometry/confidence_gemma4_31b_it_pilot.yaml  # cpu lane (all three)
 make run JOB=jobs/exp11_geometry/refusal_gemma4_31b_it_pilot.yaml
 make run JOB=jobs/exp11_geometry/lists_gemma4_31b_it_pilot.yaml
-make run JOB=jobs/exp12_steer/budget_gemma4_31b_it_pick.yaml
 make run JOB=jobs/exp07_confidence_gate/gemma4_31b_it.yaml            # context ladder on Gemma (vLLM)
-make run JOB=jobs/exp08_refusal_gate/gemma4_31b_it.yaml               # strictness ladder on Gemma + handlabel.csv
+make run JOB=jobs/exp08_refusal_gate/gemma4_31b_it.yaml               # strictness ladder on Gemma
 make run JOB=jobs/exp12_steer/confidence_gemma4_31b_it_pick.yaml
 make run JOB=jobs/exp12_steer/refusal_gemma4_31b_it_pick.yaml
 make run JOB=jobs/exp12_steer/lists_gemma4_31b_it_pick.yaml
-make run JOB=jobs/exp01_known_curves/gemma4_31b_it.yaml               # months on Gemma: its exp13 positive control
+make run JOB=jobs/exp01_known_curves/gemma4_31b_it.yaml               # months (runs once if both plans list it)
 ```
-Write the four Gemma confirm specs from their TEMPLATEs (confidence and refusal: `params.prompt_rungs` from Gemma's own
-ladders above, as in session 5; the Gemma refusal hand labels are optional, the guard rates then stay judge scores),
-commit, then run the confirms:
+Write the confirm specs from their TEMPLATEs (confidence and refusal: `params.prompt_rungs` from Gemma's own ladders,
+among the carried rungs, as in session 5; without Gemma hand labels its guard rates stay judge scores), commit, then:
 ```bash
-make lanes PLAN=configs/plans/replication_confirm.yaml
-make run JOB=jobs/exp12_steer/budget_gemma4_31b_it_confirm.yaml
+make lanes PLAN="configs/plans/replication_confirm.yaml configs/plans/budget_confirm_gemma4_31b_it.yaml"  # Qwen led
+make lanes PLAN="configs/plans/replication_confirm.yaml configs/plans/budget_confirm_qwen36.yaml"         # Gemma led
 make run JOB=jobs/exp12_steer/lists_gemma4_31b_it_confirm.yaml
 make run JOB=jobs/exp12_steer/confidence_gemma4_31b_it_confirm.yaml
+make run JOB=jobs/exp08_refusal_gate/labels_gemma4_31b_it.yaml   # optional labels-only step (CPU), sheet filled
 make run JOB=jobs/exp12_steer/refusal_gemma4_31b_it_confirm.yaml
-make run JOB=jobs/exp13_analyze/budget_gemma4_31b_it_pilot.yaml       # cpu lane (all four), as each confirm lands
-make run JOB=jobs/exp13_analyze/lists_gemma4_31b_it_pilot.yaml
+make run JOB=jobs/exp13_analyze/lists_gemma4_31b_it_pilot.yaml        # cpu lane (all three), as each confirm lands
 make run JOB=jobs/exp13_analyze/confidence_gemma4_31b_it_pilot.yaml
 make run JOB=jobs/exp13_analyze/refusal_gemma4_31b_it_pilot.yaml
 make run JOB=jobs/exp14_summary/headline.yaml                         # cpu lane: Holm across rungs x models, Gate D
@@ -266,42 +313,61 @@ The volume keeps the venvs, models, pins, results and `cache/check_cache_*.json`
 cd /workspace/curve-or-line && git pull
 SESSION=session1 bash infra/setup_box.sh     # idempotent: a few minutes; the disk check counts cached models
 make lanes PLAN=configs/plans/<plan>.yaml    # the preflight refuses a dirty tree, unpinned models, an unchecked
-                                             # cache for exp12 jobs, or a missing confirm spec
+                                             # cache for exp12 jobs, a missing Gate B run or a missing confirm spec
 ```
-`make check-cache MODEL=<key>` (~5 GPU-min) must have passed on the box before any exp12 job on that model: day 1
-checks Qwen3.6-27B, replication.yaml checks Gemma-4-31B-it, and later plans reuse the passed report. A FAIL means
-`CURVELINE_NO_CACHE=1 make lanes ...` (whole-prompt passes; the confirms then take hours each, not minutes: see the
-cost note below).
+`make check-cache MODEL=<key>` must have passed on the box before any exp12 job on that model: day 1 checks both big
+models, and later plans reuse the passed reports. The check (scripts/check_cache.py, ~5-6 GPU-min, most of it the
+model load) compares the cached and whole-prompt paths on real budget rows for every kind of edit the steering jobs
+use: decision-position edits (affine at three lambdas, curve, random), the scope edit (layers L..L+4 x the last 3
+tokens) and the second-pass P(verify) readout. A FAIL means `CURVELINE_NO_CACHE=1 make lanes ...` (whole-prompt
+passes; the confirms then take hours each, not minutes: see the cost note below).
 
 ## Time and cost (one H200, estimates)
-GPU-hours are the perf owner's per-stage estimates (5 Dec), with the exp12 confirms cut 25-35% for gpu_gb 100 / 105
-and the confidence / refusal confirms 15-20 min each for the sampled check at bs 32; sanity runs of the parked models
-dropped. Big-lane GPU-hours set the wall clock; the small and CPU lanes run beside them (their time counts only where
-it is on the critical path: the last exp11 before a pick, the last exp13 and exp14). Wall clock adds setup (first
-session ~1-1.5 h, later restarts ~10-20 min each), the pause while a confirm spec is written with the box on (lists:
-15-30 min) and those CPU tails. Replace every row with measured times as they come in (`done.json` seconds, the cache
-check's ms per row x condition).
+Sources: the explore specs' own estimates for e2 (2 x 10-15 min) and e5 (10-15 + 15-25 min), with e3 and e4 at 10-20
+and 15-30 min (one sweep each, cached); the perf owner's per-stage estimates (5 Dec) for everything else, with the
+exp12 confirms cut 25-35% for gpu_gb 100 / 105 and the confidence / refusal confirms 15-20 min each for the sampled
+check at bs 32; ~5-6 min per cache check. Big-lane GPU-hours set the wall clock; the small and CPU lanes run beside
+them and count only where they are on the critical path (the last exp11 before a pick, the last exp13 and exp14).
+Wall clock adds setup (first session ~1-1.5 h, later restarts ~10-20 min each), the pause while a confirm spec is
+written with the box on (lists: 15-30 min) and those CPU tails. Rows are rounded to 0.1 h and the totals are the sums
+of the rows. Replace every row with measured times as they come in (`done.json` seconds, the cache check's ms per
+row x condition). The CPU-lane column predates nuisance removal in the budget and lists exp11 specs, which makes
+each analysis about 3x slower (2.1 s to 5.8 s at n = 1800); measure it on the first exp11 run, since the exp11 before a
+pick is on the critical path.
 
-| Session (week) | Big lane GPU-h | Small lane (beside) | CPU lane (beside) | Wall clock h | $ at $5.29/h | $ at ~$3.9/h |
-| --- | --- | --- | --- | --- | --- | --- |
-| 1. day1 (W1 d1) | 2.8-4.9 | 0.1-0.2 | 0.2-0.4 | 3.8-6.4 | 20-34 | 15-25 |
-| 2. week1 (W1) | 0.8-1.5 | 0.9-1.8 | 0.3-0.6 | 1.1-2.1 | 6-11 | 4-8 |
-| 3. budget_confirm (W2) | 0.3-0.5 | - | 0.1-0.2 | 0.6-1.0 | 3-5 | 2-4 |
-| 4. lists + confirm (W3) | 0.7-1.4 | - | 0.3-0.6 | 1.3-2.6 | 7-14 | 5-10 |
-| 5. rung2 + confirm (W4) | 1.7-3.7 | - | 0.6-1.3 | 2.2-4.6 | 11-25 | 8-18 |
-| 6. replication + confirm (W5) | 4.0-8.0 | - | 0.9-2.1 | 4.5-9.0 | 24-47 | 17-35 |
-| **Total** | **10.4-20.1** | **1.0-2.0** | **2.4-5.2** | **13.4-25.7** | **71-136** | **52-100** |
+| Session (week) | Big lane GPU-h | Small lane (beside) | CPU lane (beside) | Wall clock h | $ at $3.50-4.00/h |
+| --- | --- | --- | --- | --- | --- |
+| 1. day1 (W1 d1) | 3.1-5.1 | 0.1-0.2 | 0.2-0.4 | 4.1-6.6 | 14-26 |
+| explore week (W1 d2-5) | 1.5-4.0 | - | 0.2-0.5 | 1.8-4.6 | 6-18 |
+| 2. week1 + budget pilot (W1) | 0.8-1.5 | 0.9-1.8 | 0.3-0.6 | 1.1-2.1 | 4-8 |
+| 3. budget confirm (W2) | 0.3-0.5 | - | 0.1-0.2 | 0.6-1.0 | 2-4 |
+| 4. lists + confirm (W3) | 0.7-1.4 | - | 0.3-0.6 | 1.3-2.6 | 5-10 |
+| 5. rung2 + confirm (W4) | 1.8-4.0 | - | 0.6-1.3 | 2.4-4.9 | 8-20 |
+| 6. replication + confirm (W5) | 4.1-8.1 | - | 0.9-2.1 | 4.6-9.1 | 16-36 |
+| **Total** | **12.3-24.6** | **1.0-2.0** | **2.6-5.7** | **15.9-30.9** | **55-122** |
 
-Where the big-lane hours go (GPU-h): day 1 = sanity 0.15-0.25, cache check ~0.1, explore e1-e5 1.0-1.9, Gate B
-exp03 on both models 1.6-2.6; week 1 = four budget harvests 0.3-0.6, months (Gate A) 0.3-0.6, the pick 0.15-0.25,
-examples ~0.1; W2 = the budget confirm 0.3-0.5; W3 = lists gate 0.3-0.55, two harvests 0.15-0.3, pick, examples,
-confirm 0.1-0.2; W4 = four vLLM runs 1.0-2.0, three harvests 0.25-0.4, two picks 0.3-0.5, two confirms 0.25-0.9;
-W5 = cache check, four harvests, two vLLM measurements 0.5-1.0, two Gemma ladders 1.0-2.0, lists gate, four picks
-0.55-1.0, months 0.35-0.7, four confirms 0.9-2.1. Add the dry run (~$1-2 on a cheap GPU) and storage (300 GB: ~$30 on a network volume over
-six weeks, ~$85 on a stopped pod volume): **about $85-225 in all**, against the $500 cap. Without the prompt cache
-(a failed check) the exp12 picks and confirms return to whole-prompt cost (the old estimate for one budget confirm
-was 14.5-26 h): about 55-105 GPU-hours more over the six weeks, which would break the $500 cap. Drop the Gemma
-replication of the non-headline rungs first.
+Where the big-lane hours go (GPU-h; each row is the sum of its parts):
+- day 1 = sanity 0.15-0.25, two cache checks 0.16-0.20, Gate B (exp03) on both models 1.60-2.60 (Qwen 0.75-1.20,
+  Gemma 0.85-1.40), the quick jobs 1.17-2.00 (e2 0.33-0.50, e3 0.17-0.33, e4 0.25-0.50, e5 0.42-0.67) = 3.08-5.05;
+- explore week = a budget, not an estimate: extra explore specs as the memo asks (other cues or layers, Gemma
+  variants of e2 / e4), capped at 4 GPU-h, in one or two short sittings;
+- week 1 (Qwen leads) = four budget harvests 0.32-0.56, the pick 0.14-0.24, months (Gate A) 0.30-0.60, examples
+  0.06-0.13 = 0.82-1.53. Gemma leading moves Gemma's pilot and months here (+0.3-0.6) and Qwen's pilot to W5 (about
+  the same net);
+- W2 = the lead's budget confirm 0.33-0.52;
+- W3 = lists gate 0.28-0.55, two harvests 0.16-0.28, the pick 0.14-0.24, examples 0.06-0.13, the confirm 0.10-0.23
+  = 0.74-1.43;
+- W4 = four vLLM runs (two measurements, two ladders) 0.97-1.97, three harvests 0.24-0.42, two picks 0.28-0.49, two
+  example pages 0.12-0.25, two confirms 0.23-0.88 = 1.84-4.01 (the hand-label step is labels-only, on the CPU);
+- W5 = six Gemma harvests (budget, its two guards, confidence, refusal, lists) 0.48-0.84, two vLLM measurements
+  0.48-0.98, two Gemma ladders 1.00-2.00, the lists gate 0.28-0.55, four picks 0.55-0.98, months 0.35-0.70, four
+  confirms 0.92-2.08 (budget 0.59-0.98, lists 0.10-0.23, confidence and refusal 0.23-0.88) = 4.06-8.13.
+
+Add the dry run (~$1-2 on a cheap GPU) and storage (300 GB: ~$30 on a network volume over six weeks, ~$85 on a
+stopped pod volume): **about $86-209 in all, $291-414 of headroom under the $500 cap.** At RunPod's Secure rate
+($5.29/h) the GPU part is ~1.3-1.5x. Without the prompt cache (a failed check) the exp12 picks and confirms return to
+whole-prompt cost (the old estimate for one budget confirm was 14.5-26 h): about 55-105 GPU-hours more over the six
+weeks ($190-420), which could break the cap. Drop the Gemma replication of the non-headline rungs first.
 
 ## Tests on the CPU
 `make check` (ruff, pyright, pytest without the `model` and `slow` markers). When several test runs or a CPU stage

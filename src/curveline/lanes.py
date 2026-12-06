@@ -39,6 +39,10 @@ passed on the box for that model first: put {check_cache: <model>, gpu_gb: 80} i
 wait for it and are skipped if it fails), or have cache/check_cache_<model>.json from an earlier session say passed.
 The preflight refuses an exp12 job with neither, unless CURVELINE_NO_CACHE=1 (whole-prompt passes; then the checks in
 the plan are skipped as not needed).
+Merged plans: `python -m curveline.lanes a.yaml b.yaml` (make lanes PLAN="a.yaml b.yaml") runs both as one plan;
+a job both list runs once. The session plans use it to swap the budget chain between the lead and the replica model.
+Conditions: `when: gate_b` on an entry skips the job as "not_needed" when its spec's params.readout_from (Gate B,
+an exp03 run) recommends no budget readout; its dependants go on (budget steering stops, the rest of the plan runs).
 A failed dependency or download skips the jobs that need it; everything else goes on. GPU jobs run with their torch
 allocator capped at gpu_gb (curveline.gpu), so one that outgrows its declaration fails alone. Each job is
 `python -m curveline.run <spec>`; its output goes to log/<stamp>_<plan>/<id>.log, and summary.json plus gpu.tsv
@@ -58,7 +62,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -74,9 +78,12 @@ PREFETCH_LIST = ROOT / "configs" / "prefetch.txt"
 BIG_GB = 40.0
 LANES = ("big", "small", "cpu")
 SANITY = "exp00_sanity"
-FINISHED_OK = ("ok", "done")  # "done": skipped by --skip-done because an earlier run finished ok
+FINISHED_OK = ("ok", "done", "not_needed")  # done: --skip-done found an earlier ok run; not_needed: its condition
+# (when) says the job has nothing to do (Gate B "none"), which is an outcome, not a failure: dependants go on
 PLAN_KEYS = {"session", "headroom_gb", "cpu_threads", "jobs"}
-ENTRY_KEYS = {"job", "after", "needs", "lane"}
+ENTRY_KEYS = {"job", "after", "needs", "lane", "when"}
+WHEN = ("gate_b",)  # entry conditions: "gate_b" = skip when the spec's params.readout_from (Gate B) recommends none
+GATE_B_NONE = (None, "none")
 CHECK_KEYS = {"check_cache", "gpu_gb", "after"}
 CACHED_EXPS = ("exp12_steer",)  # jobs that run on the prompt cache, so on a passed box check
 NO_CACHE = "CURVELINE_NO_CACHE"
@@ -144,16 +151,22 @@ class Job:
     lane: str
     needs: tuple[str, ...]  # model keys that must be downloaded first
     after: set[str] = field(default_factory=set)  # ids of plan jobs that must finish ok first
-    state: str = "waiting"  # waiting | running | ok | error | skipped | done
+    state: str = "waiting"  # waiting | running | ok | error | skipped | done | not_needed
     note: str = ""
     proc: Any = None
     log: Path | None = None
     started: float | None = None
     ended: float | None = None
+    when: str | None = None  # an entry condition (WHEN), checked when the job is otherwise ready
 
     @property
     def id(self) -> str:
         return self.spec.id
+
+    @property
+    def source(self) -> tuple[str, str]:
+        """What the job runs: its spec file, or the cache check's model (duplicates across merged plans collapse)."""
+        return (str(self.path), self.spec.model if isinstance(self.spec, CacheCheck) else "")
 
     def need_gb(self, card: gpu.Card, headroom_gb: float) -> float:
         return self.spec.gpu_gb if self.spec.gpu_gb is not None else card.total_gb - headroom_gb
@@ -161,12 +174,17 @@ class Job:
 
 @dataclass
 class Plan:
-    path: Path
+    path: Path  # the first plan file; `paths` lists every file merged into this plan
     session: str | None
     downloads: list[str]
     headroom_gb: float
     cpu_threads: int
     jobs: list[Job]
+    paths: list[Path] = field(default_factory=list)
+
+    @property
+    def name(self) -> str:
+        return "+".join(p.stem for p in self.paths or [self.path])
 
 
 def lane_of(spec: JobSpec | CacheCheck, table: dict[str, Model]) -> str:
@@ -202,14 +220,28 @@ def _expand(pattern: str, root: Path) -> list[Path]:
     return [path] if path.is_file() else []
 
 
-def load_plan(path: str | Path, root: Path = ROOT, table: dict[str, Model] | None = None) -> Plan:
-    """Read a plan, expand its globs, place every job in a lane and work out its dependencies."""
-    path = Path(path)
+def _read_plan(path: Path) -> dict[str, Any]:
     raw = yaml.safe_load(path.read_text()) or {}
     if not isinstance(raw, dict) or set(raw) - PLAN_KEYS or not raw.get("jobs"):
         raise ValueError(f"{path}: a plan is a mapping of {sorted(PLAN_KEYS)} with a non-empty jobs list")
+    return raw
+
+
+def load_plan(
+    path: str | Path | Sequence[str | Path], root: Path = ROOT, table: dict[str, Model] | None = None
+) -> Plan:
+    """Read a plan (or several, merged in order: the same session, the first file's headroom and threads; a job that
+    two files both list runs once), expand its globs, place every job in a lane and work out its dependencies."""
+    plan_paths = [Path(path)] if isinstance(path, str | Path) else [Path(p) for p in path]
+    raws = [_read_plan(p) for p in plan_paths]
+    sessions = {str(r["session"]) for r in raws if r.get("session")}
+    if len(sessions) > 1:
+        raise ValueError(f"merged plans name different sessions: {sorted(sessions)}")
+    raw = {**{k: v for r in reversed(raws) for k, v in r.items()}, "jobs": [e for r in raws for e in r["jobs"]]}
+    raw.update({k: raws[0][k] for k in ("headroom_gb", "cpu_threads") if k in raws[0]})
+    path = plan_paths[0]
     table = model_table(root / "configs" / "prefetch.txt") if table is None else table
-    session = raw.get("session")
+    session = next(iter(sessions), None)
     downloads = session_models(session, root / "configs" / "prefetch.txt") if session else []
     jobs: list[Job] = []
     for entry in raw["jobs"]:
@@ -235,7 +267,11 @@ def load_plan(path: str | Path, root: Path = ROOT, table: dict[str, Model] | Non
                 raise ValueError(f"{spec.id}: lane {lane!r} with gpu_gb {spec.gpu_gb} (cpu lane iff gpu_gb: 0)")
             runs_model = lane != "cpu" or spec.params.get("device") == "cpu"
             needs = [*([spec.model] if runs_model else []), *entry.get("needs", [])]
-            jobs.append(Job(p, spec, lane, tuple(dict.fromkeys(needs)), set(entry.get("after", []))))
+            when = entry.get("when")
+            if when is not None and when not in WHEN:
+                raise ValueError(f"{spec.id}: when must be one of {WHEN}, got {when!r}")
+            jobs.append(Job(p, spec, lane, tuple(dict.fromkeys(needs)), set(entry.get("after", [])), when=when))
+    jobs = _dedupe(jobs)
     ids = [j.id for j in jobs]
     if len(ids) != len(set(ids)):
         raise ValueError(f"{path}: a job id appears twice: {sorted({i for i in ids if ids.count(i) > 1})}")
@@ -257,7 +293,50 @@ def load_plan(path: str | Path, root: Path = ROOT, table: dict[str, Model] | Non
             raise ValueError(f"{j.id}: gpu_gb {j.spec.gpu_gb} leaves less than the headroom on the card")
     _check_acyclic(jobs)
     threads = int(raw.get("cpu_threads") or max(1, (os.cpu_count() or 2) - 4))
-    return Plan(path, session, downloads, float(raw.get("headroom_gb", 6)), threads, jobs)
+    return Plan(path, session, downloads, float(raw.get("headroom_gb", 6)), threads, jobs, plan_paths)
+
+
+def _dedupe(jobs: list[Job]) -> list[Job]:
+    """One job per source: a spec (or cache check) listed twice, e.g. by two merged plans, runs once, at its first
+    place, with the union of its entries' after / needs / when. Two different sources under one id stay, and fail."""
+    first: dict[tuple[str, str], Job] = {}
+    out: list[Job] = []
+    for j in jobs:
+        kept = first.get(j.source)
+        if kept is None:
+            first[j.source] = j
+            out.append(j)
+            continue
+        kept.after |= j.after
+        kept.needs = tuple(dict.fromkeys([*kept.needs, *j.needs]))
+        kept.when = kept.when or j.when
+    return out
+
+
+def resolve(pattern: str, root: Path) -> Path | None:
+    """An earlier run: the dir itself, or the newest match of a glob (from root) whose done.json says ok."""
+    path = root / pattern
+    if path.is_dir():
+        return path
+    for d in sorted((Path(p) for p in glob.glob(str(path))), reverse=True):
+        done = d / "done.json"
+        if done.exists() and io.read_json(done).get("status") == "ok":
+            return d
+    return None
+
+
+def gate_b(spec: JobSpec | CacheCheck, root: Path) -> tuple[str, str]:
+    """Gate B as the spec reads it (params.readout_from, an exp03 run): ("none" | "go" | "missing" | "n/a", why)."""
+    pattern = spec.params.get("readout_from")
+    if not pattern:
+        return "n/a", "no params.readout_from"
+    run = resolve(str(pattern), root)
+    if run is None:
+        return "missing", f"no finished Gate B run matches {pattern}"
+    rec = io.read_json(run / "summary.json").get("recommended_primary") or {}
+    if rec.get("readout") in GATE_B_NONE or rec.get("cue") in GATE_B_NONE:
+        return "none", f"Gate B ({run.name}) recommends no budget readout: budget steering stops"
+    return "go", f"Gate B ({run.name}): {rec.get('cue')} / {rec.get('readout')}"
 
 
 def _check_acyclic(jobs: list[Job]) -> None:
@@ -312,7 +391,7 @@ class Lanes:
     ) -> None:
         self.plan, self.root, self.smoke = plan, root, smoke
         stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-        self.log_dir = log_dir or root / "log" / f"{stamp}_{plan.path.stem}"
+        self.log_dir = log_dir or root / "log" / f"{stamp}_{plan.name}"
         self.query, self.popen, self.clock, self._out = query, popen, clock, out
         fetch = prefetch and bool(plan.downloads)  # without a session, every model is taken as downloaded
         self.queue = list(plan.downloads) if fetch else []
@@ -352,6 +431,13 @@ class Lanes:
                     f"{j.id}: the prompt cache is unchecked on {j.spec.model}: make check-cache MODEL={j.spec.model} "
                     f"(or add {{check_cache: {j.spec.model}, gpu_gb: 80}} to the plan, or set {NO_CACHE}=1)"
                 )
+        ids = [j.id for j in self.plan.jobs]
+        for j in self.plan.jobs:
+            made_here = references({"readout_from": j.spec.params.get("readout_from")}, ids)
+            if j.when == "gate_b" and not made_here:  # a Gate B run this plan makes is waited for, not checked
+                state, why = gate_b(j.spec, self.root)
+                if state == "missing" and not self.smoke:
+                    problems.append(f"{j.id}: {why} (run Gate B, exp03, first)")
         gpu_jobs = [j for j in self.plan.jobs if j.lane != "cpu"]
         card = self.query() if gpu_jobs else None
         if gpu_jobs and card is None:
@@ -388,6 +474,12 @@ class Lanes:
             ready = next((j for j in self.plan.jobs if j.lane == lane and self._ready(j)), None)
             if ready is None:
                 continue
+            if ready.when == "gate_b":
+                state, why = gate_b(ready.spec, self.root)
+                if state in ("none", "missing"):
+                    ready.state, ready.note = ("not_needed" if state == "none" else "skipped"), why
+                    self.say(f"{ready.state} {ready.lane} {ready.id}: {why}")
+                    continue
             if lane != "cpu":
                 if card is None:
                     continue
@@ -485,7 +577,7 @@ class Lanes:
 
     # --- the loop, interruption and the summary ------------------------------------------------------------------
     def run(self, poll_s: float = 10.0, sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:
-        self.say(f"plan {self.plan.path} -> {self.log_dir}")
+        self.say(f"plan {self.plan.name} -> {self.log_dir}")
         try:
             while self.step():
                 sleep(poll_s)
@@ -537,7 +629,7 @@ class Lanes:
                 }
             )
         out = {
-            "plan": str(self.plan.path),
+            "plan": [str(q) for q in self.plan.paths or [self.plan.path]],
             "hours": round((self.clock() - self.t0) / 3600, 2),
             "downloaded": sorted(self.downloaded),
             "failed_downloads": sorted(self.failed_downloads),
@@ -570,20 +662,21 @@ def _run_dir_from_log(log: Path | None) -> Path | None:
 
 def describe(plan: Plan) -> str:
     """The plan as the runner will schedule it (--dry-run)."""
-    lines = [f"plan {plan.path}: session {plan.session} ({', '.join(plan.downloads) or 'no downloads'}), headroom "
+    lines = [f"plan {plan.name}: session {plan.session} ({', '.join(plan.downloads) or 'no downloads'}), headroom "
              f"{plan.headroom_gb:g} GB, cpu_threads {plan.cpu_threads}"]  # fmt: skip
     for lane in LANES:
         lines.append(f"{lane}:")
         for j in (j for j in plan.jobs if j.lane == lane):
             gb = "whole card (no gpu_gb)" if j.spec.gpu_gb is None else f"{j.spec.gpu_gb:g} GB"
             mode = "explore" if j.spec.explore else "results"
+            mode += f" when {j.when}" if j.when else ""
             lines.append(f"  {j.id:40s} {j.spec.model:16s} {gb:>22s}  {mode:7s} after {sorted(j.after) or '-'}")
     return "\n".join(lines)
 
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="python -m curveline.lanes", description=(__doc__ or "").split("\n\n")[0])
-    ap.add_argument("plan", type=Path, help="configs/plans/<name>.yaml")
+    ap.add_argument("plan", type=Path, nargs="+", help="configs/plans/<name>.yaml (several: merged, in order)")
     ap.add_argument("--dry-run", action="store_true", help="print the lanes and dependencies; run nothing")
     ap.add_argument("--check", action="store_true", help="--dry-run plus the preflight checks (git, pins, GPU)")
     ap.add_argument("--skip-done", action="store_true", help="skip jobs whose newest run finished ok")

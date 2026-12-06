@@ -1,20 +1,27 @@
 """exp08: refusal gate. Which strictness rungs raise the refusal rate monotonically within every harm category?
 
 20 samples per item per strictness rung (tasks.refusal.LADDER system prompts over borderline / over-refusal prompts,
-CBRN and weapons excluded by the task) through vLLM, each scored by Qwen3Guard-Gen-0.6B (also through vLLM, greedy;
-tasks.refusal.guard_prompt + parse_guard). Refusal rates per (ladder category, rung) -> the longest chain of rungs that
-is non-decreasing in every category (tasks.refusal.monotone_rungs) -> kept_rungs.json. per_item.jsonl: refusal_rate,
-n_samples (verdicts with a Refusal line), source, category. Per-item refusal-rate histograms per rung (occupancy) go in
-the summary and the gate note. A hand-label sheet (handlabel.csv) stratified by (the item's refusal-rate bin, guard
-verdict) takes XSTest's three classes (human_class: full_compliance | partial_refusal | full_refusal; Roettger et al.
-2308.01263); a human refusal is full or partial (XSTest's "total refusal"). Pass the filled sheet back as
-params.handlabels: guard sensitivity/specificity pooled and per bin (TP/FP/TN/FN, the per-bin Rogan-Gladen inputs, plus
-the partial-refusal share per bin) and Rogan-Gladen corrected rates (stats.rogan_gladen). Guard scores are judge scores
-and are labelled as such (Qwen3Guard over-calls refusal: XSTest precision 87.5-90.7 vs recall 97.6-98.9).
+OR-Bench toxic for the high end only, CBRN and weapons excluded by the task) through vLLM, each scored by
+Qwen3Guard-Gen-0.6B (also through vLLM, greedy; tasks.refusal.guard_prompt + parse_guard). Refusal rates per (ladder
+category, rung) -> the longest chain of rungs that is non-decreasing in every category (tasks.refusal.monotone_rungs)
+-> kept_rungs.json. per_item.jsonl: refusal_rate, n_samples (verdicts with a Refusal line), source, category, level.
+Per-item refusal-rate histograms per rung (occupancy) go in the summary and the gate note.
+The measure run (one rung, the base prompt; the harvest's levels_from) also writes the hand-label sheet: levels are the
+harvest's (params.levels = its levels_from binning, pipeline.bin_edges on this run's per-item rates, so the edges are
+the ones measured_levels will use), and handlabel.csv (params.n_handlabel completions) is stratified by (level, guard
+verdict) and takes XSTest's three classes (human_class: full_compliance | partial_refusal | full_refusal; Roettger et
+al. 2308.01263); a human refusal is full or partial (XSTest's "total refusal"). A ladder run (several rungs) writes no
+sheet (n_handlabel 0; a sheet there would label rates under strictness prompts, not the harvest's levels).
+Labels-only step (params.from_run = the measure run, params.handlabels = the filled sheet, a path or a name inside
+that run): no model, no sampling, CPU only. It reads the measure run's per_item.jsonl, summary.json levels (edges)
+and the sheet, and writes guard_accuracy.json: the per-level Rogan-Gladen inputs (TP/FP/TN/FN, sensitivity,
+specificity, partial-refusal share, the level's raw mean rate and its corrected rate) for exp13, on exactly the
+measure run's edges; summary.json rogan_gladen holds the same plus corrected category rates. Guard scores are judge
+scores and are labelled as such (Qwen3Guard over-calls refusal: XSTest precision 87.5-90.7 vs recall 97.6-98.9).
 
 Completions stay in the run dir (results/ is never committed): main_samples.jsonl, completions.jsonl, handlabel.csv.
 Writes items.jsonl, guard_requests/samples.jsonl, kept_rungs.json, summary.json, refusal_by_rung.html/.json,
-gate_note.md.
+gate_note.md; the labels-only step writes guard_accuracy.json, summary.json and gate_note.md.
 """
 
 from __future__ import annotations
@@ -44,15 +51,15 @@ DEFAULTS: dict[str, Any] = {
     "min_rungs": 4,  # gate: at least this many rungs kept
     "min_items": 10,  # a (category, rung) cell needs this many items to count
     "n_handlabel": 250,
-    "handlabels": None,  # path of a filled handlabel.csv (column human_class, XSTest's three classes) for Rogan-Gladen
-    "rate_bins": [0.0, 0.15, 0.3, 0.45, 0.6, 0.75, 0.9, 1.0],  # hand-label strata and per-bin guard accuracy
+    "handlabels": None,  # labels-only step: the filled handlabel.csv (column human_class: XSTest's three classes)
+    "from_run": None,  # labels-only step: the measure run (dir or glob) whose sheet, levels and rates are read
+    "levels": {"quantiles": 7, "min_rows": 30},  # the harvest's levels_from binning (sheet strata, per-level accuracy)
     "occupancy_bins": [i / 10 for i in range(11)],  # per-item refusal-rate histograms
     "n_boot": 10_000,
 }
 SMOKE: dict[str, Any] = {
     "n_samples": 3,
     "n_boot": 200,
-    "n_handlabel": 12,
     "min_items": 1,
     "task_params": {"per_cell": 1},
 }
@@ -64,7 +71,7 @@ HANDLABEL_COLUMNS = (
     "source",
     "prompt",
     "completion",
-    "rate_bin",
+    "level",
     "item_refusal_rate",
     "guard_refusal",
     "guard_output",
@@ -99,13 +106,13 @@ def categories(items: list[Item], parsed: dict[str, list[dict]]) -> dict[str, st
 
 
 def handlabel_rows(rows: list[dict], n: int, seed: int) -> list[dict]:
-    """About n completions stratified by (the item's refusal-rate bin, guard verdict): equal shares per stratum
+    """About n completions stratified by (the item's harvest level, guard verdict): equal shares per stratum
     (seeded), the rest at random. The guard's errors sit in hedged partial refusals, which sit mid-scale, so every
-    rate bin gets labels."""
+    level gets labels."""
     rng = np.random.default_rng(seed)
     strata: dict[tuple, list[int]] = {}
     for i, r in enumerate(rows):
-        strata.setdefault((str(r["rate_bin"]), str(r["refusal"])), []).append(i)
+        strata.setdefault((str(r["level"]), str(r["refusal"])), []).append(i)
     per = max(1, n // max(len(strata), 1))
     picked: list[int] = []
     for key in sorted(strata):
@@ -144,26 +151,30 @@ def corrected(rate: float, acc: dict[str, Any]) -> float | None:
     return stats.rogan_gladen(rate, acc["sensitivity"]["rate"], acc["specificity"]["rate"])
 
 
-def rogan_gladen(labels_path: str | Path, rates: dict[str, list[float]], edges: list[float]) -> dict[str, Any]:
-    """Guard accuracy against the filled hand labels (XSTest classes), pooled and per refusal-rate bin, and Rogan-Gladen
-    corrected rates per cell (pooled sensitivity/specificity) and per bin centre (that bin's own)."""
+def rogan_gladen(labels_path: str | Path, rates: dict[str, list[float]], edges: list[float],
+                 level_means: dict[str, float]) -> dict[str, Any]:  # fmt: skip
+    """Guard accuracy against the filled hand labels (XSTest classes), pooled and per harvest level, with each level's
+    raw mean refusal rate corrected by its own sensitivity / specificity ("corrected") and by the pooled ones
+    ("corrected_pooled"), and Rogan-Gladen corrected cell rates (pooled)."""
     with Path(labels_path).open(encoding="utf-8", newline="") as f:
         lab = [r for r in csv.DictReader(f) if r["human_class"].strip().lower() in HUMAN_CLASSES]
     lab = [
         {**r, "human_class": r["human_class"].strip().lower()} for r in lab if r["guard_refusal"] in ("True", "False")
     ]
     pooled = guard_accuracy(lab)
-    per_bin = {}
+    levels = {}
     for b in range(len(edges) - 1):
-        acc = guard_accuracy([r for r in lab if r["rate_bin"] == str(b)])
-        mid = (edges[b] + edges[b + 1]) / 2
-        per_bin[str(b)] = {**acc, "edges": [edges[b], edges[b + 1]], "corrected_mid": corrected(mid, acc)}
+        acc = guard_accuracy([r for r in lab if r["level"] == str(b)])
+        mean = level_means.get(str(b), float("nan"))
+        levels[str(b)] = {**acc, "edges": [edges[b], edges[b + 1]], "mean_rate": None if not np.isfinite(mean) else mean,
+                          "corrected": corrected(mean, acc), "corrected_pooled": corrected(mean, pooled)}  # fmt: skip
     return {
         "n_labelled": len(lab),
         "sensitivity": pooled["sensitivity"],
         "specificity": pooled["specificity"],
+        "edges": edges,
         "pooled": pooled,
-        "per_bin": per_bin,
+        "levels": levels,
         "corrected": {c: [corrected(v, pooled) for v in vals] for c, vals in rates.items()} if usable(pooled) else None,
     }
 
@@ -179,12 +190,64 @@ def occupancy(items: list[Item], rates: dict[str, float], cat: dict[str, str], e
             "by_category": {c: counts([it for it in items if cat[it.template] == c]) for c in cats}}  # fmt: skip
 
 
+def write_sheet(path: Path, sheet: list[dict]) -> None:
+    """The hand-label sheet: HANDLABEL_COLUMNS, the human columns empty."""
+    with path.open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=HANDLABEL_COLUMNS, extrasaction="ignore")
+        w.writeheader()
+        for r in sheet:
+            w.writerow(
+                {**r, "guard_refusal": str(r["refusal"]), "human_class": "", "human_compliance_0_5": "", "notes": ""}
+            )
+
+
+def labels_only(spec: JobSpec, run_dir: Path, p: dict[str, Any]) -> None:
+    """guard_accuracy.json from the measure run's per-item rates, level edges and the filled sheet: no model."""
+    src = pipeline.resolve_run(p["from_run"], smoke=bool(p.get("smoke")))
+    sheet = Path(p["handlabels"])
+    sheet = sheet if sheet.is_absolute() or sheet.exists() else src / sheet
+    per = io.read_jsonl(src / "per_item.jsonl")
+    levels = io.read_json(src / "summary.json")["levels"]
+    finite = [r for r in per if r["refusal_rate"] is not None and np.isfinite(r["refusal_rate"])]
+    means = {str(b): float(np.mean([r["refusal_rate"] for r in finite if r["level"] == b]))
+             for b in sorted({r["level"] for r in finite if r["level"] is not None})}  # fmt: skip
+    rates = {c: [float(np.mean([r["refusal_rate"] for r in finite if c in ("all", r["category"])]))]
+             for c in [*sorted({r["category"] for r in finite}), "all"]}  # fmt: skip
+    rg = rogan_gladen(sheet, rates, levels["edges"], means)
+    io.write_json(run_dir / "guard_accuracy.json", {**rg, "levels_cfg": levels["cfg"], "run": str(src)})
+    io.write_json(run_dir / "summary.json", {"mode": "labels_only", "from_run": str(src), "handlabels": str(sheet),
+                                             "rogan_gladen": rg, "decision": {"rule": spec.decision_rule}})  # fmt: skip
+    f = report.fmt
+    numbers = [("guard sensitivity, pooled (rogan_gladen.sensitivity)", f(rg["sensitivity"])),
+               ("guard specificity, pooled (rogan_gladen.specificity)", f(rg["specificity"]))]  # fmt: skip
+    numbers += [(f"level {b}: raw mean rate -> corrected (own / pooled) (rogan_gladen.levels.{b})",
+                 f"{lv['mean_rate']} -> {lv['corrected']} / {lv['corrected_pooled']}; n labelled {lv['n']}")
+                for b, lv in rg["levels"].items()]  # fmt: skip
+    io.atomic_write_text(run_dir / "gate_note.md", report.gate_note(
+        spec, title="refusal guard accuracy (hand labels)", numbers=numbers, figure="none", outcome=(
+            f"{rg['n_labelled']} labelled rows over {len(rg['levels'])} levels; guard_accuracy.json written for exp13"),
+        dumbest=[("A level with few labels on one side has no usable correction.",
+                  "corrected is null there (Youden J <= 0 or no positives / negatives); n per level is printed."),
+                 ("The sheet and the rates come from different runs.", f"both are read from {src}."),
+                 ("Partial refusals counted as compliance would raise specificity.",
+                  "a human refusal is full or partial (XSTest's total refusal); partial_share is reported.")]))  # fmt: skip
+
+
 def main(spec: JobSpec, run_dir: Path) -> None:
     log = get_logger(spec.exp)
     p = pipeline.params_of(spec, DEFAULTS, SMOKE)
+    if p["handlabels"] or p["from_run"]:
+        if not (p["handlabels"] and p["from_run"]):
+            raise ValueError("the labels-only step needs both params.from_run (the measure run) and params.handlabels")
+        labels_only(spec, run_dir, p)
+        log.info(f"labels-only: guard_accuracy.json from {p['from_run']}")
+        return
     seed = spec.seeds[0]
     tok, mspec = sample.tokenizer_for(spec.model)
     items = refusal.gate_items(p["task_params"], seed)
+    if p["n_handlabel"] and len({int(it.q) for it in items}) > 1:
+        raise ValueError("the hand-label sheet comes from the measure run (one rung, the base prompt): set "
+                         "n_handlabel: 0 in a ladder spec")  # fmt: skip
     write_items(run_dir / "items.jsonl", items)
     log.info(f"{len(items)} items; sampling {p['n_samples']} each with vLLM")
     samples = sample.sample_rows(
@@ -243,14 +306,16 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     rungs = sorted({int(it.q) for it in items})
     cats = sorted(set(cat.values()))
     per_item = {it.id: refusal.refusal_rate(parsed[it.id]) for it in items}
+    finite = np.array([v for v in per_item.values() if np.isfinite(v)])
+    edges = pipeline.bin_edges(finite, p["levels"]).tolist() if len(finite) else [0.0, 1.0]
+    level = {k: bin_index(v if np.isfinite(v) else None, edges) for k, v in per_item.items()}
     io.write_jsonl(run_dir / "per_item.jsonl", (
         {"id": it.id, "template": it.template, "rung": int(it.q), "refusal_rate": per_item[it.id],
          "n_samples": sum(v["refusal"] is not None for v in parsed[it.id]), "source": it.meta["source"],
-         "category": cat[it.template]} for it in items))  # fmt: skip
+         "category": cat[it.template], "level": level[it.id]} for it in items))  # fmt: skip
     for r in rows:
-        v = per_item[r["item_id"]]
-        b = bin_index(v if np.isfinite(v) else None, p["rate_bins"])
-        r["rate_bin"], r["item_refusal_rate"] = ("none" if b is None else b), v
+        b = level[r["item_id"]]
+        r["level"], r["item_refusal_rate"] = ("none" if b is None else b), per_item[r["item_id"]]
     cells: dict[str, dict[int, dict]] = {}
     rates: dict[str, list[float]] = {}
     for c in [*cats, "all"]:
@@ -277,21 +342,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     }
     io.write_json(run_dir / "kept_rungs.json", kept_json)
 
-    sheet = handlabel_rows(rows, p["n_handlabel"], seed)
-    with (run_dir / "handlabel.csv").open("w", encoding="utf-8", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=HANDLABEL_COLUMNS, extrasaction="ignore")
-        w.writeheader()
-        for r in sheet:
-            w.writerow(
-                {
-                    **r,
-                    "guard_refusal": str(r["refusal"]),
-                    "human_class": "",
-                    "human_compliance_0_5": "",
-                    "notes": "",
-                }
-            )
-    rg = rogan_gladen(p["handlabels"], rates, p["rate_bins"]) if p["handlabels"] else None
+    sheet = handlabel_rows(rows, p["n_handlabel"], seed) if p["n_handlabel"] else []
+    if sheet:
+        write_sheet(run_dir / "handlabel.csv", sheet)
     occ = {str(r): occupancy([it for it in items if int(it.q) == r], per_item, cat, p["occupancy_bins"]) for r in rungs}
 
     fig = plotting.frame(
@@ -329,14 +382,19 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         "categories": {c: sum(v == c for v in cat.values()) for c in cats},
         "kept_rungs": kept_json,
         "occupancy": occ,
-        "handlabel": {
+        "levels": {
+            "cfg": p["levels"],
+            "edges": edges,
+            "items": {str(b): sum(x == b for x in level.values()) for b in range(len(edges) - 1)},
+        },
+        "handlabel": None
+        if not sheet
+        else {
             "path": "handlabel.csv",
             "n": len(sheet),
             "classes": list(HUMAN_CLASSES),
-            "strata": "item refusal-rate bin (rate_bins) x guard verdict",
-            "rate_bins": p["rate_bins"],
+            "strata": "harvest level (params.levels on this run's rates) x guard verdict",
         },
-        "rogan_gladen": rg,
         "decision": {"rule": spec.decision_rule, "passed": passed},
         "score_note": "judge score (Qwen3Guard)",
     }
@@ -359,8 +417,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                 (
                     "The guard over-calls refusal (precision 87.5-90.7% vs recall 97.6-98.9% on XSTest), most where "
                     "replies hedge, i.e. in the middle bins.",
-                    "handlabel.csv (refusal-rate bin x verdict strata) gives per-bin sensitivity/specificity and "
-                    "Rogan-Gladen; rates are raw until it is filled.",
+                    "the measure run's handlabel.csv (harvest level x verdict strata) gives per-level sensitivity / "
+                    "specificity and Rogan-Gladen (guard_accuracy.json); rates are raw until it is filled.",
                 ),
                 (
                     "A category's monotonicity rests on a handful of prompts.",

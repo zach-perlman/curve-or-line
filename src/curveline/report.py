@@ -137,7 +137,7 @@ def explorer_data(
     bars = []
     for kind in ("sufficiency", "necessity"):
         for name, d in (patch or {}).get(kind, {}).items():
-            if not name.startswith("offline_minus") and d.get("mean") is not None:
+            if isinstance(d, dict) and not name.startswith("offline_minus") and d.get("mean") is not None:
                 bars.append({"name": f"{kind}: {name}", "value": d["mean"], "lo": d["lo"], "hi": d["hi"]})
     data = {
         "meta": meta,
@@ -150,7 +150,7 @@ def explorer_data(
         },
         "items": {"y": "achieved readout (x: target behaviour of real items at the target level)", "arms": items},
         "patching": {
-            "y": "sufficiency: error reduction; necessity: error increase",
+            "y": "sufficiency (gating): error reduction; necessity (descriptive, held-out-level rows): error increase",
             "bars": bars,
             "note": "The off-line swap counts only beyond norm-matched steps along random directions off the span, "
             "inside and outside the top activation PCs (Makelov et al.: dormant parallel pathways).",

@@ -49,5 +49,6 @@ params:
   n_null: 1000
   n_boot_geometry: 1000
   n_candidates: 6
-  bh_q: 0.1
+  bh_q: 0.1  # PROPOSED: FDR of the exploratory sweep
   strata_geometry: ["meta.source", "meta.category", "meta.modal_correct", {"field": "meta.abstain_rate", "bins": [0.0, 0.05, 0.5, 1.0]}]
+  min_stratum_items: 8  # PROPOSED: items per stratum for a within-stratum kappa

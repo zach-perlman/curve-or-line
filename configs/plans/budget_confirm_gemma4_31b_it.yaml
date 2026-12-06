@@ -1,0 +1,9 @@
+# The pre-registered budget confirm on Gemma-4-31B-it, then its analysis: W2 when Gemma leads; W5 when it is the
+# replica (merged with replication_confirm.yaml). Needs its months run (budget_pilot_gemma4_31b_it.yaml) and the
+# confirm spec written from its TEMPLATE, committed. With Gate B "none" both are not_needed (when: gate_b).
+#   make lanes PLAN=configs/plans/budget_confirm_gemma4_31b_it.yaml
+session: session1
+headroom_gb: 6
+jobs:
+  - {job: jobs/exp12_steer/budget_gemma4_31b_it_confirm.yaml, when: gate_b}   # big lane, 105 GB
+  - {job: jobs/exp13_analyze/budget_gemma4_31b_it_pilot.yaml, when: gate_b}   # cpu lane

@@ -5,7 +5,7 @@ confirmatory: true
 gpu_gb: 0
 question: >-
   Across every rung (budget, lists, confidence, refusal) and both models (Qwen3.6-27B primary, Gemma-4-31B-it
-  replication), which primary comparisons (affine vs curve, pooled over the held-out levels at each rung's anchored
+  replication; for budgets the model Gate B chose is the reference), which primary comparisons (affine vs curve, pooled over the held-out levels at each rung's anchored
   budget) survive Holm, and does each rung's headline replicate on Gemma (Gate D)?
 why_it_matters: >-
   A claim that lines are or are not enough "for safety-relevant quantities" is a family claim: it needs a correction
@@ -17,12 +17,15 @@ hypotheses:
     prior: 0.25
 decision_rule: >-
   Holm across all runs in params.runs (rungs x models), separately for equivalence (p_equiv, from the TOST bootstrap
-  and the small-G t check) and superiority (p_superior, H0 diff <= margin): a run's gated pooled "line enough" counts
-  only with p_equiv_holm < 0.05 and "curve better" only with p_superior_holm < 0.025, else "undetermined (Holm)";
-  gated and unreached verdicts stay. Gate D per rung: "replicated" iff Qwen3.6 and Gemma-4-31B-it reach the same
-  conclusive verdict after Holm; "not replicated" iff they reach opposite conclusive verdicts or their estimates have
-  opposite signs with both 95% CIs excluding 0; else "inconclusive". The write-up claims a rung's headline for both
-  models only if "replicated".
+  and the small-G t check), superiority (p_superior, H0 diff <= margin) and line superiority (p_line_better, H0 diff
+  >= -margin): a run's gated pooled "line enough" counts only with p_equiv_holm < 0.05, "curve better" only with
+  p_superior_holm < 0.025 and "line better" only with p_line_better_holm < 0.025, else "undetermined (Holm)"; gated,
+  invalid and unreached verdicts stay. The line side is "line enough" or "line better", both gated alike (steerability,
+  line hits target, positive control). Gate D per rung, reference = Qwen3.6-27B except for budgets, where it is the
+  model Gate B chose (the earlier branch of exp03's pre-registered order; a tie keeps Qwen3.6-27B): "replicated" iff
+  reference and replica are conclusive on the same side after Holm; "not replicated" iff they are conclusive on
+  opposite sides or their estimates have opposite signs with both 95% CIs excluding 0; else "inconclusive". The
+  write-up claims a rung's headline for both models only if "replicated".
 controls:
   - every run's own gates (pre-check, in-between, steerability, line hits target, positive control) come first
 n:
@@ -43,4 +46,9 @@ params:
     lists/gemma-4-31b-it: results/exp13_analyze/*_analyze_lists_gemma4_31b_it_pilot
     confidence/gemma-4-31b-it: results/exp13_analyze/*_analyze_confidence_gemma4_31b_it_pilot
     refusal/gemma-4-31b-it: results/exp13_analyze/*_analyze_refusal_gemma4_31b_it_pilot
-  replication: {reference: qwen3.6-27b, replica: gemma-4-31b-it}
+  replication:
+    reference: qwen3.6-27b
+    replica: gemma-4-31b-it
+    gate_b:  # budgets: the reference is the model whose Gate B branch comes earliest (pipeline.gate_b_branch)
+      qwen3.6-27b: results/exp03_budget_gate/*_budget_gate_qwen36
+      gemma-4-31b-it: results/exp03_budget_gate/*_budget_gate_gemma4_31b_it

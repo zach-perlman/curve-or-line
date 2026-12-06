@@ -7,16 +7,25 @@ the steer run), each row's error interpolated between the two lambdas that brack
 arm's smallest lambda's KL is "unreached"; an arm capped at lambda 1 below the budget is compared "within budget", not
 matched. The primary pair, affine vs curve (one edit form; the curve's span contains the line's direction, so they
 differ only off the line), and its scope / source variants get a verdict PER HELD-OUT LEVEL (margin: half that
-level's behaviour step to its nearest training level, frozen by the pick) and pooled (the mean margin), each behind, in order: the edit-scope
-pre-check (the oracle must move behaviour by the margin, else "edit too local"), the in-between test (else "no
-in-between target"), the steerability gate (contrast efficacy over the targets, else "not steerable") and, for "line
-enough", the line hitting the target (affine - oracle within the margin, else "both miss the target"). Controls
-(random, unsteered, prompting vs affine; chord, snap, curve_shuffled, oracle vs curve; oracle_shift vs oracle) are
-labelled "<y> beats <x>" / "equivalent". Holm across params.family on the pooled verdicts. Positive control
-(params.gate_a, an exp01 run): pipeline.controls_at re-reads that run's months comparison at THIS rung's primary
-budget; a "line enough" stands only if months reads "curve better" there and its planted arc is curved. Per-template
-estimates with leave-one-template-out verdicts (stratum = template for budgets) at every budget; the extrapolation
-level apart; sizing per gated pair (rows for a 90% CI of width 2 x margin; rows for 80% superiority power).
+level's behaviour step to its nearest training level, frozen by the pick) and pooled (the mean margin), each behind,
+in order (review 4): "unreached" (a budget below the lambda grid), the in-between test (else "no in-between target"),
+the edit-scope pre-check at lambda 1 (the full oracle edit must move behaviour by the margin, else "edit too local"),
+the steerability gate (contrast efficacy over the targets, else "not steerable") and, for the line side ("line
+enough" and "line better" alike), the line hitting the target (affine - oracle within the margin, else "both miss the
+target"). Shuffled-curve sanity check per budget: if curve_shuffled does not do worse than the curve (lower 95% bound
+of their error difference <= 0), that budget's results become "invalid: shuffled curve not worse". Discreteness
+(exp12's dev-row test) is shown beside every curve verdict ("curve better (discrete-like)"; label), never gating.
+Controls (random, unsteered, prompting vs affine; chord, snap, curve_shuffled, oracle vs curve; oracle_shift vs
+oracle; snap vs oracle) are labelled "<y> beats <x>" / "equivalent". Holm across params.family on the pooled verdicts
+(line enough: p_equiv; line better: p_line_better; curve better: p_superior). Positive control (params.gate_a, an
+exp01 run): pipeline.controls_at re-reads that run's months comparison at THIS rung's primary budget; the line side
+stands only if months reads "curve better" there and its planted arc is curved. First-token proxies: the sampled
+verdict when the proxy is not calibrated (sampled.json). Refusal: params.correction (exp08's measure run with hand
+labels, guard_accuracy.json) adds Rogan-Gladen corrected rates per held-out level and per sampled arm beside the raw
+guard rates (guard_correction; verdicts unchanged). Budget: params.readout_from (Gate B) must match the steer run's
+and refuses Gate B "none". Per-template estimates with leave-one-template-out verdicts (stratum = template for
+budgets) at every budget; the extrapolation level apart; sizing per gated pair (rows for a 90% CI of width 2 x
+margin; rows for 80% superiority power).
 
 Writes summary.json, frontier.html/.json, explorer.html, gate_note.md.
 """
@@ -32,7 +41,7 @@ import numpy as np
 from curveline import analysis, io, pages, pipeline, plotting, report, stats
 from curveline.run import JobSpec, get_logger
 
-DEFAULTS: dict[str, Any] = {"steer": None, "gate_a": None}
+DEFAULTS: dict[str, Any] = {"steer": None, "gate_a": None, "correction": None}
 FAMILY_ARMS = {k: analysis.COMPARISONS[k] for k in analysis.GATED}
 
 
@@ -79,13 +88,14 @@ def decision_text(a: dict[str, Any], budget: str) -> tuple[str, str]:
     holm = {h["comparison"]: h for h in a.get("holm", [])}
     result = (
         f"affine - curve at {budget}: "
-        + "; ".join(f"level {h}: {report.fmt(c)} -> {c.get('verdict', 'n/a')}" for h, c in levels.items())
+        + "; ".join(f"level {h}: {report.fmt(c)} -> {c.get('label', c.get('verdict', 'n/a'))}" for h, c in levels.items())
         + f"; pooled: {report.fmt(prim)}; Holm (primary set): "
-        + ", ".join(f"{k} line_enough={v['line_enough']} curve_better={v['curve_better']}" for k, v in holm.items())
-    )
+        + ", ".join(f"{k} line_enough={v['line_enough']} line_better={v['line_better']} curve_better={v['curve_better']}"
+                    for k, v in holm.items())
+    )  # fmt: skip
     verdict = (
-        ", ".join(f"level {h}: {c.get('verdict', 'n/a')}" for h, c in levels.items())
-        + f" | pooled: {prim.get('verdict', 'n/a')} ({prim.get('kl', 'n/a')} KL)"
+        ", ".join(f"level {h}: {c.get('label', c.get('verdict', 'n/a'))}" for h, c in levels.items())
+        + f" | pooled: {prim.get('label', prim.get('verdict', 'n/a'))} ({prim.get('kl', 'n/a')} KL)"
     )
     return result, verdict
 
@@ -95,6 +105,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     p = pipeline.params_of(spec, {**pipeline.DEFAULTS, **DEFAULTS}, pipeline.SMOKE)
     seed = spec.seeds[0]
     sdir = pipeline.resolve_run(p["steer"], smoke=bool(p.get("smoke")))
+    p = pipeline.gate_b_params(p, steering=True)  # budget: refuses when Gate B recommended none
+    pipeline.check_gate_b(p, sdir, "steer run")
     res = pipeline.load_eval(sdir / "frontier.npz")
     s12 = io.read_json(sdir / "summary.json")
     table = io.read_json(sdir / "table.json")
@@ -131,6 +143,19 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     )
     if ext is not None:
         analysis.positive_control(ext, control)
+    disc = s12.get("discreteness") or {}
+    for block in (a, ext):  # beside every curve verdict, never gating
+        if block is not None:
+            analysis.label_discreteness(block, disc.get("verdict") if disc.get("status") == "ok" else None)
+    corr = None
+    if p["correction"]:  # refusal: hand-label (Rogan-Gladen) correction of the guard rates, reported beside
+        try:
+            cdir = pipeline.resolve_run(p["correction"], smoke=bool(p.get("smoke")))
+        except FileNotFoundError:  # descriptive only: a missing measure run leaves the raw rates
+            cdir = None
+        ga = io.read_json(cdir / "guard_accuracy.json") if cdir and (cdir / "guard_accuracy.json").exists() else None
+        corr = analysis.guard_correction(ga, io.read_json(samp_path) if samp_path.exists() else None,
+                                         s12["heldout_levels"])  # fmt: skip
     result, verdict = decision_text(a, main_budget)
     m = analysis.arms_at(held, budgets[main_budget], p["kl_axis"])
     sized = sizing(held, m, sesoi, seed)
@@ -200,6 +225,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "margin": s12.get("margin"),
             "positive_control": control,
             "sampled": sampled,
+            "guard_correction": corr,
             "budgets": budgets,
             "primary_budget": main_budget,
             "heldout": a,
@@ -224,6 +250,10 @@ def main(spec: JobSpec, run_dir: Path) -> None:
          f"{(control.get('tasks') or {}).get('months', {}).get('planted_arc')} -> "
          f"{'passed' if control['passed'] else 'NOT passed: line enough cannot stand'}"),
         ("sampled check of the first-token proxy (sampled; steer run's sampled.json)", sampled["note"]),
+        *([("refusal rates per held-out level, raw guard vs hand-label corrected (guard_correction.targets)",
+            "; ".join(f"level {h}: raw {report.fmt(v['raw'])}, corrected {report.fmt(v['corrected'])} "
+                      f"(pooled labels {report.fmt(v['corrected_pooled'])})" for h, v in corr["targets"].items()))]
+          if corr and "targets" in corr else []),
     ]  # fmt: skip
     numbers += [
         (f"error at {main_budget}, {arm} (heldout.by_budget.{main_budget}.arms.{arm}.error)", report.fmt(v["error"]))
@@ -290,8 +320,10 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         if k in FAMILY_ARMS
     ]  # fmt: skip
     numbers.append((f"anchor: prompting arm's KL on the {p['kl_axis']} rows (anchor_kl)", report.fmt(s12["anchor_kl"])))
-    pat = s12["patching"]["sufficiency"]
-    numbers += [(f"patching {k} (patching.sufficiency.{k})", report.fmt(v)) for k, v in pat.items()]
+    for kind in ("sufficiency", "necessity"):  # sufficiency gates (beyond_random); necessity is descriptive
+        pat = s12["patching"].get(kind) or {}
+        numbers += [(f"patching {k} (patching.{kind}.{k}; {pat.get('role', '')})", report.fmt(v))
+                    for k, v in pat.items() if isinstance(v, dict)]  # fmt: skip
     (run_dir / "gate_note.md").write_text(
         report.gate_note(
             spec,

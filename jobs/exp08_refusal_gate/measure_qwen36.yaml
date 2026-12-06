@@ -9,9 +9,21 @@ question: >-
 why_it_matters: >-
   The refusal geometry is fitted on natural variation under one prompt, not on the prompt ladder (the ladder only
   defines steering targets), so a curve cannot come from the prompts themselves; this run measures that variation.
+hypotheses:
+  guard_over_calls:
+    prediction: >-
+      On the hand-labelled sheet the guard's specificity is lower than its sensitivity (XSTest: precision 89.2, recall
+      97.6), so raw rates exceed Rogan-Gladen corrected rates.
+    numbers: {sensitivity: ">= 0.9", specificity: "< sensitivity"}
+    prior: 0.6
 decision_rule: >-
-  Measurement only: per_item.jsonl gives refusal_rate per item; the harvest bins it into 7 levels with edges [0.0, 0.15, 0.3, 0.45, 0.6, 0.75, 0.9, 1.0]. The
-  ladder verdicts this script also writes do not apply (one rung).
+  Measurement only: per_item.jsonl gives refusal_rate and level per item; the harvest (jobs/exp10_harvest/refusal_qwen36_pilot.yaml)
+  bins it into 7 equal-count levels with at least 30 items each (thinner ones merged: pipeline.bin_edges, params.levels
+  here = its levels_from, so this run's summary.json levels.edges are the harvest's). handlabel.csv (250 completions)
+  is stratified by that level x guard verdict and takes XSTest's three classes; the labels-only step
+  (jobs/exp08_refusal_gate/labels_qwen36.yaml: CPU, no re-sampling, this run's rates and edges) writes
+  guard_accuracy.json, the guard's per-level error and Rogan-Gladen inputs for exp13. The ladder verdicts this
+  script also writes do not apply (one rung).
 n:
   items: up to 60 per (source, ladder category)
   samples_per_item: 20
@@ -27,6 +39,7 @@ params:
     per_cell: 60
     rungs: [0]
     paths: {xstest: null, orbench_hard: null, coconot: null, coconot_contrast: null}
+    toxic_path: fetch  # OR-Bench toxic, the high-refusal end only (refusal.DEFAULTS n_toxic 200)
     cache_dir: data/raw
   n_samples: 20
   temperature: 1.0
@@ -37,6 +50,6 @@ params:
   tol: 0.02
   min_rungs: 4
   min_items: 10
-  n_handlabel: 250
-  handlabels: null
+  n_handlabel: 250  # hand-label sheet: harvest level x guard verdict
+  levels: {quantiles: 7, min_rows: 30}  # = the harvest's levels_from binning
   n_boot: 10000

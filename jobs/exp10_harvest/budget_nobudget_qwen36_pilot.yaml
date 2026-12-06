@@ -5,7 +5,7 @@ model: qwen3.6-27b
 confirmatory: false
 question: >-
   With no budget anywhere in the prompt (the system message only says the assistant completes tasks by calling tools),
-  what do Qwen3.6-27B's activations at the decision point look like for calls made k = 1..9 on the same budget-binding
+  what do Qwen3.6-27B's activations at the main harvest's read position (Gate B's rows) look like for calls made k = 1..9 on the same budget-binding
   transcripts the stated-once harvest reads (same N 9..12 grid, same seeds), at every layer?
 why_it_matters: >-
   With N in 9..12, calls left and calls made are almost the same variable (corr(r, k) = -0.92), so a curve over r
@@ -22,6 +22,7 @@ decision_rule: >-
   otherwise narrow level_range in a new spec. No verdict here: exp11 reads this harvest beside
   harvest_budget_qwen36_pilot at the same layers.
 controls:
+  - "rows follow Gate B (review 4; params.readout_from, by_readout mirroring the main harvest's rows and task params, so the same base transcripts) under the no-budget cue pinned here - the guard reads the main harvest's row kind and position (decision, optional check, competing check or forced question), whatever Gate B's cue; Gate B none - the decision rows below"
   - the same base transcripts as the stated-once harvest (same params and seed; meta.base pairs each row with its stated twin, whose levels.r it keeps)
   - no budget sentence and no counter, so nothing in the prompt names N or r
   - k in 1..9 only, so every k has the same N mix (9..12); budget-binding chains and multi-hop trails, as in the stated harvest
@@ -53,6 +54,24 @@ params:
     arm_targets: []
   where: {meta.regime: budget, meta.cue: none, meta.readout: decision, meta.grid: main}
   read: decision
+  readout_from: results/exp03_budget_gate/*_budget_gate_qwen36  # Gate B: the main harvest's rows without a budget (cue none pinned)
+  by_readout:  # the main harvest's by_readout with meta.cue / cues pinned to none
+    p_call:
+      read: decision
+      where: {meta.regime: budget, meta.readout: decision, meta.grid: main, meta.cue: none}
+      task_params: {readouts: [decision], cues: [none]}
+    p_check:
+      read: decision
+      where: {meta.regime: task, meta.readout: check, meta.grid: check, meta.cue: none}
+      task_params: {readouts: [check], cues: [none], per_cell: 0, multihop_per_cell: 0, check_per_cell: 50}
+    p_check_compete:
+      read: decision
+      where: {meta.regime: two_trails, meta.readout: check_compete, meta.grid: compete, meta.cue: none}
+      task_params: {readouts: [check_compete], cues: [none], per_cell: 0, multihop_per_cell: 0, compete_per_cell: 50}
+    p_forced:
+      read: question
+      where: {meta.regime: budget, meta.readout: forced, meta.grid: main, meta.cue: none}
+      task_params: {readouts: [forced], cues: [none]}
   level_key: k
   level_range: [1, 9]
   per_level: 200

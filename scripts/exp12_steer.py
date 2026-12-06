@@ -8,9 +8,9 @@ default) reaches params.pick_kl, efficacy = the better arm's analysis.contrast_e
 curve); layer rule "earliest layer within rule_frac of the max of dev CV R^2 x efficacy", runner-up reported. It also
 freezes the margins (analysis.margin: per held-out / extrapolation level, spec sesoi half_gap x its behaviour step
 to the nearest training level on unsteered dev rows; pooled = their mean), the in-between test per held-out level
-(analysis.in_between), the curve
-dimension k, and at the chosen layer, at params.size_kl (default the spec's largest KL budget), the confirm's size
-(pipeline.size_confirm) and snap's neighbour per confirm target (pipeline.choose_snap, on dev rows). ->
+(analysis.in_between), the curve dimension k, and at the chosen layer, at params.size_kl (default: the dev anchor,
+the prompting arm's KL on dev rows, pipeline.dev_anchor; without one SIZE_FALLBACK_KL = 0.2 nats), the confirm's
+size (pipeline.size_confirm) and snap's neighbour per confirm target (pipeline.choose_snap, on dev rows). ->
 chosen_layer.json; the human copies the layer into the confirm TEMPLATE (params.layer).
 
 confirm (params.pick, params.layer): the harvest, geometry, margins, k, size (params.n_eval null) and snap neighbours
@@ -50,6 +50,7 @@ from curveline.run import JobSpec, get_logger
 from curveline.tasks.base import read_items
 
 DEFAULTS = {"stage": "pick", "harvest": None, "geometry": None, "layer": None, "pick": None}
+SIZE_FALLBACK_KL = 0.2  # nats: the pick's sizing and snap budget when there is no dev anchor (review 4, item 8)
 STAGES = ("pick", "confirm", "explore")
 
 
@@ -92,10 +93,16 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
         ctx, h, {int(k): v for k, v in cand["r2"].items()}, margin_factor=spec.sesoi.get("half_gap", 0.5)
     )
     rule = out["rule"]
-    kl = ctx.p["size_kl"] if ctx.p["size_kl"] is not None else max(spec.kl_budgets)
+    anchor = pipeline.dev_anchor(ctx, h, next(iter(ctx.items.values())).task)
+    if ctx.p["size_kl"] is not None:
+        kl, how = float(ctx.p["size_kl"]), "params.size_kl"
+    elif anchor is not None:
+        kl, how = anchor["mean"], "dev anchor (the prompting arm's KL on dev rows)"
+    else:
+        kl, how = SIZE_FALLBACK_KL, f"fallback {SIZE_FALLBACK_KL:g} nats (no dev anchor)"
     size = pipeline.size_confirm(ctx, h, rule["layer"], kl=kl, margin_value=out["margin"]["value"])
     snap = pipeline.choose_snap(ctx, h, rule["layer"], kl=kl)
-    out.update(sizing=size, snap=snap)
+    out.update(sizing=size, snap=snap, size_kl={"value": kl, "how": how, "dev_anchor": anchor})
     k = pipeline.curve_k(ctx, h, rule["layer"])
     io.write_json(
         run_dir / "chosen_layer.json",
@@ -111,6 +118,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "k_rule": k,
             "n_eval": size["n_eval"],  # rows for 80% power on the dev difference, in [params.n_eval, all test rows]
             "sizing": size,
+            "size_kl": out["size_kl"],  # the budget sizing and snap used: the dev anchor, else 0.2 nats
             "snap": snap,  # snap's neighbour per confirm target, chosen on dev rows
         },
     )
@@ -136,6 +144,8 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
         run_dir / "summary.json",
         {
             "stage": "pick",
+            "readout": ctx.p["readout"],
+            "gate_b": ctx.p.get("gate_b"),
             "chosen_layer": rule["layer"],
             "runner_up": rule["runner_up"],
             "how": rule["how"],
@@ -145,6 +155,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "margin": out["margin"],
             "n_eval": size["n_eval"],
             "sizing": size,
+            "size_kl": out["size_kl"],
             "snap": snap,
             "harvest": str(hdir),
             "geometry": str(gdir),
@@ -239,6 +250,8 @@ def run_confirm(
     u = out["units"]
     summary = {
         "stage": p["stage"],
+        "readout": p["readout"],
+        "gate_b": p.get("gate_b"),
         "confirmatory": bool(p.get("confirmatory_spec")),
         "layer": layer,
         "task": task,
@@ -329,7 +342,8 @@ def explore_inputs(p: dict) -> dict[str, Any]:
 
 
 def main(spec: JobSpec, run_dir: Path) -> None:
-    p = pipeline.params_of(spec, {**pipeline.DEFAULTS, **DEFAULTS}, pipeline.SMOKE)
+    p = pipeline.gate_b_params(pipeline.params_of(spec, {**pipeline.DEFAULTS, **DEFAULTS}, pipeline.SMOKE),
+                               steering=True)  # fmt: skip
     if p["stage"] not in STAGES:
         raise ValueError(f"params.stage must be one of {STAGES}, got {p['stage']!r}")
     p["confirmatory_spec"] = spec.confirmatory
@@ -349,6 +363,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "harvest": pipeline.resolve_run(p["harvest"], smoke),
             "geometry": pipeline.resolve_run(p["geometry"], smoke),
         }
+    pipeline.check_gate_b(p, inputs["harvest"], "harvest")
     items = read_items(inputs["harvest"] / "items.jsonl")
     rungs_missing = p["prompt_rungs"] is None and "prompting" in p["arms"] and items[0].level_key == "measured"
     if p["stage"] == "confirm" and rungs_missing:  # natural-variation bins: the prompting arm needs a ladder rung

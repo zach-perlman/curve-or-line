@@ -868,6 +868,10 @@ def test_per_level_margins_and_the_in_between_test():
         ("curve better", {"steerable": False}, "curve better"),
         ("line enough", {"hits": False}, "both miss the target"),
         ("line enough", {"hits": None}, "undetermined: no oracle bound"),
+        ("curve better", {"between": False, "local": False}, "no in-between target"),  # in-between is checked first
+        ("line better", {"steerable": False}, "not steerable"),  # the line side is gated alike
+        ("line better", {"hits": False}, "both miss the target"),
+        ("line better", {}, "line better"),
     ],
 )
 def test_gate_verdict_order(raw, gates, out):
@@ -1051,3 +1055,62 @@ def test_source_arm_steers_the_stated_budget_at_the_digit(tmp_path):
     assert edited == {"curve@source": {"4": n_in}} and int(np.isfinite(res["value"][0]).sum()) == n_in
     assert np.isfinite(res["value"][1]).all()  # other arms keep every row
     assert analysis._kl_axis(res, 0, "task") == 1.0 and analysis.bracket([math.nan, math.nan], 0.1)[0] == "unreached"
+
+
+def test_the_pre_check_reads_the_full_oracle_edit_not_the_budget():
+    """A small budget that cannot reach far is "unreached" or a steerability matter, never "edit too local": the
+    oracle is read at lambda 1 (here: 0.04 error drop at the budget, 0.16 at lambda 1, margin 0.1)."""
+    res = _arms_res({"affine": 0.1, "curve": 0.1, "oracle": 0.1}, {0.005: 0.01, 0.01: 0.02, 0.02: 0.04})
+    a = analysis.analyse_arms(res, budgets={"b": 0.01}, sesoi=0.10, table=TABLE, n_boot=300, axis="neutral")
+    c = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
+    assert c["precheck"]["ok"] and c["precheck"]["lam"] == 0.02 and c["verdict"] == "not steerable"
+    assert all(d["affine_vs_curve"]["precheck"]["ok"] for d in a["by_budget"]["b"]["per_level"].values())
+
+
+def test_line_better_is_gated_and_counted_like_line_enough():
+    grid = {0.005: 0.01, 0.01: 0.02, 0.02: 0.04}
+    res = _arms_res({"affine": 0.9, "curve": 0.3, "oracle": 0.9}, grid)
+    a = analysis.analyse_arms(res, budgets={"b": 0.03}, sesoi=0.05, table=TABLE, family=[("affine_vs_curve", "b")],
+                              n_boot=300, axis="neutral")  # fmt: skip
+    c = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
+    assert c["verdict"] == "line better" and c["hits_target"]["ok"] and c["p_line_better"] < 0.025
+    assert a["holm"][0]["line_better"] and not a["holm"][0]["line_enough"]
+    pc = analysis.positive_control(a, None)
+    assert not pc["passed"] and c["verdict"] == "undetermined: positive control not passed"
+    assert not a["holm"][0]["line_better"]
+
+
+def test_a_shuffled_curve_that_does_not_lose_voids_the_curve_verdicts():
+    grid = {0.005: 0.01, 0.01: 0.02, 0.02: 0.04}
+    ok = _arms_res({"affine": 0.3, "curve": 0.9, "oracle": 0.9, "curve_shuffled": 0.05}, grid)
+    bad = _arms_res({"affine": 0.3, "curve": 0.9, "oracle": 0.9, "curve_shuffled": 0.9}, grid)
+    for res, want in ((ok, "curve better"), (bad, "invalid: shuffled curve not worse")):
+        a = analysis.analyse_arms(res, budgets={"b": 0.03}, sesoi=0.05, table=TABLE, n_boot=300, axis="neutral")
+        e = a["by_budget"]["b"]
+        assert e["comparisons"]["affine_vs_curve"]["verdict"] == want
+        assert all(d["affine_vs_curve"]["verdict"] == want for d in e["per_level"].values())
+        assert e["shuffled_check"]["ok"] is (want == "curve better")
+    analysis.label_discreteness(a, "discrete-like")  # the last (void) run: labels follow the verdict
+    analysis.label_discreteness(b := analysis.analyse_arms(ok, budgets={"b": 0.03}, sesoi=0.05, table=TABLE,
+                                                             n_boot=300, axis="neutral"), "discrete-like")  # fmt: skip
+    c = b["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
+    assert c["verdict"] == "curve better" and c["label"] == "curve better (discrete-like)"
+    assert a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["label"] == "invalid: shuffled curve not worse"
+
+
+def test_guard_correction_reports_rogan_gladen_beside_the_raw_rates():
+    acc = {"sensitivity": {"rate": 0.9, "n": 20}, "specificity": {"rate": 0.8, "n": 20}}
+    bad = {"sensitivity": {"rate": 0.5, "n": 4}, "specificity": {"rate": 0.4, "n": 4}}  # J <= 0: unusable
+    ga = {"run": "r", "edges": [0, 0.5, 1], "pooled": acc, "levels": {"1": acc, "4": bad}}
+    sampled = {
+        "target": {"1.0": 0.5, "4.0": 0.6},
+        "arms": {"affine|1": {"rate": [0.5, 0.5]}, "unsteered": {"rate": [0.2]}},
+    }
+    out = analysis.guard_correction(ga, sampled, [1.0, 4.0])
+    assert out["targets"]["1"]["raw"] == 0.5 and out["targets"]["1"]["corrected"] == pytest.approx(0.3 / 0.7)
+    assert out["targets"]["4"]["corrected"] is None and out["targets"]["4"]["corrected_pooled"] == pytest.approx(
+        0.4 / 0.7
+    )
+    assert out["sampled"]["affine|1"]["corrected"] == pytest.approx(0.3 / 0.7)
+    assert out["sampled"]["unsteered"]["corrected"] is None and out["sampled"]["unsteered"]["corrected_pooled"] == 0.0
+    assert "note" in analysis.guard_correction(None, sampled, [1.0])

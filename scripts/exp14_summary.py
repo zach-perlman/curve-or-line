@@ -2,16 +2,21 @@
 
 params.runs: {"<rung>/<model>": an exp13 run (dir or glob)}, e.g. "budget/qwen3.6-27b". From each run's summary.json:
 the pooled affine vs curve at its primary budget (heldout.by_budget.<primary>.comparisons.affine_vs_curve: verdict,
-estimate, CIs, p_equiv, p_superior) and its per-level verdicts. Holm across ALL of them (rungs x models), separately for
-equivalence (p_equiv) and superiority (p_superior): a pooled "line enough" counts only with p_equiv_holm < 0.05, a
-"curve better" only with p_superior_holm < 0.025 (the decision rule's one-sided 2.5%), and every gate of the run must
-have passed (its verdict is the gated one).
+label, estimate, CIs, p_equiv, p_superior, p_line_better) and its per-level verdicts. Holm across ALL of them (rungs x
+models), separately for equivalence (p_equiv), superiority (p_superior) and line superiority (p_line_better): a pooled
+"line enough" counts only with p_equiv_holm < 0.05, "curve better" only with p_superior_holm < 0.025 and "line better"
+only with p_line_better_holm < 0.025 (the one-sided 2.5%), and every gate of the run must have passed (its verdict is
+the gated one). The line side is "line enough" or "line better" (review 4: both are conclusive for the line).
 
-Gate D (params.replication = {reference: "<model>", replica: "<model>"}; Gemma-4-31B-it replicates Qwen3.6-27B), per
-rung with both runs: "replicated" iff both pooled verdicts (after Holm) are the same conclusive verdict ("line enough"
-or "curve better"); "not replicated" iff the reference is conclusive and the replica reaches the other conclusive
-verdict, or the two estimates have opposite signs with both 95% CIs excluding 0; "inconclusive" otherwise (the replica
-gated, undetermined or unreached). The write-up claims a rung's headline for both models only if "replicated".
+Gate D (params.replication = {reference: "<model>", replica: "<model>", gate_b: {"<model>": exp03 run}}; Gemma-4-31B-it
+replicates Qwen3.6-27B), per rung with both runs: the reference model is params.replication.reference, except for
+budgets, where it is the model Gate B chose (pipeline.gate_b_branch: whose recommended primary comes earliest in
+exp03's order; a tie or a missing Gate B run keeps the default). "replicated" iff both pooled verdicts (after Holm)
+are conclusive on the same side (line: line enough / line better; curve: curve better); "not replicated" iff they
+are conclusive on opposite sides, or the two estimates have opposite signs with both 95% CIs excluding 0;
+"inconclusive" otherwise (gated, undetermined or unreached). The write-up claims a rung's headline for both models
+only if "replicated". A model whose Gate B recommended "none" has no budget steering runs (lanes: not_needed): its
+budget rung reads "not steerable (Gate B: no readout)", outside Holm, and Gate D for budgets is then "inconclusive".
 
 Writes summary.json and note.md.
 """
@@ -25,7 +30,9 @@ from curveline import io, pipeline, stats
 from curveline.run import JobSpec, get_logger
 
 DEFAULTS: dict[str, Any] = {"runs": {}, "replication": None}
-CONCLUSIVE = ("line enough", "curve better")
+SIDES = {"line enough": "line", "line better": "line", "curve better": "curve"}  # conclusive verdicts by side
+THRESH = {"line enough": ("p_equiv_holm", 0.05), "line better": ("p_line_better_holm", 0.025),
+          "curve better": ("p_superior_holm", 0.025)}  # fmt: skip
 
 
 def headline(sdir: Path) -> dict[str, Any]:
@@ -37,40 +44,42 @@ def headline(sdir: Path) -> dict[str, Any]:
         "run": str(sdir),
         "budget": s["primary_budget"],
         "verdict": c.get("verdict", "n/a"),
+        "label": c.get("label", c.get("verdict", "n/a")),
         "estimate": c.get("estimate"),
         "ci90": c.get("ci90"),
         "ci95": c.get("ci95"),
         "sesoi": c.get("sesoi"),
         "p_equiv": c.get("p_equiv"),
         "p_superior": c.get("p_superior"),
+        "p_line_better": c.get("p_line_better"),
         "per_level": {h: d.get("affine_vs_curve", {}).get("verdict") for h, d in entry.get("per_level", {}).items()},
         "positive_control": (s.get("positive_control") or {}).get("passed"),
     }
 
 
 def holm_family(rows: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Holm over the runs with p-values: the family verdict ("line enough" / "curve better" only when its Holm p
-    passes, else "undetermined (Holm)"; gated and unreached verdicts stay)."""
-    keys = [k for k, r in rows.items() if r["p_equiv"] is not None and r["p_superior"] is not None]
+    """Holm over the runs with p-values: the family verdict (a conclusive verdict only when its own Holm p passes
+    THRESH, else "undetermined (Holm)"; gated and unreached verdicts stay)."""
+    keys = [k for k, r in rows.items() if all(r.get(q) is not None for q in ("p_equiv", "p_superior", "p_line_better"))]
     if not keys:
         return {}
-    eq = stats.holm([rows[k]["p_equiv"] for k in keys])
-    sup = stats.holm([rows[k]["p_superior"] for k in keys])
+    adj = {q: stats.holm([rows[k][q] for k in keys]) for q in ("p_equiv", "p_superior", "p_line_better")}
     out = {}
-    for k, e, s in zip(keys, eq, sup, strict=True):
+    for i, k in enumerate(keys):
+        h = {f"{q}_holm": float(adj[q][i]) for q in adj}
         v = rows[k]["verdict"]
-        if (v == "line enough" and e >= 0.05) or (v == "curve better" and s >= 0.025):
+        if v in THRESH and h[THRESH[v][0]] >= THRESH[v][1]:
             v = "undetermined (Holm)"
-        out[k] = {"p_equiv_holm": float(e), "p_superior_holm": float(s), "verdict": v}
+        out[k] = {**h, "verdict": v}
     return out
 
 
 def replication(ref: dict[str, Any], rep: dict[str, Any]) -> str:
     """Gate D's rule (module docstring) for one rung."""
-    a, b = ref["verdict"], rep["verdict"]
-    if a in CONCLUSIVE and a == b:
+    a, b = SIDES.get(ref["verdict"]), SIDES.get(rep["verdict"])
+    if a and a == b:
         return "replicated"
-    if a in CONCLUSIVE and b in CONCLUSIVE and a != b:
+    if a and b and a != b:
         return "not replicated"
     ca, cb = ref.get("ci95"), rep.get("ci95")
     if ca and cb and None not in (*ca, *cb) and ((ca[0] > 0 and cb[1] < 0) or (ca[1] < 0 and cb[0] > 0)):
@@ -78,39 +87,99 @@ def replication(ref: dict[str, Any], rep: dict[str, Any]) -> str:
     return "inconclusive"
 
 
+def gate_b_recs(rep: dict[str, Any] | None, smoke: bool) -> dict[str, dict[str, Any]]:
+    """Each model's Gate B recommended_primary (params.replication.gate_b: {model: exp03 run}); a missing run is left out."""
+    out = {}
+    for model, pattern in ((rep or {}).get("gate_b") or {}).items():
+        try:
+            out[model] = io.read_json(pipeline.resolve_run(pattern, smoke=smoke) / "summary.json")[
+                "recommended_primary"
+            ]
+        except FileNotFoundError:
+            continue
+    return out
+
+
+def references(rep: dict[str, Any], recs: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """The reference / replica pair per rung: the defaults, except budgets, whose reference is the model Gate B chose
+    (recs: each model's Gate B): the earliest branch wins, a tie or a missing run keeps the default."""
+    pair = {"reference": rep["reference"], "replica": rep["replica"], "how": "default"}
+    branch = {m: pipeline.gate_b_branch(r) for m, r in recs.items()}
+    out = {"default": pair, "budget": dict(pair, gate_b_branch=branch)}
+    ref, other = rep["reference"], rep["replica"]
+    if ref not in branch or other not in branch:
+        out["budget"]["how"] = "no Gate B run for both models: the default"
+    elif branch[other] < branch[ref]:
+        out["budget"].update(reference=other, replica=ref, how="Gate B: the replica's branch comes earlier (swap)")
+    else:
+        out["budget"]["how"] = "Gate B: the default's branch is as early or earlier"
+    return out
+
+
+GATE_B_NONE = "not steerable (Gate B: no readout)"
+
+
+def no_readout(key: str, recs: dict[str, dict[str, Any]]) -> bool:
+    """A budget rung whose model's Gate B recommended "none": its pick, confirm and exp13 do not run (lanes marks them
+    not_needed), so the rung reads GATE_B_NONE, never "missing"."""
+    rung, _, model = key.partition("/")
+    rec = recs.get(model) or {}
+    return rung == "budget" and (rec.get("readout") in pipeline.GATE_B_NONE or rec.get("cue") in pipeline.GATE_B_NONE)
+
+
 def main(spec: JobSpec, run_dir: Path) -> None:
     log = get_logger(spec.exp)
     p = pipeline.params_of(spec, {**pipeline.DEFAULTS, **DEFAULTS}, pipeline.SMOKE)
+    recs = gate_b_recs(p["replication"], bool(p.get("smoke")))
     rows: dict[str, dict[str, Any]] = {}
     for key, pattern in p["runs"].items():
+        if no_readout(key, recs):
+            rows[key] = {"verdict": GATE_B_NONE, "label": GATE_B_NONE, "gate_b": recs[key.partition("/")[2]],
+                         "p_equiv": None, "p_superior": None, "p_line_better": None}  # fmt: skip
+            continue
         try:
             rows[key] = headline(pipeline.resolve_run(pattern, smoke=bool(p.get("smoke"))))
         except FileNotFoundError as e:
-            rows[key] = {"missing": str(e), "verdict": "missing", "p_equiv": None, "p_superior": None}
+            rows[key] = {
+                "missing": str(e),
+                "verdict": "missing",
+                "p_equiv": None,
+                "p_superior": None,
+                "p_line_better": None,
+            }
     family = holm_family(rows)
     for k, h in family.items():
         rows[k]["family"] = h
     gate_d: dict[str, Any] = {}
     rep = p["replication"]
+    refs = references(rep, recs) if rep else {}
     if rep:
         rungs = sorted({k.split("/")[0] for k in rows})
         for rung in rungs:
-            a, b = rows.get(f"{rung}/{rep['reference']}"), rows.get(f"{rung}/{rep['replica']}")
+            pair = refs.get(rung, refs["default"])
+            a, b = rows.get(f"{rung}/{pair['reference']}"), rows.get(f"{rung}/{pair['replica']}")
             if a is None or b is None or "missing" in a or "missing" in b:
                 continue
             fa = {**a, "verdict": a.get("family", {}).get("verdict", a["verdict"])}
             fb = {**b, "verdict": b.get("family", {}).get("verdict", b["verdict"])}
-            gate_d[rung] = {"reference": fa["verdict"], "replica": fb["verdict"], "result": replication(fa, fb)}
-    io.write_json(run_dir / "summary.json", {"runs": rows, "holm": family, "gate_D": gate_d,
+            gate_d[rung] = {"reference_model": pair["reference"], "replica_model": pair["replica"],
+                            "reference": fa["verdict"], "replica": fb["verdict"], "result": replication(fa, fb)}  # fmt: skip
+    io.write_json(run_dir / "summary.json", {"runs": rows, "holm": family, "gate_D": gate_d, "references": refs,
                                              "rule": spec.decision_rule})  # fmt: skip
     lines = [f"# Headline across rungs and models ({spec.id})", "", "| rung/model | verdict | Holm verdict |",
              "| --- | --- | --- |"]  # fmt: skip
-    lines += [f"| {k} | {r['verdict']} | {r.get('family', {}).get('verdict', 'n/a')} |" for k, r in rows.items()]
+    lines += [
+        f"| {k} | {r.get('label', r['verdict'])} | {r.get('family', {}).get('verdict', 'n/a')} |"
+        for k, r in rows.items()
+    ]
     if gate_d:
         lines += [
             "",
             "Gate D:",
-            *[f"- {r}: {d['result']} ({d['reference']} vs {d['replica']})" for r, d in gate_d.items()],
+            *[
+                f"- {r}: {d['result']} ({d['reference_model']} {d['reference']} vs {d['replica_model']} {d['replica']})"
+                for r, d in gate_d.items()
+            ],
         ]
     (run_dir / "note.md").write_text("\n".join(lines) + "\n")
     log.info(f"{len(rows)} runs; Gate D {gate_d}")

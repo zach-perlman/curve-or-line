@@ -15,17 +15,20 @@ One H200; each GPU session is a plan of jobs that the lanes runner (`curveline.l
 declared `gpu_gb`: big models one at a time, small models beside them, CPU stages (exp11, exp13, exp14,
 `gpu_gb: 0`) beside everything; a job waits for its model's download and sanity run, for any run its params name
 (task_params included), and, for exp12, for a passed prompt-cache check of its model (`make check-cache`). Gates are
-read by a human between plans. Commands, gates and the GPU-hour table: docs/RUNBOOK.md.
+read by a human between plans. The budget chain has its own plans per model (budget_pilot_<model>,
+budget_confirm_<model>), merged with the week's plan (`make lanes PLAN="a.yaml b.yaml"`): the Gate B lead's in
+W1 / W2, the replica's in W5. Budget steering entries carry `when: gate_b`: with Gate B "none" they are not_needed
+and the rest runs. Commands, gates and the GPU-hour table: docs/RUNBOOK.md.
 
 | Week | Plan (configs/plans/) | Experiments, in lane order | Gate after it |
 | --- | --- | --- | --- |
 | W0 | dryrun (cheap GPU) | exp00 on the 0.8B, GPU beside CPU (--smoke) | pins committed |
-| W1 | day1 | exp00 (5 models), cache check (Qwen), explore e1-e5, exp03 on Qwen3.6-27B and Gemma-4-31B-it | B: primary readout and main model |
-| W1 | week1 | exp10 budget (main, digit-free, no-budget, digit), exp11 budget (cpu), exp12 budget pick; exp01 Qwen3.6 months (Gate A); exp02 budget; small lane: exp01 Gemma-2-9B, Qwen3-8B-Base | A; C: confirm spec committed |
-| W2 | budget_confirm | exp12 budget confirm, exp13 budget (cpu) | budget result |
+| W1 | day1 | exp00 (5 models), cache checks (both big models), exp03 Gate B on Qwen3.6-27B and Gemma-4-31B-it, the day-1 quick jobs (explore e2-e5) | B: primary readout and lead model |
+| W1 | week1 + budget_pilot_<lead> | exp01 Qwen3.6 months (Gate A); exp02 budget; small lane: exp01 Gemma-2-9B, Qwen3-8B-Base; the lead's exp10 budget (main, digit-free, no-budget; Qwen also digit), exp11 budget (cpu), exp12 budget pick (Gemma: also exp01 months) | A; C: confirm spec committed |
+| W2 | budget_confirm_<lead> | exp12 budget confirm, exp13 budget (cpu) | budget result |
 | W3 | lists, lists_confirm | exp04, exp10 lists (+ lookup), exp11, exp12 pick; exp02 lists; then the confirm and exp13 | lists result |
-| W4 | rung2, rung2_confirm | exp07 / exp08 measurement (vLLM), exp10 (confidence, commit, refusal), exp11 x3, exp12 picks, the two ladders; then the confirms (sampled checks) and exp13 x2 | confidence and refusal results |
-| W5 | replication, replication_confirm | Gemma-4-31B-it: cache check, exp07 / exp08 measurement, exp10 x4, exp04, exp11 x4, the two ladders, exp12 picks x4, exp01 months; then four confirms, exp13 x4, exp14 | D: Holm across rungs x models |
+| W4 | rung2, rung2_confirm | exp02 confidence and refusal (local-only page), exp07 / exp08 measurement (vLLM; the refusal one writes the hand-label sheet), exp10 (confidence, commit, refusal), exp11 x3, exp12 picks, the two ladders; the labelled exp08 measure re-run; then the confirms (sampled checks) and exp13 x2 | confidence and refusal results |
+| W5 | replication + budget_pilot_<replica>, replication_confirm + budget_confirm_<replica> | Gemma-4-31B-it: exp07 / exp08 measurement, exp10 x3, exp04, exp11 x3, the two ladders, exp12 picks x3, exp01 months; the replica's budget pilot; then the confirms, exp13, exp14 | D: Holm across rungs x models |
 
 Explore specs (`jobs/explore/`, `explore: true`) run from any tree into `runs/explore/`, never gate anything and are
 never confirmatory; the explore week adds more of them as the day-1 memo asks. Every spec declares `gpu_gb` (peak
@@ -105,12 +108,12 @@ was checked. The human copies it into the doc tab and docs/gates/.
   pilots confirmatory: false; the confirm TEMPLATEs and exp13 confirmatory: true; a digit-free and a no-budget harvest
   for the budget controls); exp12 pick + confirm TEMPLATE (prompt_rungs filled from the ladder gate for confidence and
   refusal); exp14_summary/headline.yaml over all eight exp13 runs.
-- jobs/explore/ (explore: true, confirmatory: false; never gate anything): e1 budget behaviour on both models (a
-  small exp03 grid), e2 budget harvests at the decision token and the question with their geometry, e3 months
-  (affine / curve / oracle on Qwen3.6-27B at a band of layers), e4 budget steering (stage explore, layer "best"), e5
-  confidence and refusal bin occupancy (vLLM).
-- configs/plans/: one plan per GPU session (the table above); docs/RUNBOOK.md lists each plan's jobs as `make run`
-  lines (tests check both agree).
+- jobs/explore/ (explore: true, confirmatory: false; never gate anything), the day-1 quick jobs: e2 budget harvests
+  at the decision token and the question with their geometry, e3 months (affine / curve / oracle on Qwen3.6-27B at a
+  band of layers), e4 budget steering (stage explore, layer "best"), e5 confidence and refusal bin occupancy (vLLM).
+  Budget behaviour on day 1 is Gate B itself (exp03, frozen specs, both models).
+- configs/plans/: one plan per GPU session or per model's budget chain (the table above); docs/RUNBOOK.md lists each
+  plan's jobs as `make run` lines and each session's command (tests check they agree).
 Each spec fills question, why_it_matters, hypotheses with predicted numbers, decision_rule, controls, n, seeds,
 sesoi, kl_budgets, layer_rule, pilot_history (empty or the smoke run), deviations: [].
 

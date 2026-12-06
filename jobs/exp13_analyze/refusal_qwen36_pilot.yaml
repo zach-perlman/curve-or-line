@@ -18,19 +18,24 @@ hypotheses:
     prior: 0.15
 decision_rule: >-
   At the anchored budget (the prompting arm's mean next-token KL on the task rows at the held-out levels) and per
-  held-out level (margin = half that level's behaviour step to its nearest training level, frozen by the pick), in order: "unreached" (a budget
-  below the lambda grid); "edit too local" (lower 95% bound of unsteered error minus oracle error not above the margin);
-  "no in-between target" (the pick's in-between test failed); then stats.decide on affine - curve: "curve better" if
-  its lower 95% bound exceeds the margin, "line better" if the upper 95% bound is below -margin, "line enough" if the
-  90% CI lies inside +-margin AND the steerability gate passes (the better arm's contrast efficacy over the held-out
-  targets has a lower 95% bound above 0; else "not steerable") AND the line hits the target (upper 90% bound of affine
-  error - oracle error below the margin; else "both miss the target") AND the positive control passes (pipeline.controls_at:
-  the Gate A run's months comparison re-read at THIS budget reads "curve better" and its planted arc is curved; else
-  "undetermined: positive control not passed"); otherwise "undetermined". The pooled verdict (mean margin, every level
-  in-between) is the summary and enters Holm with the other rungs and models (exp14). An arm capped at lambda 1 below the
-  budget is reported "within budget", not matched. CIs: two-stage cluster bootstrap (10,000 draws) over the rung's
-  clusters within its strata; with fewer than 30 clusters the wider of that and a t interval on cluster means.
-  Per-template estimates and leave-one-template-out verdicts are reported.
+  held-out level (margin = half that level's behaviour step to its nearest training level, frozen by the pick), in
+  order: "unreached" (a budget below the lambda grid); "no in-between target" (the pick's in-between test failed);
+  "edit too local" (the full oracle edit, lambda 1: lower 95% bound of unsteered error minus oracle error not above the
+  margin); then stats.decide on affine - curve: "curve better" if its lower 95% bound exceeds the margin, "line better"
+  if its upper 95% bound is below -margin, "line enough" if the 90% CI lies inside +-margin. The line side ("line
+  enough" and "line better" alike) also needs the steerability gate (the better arm's contrast efficacy over the
+  held-out targets has a lower 95% bound above 0; else "not steerable", which also replaces "undetermined"), the line
+  hitting the target (upper 90% bound of affine error - oracle error below the margin; else "both miss the target")
+  and the positive control (pipeline.controls_at: the Gate A run's months comparison re-read at THIS budget reads
+  "curve better" and its planted arc is curved; else "undetermined: positive control not passed"); otherwise
+  "undetermined". Sanity check per budget: if the shuffled curve does not do worse than the curve (lower 95% bound of
+  curve_shuffled - curve error above 0; PROPOSED), that budget's results become "invalid: shuffled curve not worse".
+  Discreteness (the steer run's dev-row test) is reported beside every curve verdict ("curve better (discrete-like)"),
+  never gating. The pooled verdict (mean margin, every level in-between) is the summary and enters Holm with the other
+  rungs and models (exp14; the line side and "curve better" are conclusive). An arm capped at lambda 1 below the budget
+  is reported "within budget", not matched. CIs: two-stage cluster bootstrap (10,000 draws) over the rung's clusters
+  within its strata; with fewer than 30 clusters the wider of that and a t interval on cluster means. Per-template
+  estimates and leave-one-template-out verdicts are reported. Refusal: with hand labels (params.correction: exp08's labels-only run, guard_accuracy.json), Rogan-Gladen corrected refusal rates per held-out level and per sampled arm are reported beside the raw guard rates; verdicts unchanged.
 controls:
   - random (median of 10 directions), unsteered, prompting vs affine; chord, snap, curve_shuffled, oracle vs curve; oracle_shift vs oracle
   - QA accuracy and neutral-prompt KL per arm beside the task KL
@@ -53,4 +58,5 @@ params:
   kl_axis: task
   primary_budget: anchor
   family: [[affine_vs_curve, anchor]]  # this run's primary pair; Holm across rungs and models in exp14
+  correction: results/exp08_refusal_gate/*_refusal_labels_qwen36  # the labels-only exp08 run (labels_qwen36.yaml) writes guard_accuracy.json; raw rates before
   n_boot: 10000

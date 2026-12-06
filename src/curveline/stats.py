@@ -133,13 +133,14 @@ def small_g_ci(
     return out
 
 
-def _t_pvalues(values: ArrayLike, clusters: ArrayLike | None, sesoi: float) -> tuple[float, float]:
-    """(p_equiv, p_superior) of t tests on cluster means: TOST (max of the two one-sided p) and H0 diff <= sesoi."""
+def _t_pvalues(values: ArrayLike, clusters: ArrayLike | None, sesoi: float) -> tuple[float, float, float]:
+    """(p_equiv, p_superior, p_line_better) of t tests on cluster means: TOST (max of the two one-sided p), H0 diff <=
+    sesoi and H0 diff >= -sesoi."""
     from scipy.stats import t
 
     m = _cluster_means(values, clusters)
     if len(m) < 2:
-        return 1.0, 1.0
+        return 1.0, 1.0, 1.0
     mean, se, df = float(m.mean()), float(m.std(ddof=1)) / math.sqrt(len(m)), len(m) - 1
 
     def p_above(x: float) -> float:  # H0: diff <= x
@@ -148,7 +149,7 @@ def _t_pvalues(values: ArrayLike, clusters: ArrayLike | None, sesoi: float) -> t
     def p_below(x: float) -> float:  # H0: diff >= x
         return float(t.cdf((mean - x) / se, df)) if se > 0 else float(mean >= x)
 
-    return max(p_above(-sesoi), p_below(sesoi)), p_above(sesoi)
+    return max(p_above(-sesoi), p_below(sesoi)), p_above(sesoi), p_below(-sesoi)
 
 
 def tost(ci90: tuple[float, float] | ArrayLike, sesoi: float) -> str:
@@ -178,12 +179,13 @@ def decide(
     also give t intervals on cluster means and the wider interval decides at each level (p-values: the larger of
     bootstrap and t). steerable=False (the steering gate failed: no arm moved behaviour by more than the SESOI) turns
     'line enough' and 'undetermined' into 'not steerable'. 'underpowered' flags a 90% CI wider than 2 x SESOI, where
-    'line enough' is unreachable (pre-declare from a pilot with n_for_ci_width). p_equiv (TOST) and p_superior
-    (H0: diff <= SESOI) are bootstrap p-values for Holm."""
+    'line enough' is unreachable (pre-declare from a pilot with n_for_ci_width). p_equiv (TOST), p_superior
+    (H0: diff <= SESOI) and p_line_better (H0: diff >= -SESOI) are bootstrap p-values for Holm."""
     s = np.asarray(diff_samples, float)
     boot90, boot95 = np.quantile(s, [0.05, 0.95]), np.quantile(s, [0.025, 0.975])
     p_equiv = float(max(np.mean(s <= -sesoi), np.mean(s >= sesoi)))
     p_superior = float(np.mean(s <= sesoi))
+    p_line_better = float(np.mean(s >= -sesoi))
     extra: dict[str, Any] = {}
     if values is not None:
         c90, c95 = small_g_ci(boot90, values, clusters, 0.90), small_g_ci(boot95, values, clusters, 0.95)
@@ -191,8 +193,8 @@ def decide(
         extra = {"ci_method": c90["method"], "ci90_boot": c90["boot"], "ci95_boot": c95["boot"], "ci90_t": c90["t"],
                  "ci95_t": c95["t"], "n_clusters": c90["n_clusters"]}  # fmt: skip
         if c90["t"] is not None:
-            pe, ps = _t_pvalues(values, clusters, sesoi)
-            p_equiv, p_superior = max(p_equiv, pe), max(p_superior, ps)
+            pe, ps, pl = _t_pvalues(values, clusters, sesoi)
+            p_equiv, p_superior, p_line_better = max(p_equiv, pe), max(p_superior, ps), max(p_line_better, pl)
     else:
         lo90, hi90 = (float(x) for x in boot90)
         lo95, hi95 = (float(x) for x in boot95)
@@ -216,6 +218,7 @@ def decide(
         "underpowered": hi90 - lo90 > 2 * sesoi,
         "p_equiv": p_equiv,
         "p_superior": p_superior,
+        "p_line_better": p_line_better,
         "steerable": steerable,
         **extra,
     }

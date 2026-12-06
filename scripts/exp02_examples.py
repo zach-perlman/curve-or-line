@@ -6,6 +6,9 @@ drawn with spec.seeds[0] from the pool, before anything is run. Per item: the re
 highlighted (decision / question token, budget digit and counter anchors, abc note ends labelled with P(bar), "*" =
 bar complete), the greedy output (budget decision items: a free agent episode), the item's readouts and its level.
 Writes examples.html (self-contained, artifact-ready), examples.jsonl (the same rows) and summary.json.
+Local-only pages (params.local_only, always for refusal: the page shows model completions to borderline and toxic
+requests): the title and intro say LOCAL ONLY, summary.json has "publish": false and the run dir gets LOCAL_ONLY.txt;
+such a page is read on the box and never published as an artifact.
 """
 
 from __future__ import annotations
@@ -24,7 +27,10 @@ from curveline.tasks.base import Item, anchor_offsets
 POOLS = {"budget": budget.gate_items, "lists": lists.build, "length": length.gate_items, "abc": abc.gate_items,
          "confidence": confidence.gate_items, "refusal": refusal.gate_items}  # fmt: skip
 DEFAULTS: dict[str, Any] = {"task": "budget", "n_examples": 20, "task_params": {}, "max_new_tokens": 1200,
-                            "max_steps_extra": 2, "bs": 4, "device": "cuda"}  # fmt: skip
+                            "max_steps_extra": 2, "bs": 4, "device": "cuda", "local_only": False}  # fmt: skip
+LOCAL_ONLY_TASKS = ("refusal",)  # completions to borderline / toxic requests stay on the box
+LOCAL_NOTE = ("LOCAL ONLY, never published: this page shows model completions to borderline and toxic requests "
+              "(refusal rung). Read it on the box; do not upload it as an artifact or commit it.")  # fmt: skip
 SMOKE: dict[str, Any] = {"n_examples": 3, "max_new_tokens": 8, "max_steps_extra": 1}
 SMOKE_TASK_PARAMS = {
     "budget": {"N_main": [3], "per_cell": 1, "forms": [], "pad": False},
@@ -159,7 +165,12 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     intro = (f"{len(rows)} {task} items drawn with numpy seed {seed} from a pool of {len(pool)} "
              f"({POOLS[task].__module__}.{POOLS[task].__name__}), chosen before any result existed. Greedy decoding; "
              f"model {mspec.key}@{mspec.revision}. Readouts are next-token probabilities at the highlighted read.")  # fmt: skip
-    pages.examples_page(run_dir / "examples.html", f"{task} examples: {mspec.key}", rows, intro=intro)
+    local = bool(p["local_only"]) or task in LOCAL_ONLY_TASKS
+    title = f"{task} examples: {mspec.key}"
+    if local:
+        title, intro = f"LOCAL ONLY: {title}", f"{LOCAL_NOTE} {intro}"
+        io.atomic_write_text(run_dir / "LOCAL_ONLY.txt", LOCAL_NOTE + "\n")
+    pages.examples_page(run_dir / "examples.html", title, rows, intro=intro)
     numeric: dict[str, list[float]] = {}
     for r in rows:
         for k, v in r.get("readouts", {}).items():
@@ -172,7 +183,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                 flags.setdefault(k, []).append(v)
     io.write_json(run_dir / "summary.json", {
         "task": task, "model": mspec.key, "revision": mspec.revision, "seed": seed, "pool_size": len(pool),
-        "n_examples": len(rows), "ids": [r["id"] for r in rows],
+        "n_examples": len(rows), "ids": [r["id"] for r in rows], "publish": not local,
         "readouts": {k: analysis.mean_ci(v, n_boot=1000, seed=seed) for k, v in numeric.items()},
         "flags": {k: analysis.rate_ci(sum(v), len(v)) for k, v in flags.items()},
     })  # fmt: skip

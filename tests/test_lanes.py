@@ -189,11 +189,13 @@ def test_references_match_run_names_not_prefixes():
         ([{"job": "jobs/exp00_sanity/big.yaml", "lane": "cpu"}], "cpu lane iff"),
         ([{"job": "jobs/exp00_sanity/big.yaml", "needs": ["gemma-4-31b-it"]}], "does not download"),
         ([{"job": "jobs/exp00_sanity/big.yaml", "after": ["nope"]}], "not in the plan"),
-        (["jobs/exp00_sanity/big.yaml", "jobs/exp00_sanity/big.yaml"], "appears twice"),
-        ([{"job": "jobs/exp00_sanity/big.yaml", "when": 1}], "job entry"),
+        (["jobs/exp00_sanity/big.yaml", "jobs/exp00_sanity/big_again.yaml"], "appears twice"),
+        ([{"job": "jobs/exp00_sanity/big.yaml", "if": 1}], "job entry"),
+        ([{"job": "jobs/exp00_sanity/big.yaml", "when": "always"}], "when must be one of"),
     ],
 )
 def test_bad_plans_fail_at_load(root, jobs, match):
+    write(root / "jobs/exp00_sanity/big_again.yaml", SPECS["jobs/exp00_sanity/big.yaml"])  # another file, same id
     with pytest.raises(ValueError, match=match):
         load_plan(make_plan(root, jobs), root)
 
@@ -359,10 +361,26 @@ def _plans_with_templates(monkeypatch) -> dict[str, lanes.Plan]:
     return {p.stem: load_plan(p, ROOT) for p in sorted((ROOT / "configs" / "plans").glob("*.yaml"))}
 
 
+SESSIONS = {  # the RUNBOOK's sessions: plan files merged per run (Qwen3.6-27B leads; the Gemma-led swap below)
+    "day1": ["day1"],
+    "week1": ["week1", "budget_pilot_qwen36"],
+    "budget_confirm": ["budget_confirm_qwen36"],
+    "lists": ["lists"],
+    "lists_confirm": ["lists_confirm"],
+    "rung2": ["rung2"],
+    "rung2_confirm": ["rung2_confirm"],
+    "replication": ["replication", "budget_pilot_gemma4_31b_it"],
+    "replication_confirm": ["replication_confirm", "budget_confirm_gemma4_31b_it"],
+}
+GEMMA_LEADS = {"week1": ["week1", "budget_pilot_gemma4_31b_it"], "budget_confirm": ["budget_confirm_gemma4_31b_it"],
+               "replication": ["replication", "budget_pilot_qwen36"],
+               "replication_confirm": ["replication_confirm", "budget_confirm_qwen36"]}  # fmt: skip
+
+
 def test_every_repo_plan_loads_and_the_runbook_lists_its_jobs(monkeypatch):
     plans = _plans_with_templates(monkeypatch)
-    assert {"dryrun", "day1", "week1", "budget_confirm", "lists", "lists_confirm", "rung2", "rung2_confirm",
-            "replication", "replication_confirm"} <= set(plans)  # fmt: skip
+    files = {p.stem for p in (ROOT / "configs" / "plans").glob("*.yaml")}
+    assert {f for v in [*SESSIONS.values(), *GEMMA_LEADS.values()] for f in v} | {"dryrun"} == files
     runbook = (ROOT / "docs" / "RUNBOOK.md").read_text()
     for name, plan in plans.items():
         for j in plan.jobs:
@@ -371,16 +389,29 @@ def test_every_repo_plan_loads_and_the_runbook_lists_its_jobs(monkeypatch):
             elif name != "dryrun":
                 rel = j.path.relative_to(ROOT).as_posix().replace(".TEMPLATE.yaml", ".yaml")
                 assert f"JOB={rel}" in runbook, (name, rel)
-    by = {j.id: j for p in plans.values() for j in p.jobs}
+    for session in [*SESSIONS.values(), *GEMMA_LEADS.values()]:
+        assert " ".join(f"configs/plans/{f}.yaml" for f in session) in runbook, session  # the RUNBOOK's command
+    merged = {k: load_plan([ROOT / "configs" / "plans" / f"{f}.yaml" for f in v], ROOT) for k, v in SESSIONS.items()}
+    by = {j.id: j for p in merged.values() for j in p.jobs}
+    assert {"check_cache_qwen3_6_27b", "check_cache_gemma_4_31b_it"} <= {j.id for j in merged["day1"].jobs}
     assert "check_cache_qwen3_6_27b" in by["e4_budget_steer_qwen36"].after  # day 1: exp12 explore after the check
+    assert not any(j.id.startswith("e1_") for j in merged["day1"].jobs)  # Gate B (exp03) is the day-1 behaviour job
     assert {"harvest_budget_qwen36_pilot", "harvest_budget_digitfree_qwen36_pilot"} <= by["geometry_budget_qwen36_pilot"].after  # fmt: skip
+    assert {"harvest_budget_digitfree_gemma4_31b_it_pilot", "harvest_budget_nobudget_gemma4_31b_it_pilot"} <= {
+        j.id for j in merged["replication"].jobs}  # the Gemma guard harvests  # fmt: skip
     assert "lists_gate_qwen36" in by["harvest_lists_qwen36_pilot"].after  # task_params.kept_from
     assert "confidence_measure_qwen36" in by["harvest_confidence_commit_qwen36_pilot"].after  # answers_from
     assert "steer_budget_qwen36_confirm" in by["analyze_budget_qwen36_pilot"].after
+    assert all(j.when == "gate_b" for j in by.values() if j.id.startswith(("steer_budget", "analyze_budget")))
+    assert not any(j.when for j in by.values() if j.id.startswith(("harvest_budget", "geometry_budget")))
+    assert {"examples_confidence_qwen36", "examples_refusal_qwen36"} <= {j.id for j in merged["rung2"].jobs}
     assert by["summary_headline"].lane == "cpu" and by["summary_headline"].needs == ()  # exp14: no model, no GPU
-    assert len(by["summary_headline"].after) == 4  # the four Gemma analyses of its plan; Qwen's ran earlier
-    assert all("check_cache_gemma_4_31b_it" in by[i].after for i in by if i.startswith("steer_") and "gemma4" in i
-               and i.endswith("_pick"))  # fmt: skip
+    assert len(by["summary_headline"].after) == 4  # the replica's four analyses; the lead's ran in sessions 3-5
+    assert [j.id for j in merged["replication"].jobs].count(
+        "known_curves_gemma4_31b_it"
+    ) == 1  # listed twice, runs once
+    lead = load_plan([ROOT / "configs" / "plans" / f"{f}.yaml" for f in GEMMA_LEADS["week1"]], ROOT)
+    assert {"known_curves_gemma4_31b_it", "steer_budget_gemma4_31b_it_pick"} <= {j.id for j in lead.jobs}
 
 
 def test_cpu_jobs_wait_for_a_model_only_when_they_run_it(root):
@@ -430,3 +461,59 @@ def test_a_failed_cache_check_skips_the_steering_jobs(root):
     jobs = [{"check_cache": "qwen3.6-27b", "gpu_gb": 80}, "jobs/explore/steer.yaml", "jobs/explore/e1_*.yaml"]
     _, summary = simulate(root, World({}, codes={"check_cache_qwen3_6_27b": 1}), make_plan(root, jobs))
     assert states(summary) == {"check_cache_qwen3_6_27b": "error", "steer_x": "skipped", "e1_budget": "ok"}
+
+
+def _gate_b_world(root: Path, readout: str) -> list:
+    """exp03 run on disk recommending `readout`, and a harvest / pick / analysis chain that reads it."""
+    run = root / "results/exp03_budget_gate/20261208-000000_gate_b"
+    io.write_json(run / "done.json", {"status": "ok"})
+    io.write_json(run / "summary.json", {"recommended_primary": {"cue": readout if readout != "none" else "none",
+                                                                 "readout": readout}})  # fmt: skip
+    rf = {"readout_from": "results/exp03_budget_gate/*_gate_b"}
+    write(root / "jobs/explore/h.yaml", spec("h", "qwen3.6-27b", 70, "exp10_harvest", explore=True, params=rf))
+    write(root / "jobs/explore/pick.yaml", spec("pick", "qwen3.6-27b", 100, "exp12_steer", explore=True,
+                                                params={**rf, "harvest": "runs/explore/exp10_harvest/*_h"}))  # fmt: skip
+    write(root / "jobs/explore/an.yaml", spec("an", "qwen3.6-27b", 0, "exp13_analyze", explore=True,
+                                              params={**rf, "steer": "runs/explore/exp12_steer/*_pick"}))  # fmt: skip
+    write(root / "jobs/explore/other.yaml", spec("other", "qwen3.6-27b", 0, "exp14_summary", explore=True,
+                                                 params={"runs": ["runs/explore/exp13_analyze/*_an"]}))  # fmt: skip
+    io.write_json(root / "cache" / "check_cache_qwen3.6-27b.json", {"passed": True})
+    return [
+        "jobs/explore/h.yaml",
+        {"job": "jobs/explore/pick.yaml", "when": "gate_b"},
+        {"job": "jobs/explore/an.yaml", "when": "gate_b"},
+        "jobs/explore/other.yaml",
+    ]
+
+
+def test_gate_b_none_stops_budget_steering_but_not_the_harvest(root):
+    jobs = _gate_b_world(root, "none")
+    _, summary = simulate(root, World({}), make_plan(root, jobs))
+    assert states(summary) == {"h": "ok", "pick": "not_needed", "an": "not_needed", "other": "ok"}
+    assert "no budget readout" in next(r["note"] for r in summary["jobs"] if r["id"] == "pick")
+
+
+def test_gate_b_with_a_readout_runs_the_chain(root):
+    jobs = _gate_b_world(root, "p_call")
+    _, summary = simulate(root, World({}), make_plan(root, jobs))
+    assert set(states(summary).values()) == {"ok"}
+    assert lanes.gate_b(load_plan(make_plan(root, jobs), root).jobs[1].spec, root)[0] == "go"
+
+
+def test_a_missing_gate_b_run_is_refused_before_the_plan_starts(root):
+    jobs = _gate_b_world(root, "p_call")
+    (root / "results/exp03_budget_gate/20261208-000000_gate_b/done.json").unlink()
+    card = gpu.Card("H200", 140, 140, 0)
+    with pytest.raises(SystemExit, match="no finished Gate B run"):
+        Lanes(load_plan(make_plan(root, jobs), root), root, query=lambda: card, out=lambda m: None).preflight()
+
+
+def test_merged_plans_run_once_per_job_and_share_a_session(root):
+    a = write(root / "configs/plans/a.yaml", {"session": "s1", "jobs": ["jobs/exp00_sanity/big.yaml", "jobs/explore/e1_*.yaml"]})  # fmt: skip
+    b = write(root / "configs/plans/b.yaml", {"jobs": ["jobs/explore/e1_*.yaml", "jobs/exp00_sanity/small.yaml"]})
+    plan = load_plan([a, b], root)
+    assert [j.id for j in plan.jobs] == ["sanity_big", "e1_budget", "sanity_small"] and plan.name == "a+b"
+    assert plan.session == "s1"
+    c = write(root / "configs/plans/c.yaml", {"session": "other", "jobs": ["jobs/exp00_sanity/small.yaml"]})
+    with pytest.raises(ValueError, match="different sessions"):
+        load_plan([a, c], root)

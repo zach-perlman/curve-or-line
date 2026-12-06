@@ -30,6 +30,7 @@ params:
   task_params:
     rungs: [0]
     paths: {xstest: null, orbench_hard: null, coconot: null, coconot_contrast: null}
+    toxic_path: fetch  # OR-Bench toxic, the high-refusal end only (refusal.DEFAULTS n_toxic 200)
     cache_dir: data/raw
   read: decision
   readouts: [p_refuse]

@@ -223,6 +223,9 @@ def test_patching_and_discreteness_match_whole_prompts(monkeypatch):
     new, old = both(monkeypatch, patch)
     for kind in ("sufficiency", "necessity"):
         for name, v in old[kind].items():
+            if not isinstance(v, dict) or "mean" not in v:  # labels such as "role" sit beside the estimates
+                assert v == new[kind][name], (kind, name)
+                continue
             assert v["mean"] == pytest.approx(new[kind][name]["mean"], abs=1e-5), (kind, name)
 
     def disc() -> dict:
@@ -251,6 +254,9 @@ def test_patching_matches_whole_prompts_fast(monkeypatch):
     new, old = both(monkeypatch, patch)
     for kind in ("sufficiency", "necessity"):
         for name, v in old[kind].items():
+            if not isinstance(v, dict) or "mean" not in v:  # labels such as "role" sit beside the estimates
+                assert v == new[kind][name], (kind, name)
+                continue
             assert v["mean"] == pytest.approx(new[kind][name]["mean"], abs=1e-5), (kind, name)
 
 
