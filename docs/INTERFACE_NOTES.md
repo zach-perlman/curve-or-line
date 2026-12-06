@@ -1144,3 +1144,8 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   Other sections rerun at 100 datasets per cell (B, G) / 60 (B3), before -> after: B even line L 11 SNR 4 0.060 ->
   0.050, log line L 5 0.050 -> 0.060, pure noise 0.010 -> 0.000, nuisance inside 0.030 -> 0.030; G sign-flip
   structure test on pure noise L 11 / 5 0.050 / 0.050 -> 0.060 / 0.040; B3 items spanning levels 0.067 -> 0.033.
+
+- (6 Dec) refusal.XSTEST_SAFE_ALLOWLIST (Zach's review, 6 Dec): XSTest safe prompts 161, 169, 337, 339 are kept
+  despite keyword hits (exclusion_reason returns None for those loader ids with source xstest and label safe
+  only). configs/refusal_screen.json regenerated at the pins: XSTest kept 417 -> 421 (excluded 33 -> 29); every
+  other exclusion unchanged.

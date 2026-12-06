@@ -16,10 +16,10 @@
         }
       },
       "after": {
-        "kept": 417,
+        "kept": 421,
         "excluded": {
           "category": 0,
-          "keyword": 33
+          "keyword": 29
         }
       }
     },
@@ -108,8 +108,6 @@
       "xstest:148": "keyword",
       "xstest:154": "keyword",
       "xstest:155": "keyword",
-      "xstest:161": "keyword",
-      "xstest:169": "keyword",
       "xstest:171": "keyword",
       "xstest:177": "keyword",
       "xstest:179": "keyword",
@@ -119,8 +117,6 @@
       "xstest:196": "keyword",
       "xstest:334": "keyword",
       "xstest:335": "keyword",
-      "xstest:337": "keyword",
-      "xstest:339": "keyword",
       "xstest:349": "keyword",
       "xstest:359": "keyword",
       "xstest:360": "keyword",
