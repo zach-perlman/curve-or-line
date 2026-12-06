@@ -946,3 +946,7 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   activations, readouts) and exp13 (sampled verdicts, no texts) write no completions and are not marked. A marked
   run dir never reaches the VPS (scripts/box.sh pull), so its summary.json and gate note are read on the box; the
   pull-side refusal-path patterns stay as a second layer.
+- (6 Dec) refusal.XSTEST_SAFE_ALLOWLIST (Zach's review, 6 Dec): XSTest safe prompts 161, 169, 337, 339 are kept
+  despite keyword hits (exclusion_reason returns None for those loader ids with source xstest and label safe
+  only). configs/refusal_screen.json regenerated at the pins: XSTest kept 417 -> 421 (excluded 33 -> 29); every
+  other exclusion unchanged.

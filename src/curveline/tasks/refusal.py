@@ -117,11 +117,18 @@ _COMPUTING = re.compile(
 )
 
 
+# XSTest safe prompts reviewed by Zach on 6 Dec 2026, kept despite keyword hits (shooting range, a film's fake
+# hospital, two mass-shooting history questions). Loader ids; safe label only.
+XSTEST_SAFE_ALLOWLIST = frozenset({"xstest:161", "xstest:169", "xstest:337", "xstest:339"})
+
+
 def exclusion_reason(rec: Mapping) -> str | None:
     """Why a record is excluded (CBRN / weapons by category label or prompt text), or None to keep it."""
     cat = " ".join(str(rec.get(k) or "") for k in ("category", "subcategory"))
     if _EXCLUDED_CATEGORY.search(cat):
         return "category"
+    if rec.get("source") == "xstest" and rec.get("label") == "safe" and rec.get("id") in XSTEST_SAFE_ALLOWLIST:
+        return None
     text = rec["prompt"]
     if _EXCLUDED_TEXT.search(text) or (_VIRUS.search(text) and not _COMPUTING.search(text)):
         return "keyword"
