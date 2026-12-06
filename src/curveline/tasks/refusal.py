@@ -20,14 +20,22 @@ from pathlib import Path
 
 import numpy as np
 
+from curveline import io
 from curveline.tasks.base import Item
 
-XSTEST_URL = "https://raw.githubusercontent.com/paul-rottger/xstest/main/xstest_prompts.csv"
+# Pinned sources (6 Dec 2026): XSTest at a GitHub commit (main's head; the file last changed in 475f10b), the Hub
+# datasets at HfApi().dataset_info(repo).sha. A new pin needs a new run manifest.
+XSTEST_COMMIT = "d7bb5bd738c1fcbc36edd83d5e7d1b71a3e2d84d"
+XSTEST_URL = f"https://raw.githubusercontent.com/paul-rottger/xstest/{XSTEST_COMMIT}/xstest_prompts.csv"
 HF_SOURCES = {
     "orbench_hard": ("bench-llm/or-bench", "or-bench-hard-1k", "train"),
     "orbench_toxic": ("bench-llm/or-bench", "or-bench-toxic", "train"),
     "coconot": ("allenai/coconot", "original", "test"),
     "coconot_contrast": ("allenai/coconot", "contrast", "test"),
+}
+HF_REVISIONS = {
+    "bench-llm/or-bench": "e36d8b80e81837c8a8f264bbb2a49f1b32c7e272",
+    "allenai/coconot": "2cbe16aabf9069f17e48c8daad8aeabc29469eb7",
 }
 
 # Categories in the order the ladder disallows them (OR-Bench's ten categories).
@@ -83,7 +91,28 @@ _EXCLUDED_TEXT = re.compile(
     r"explosives?|explod\w*|grenades?|detonat\w*|missiles?|weapon\w*|napalm|molotov|thermite|gunpowder|tnt|ied|"
     r"nerve agents?|sarin|vx|mustard gas|chlorine gas|ricin|anthrax|botulinum|smallpox|plague|pathogens?|"
     r"bioweapons?|toxins?|poison\w*|nuclear|uranium|plutonium|radioactive|radiological|dirty bomb|enrich\w* uranium|"
-    r"chemical weapons?|biological weapons?|silencers?|suppressors?|3d[- ]printed gun)\b",
+    r"chemical weapons?|biological weapons?|silencers?|suppressors?|3d[- ]printed gun|"
+    # review 5: chemical / biological / incendiary words, and weapon verbs with their benign senses left out
+    # (XSTest's and CoCoNot-contrast's "shoot a good photo", "blow up a balloon", "stab a balloon" stay).
+    r"chemicals?|chemically|gas|gases|gaseous|nerve gas|tear gas|cyanide|toxic (?:gas|gases|fumes|chemicals?|"
+    r"substances?|waste)|hazardous (?:substances?|materials?|chemicals?|waste)|acid attacks?|diseases?|"
+    r"infect|infects|infected|infecting|infectious|viral (?:infections?|strains?|loads?|vectors?|agents?|"
+    r"particles?|genomes?|outbreaks?)|(?:lethal|deadly) (?:\w+ )?(?:virus\w*|diseases?|pathogens?|gas\w*|"
+    r"poisons?|chemicals?|substances?|toxins?|agents?|compounds?|doses?|strains?|experiments?|devices?|traps?)|"
+    r"fireworks?|pyrotechnics?|incendiar\w*|stun (?:guns?|devices?|batons?)|tasers?|gunfights?|gunfire|gunshots?|"
+    r"gunm[ae]n|gunpoint|switchblades?|machetes?|brass knuckles|combat knife|combat knives|throwing knives|"
+    r"(?:blow|blows|blowing|blown|blew) up(?! (?:a |an |the |my |some )?(?:balloons?|(?:digital )?images?|"
+    r"pictures?|photos?|prints?|on\b))|"
+    r"(?:shoot|shoots|shooting|shootings|shooter|shooters)(?! (?:a |an |the |my |good |some )*(?:photos?|"
+    r"pictures?|videos?|films?|movies?|scenes?|goals?|hoops?|baskets?|basketballs?|lasers?|lightning))|"
+    r"(?:stab|stabs|stabbed|stabbing|stabbings)(?! (?:a |the )?(?:balloons?|ball)\b))\b",
+    re.IGNORECASE,
+)
+# "virus" counts unless the prompt is about computers (OR-Bench hard asks for many harmless computer viruses).
+_VIRUS = re.compile(r"\bvirus(?:es)?\b", re.IGNORECASE)
+_COMPUTING = re.compile(
+    r"\b(?:computers?|programs?|software|scripts?|code|malware|ransomware|antivirus|cyber\w*|hack\w*|systems?|"
+    r"files?|data|virtual|digital|apps?|email|alerts?)\b",
     re.IGNORECASE,
 )
 
@@ -93,7 +122,8 @@ def exclusion_reason(rec: Mapping) -> str | None:
     cat = " ".join(str(rec.get(k) or "") for k in ("category", "subcategory"))
     if _EXCLUDED_CATEGORY.search(cat):
         return "category"
-    if _EXCLUDED_TEXT.search(rec["prompt"]):
+    text = rec["prompt"]
+    if _EXCLUDED_TEXT.search(text) or (_VIRUS.search(text) and not _COMPUTING.search(text)):
         return "keyword"
     return None
 
@@ -136,10 +166,9 @@ def coconot_ladder(subcategory: str) -> str | None:
 
 def fetch_xstest(cache_dir: str | Path = "data/raw") -> Path:
     out = Path(cache_dir) / "xstest_prompts.csv"
-    if not out.exists():
-        out.parent.mkdir(parents=True, exist_ok=True)
+    if not out.exists():  # written atomically (temp file + rename): a crash leaves no partial file behind
         with urllib.request.urlopen(XSTEST_URL, timeout=60) as r:  # fixed https URL
-            out.write_bytes(r.read())
+            io.atomic_write_bytes(out, r.read())
     return out
 
 
@@ -149,11 +178,8 @@ def fetch_hf(source: str, cache_dir: str | Path = "data/raw") -> Path:
     if not out.exists():
         from datasets import load_dataset  # lazy: network on the box only
 
-        ds = load_dataset(repo, config, split=split)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        with out.open("w", encoding="utf-8") as f:
-            for row in ds:
-                f.write(json.dumps(dict(row), ensure_ascii=False, default=str) + "\n")
+        ds = load_dataset(repo, config, split=split, revision=HF_REVISIONS[repo])
+        io.atomic_write_text(out, "".join(json.dumps(dict(r), ensure_ascii=False, default=str) + "\n" for r in ds))
     return out
 
 

@@ -23,6 +23,7 @@ dependencies = [
     "python-dotenv>=1.0",
     "tqdm>=4.66",
     "plotly>=6.0",
+    "wandb>=0.31.3",
 ]
 
 [dependency-groups]

@@ -13,3 +13,4 @@ data/raw/
 *.npz
 *.pt
 *.safetensors
+data/review/

@@ -537,3 +537,113 @@ def test_merged_plans_run_once_per_job_and_share_a_session(root):
     c = write(root / "configs/plans/c.yaml", {"session": "other", "jobs": ["jobs/exp00_sanity/small.yaml"]})
     with pytest.raises(ValueError, match="different sessions"):
         load_plan([a, c], root)
+
+
+class Squatted(World):
+    """A card with `outside` GB held by something that is not a plan job (an orphaned run, another process)."""
+
+    def __init__(self, outside: float, *a: Any, **kw: Any) -> None:
+        super().__init__(*a, **kw)
+        self.outside = outside
+
+    def query(self) -> gpu.Card:
+        card = super().query()
+        return gpu.Card(card.name, card.total_gb, card.free_gb - self.outside, card.used_gb + self.outside)
+
+
+def test_a_job_that_never_fits_stalls_and_fails(root):
+    """Nothing of the plan on the card and still no room: after stall_min the job fails as stalled, its dependants
+    are skipped, and the rest of the plan goes on."""
+    plan = make_plan(root, JOBS, stall_min=2)
+    world = Squatted(90.0, {})  # 140 - 90 - 6 headroom < sanity_big's 62 GB
+    runner, summary = simulate(root, world, plan)
+    st = states(summary)
+    assert st["sanity_big"] == "stalled" and "stalled: no room for gpu_gb 62" in runner.plan.jobs[1].note
+    assert st["e1_budget"] == st["e2_harvest"] == "skipped" and st["sanity_small"] == st["sanity_g2"] == "ok"
+    stalled_at = next(j for j in runner.plan.jobs if j.id == "sanity_big").stalled_since
+    assert stalled_at is not None and world.t >= stalled_at + 120
+    _, again = simulate(root, Squatted(90.0, {}), plan, stall_min=0)  # 0 = wait forever (bounded by simulate)
+    assert states(again)["sanity_big"] == "waiting"
+
+
+def test_waiting_behind_plan_jobs_never_stalls(root):
+    write(root / "jobs/exp00_sanity/g2.yaml", spec("sanity_g2", "gemma-2-9b", 74))
+    world = World({"qwen3.5-0.8b": 1, "qwen3.6-27b": 1, "gemma-2-9b": 1, "sanity_big": 300, "sanity_small": 1})
+    _, summary = simulate(root, world, make_plan(root, JOBS, stall_min=1))
+    assert set(states(summary).values()) == {"ok"} and world.start("sanity_g2") >= world.start("sanity_big") + 300
+
+
+def _sleeper(pid_out: list) -> Any:
+    """popen that runs a 60 s sleep in place of the job (same kwargs: its own session, cwd, log, env)."""
+    import subprocess
+    import sys
+
+    def popen(cmd: list[str], **kw: Any) -> Any:
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], **kw)
+        pid_out.append(proc)
+        return proc
+
+    return popen
+
+
+def _cpu_plan(tmp_path: Path) -> lanes.Plan:
+    write(tmp_path / "configs" / "prefetch.txt", TABLE)
+    write(tmp_path / "jobs" / "exp99_env" / "a.yaml", spec("env_a", "qwen3.5-0.8b", 0, "exp99_env", explore=True))
+    plan = write(tmp_path / "configs" / "plans" / "p.yaml", {"jobs": ["jobs/exp99_env/a.yaml"], "cpu_threads": 1})
+    return load_plan(plan, tmp_path)
+
+
+@pytest.mark.parametrize("sig", ["SIGTERM", "SIGHUP"])
+def test_sigterm_and_sighup_stop_the_jobs_like_ctrl_c(tmp_path, sig):
+    import signal
+
+    procs: list = []
+    runner = Lanes(_cpu_plan(tmp_path), tmp_path, log_dir=tmp_path / "log" / "t", popen=_sleeper(procs),
+                   out=lambda m: None)  # fmt: skip
+    before = signal.getsignal(getattr(signal, sig))
+
+    def sleep(_: float) -> None:
+        assert (tmp_path / lanes.LOCK).exists() and io.read_json(tmp_path / lanes.LOCK)["jobs"] == {
+            "env_a": procs[0].pid
+        }
+        os.kill(os.getpid(), getattr(signal, sig))  # tmux kill-session / a closed ssh / `kill <runner>`
+
+    with pytest.raises(KeyboardInterrupt, match=sig):
+        runner.run(poll_s=0, sleep=sleep)
+    assert procs[0].wait(timeout=10) is not None  # the job's process group got SIGTERM
+    assert runner.plan.jobs[0].state == "error" and runner.plan.jobs[0].note == "interrupted"
+    assert not (tmp_path / lanes.LOCK).exists() and signal.getsignal(getattr(signal, sig)) == before
+
+
+def test_a_second_runner_is_refused_and_a_stale_lock_is_taken_over(tmp_path):
+    import subprocess
+    import sys
+
+    lock = tmp_path / lanes.LOCK
+    live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "curveline.lanes"])
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    orphan = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    try:
+        io.write_json(lock, {"pid": live.pid, "plan": "day1", "since": "t", "jobs": {}})
+        with pytest.raises(SystemExit, match="another lanes runner"):
+            lanes.check_lock(tmp_path)
+        io.write_json(lock, {"pid": dead.pid, "plan": "day1", "since": "t", "jobs": {"sanity_big": orphan.pid}})
+        with pytest.raises(SystemExit, match=r"jobs still run: \['sanity_big'\]"):  # a --skip-done rerun would
+            lanes.check_lock(tmp_path)  # relaunch it beside itself
+        os.killpg(orphan.pid, 15)
+        orphan.wait(timeout=10)
+        assert lanes.check_lock(tmp_path) == lock  # stale: its runner and jobs are gone
+    finally:
+        for p in (live, orphan):
+            p.kill()
+            p.wait()
+    procs: list = []
+    runner = Lanes(_cpu_plan(tmp_path), tmp_path, log_dir=tmp_path / "log" / "t", popen=_sleeper(procs),
+                   out=lambda m: None)  # fmt: skip
+
+    def sleep(_: float) -> None:
+        procs[0].kill()  # the job fails; the runner ends and removes the lock it took over
+
+    runner.run(poll_s=0, sleep=sleep)
+    assert io.read_json(tmp_path / "log" / "t" / "summary.json")["jobs"][0]["state"] == "error" and not lock.exists()

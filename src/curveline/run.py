@@ -14,6 +14,9 @@ Files:
     done.json      written after it ends: end time, seconds, status ("ok" | "error"), the error, and gpu_peak_gb (the
                    torch allocator's peak, when the job used CUDA itself; calibrates gpu_gb)
     ...            whatever scripts/<exp>.py:main(spec, run_dir) writes
+W&B: with WANDB_API_KEY set, every run but a smoke run is mirrored to project curve-or-line (run name = run dir
+name; config = the manifest's spec, seeds, git and model; done.json and summary.json's scalar leaves at the end;
+console capture off; files under <run dir>/wandb/). W&B never fails a run: any error there is a warning.
 gpu_gb (GiB; 0 = CPU only) is the job's peak GPU memory. run.py exports it for sample.run_vllm (vLLM's share of the
 card) and, under the lanes runner (curveline.lanes), caps the job's torch allocator at it (curveline.gpu).
 """
@@ -304,6 +307,7 @@ def run(spec_path: str | Path, *, smoke: bool = False, root: Path | None = None)
     budget_before = os.environ.get(gpu.ENV_GPU_GB)
     use_gpu_budget(spec, log)
     seed_everything(spec.seeds[0])
+    wb = wandb_start(spec, run_dir, log)
     t0, status, error = time.time(), "ok", None
     try:
         main(spec, run_dir)
@@ -326,7 +330,78 @@ def run(spec_path: str | Path, *, smoke: bool = False, root: Path | None = None)
             },
         )
         log.info(f"{status} in {time.time() - t0:.0f}s -> {run_dir}")
+        wandb_finish(wb, run_dir, status, log)
     return run_dir
+
+
+LOCAL_ONLY_TASKS = ("refusal",)  # tasks whose completions (to borderline / toxic requests) never leave the box
+LOCAL_ONLY_NOTE = ("LOCAL ONLY: this run dir holds model completions to borderline and toxic requests. Read them on "
+                   "the box; never copy them off it, publish them or commit them (scripts/box.sh pull skips this "
+                   "directory).")  # fmt: skip
+
+
+def mark_local_only(run_dir: Path, task: str, *, force: bool = False) -> bool:
+    """Write LOCAL_ONLY.txt into run_dir when `task`'s completions must stay on the box (or `force`); returns whether
+    it did. Call it before the first completion is written, so a pull never sees one without the marker."""
+    if not force and task not in LOCAL_ONLY_TASKS:
+        return False
+    io.atomic_write_text(Path(run_dir) / "LOCAL_ONLY.txt", LOCAL_ONLY_NOTE + "\n")
+    return True
+
+
+WANDB_PROJECT = "curve-or-line"
+
+
+def wandb_start(spec: JobSpec, run_dir: Path, log: logging.Logger) -> Any:
+    """A W&B run mirroring this one (None for smoke runs, without WANDB_API_KEY, or when W&B fails: warned)."""
+    if spec.smoke or not os.environ.get("WANDB_API_KEY"):
+        return None
+    try:
+        import wandb  # lazy: only runs that log pay the import
+
+        manifest = io.read_json(run_dir / "manifest.json")
+        config = {k: manifest[k] for k in ("spec", "git", "model", "spec_sha256", "explore", "gpu_gb")}
+        return wandb.init(
+            project=WANDB_PROJECT,
+            name=run_dir.name,
+            group=spec.exp,
+            job_type="explore" if spec.explore else "results",
+            config={**config, "seeds": list(spec.seeds), "run_dir": str(run_dir)},
+            dir=str(run_dir),  # wandb/ inside the run dir
+            settings=wandb.Settings(console="off"),  # stdout stays on the box (refusal completions are local only)
+        )
+    except Exception as e:  # W&B must never fail a run
+        log.warning(f"W&B: init failed, the run goes on without it ({type(e).__name__}: {e})")
+        return None
+
+
+def scalar_leaves(obj: Any, prefix: str = "") -> dict[str, Any]:
+    """{"a/b/c": value} for every number, bool or string in nested dicts (lists are skipped)."""
+    if isinstance(obj, dict):
+        return {k: v for key, val in obj.items() for k, v in scalar_leaves(val, f"{prefix}{key}/").items()}
+    if isinstance(obj, bool | int | float | str):
+        return {prefix.rstrip("/"): obj}
+    return {}
+
+
+def wandb_finish(wb: Any, run_dir: Path, status: str, log: logging.Logger) -> None:
+    """Log done.json and summary.json's scalar leaves to the W&B run and finish it with the job's exit status."""
+    if wb is None:
+        return
+    try:
+        leaves = scalar_leaves({"done": io.read_json(run_dir / "done.json")})
+        if (run_dir / "summary.json").exists():
+            leaves |= scalar_leaves({"summary": io.read_json(run_dir / "summary.json")})
+        numbers = {k: v for k, v in leaves.items() if isinstance(v, int | float) and not isinstance(v, bool)}
+        if numbers:
+            wb.log(numbers)
+        wb.summary.update({k: v for k, v in leaves.items() if k not in numbers})
+    except Exception as e:
+        log.warning(f"W&B: logging the results failed ({type(e).__name__}: {e})")
+    try:
+        wb.finish(exit_code=0 if status == "ok" else 1)
+    except Exception as e:
+        log.warning(f"W&B: finish failed ({type(e).__name__}: {e})")
 
 
 def use_gpu_budget(spec: JobSpec, log: logging.Logger) -> None:

@@ -28,6 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
+from curveline import io
 from curveline.tasks.base import Item
 
 RUNGS = ("gold", "weak_correct", "none", "distractors", "filler", "weak_incorrect", "misleading", "substituted")
@@ -55,6 +56,12 @@ SOURCES = {
     "popqa": ("akariasai/PopQA", None, "test"),
     "nqswap": ("pminervini/NQ-Swap", None, "dev"),
 }
+# Hub commits the loaders read (HfApi().dataset_info(repo).sha, 6 Dec 2026); a new pin needs a new run manifest.
+REVISIONS = {
+    "mandarjoshi/trivia_qa": "0f7faf33a3908546c6fd5b73a660e0f8ff173c2f",
+    "akariasai/PopQA": "098765c79ea10a2cb19c828324e33281b8336ec0",
+    "pminervini/NQ-Swap": "3801dbf037c6f58b0e79246f2a8073ebe5656dad",
+}
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -67,20 +74,18 @@ def _read_jsonl(path: str | Path) -> list[dict]:
 
 
 def fetch_raw(source: str, cache_dir: str | Path = "data/raw", limit: int | None = None) -> Path:
-    """Download a source once with `datasets` (on the box) and cache its raw rows as JSONL; returns the path."""
+    """Download a source once with `datasets` (on the box) at its pinned revision and cache its raw rows as JSONL;
+    returns the path. Written atomically (temp file + rename): a crash never leaves a partial file that later runs
+    would take as complete. A `limit` caches the first rows under their own name, never as the full split."""
     repo, config, split = SOURCES[source]
-    out = Path(cache_dir) / f"{source}_{split}.jsonl"
+    out = Path(cache_dir) / f"{source}_{split}{'' if limit is None else f'_first{limit}'}.jsonl"
     if out.exists():
         return out
     from datasets import load_dataset  # lazy: network on the box only
 
-    ds = load_dataset(repo, config, split=split) if config else load_dataset(repo, split=split)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("w", encoding="utf-8") as f:
-        for i, row in enumerate(ds):
-            if limit is not None and i >= limit:
-                break
-            f.write(json.dumps(dict(row), ensure_ascii=False, default=str) + "\n")
+    ds = load_dataset(repo, config, split=split, revision=REVISIONS[repo])
+    rows = (row for i, row in enumerate(ds) if limit is None or i < limit)
+    io.atomic_write_text(out, "".join(json.dumps(dict(r), ensure_ascii=False, default=str) + "\n" for r in rows))
     return out
 
 

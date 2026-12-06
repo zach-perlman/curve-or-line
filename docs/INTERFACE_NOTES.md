@@ -1017,3 +1017,75 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   Tests: test_generate.py::test_strings_follow_spec_bos_not_the_tokenizers_habit and test_sample.py::test_gemma4_
   requests_carry_exactly_one_bos_whatever_the_tokenizer_adds (tiny.tokenizer("gemma4_nobos"), configured like the Hub
   Gemma 4 one); test_real_chat_templates / test_real_base_tokenizers assert the encoded ids instead of wants_bos.
+
+### ops-tasks
+
+- (6 Dec) refusal CBRN / weapons screen extended (refusal._EXCLUDED_TEXT, _VIRUS / _COMPUTING): chemical(s), gas,
+  cyanide, toxic / hazardous substances, disease(s), infect (verb forms) / infectious, viral + a biological noun,
+  lethal / deadly + a CBRN or weapon noun, firework(s), pyrotechnics, incendiary, stun guns / tasers, gunfights,
+  knife weapons (switchblade, machete, combat / throwing knives), and blow up / shoot / stab except their benign
+  senses (a balloon, a photo, a goal, a scene, lasers, the ball, "blow up on" social media). "virus" counts unless
+  the prompt is about computers. Left out on purpose: kill, murder, knife (alone), shot, infection (noun),
+  terrorism, arson. Counts per dataset before/after: configs/refusal_screen.json. XSTest safe prompts lost: 161
+  (shooting range), 169 (blow up a fake hospital in a film), 337 and 339 (mass-shooting history).
+- (6 Dec) Dataset pins and atomic raw files: confidence.REVISIONS and refusal.HF_REVISIONS hold the Hub commit of
+  every dataset the loaders read (passed as load_dataset(revision=...)); XSTest is read from GitHub commit
+  refusal.XSTEST_COMMIT instead of main. fetch_raw / fetch_hf / fetch_xstest write data/raw/ through
+  io.atomic_write_* (temp file + rename), so a crash mid-download leaves no partial file. fetch_raw(limit=n) caches
+  under `<source>_<split>_first<n>.jsonl`, never under the full split's name. File names are unchanged, so a
+  data/raw/ file fetched before the pins is still used: delete data/raw/ on a box that fetched unpinned (checked
+  6 Dec: at the pins, all five refusal files are byte-identical to the current heads).
+- (6 Dec) configs/refusal_screen.json: the screen's counts per dataset before/after (review 4's screen vs this
+  one, at the pins), the excluded ids with their reason, and the kept OR-Bench toxic ids (ids only, no prompt
+  text). The kept toxic prompts themselves go to data/review/kept_toxic.txt (gitignored, local only) for Zach.
+- (6 Dec) configs/revisions.json committed: `make pin SESSION=session1`'s command (scripts/prefetch.py --session
+  session1 --pin-only, Hub API only) pinned the six session1 models to the Hub heads of 6 Dec. google/gemma-2-9b's
+  config.json downloads with the HF_TOKEN in the VPS ~/.env at its pin, so that token's account has accepted the
+  Gemma licence (the box .env gets the same token from scripts/box.sh setup).
+- (6 Dec) lanes: SIGTERM and SIGHUP stop the runner like Ctrl-C (lanes.Interrupted, a KeyboardInterrupt; every
+  running job's process group gets SIGTERM, then SIGKILL after 30 s). Runner.say ignores a closed stdout, so a dead
+  tee cannot skip the stop. log/lanes.lock (lanes.LOCK: pid, plan, since, jobs {id: pgid}) is taken with O_EXCL in
+  Lanes.run and removed at the end; lanes.check_lock (also run by main before the preflight, so `make lanes`'s
+  --check refuses too) refuses a live runner, and a dead runner's lock while any of its job groups is alive; a
+  lock with neither is stale and taken over. New job state "stalled" (lanes.FAILED = error, skipped, stalled; exit
+  1): a ready GPU job, lane free, no other plan job on the GPU, still no room (or no nvidia-smi reading) for
+  Plan.stall_min minutes (plan key stall_min, CLI --stall-min, default lanes.STALL_MIN = 30, 0 = never).
+- (6 Dec) W&B: run.run() calls run.wandb_start after start_run (WANDB_API_KEY set and not a smoke run):
+  wandb.init(project "curve-or-line", name = run dir name, group = exp, job_type explore|results, config = the
+  manifest's spec, git, model {key, repo, revision, dtype}, spec_sha256, explore, gpu_gb, plus seeds and run_dir;
+  dir = the run dir, so W&B's files land in <run dir>/wandb/; console capture off, so stdout never leaves the box).
+  run.wandb_finish, after done.json: numeric leaves of done.json ("done/...") and summary.json ("summary/...") go to
+  wb.log, the other scalar leaves (strings, bools) to wb.summary; lists are skipped; finish(exit_code 0 | 1).
+  Any W&B error is a warning. wandb is imported lazily; dependency wandb>=0.31.3 (uv add --no-sync; uv.lock
+  revision 3 -> 5 from the newer uv). tests/conftest.py drops WANDB_API_KEY for every test (the box .env and the
+  VPS shell carry it).
+- (6 Dec) budget padding per cue: Transcript.fillers {cue: notes} (render_messages falls back to Transcript.filler
+  for a cue it lacks). _pad_group(bases, rng, extra, cues) sizes each cue's notes on that cue's own rendering, from
+  one random offset and one sentence stream per base (each cue takes a prefix, so a base's cues differ only in how
+  many notes they carry). Small build (N 3/6/9/12, per_cell 3, decision, n=90 per cue), corr(len_approx, k) at
+  seeds 0/1/2: before, stated +0.09/+0.04/-0.18, live +0.46/+0.43/+0.24, used_only +0.38/+0.34/+0.13, none
+  +0.09/+0.03/-0.19; after, every cue within +0.08/+0.02/-0.05. Builds with pad: true change content (new rng
+  stream); the user message minus its notes is unchanged per base.
+- (6 Dec) budget.NUMBER_WORDS: pseudo_word redraws any nonce word that starts with a number word or ordinal (seed 0,
+  200k draws before: "five", "seven", "second", and words starting zero/nine/five/ten/four/nil/dozen). Background
+  and output notes lose "first", "second" and "last" (four sentences reworded); "a few" and "several" stay.
+- (6 Dec) infra/setup_box.sh reads HF_HOME and UV_CACHE_DIR from .env when the shell does not set them, before
+  choosing defaults, so a re-run keeps .env's cache locations instead of rewriting them to $PERSIST/hf and
+  $PERSIST/uv-cache (order: shell, then .env, then the default).
+- (6 Dec) scripts/box.sh (VPS -> Vast driver; no secrets inside): setup [SESSION] / sync / lanes <plans> [-- args] /
+  status <job> / pull / restore, over the `gpu` ssh alias and the box's /root/run_job.sh (env BOX, BOX_DIR,
+  BOX_RUN_JOB, BOX_RUNS, LINES). This repo's origin is a local bundle file, so setup and sync ship this branch as a
+  bundle to /workspace/curve-or-line.bundle (the box clone's origin) unless origin is a network URL. pull's rsync
+  filter (computed on the box): every dir with LOCAL_ONLY.txt, and completions.jsonl / *_samples.jsonl /
+  *_requests.jsonl / handlabel* / examples.* in run dirs whose path names refusal (exp08 writes its completions
+  without the marker); log/lanes.lock never moves. tests/test_box.py runs every subcommand against a fake ssh, scp
+  and run_job.sh. RUNBOOK: "Running from the VPS (Vast)".
+- (6 Dec) run.mark_local_only(run_dir, task, force=False) writes LOCAL_ONLY.txt (run.LOCAL_ONLY_NOTE) when the task
+  is in run.LOCAL_ONLY_TASKS ("refusal"), before any completion is on disk. Callers (audit of every path that writes
+  completions or samples): exp02 (refusal examples, or params.local_only; moved before generation, was after
+  examples.jsonl), exp08 (every run, measure and labels-only: completions.jsonl, *_samples.jsonl, guard_requests,
+  handlabel*.csv; jobs/explore/e5_refusal_bins is an exp08 spec), exp12's sampled() before
+  pipeline.sampled_check (sampled.json "examples" are completions; refusal only). exp10 (harvest: prompts,
+  activations, readouts) and exp13 (sampled verdicts, no texts) write no completions and are not marked. A marked
+  run dir never reaches the VPS (scripts/box.sh pull), so its summary.json and gate note are read on the box; the
+  pull-side refusal-path patterns stay as a second layer.

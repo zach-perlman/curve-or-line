@@ -3,7 +3,7 @@
 #   git clone <repo> && cd curve-or-line && bash infra/setup_box.sh     (make day1 / make dryrun call it)
 # Clone onto the big disk (RunPod: /workspace, the volume that survives a stop) so the two venvs (~20 GB) do not fill
 # a small container disk.
-# Env knobs: PERSIST (cache root; auto-detected), SESSION (the download list in configs/prefetch.txt that the disk
+# Env knobs (HF_HOME and UV_CACHE_DIR also from .env): PERSIST (cache root; auto-detected), SESSION (the download list in configs/prefetch.txt that the disk
 # check sizes for, default session1), MODELS (keys to download now, default the 0.8B: the lanes runner downloads the
 # rest of the session in the background while jobs run; `make prefetch SESSION=session1` downloads it all now),
 # VLLM=0 (skip the vLLM venv), MIN_FREE_GB (disk check; default the session's weights + 30 GB of venvs and caches +
@@ -30,6 +30,13 @@ pick_persist() {
   done
   echo "$HOME"
 }
+# Cache locations already in .env count as set (the shell's own win), so a re-run never moves them back to defaults.
+if [ -f .env ]; then
+  for key in HF_HOME UV_CACHE_DIR; do
+    val=$(sed -n "s/^$key=//p" .env | tail -1)
+    if [ -z "${!key:-}" ] && [ -n "$val" ]; then export "$key=$val"; fi
+  done
+fi
 PERSIST="${PERSIST:-$(pick_persist)}"
 export HF_HOME="${HF_HOME:-$PERSIST/hf}"
 export UV_CACHE_DIR="${UV_CACHE_DIR:-$PERSIST/uv-cache}"

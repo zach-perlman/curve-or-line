@@ -7,6 +7,7 @@ Plan (YAML; configs/plans/):
     session: session1      the prefetch list (configs/prefetch.txt), downloaded in the background in file order
     headroom_gb: 6         memory kept free on the card at all times
     cpu_threads: 16        BLAS/OpenMP threads for CPU jobs (default: all cores but 4)
+    stall_min: 30          fail a GPU job that finds no room with nothing else of the plan on the card (0 = never)
     jobs:                  in priority order; a path, a glob, or {job, after: [ids], needs: [model keys], lane},
                            or {check_cache: <model key>, gpu_gb}: scripts/check_cache.py as a job (below)
 Lanes. Every job goes to one lane; a lane runs one job at a time, the earliest-listed one that is ready.
@@ -51,6 +52,10 @@ allocator capped at gpu_gb (curveline.gpu), so one that outgrows its declaration
 `python -m curveline.run <spec>`; its output goes to log/<stamp>_<plan>/<id>.log, and summary.json plus gpu.tsv
 (memory over time, for calibrating gpu_gb) go to the same folder. The runner ends when every job and download has
 finished: read the gate notes, then stop the box.
+Stopping. Ctrl-C, SIGTERM and SIGHUP stop every running job's process group before the runner exits. log/lanes.lock
+(the runner's pid and its jobs' process groups) refuses a second runner on the tree, and a restart after a runner
+died while its jobs still run. A ready GPU job that finds no room with nothing else of the plan on the card fails as
+"stalled" after stall_min minutes (plan key or --stall-min, default 30; 0 = never).
 """
 
 from __future__ import annotations
@@ -64,6 +69,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
@@ -83,7 +89,10 @@ LANES = ("big", "small", "cpu")
 SANITY = "exp00_sanity"
 FINISHED_OK = ("ok", "done", "not_needed")  # done: --skip-done found an earlier ok run; not_needed: its condition
 # (when) says the job has nothing to do (Gate B "none"), which is an outcome, not a failure: dependants go on
-PLAN_KEYS = {"session", "headroom_gb", "cpu_threads", "jobs"}
+FAILED = ("error", "skipped", "stalled")  # stalled: a ready GPU job that never got room (stall_min), see Lanes.step
+PLAN_KEYS = {"session", "headroom_gb", "cpu_threads", "stall_min", "jobs"}
+STALL_MIN = 30.0  # default stall timeout (minutes); plan key stall_min or --stall-min, 0 = wait forever
+LOCK = Path("log") / "lanes.lock"  # one runner per tree: its pid and its jobs' process groups
 ENTRY_KEYS = {"job", "after", "needs", "lane", "when"}
 WHEN = ("gate_b",)  # entry conditions: "gate_b" = skip when the spec's params.readout_from (Gate B) recommends none
 GATE_B_NONE = (None, "none")
@@ -154,13 +163,14 @@ class Job:
     lane: str
     needs: tuple[str, ...]  # model keys that must be downloaded first
     after: set[str] = field(default_factory=set)  # ids of plan jobs that must finish ok first
-    state: str = "waiting"  # waiting | running | ok | error | skipped | done | not_needed
+    state: str = "waiting"  # waiting | running | ok | error | stalled | skipped | done | not_needed
     note: str = ""
     proc: Any = None
     log: Path | None = None
     started: float | None = None
     ended: float | None = None
     when: str | None = None  # an entry condition (WHEN), checked when the job is otherwise ready
+    stalled_since: float | None = None  # ready, lane free, no other GPU job running, and still no room
 
     @property
     def id(self) -> str:
@@ -184,6 +194,7 @@ class Plan:
     cpu_threads: int
     jobs: list[Job]
     paths: list[Path] = field(default_factory=list)
+    stall_min: float = STALL_MIN
 
     @property
     def name(self) -> str:
@@ -241,7 +252,7 @@ def load_plan(
     if len(sessions) > 1:
         raise ValueError(f"merged plans name different sessions: {sorted(sessions)}")
     raw = {**{k: v for r in reversed(raws) for k, v in r.items()}, "jobs": [e for r in raws for e in r["jobs"]]}
-    raw.update({k: raws[0][k] for k in ("headroom_gb", "cpu_threads") if k in raws[0]})
+    raw.update({k: raws[0][k] for k in ("headroom_gb", "cpu_threads", "stall_min") if k in raws[0]})
     path = plan_paths[0]
     table = model_table(root / "configs" / "prefetch.txt") if table is None else table
     session = next(iter(sessions), None)
@@ -296,7 +307,8 @@ def load_plan(
             raise ValueError(f"{j.id}: gpu_gb {j.spec.gpu_gb} leaves less than the headroom on the card")
     _check_acyclic(jobs)
     threads = int(raw.get("cpu_threads") or max(1, (os.cpu_count() or 2) - 4))
-    return Plan(path, session, downloads, float(raw.get("headroom_gb", 6)), threads, jobs, plan_paths)
+    stall_min = float(raw.get("stall_min", STALL_MIN))
+    return Plan(path, session, downloads, float(raw.get("headroom_gb", 6)), threads, jobs, plan_paths, stall_min)
 
 
 def _dedupe(jobs: list[Job]) -> list[Job]:
@@ -376,6 +388,59 @@ def finished_ok(spec: JobSpec | CacheCheck, root: Path) -> Path | None:
     return None
 
 
+class Interrupted(KeyboardInterrupt):
+    """SIGTERM or SIGHUP to the runner (tmux kill-session, a closed ssh, `kill`): stopped like Ctrl-C."""
+
+
+def _is_runner(pid: int) -> bool:
+    """pid is a live lanes runner (this process, or one whose command line names curveline.lanes)."""
+    if pid == os.getpid():
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    cmdline = Path(f"/proc/{pid}/cmdline")
+    return not cmdline.exists() or b"curveline.lanes" in cmdline.read_bytes()
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def check_lock(root: Path) -> Path | None:
+    """Refuse a second runner on the same tree (it would book the card twice). A lock left by a runner that died
+    (SIGKILL, a crash) is stale: ignored unless jobs it started are still running. Returns the stale lock, if any."""
+    path = root / LOCK
+    if not path.exists():
+        return None
+    try:
+        held = io.read_json(path)
+    except (OSError, ValueError):
+        return path  # unreadable: a runner died mid-write
+    if _is_runner(int(held.get("pid", -1))):
+        raise SystemExit(
+            f"another lanes runner (pid {held.get('pid')}, plan {held.get('plan')}, since {held.get('since')}) "
+            f"holds {path}: wait for it, or stop it (Ctrl-C in its tmux session, or kill {held.get('pid')})"
+        )
+    alive = {j: g for j, g in (held.get("jobs") or {}).items() if _group_alive(int(g))}
+    if alive:
+        kill = " ".join(f"-- -{g}" for g in alive.values())
+        raise SystemExit(
+            f"the runner that wrote {path} (pid {held.get('pid')}) is gone but its jobs still run: {sorted(alive)}. "
+            f"Wait for them or stop them (kill -TERM {kill}), then rerun (--skip-done skips the finished ones)"
+        )
+    return path
+
+
 class Lanes:
     """The scheduler. Everything that touches the outside (nvidia-smi, processes, the clock) can be replaced."""
 
@@ -391,8 +456,10 @@ class Lanes:
         popen: Callable[..., Any] = subprocess.Popen,
         clock: Callable[[], float] = time.time,
         out: Callable[[str], None] = print,
+        stall_min: float | None = None,
     ) -> None:
         self.plan, self.root, self.smoke = plan, root, smoke
+        self.stall_min = plan.stall_min if stall_min is None else stall_min
         stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         self.log_dir = log_dir or root / "log" / f"{stamp}_{plan.name}"
         self.query, self.popen, self.clock, self._out = query, popen, clock, out
@@ -404,7 +471,8 @@ class Lanes:
         self.t0 = clock()
 
     def say(self, msg: str) -> None:
-        self._out(f"[{dt.datetime.now().strftime('%H:%M:%S')}] {msg}")
+        with contextlib.suppress(OSError):  # stdout may be gone (tmux killed, tee dead): never stop the runner
+            self._out(f"[{dt.datetime.now().strftime('%H:%M:%S')}] {msg}")
 
     # --- preflight -------------------------------------------------------------------------------------------------
     def preflight(self, skip_done: bool = False) -> None:
@@ -472,6 +540,7 @@ class Lanes:
                 j.state = "ok" if rc == 0 else "error"
                 j.note = "" if rc == 0 else f"exit {rc}"
                 self.say(f"{j.state:5s} {j.lane:5s} {j.id} ({(j.ended - (j.started or j.ended)) / 60:.1f} min)")
+                self._write_lock()
         self._skip_blocked()
         busy = any(j.state in ("waiting", "running") and j.lane != "cpu" for j in self.plan.jobs)
         card = self.query() if busy else None
@@ -490,6 +559,7 @@ class Lanes:
                     continue
             if lane != "cpu":
                 if card is None:
+                    self._check_stall(ready, card)
                     continue
                 running_gb = sum(
                     j.need_gb(card, self.plan.headroom_gb)
@@ -497,10 +567,34 @@ class Lanes:
                     if j.state == "running" and j.lane != "cpu"
                 )
                 if not fits(ready.need_gb(card, self.plan.headroom_gb), running_gb, card, self.plan.headroom_gb):
+                    self._check_stall(ready, card)
                     continue
             self._launch(ready, card)
         active = any(j.state in ("waiting", "running") for j in self.plan.jobs)
         return active or self.fetching is not None or bool(self.queue)
+
+    def _check_stall(self, j: Job, card: gpu.Card | None) -> None:
+        """A ready GPU job with no room while no other plan job holds the GPU waits on memory the plan does not
+        control (an orphaned job, another process) or on a missing nvidia-smi reading: after stall_min minutes it
+        fails as "stalled" (its dependants are skipped) instead of holding a paid card forever. Waiting while other
+        plan jobs run is normal and never times out."""
+        others = any(x.state == "running" and x.lane != "cpu" for x in self.plan.jobs)
+        if others or self.stall_min <= 0:
+            j.stalled_since = None
+            return
+        now = self.clock()
+        if j.stalled_since is None:
+            j.stalled_since = now
+            return
+        if now - j.stalled_since < self.stall_min * 60:
+            return
+        seen = "no nvidia-smi reading" if card is None else f"card free {card.free_gb:.0f}/{card.total_gb:.0f} GB"
+        j.state = "stalled"
+        j.note = (
+            f"stalled: no room for gpu_gb {j.spec.gpu_gb} for {self.stall_min:g} min with no other plan job on the "
+            f"GPU ({seen}); check nvidia-smi for processes outside the plan"
+        )
+        self.say(f"FAIL  {j.lane:5s} {j.id}: {j.note}")
 
     def _ready(self, j: Job) -> bool:
         if j.state != "waiting" or not set(j.needs) <= self.downloaded:
@@ -516,7 +610,7 @@ class Lanes:
             for j in self.plan.jobs:
                 if j.state != "waiting":
                     continue
-                bad = [d for d in sorted(j.after) if by_id[d].state in ("error", "skipped")]
+                bad = [d for d in sorted(j.after) if by_id[d].state in FAILED]
                 lost = [k for k in j.needs if k in self.failed_downloads]
                 if bad or lost:
                     j.state, j.note = "skipped", f"blocked by {bad + lost}"
@@ -567,7 +661,8 @@ class Lanes:
             j.proc = self.popen(
                 cmd, cwd=self.root, stdout=f, stderr=subprocess.STDOUT, env=self._env(j), start_new_session=True
             )
-        j.state, j.started = "running", self.clock()
+        j.state, j.started, j.stalled_since = "running", self.clock(), None
+        self._write_lock()
         mem = "" if card is None else f", gpu_gb {j.spec.gpu_gb}, card free {card.free_gb:.0f}/{card.total_gb:.0f} GB"
         self.say(f"start {j.lane:5s} {j.id} ({j.spec.model}{mem})")
 
@@ -583,18 +678,64 @@ class Lanes:
                 f.write("seconds\tused_gb\tfree_gb\trunning\n")
             f.write(f"{self.clock() - self.t0:.0f}\t{card.used_gb:.1f}\t{card.free_gb:.1f}\t{running}\n")
 
+    # --- the lock ------------------------------------------------------------------------------------------------
+    def _write_lock(self) -> None:
+        """log/lanes.lock: this runner's pid and the process group of every running job (each job has its own)."""
+        if not getattr(self, "_locked", False):
+            return
+        jobs = {j.id: j.proc.pid for j in self.plan.jobs if j.state == "running" and getattr(j.proc, "pid", None)}
+        io.write_json(
+            self.root / LOCK, {"pid": os.getpid(), "plan": self.plan.name, "since": self._since, "jobs": jobs}
+        )
+
+    def _acquire(self) -> None:
+        stale = check_lock(self.root)
+        if stale is not None:
+            self.say(f"stale lock {stale} (its runner and jobs are gone): taking it over")
+        self._since = dt.datetime.now().isoformat(timespec="seconds")
+        (self.root / LOCK).parent.mkdir(parents=True, exist_ok=True)
+        try:  # O_EXCL: two runners starting at once cannot both take a free lock
+            os.close(os.open(self.root / LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        except FileExistsError:
+            if stale is None:
+                raise SystemExit(f"another lanes runner took {self.root / LOCK} just now") from None
+        self._locked = True
+        self._write_lock()
+
+    def _release(self) -> None:
+        if getattr(self, "_locked", False):
+            (self.root / LOCK).unlink(missing_ok=True)
+            self._locked = False
+
     # --- the loop, interruption and the summary ------------------------------------------------------------------
     def run(self, poll_s: float = 10.0, sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:
+        """Run the plan to the end. Ctrl-C, SIGTERM and SIGHUP stop every running job's process group (and the
+        download) before the runner exits; only SIGKILL leaves them running, and the lock then names them."""
+        self._acquire()
         self.say(f"plan {self.plan.name} -> {self.log_dir}")
+        stopping = False
+
+        def on_signal(signum: int, frame: Any) -> None:
+            if not stopping:
+                raise Interrupted(signal.Signals(signum).name)
+
+        old = {}
+        if threading.current_thread() is threading.main_thread():
+            old = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGTERM, signal.SIGHUP)}
         try:
             while self.step():
                 sleep(poll_s)
-        except KeyboardInterrupt:
-            self.say("interrupted: stopping running jobs and downloads")
-            self.stop()
+        except KeyboardInterrupt as e:
+            stopping = True
+            self.stop()  # first: stdout may already be gone
+            self.say(f"interrupted ({e or 'SIGINT'}): stopped the running jobs and downloads")
             raise
         finally:
+            for sig, handler in old.items():
+                signal.signal(sig, handler)
             summary = self.summary()
+            if not any(j.state == "running" for j in self.plan.jobs):
+                self._release()
         self.say("\n" + table(summary))
         self.say(
             f"summary: {self.log_dir / 'summary.json'}. Every job has finished: read the gate notes, stop the box."
@@ -691,6 +832,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--smoke", action="store_true", help="run every job with --smoke (cache/smoke/, no git checks)")
     ap.add_argument("--no-prefetch", action="store_true", help="assume every model is already downloaded")
     ap.add_argument("--poll-s", type=float, default=10.0)
+    ap.add_argument("--stall-min", type=float, help=f"fail a GPU job that finds no room this long with nothing else "
+                    f"of the plan on the card (default: the plan's stall_min, else {STALL_MIN:g}; 0 = never)")  # fmt: skip
     args = ap.parse_args(argv)
     try:
         plan = load_plan(args.plan)
@@ -699,13 +842,14 @@ def main(argv: list[str] | None = None) -> None:
     print(describe(plan))
     if args.dry_run:
         return
-    lanes = Lanes(plan, smoke=args.smoke, prefetch=not args.no_prefetch)
+    lanes = Lanes(plan, smoke=args.smoke, prefetch=not args.no_prefetch, stall_min=args.stall_min)
+    check_lock(lanes.root)
     lanes.preflight(skip_done=args.skip_done)
     if args.check:
         print("preflight ok")
         return
     summary = lanes.run(poll_s=args.poll_s)
-    if any(r["state"] in ("error", "skipped") for r in summary["jobs"]) or summary["failed_downloads"]:
+    if any(r["state"] in FAILED for r in summary["jobs"]) or summary["failed_downloads"]:
         raise SystemExit(1)
 
 

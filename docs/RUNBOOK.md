@@ -90,6 +90,20 @@ When, in practice:
 - What does not overlap: two big-model jobs; a 100-105 GB exp12 job with anything over ~25 GB. Sharing fills idle
   time (loads, CPU phases, small jobs); it does not add compute, since two decoders split the card's bandwidth.
 
+W&B. With `WANDB_API_KEY` in `.env`, every run except `--smoke` is mirrored to the W&B project `curve-or-line`
+(run name = the run dir's name; config = spec, seeds, git sha, model and revision; done.json and summary.json's
+scalars at the end; console capture off). The run files stay the record; a W&B outage only logs a warning.
+
+Stopping and restarting. Ctrl-C, SIGTERM and SIGHUP (`tmux kill-session`, a closed ssh, `kill <runner pid>`) all
+stop every running job's process group and the download before the runner exits; only `kill -9` leaves them
+running. One runner per tree: `log/lanes.lock` holds the runner's pid and each running job's process group, so a
+second `make lanes` (with or without `--skip-done`) is refused while the first runs, and also after the first died
+by `kill -9` while its jobs still run (the message names them and the `kill -TERM -- -<pgid>` to stop them). A lock
+whose runner and jobs are gone is stale and taken over. A GPU job that is ready, whose lane is free and which finds
+no room while nothing else of the plan is on the card (something outside the plan holds memory: check
+`nvidia-smi`) fails as `stalled` after `stall_min` minutes (plan key, or `--stall-min`; default 30, 0 waits
+forever) and its dependants are skipped. Waiting behind the plan's own jobs never times out.
+
 ## W0: the dry run (step 0, before renting the H200)
 
 A cheap NVIDIA box with CUDA 13 (driver >= 580; RunPod: a CUDA 13 template; Vast: CUDA filter >= 13.0), any GPU with
@@ -311,6 +325,35 @@ make run JOB=jobs/exp13_analyze/confidence_gemma4_31b_it_pilot.yaml
 make run JOB=jobs/exp13_analyze/refusal_gemma4_31b_it_pilot.yaml
 make run JOB=jobs/exp14_summary/headline.yaml                         # cpu lane: Holm across rungs x models, Gate D
 ```
+
+## Running from the VPS (Vast)
+Zach drives a Vast.ai box from the VPS: `~/bin/set-gpu HOST PORT` points the `gpu` ssh alias at the rental and
+installs `/root/run_job.sh` (a command in its own tmux session, log `/workspace/runs/<job>.log` ending
+`EXIT <code> <time>`). Then, from the VPS checkout:
+```bash
+bash scripts/box.sh setup session1        # clone to /workspace/curve-or-line (a git bundle of this branch when
+                                          # origin is not a URL the box can reach), box .env with HF_TOKEN and
+                                          # WANDB_API_KEY only (never echoed), infra/setup_box.sh as col-setup-<stamp>
+bash scripts/box.sh status col-setup-<MMDD-HHMM>                     # until EXIT 0
+bash scripts/box.sh restore               # a fresh box: results/, runs/, log/, cache/check_cache_*.json from the VPS
+ssh gpu '/root/run_job.sh col-testmodel-<MMDD-HHMM> /workspace/curve-or-line "make test-model"'   # day 1
+bash scripts/box.sh lanes configs/plans/day1.yaml [-- --skip-done]   # the plan in the foreground of run_job.sh
+bash scripts/box.sh status col-lanes-day1-<MMDD-HHMM>                # EXIT 0 when the whole plan has finished
+bash scripts/box.sh sync                  # after committing on the VPS: fast-forward the box (refuses a dirty box)
+bash scripts/box.sh pull                  # after every session
+```
+- `lanes` refuses unless the box is at this checkout's commit (`sync` first) and runs `python -m curveline.lanes`
+  itself, not `make lanes` / `scripts/run.sh`, which start their own detached tmux and return at once (the log
+  would end before the plan does).
+- Vast has no persistent network volume like RunPod's: destroying the box loses `/workspace`. Pull after every
+  session, and `restore` onto each new box; each new box re-downloads the session's weights (~175 GB for session1,
+  configs/prefetch.txt).
+- `pull` never copies a directory holding `LOCAL_ONLY.txt` (run.mark_local_only: every exp08 run, exp02 refusal
+  examples, exp12 refusal runs with the sampled check), nor the completion files (`completions.jsonl`,
+  `*_samples.jsonl`, `*_requests.jsonl`, `handlabel*`, `examples.*`) of any run dir whose path names refusal; read
+  those on the box. Anything matching that appears on the box during a pull is deleted from the VPS copy after it.
+- Do not use the sprint repo's `scripts/gpu.sh` here: its `rsync --delete --exclude .git` strips `.git` (run.py then
+  refuses every non-explore job) and wipes the box's results.
 
 ## Starting a later session
 The volume keeps the venvs, models, pins, results and `cache/check_cache_*.json`:
