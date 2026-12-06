@@ -85,6 +85,10 @@ When, in practice:
 - What does not overlap: two big-model jobs; a 100-105 GB exp12 job with anything over ~25 GB. Sharing fills idle
   time (loads, CPU phases, small jobs); it does not add compute, since two decoders split the card's bandwidth.
 
+W&B. With `WANDB_API_KEY` in `.env`, every run except `--smoke` is mirrored to the W&B project `curve-or-line`
+(run name = the run dir's name; config = spec, seeds, git sha, model and revision; done.json and summary.json's
+scalars at the end; console capture off). The run files stay the record; a W&B outage only logs a warning.
+
 Stopping and restarting. Ctrl-C, SIGTERM and SIGHUP (`tmux kill-session`, a closed ssh, `kill <runner pid>`) all
 stop every running job's process group and the download before the runner exits; only `kill -9` leaves them
 running. One runner per tree: `log/lanes.lock` holds the runner's pid and each running job's process group, so a

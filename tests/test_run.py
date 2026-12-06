@@ -207,3 +207,101 @@ def test_gpu_budget_is_exported_for_the_job_and_enforced_under_lanes(repo, monke
     run_dir = runner.run(path, root=repo)
     assert (run_dir / "env.txt").read_text() == "30.0" and seen["gb"] == 30
     assert runner.gpu.ENV_GPU_GB not in runner.os.environ  # restored after the run
+
+
+class FakeWandb:
+    """A stand-in `wandb` module: records init, log, summary updates and finish."""
+
+    def __init__(self, fail_init: bool = False) -> None:
+        self.inits: list[dict] = []
+        self.logged: list[dict] = []
+        self.summary: dict = {}
+        self.finished: list[int] = []
+        self.fail_init = fail_init
+
+    def Settings(self, **kw):
+        return kw
+
+    def init(self, **kw):
+        if self.fail_init:
+            raise RuntimeError("no network")
+        self.inits.append(kw)
+        return self
+
+    def log(self, data: dict) -> None:
+        self.logged.append(data)
+
+    def finish(self, exit_code: int = 0) -> None:
+        self.finished.append(exit_code)
+
+
+SUMMARY_SCRIPT = (
+    SCRIPT
+    + """
+    (run_dir / "summary.json").write_text(json.dumps({"gate": {"passed": True, "kl": 0.12, "n": 40},
+                                                      "verdict": "line enough", "levels": [1, 2]}))
+"""
+)
+
+
+@pytest.fixture
+def fake_wandb(monkeypatch):
+    import sys
+
+    fake = FakeWandb()
+    monkeypatch.setitem(sys.modules, "wandb", fake)
+    monkeypatch.setenv("WANDB_API_KEY", "x" * 40)
+    return fake
+
+
+def test_wandb_mirrors_a_real_run(repo, fake_wandb):
+    (repo / "scripts" / "exp99_probe.py").write_text(SUMMARY_SCRIPT)
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "summary")
+    run_dir = runner.run(repo / "jobs" / "exp99_probe" / "probe.yaml", root=repo)
+    (init,) = fake_wandb.inits
+    manifest = json.loads((run_dir / "manifest.json").read_text())
+    assert init["project"] == "curve-or-line" and init["name"] == run_dir.name and init["dir"] == str(run_dir)
+    assert init["config"]["seeds"] == [0] and init["config"]["git"]["sha"] == manifest["git"]["sha"]
+    assert init["config"]["model"] == {
+        "key": "qwen3.6-27b",
+        **{k: manifest["model"][k] for k in ("repo", "revision", "dtype")},
+    }
+    assert init["config"]["spec"]["id"] == "probe_qwen36" and init["settings"] == {"console": "off"}
+    (logged,) = fake_wandb.logged
+    assert logged["summary/gate/kl"] == 0.12 and logged["summary/gate/n"] == 40 and logged["done/seconds"] >= 0
+    assert fake_wandb.summary["summary/gate/passed"] is True and fake_wandb.summary["done/status"] == "ok"
+    assert fake_wandb.summary["summary/verdict"] == "line enough" and not any("levels" in k for k in logged)
+    assert fake_wandb.finished == [0]
+
+
+def test_wandb_finishes_a_failed_run_with_exit_code_1(repo, fake_wandb):
+    with pytest.raises(RuntimeError, match="boom"):
+        runner.run(repo / "jobs" / "exp99_probe" / "fail.yaml", root=repo)
+    assert fake_wandb.finished == [1] and fake_wandb.summary["done/status"] == "error"
+
+
+def test_wandb_is_off_for_smoke_runs_and_without_a_key(repo, fake_wandb, monkeypatch):
+    runner.run(repo / "jobs" / "exp99_probe" / "probe.yaml", smoke=True, root=repo)
+    monkeypatch.delenv("WANDB_API_KEY")
+    runner.run(repo / "jobs" / "exp99_probe" / "probe.yaml", root=repo)
+    assert fake_wandb.inits == [] and fake_wandb.finished == []
+
+
+def test_wandb_errors_never_fail_a_run(repo, monkeypatch, caplog):
+    import sys
+
+    monkeypatch.setitem(sys.modules, "wandb", FakeWandb(fail_init=True))
+    monkeypatch.setenv("WANDB_API_KEY", "x" * 40)
+    run_dir = runner.run(repo / "jobs" / "exp99_probe" / "probe.yaml", root=repo)
+    assert json.loads((run_dir / "done.json").read_text())["status"] == "ok"
+    assert "W&B: init failed" in caplog.text
+    broken = FakeWandb()
+    broken.finish = lambda exit_code=0: (_ for _ in ()).throw(OSError("upload"))  # type: ignore[method-assign]
+    monkeypatch.setitem(sys.modules, "wandb", broken)
+    other = repo / "jobs" / "exp99_probe" / "other.yaml"  # another id: two runs in one second need two run dirs
+    other.write_text(
+        yaml.safe_dump({**SPEC, "id": "probe_other", "explore": True, "params": {"n_items": 1, "fail": True}})
+    )
+    with pytest.raises(RuntimeError, match="boom"):  # the job's own error, not W&B's
+        runner.run(other, root=repo)
+    assert "W&B: finish failed" in caplog.text

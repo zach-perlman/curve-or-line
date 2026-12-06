@@ -907,3 +907,12 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   lock with neither is stale and taken over. New job state "stalled" (lanes.FAILED = error, skipped, stalled; exit
   1): a ready GPU job, lane free, no other plan job on the GPU, still no room (or no nvidia-smi reading) for
   Plan.stall_min minutes (plan key stall_min, CLI --stall-min, default lanes.STALL_MIN = 30, 0 = never).
+- (6 Dec) W&B: run.run() calls run.wandb_start after start_run (WANDB_API_KEY set and not a smoke run):
+  wandb.init(project "curve-or-line", name = run dir name, group = exp, job_type explore|results, config = the
+  manifest's spec, git, model {key, repo, revision, dtype}, spec_sha256, explore, gpu_gb, plus seeds and run_dir;
+  dir = the run dir, so W&B's files land in <run dir>/wandb/; console capture off, so stdout never leaves the box).
+  run.wandb_finish, after done.json: numeric leaves of done.json ("done/...") and summary.json ("summary/...") go to
+  wb.log, the other scalar leaves (strings, bools) to wb.summary; lists are skipped; finish(exit_code 0 | 1).
+  Any W&B error is a warning. wandb is imported lazily; dependency wandb>=0.31.3 (uv add --no-sync; uv.lock
+  revision 3 -> 5 from the newer uv). tests/conftest.py drops WANDB_API_KEY for every test (the box .env and the
+  VPS shell carry it).
