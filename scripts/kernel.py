@@ -79,7 +79,8 @@ def main(argv: list[str] | None = None) -> int:
         f = rep["first_problem"]
         sys.stdout.flush()
         print(f"!! rerun failed at cell {f['cell']} [{f['execution_count']}]: {f['verdict']}", file=sys.stderr)
-        print(f"   was: {f['was']}\n   now: {f['now']}", file=sys.stderr)
+        if not explore.status(ROOT, args.name)["local_only"]:  # its outputs may hold completions: rerun.json only
+            print(f"   was: {f['was']}\n   now: {f['now']}", file=sys.stderr)
         return 1
     if args.cmd == "stop":
         print(f">> {args.name}: {'stopped' if explore.stop(ROOT, args.name) else 'was not running'}")
