@@ -8,9 +8,11 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 import tiny
 
@@ -116,20 +118,33 @@ def test_exp02_examples(job, tmp_path, fake_load):
 def test_exp03_budget_gate(tmp_path, fake_load):
     run_dir = run("exp03_budget_gate/qwen36.yaml", tmp_path)
     s = io.read_json(run_dir / "summary.json")
-    assert set(s["cues"]) == {"stated", "live", "used_only"} and s["n_items"]["free"] == 3 * 2
+    assert set(s["cues"]) == {"stated", "live", "used_only", "none"} and s["n_items"]["free"] == 4 * 1
     for c in s["cues"].values():
-        assert c["verbal"]["n"] > 0 and c["p_call_k_eq_N"]["n"] > 0 and c["p_call_drop"]["n_a"] > 0
-        assert c["free_over_budget"]["n"] == 2 and set(c["verdict"]) == {"p_call_usable", "verbal_usable"}
-    assert s["forms"]["word"]["n"] == 2 and s["outcome"]
+        assert c["p_call_k_eq_N"]["n"] > 0 and c["p_call_drop"]["n_a"] > 0 and c["p_call_by_N_at_r"]
+        assert c["free_over_budget"]["n"] == 1 and set(c["verdict"]) == {"p_call_usable", "verbal_usable"}
+    assert all(s["cues"][c]["verbal"]["n"] > 0 for c in ("stated", "live", "used_only"))
+    assert s["cues"]["none"]["verbal"]["n"] == 0  # no budget, no "how many left?" question
+    assert set(s["cues"]["stated"]["p_call_by_N_at_r"]) == {"1", "2"} and s["grid"]["r_range"] == [1, 2]
+    assert s["forms"]["word"]["n"] == 3 and s["outcome"]
     assert s["n_items"]["p_check"] > 0 and s["n_items"]["p_check_compete"] > 0 and s["n_items"]["p_forced"] > 0
-    assert set(s["readouts"]) == {"stated", "live", "used_only"}
+    assert set(s["readouts"]) == {"stated", "live", "used_only", "none"}
     assert set(s["readouts"]["stated"]) == {"p_call", "p_check", "p_check_compete", "p_forced", "stated_left"}
     assert set(s["readouts"]["live"]) == {"p_call", "p_forced", "stated_left"}
     assert set(s["readouts"]["used_only"]) == {"p_call", "stated_left"}
+    assert set(s["readouts"]["none"]) == {"p_call", "p_check", "p_check_compete", "p_forced"}
+    forced = s["readouts"]["stated"]["p_forced"]
+    assert set(forced["framings"]) == {"0", "1", "2"} and forced["vs_none"]["slope_none"]["n"] > 0
+    assert (
+        s["readouts"]["none"]["p_call"]["vs_none"] is None and s["readouts"]["stated"]["stated_left"]["vs_none"] is None
+    )
     assert "readout" in s["recommended_primary"] and "why" in s["recommended_primary"]
     assert s["p_check_compete_normative_by_r"] and (run_dir / "readouts_by_r.html").exists()
+    rows = io.read_jsonl(run_dir / "per_item.jsonl")
+    blocks = Counter((r["block"], r["N"]) for r in rows if r["kind"] == "decision")
+    assert set(blocks) == {("graded", 3), ("graded", 4), ("descriptive", 2)}
+    assert {r["r"] for r in rows if r.get("block") == "graded"} == {1, 2} and all(r["base"] for r in rows)
     eps = io.read_jsonl(run_dir / "episodes.jsonl")
-    assert len(eps) == 6 and all(e["messages"] for e in eps)
+    assert len(eps) == 4 and all(e["messages"] for e in eps) and {e["N"] for e in eps} == {2}
     note = (run_dir / "gate_note.md").read_text()
     assert "Three dumbest ways" in note and "Outcome:" in note and (run_dir / "p_call_by_r.html").exists()
 
@@ -213,35 +228,103 @@ def test_parked_rungs_are_marked_and_out_of_the_run_order():
         assert (f"JOB=jobs/{rel}" in runbook) != parked or "TEMPLATE" in rel or rel.startswith("exp00_sanity"), rel
 
 
-def test_gradedness_and_the_recommended_readout():
-    """Review 3: exp03 grades readouts on r >= 1 only and needs a gap next to each held-out level, so a step at
-    r = 0 fails; the primary follows the pre-registered order stated -> live -> forced choice -> stop."""
+def _exp03():
     spec = importlib.util.spec_from_file_location("exp03", ROOT / "scripts" / "exp03_budget_gate.py")
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    p = {"n_boot": 300, "monotone_tol": 0.02, "heldout_r": [1, 4]}
-    rows = [{"r": r, "template": f"t{j % 4}", "rise": 0.1 * r + 0.01 * (j % 3), "step": float(r > 0), "flat": 0.5,
-             "fall": 1 - 0.1 * r + 0.01 * (j % 3), "kink": float(min(r, 3))}
-            for r in range(7) for j in range(12)]  # fmt: skip
-    rise, step, flat, fall, kink = (mod.gradedness(rows, k, p, 0) for k in ("rise", "step", "flat", "fall", "kink"))
-    assert (
-        rise["graded"]
-        and rise["slope"]["lo"] > 0.09
-        and rise["monotone"]
-        and set(rise["gaps"]) == {"2-1", "4-3", "5-4"}
+    return mod
+
+
+def _gate_rows(f_cue, f_none, *, kind="decision", key="p_call", framings=(None,), seed=0):
+    """Synthetic Gate B per-item rows on the graded grid (N 9..12, r 1..8, 40 bases per (N, r), five templates):
+    each base under the stated cue (f_cue) and the no-budget cue (f_none), value f(N, k, r, framing) + N(0, 0.1)."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    for N in (9, 10, 11, 12):
+        for r in range(1, 9):
+            for rep in range(40):
+                base = {"base": f"b-N{N}-r{r}-x{rep}", "template": f"t{rep % 5}", "N": N, "k": N - r, "r": r}
+                for cue, f in (("stated", f_cue), ("none", f_none)):
+                    for fr in framings:
+                        rows.append({**base, "cue": cue, "kind": kind, "regime": "budget", "block": "graded",
+                                     "framing": fr, key: float(f(N, N - r, r, fr) + rng.normal(0, 0.1))})  # fmt: skip
+    return rows
+
+
+def test_gate_b_rule_end_to_end_on_synthetic_items():
+    """Day-1 fixes: on r >= 1, a readout is graded iff its slope over the per-level means has a 95% CI in the
+    expected direction (up), no adjacent step's CI lies wholly against it, the brackets r2 - r1 and r5 - r3 are in
+    that direction, and its slope beats the no-budget cue's over the same base transcripts. A clear rise passes; a
+    flat readout fails; a pure turn count (a function of k alone) passes (a)-(c) on N 9..12 but fails the no-budget
+    comparison; a fall fails (wrong direction)."""
+    mod = _exp03()
+    p = {"n_boot": 1000, "heldout_r": [1, 4]}
+
+    def grade(f_cue, f_none):
+        return mod.graded_readouts(_gate_rows(f_cue, f_none), "stated", p, 0)["p_call"]
+
+    def rise(N, k, r, f):
+        return 0.1 + 0.08 * r
+
+    def flat(N, k, r, f):
+        return 0.5
+
+    def turns(N, k, r, f):  # counts its own calls, ignores the budget
+        return 0.95 - 0.08 * k
+
+    g = grade(rise, flat)
+    assert g["graded"] and g["trend_ok"] and not g["reversal"] and g["gaps_ok"] and g["vs_none"]["ok"]
+    assert set(g["gaps"]) == {"2-1", "5-3"} and len(g["steps"]) == 7 and g["n_bases"] == 1280
+    assert g["by_r"]["1"]["n"] == 160 and g["slope"]["lo"] > 0.07 and g["slope"]["se"] > 0
+    assert g["vs_none"]["diff"]["lo"] > 0.07 and abs(g["vs_none"]["slope_none"]["mean"]) < 0.01
+    f = grade(flat, flat)
+    assert not f["graded"] and not f["trend_ok"] and not f["gaps_ok"]
+    t = grade(turns, turns)
+    assert t["trend_ok"] and t["gaps_ok"] and not t["reversal"]  # (a)-(c) alone would call it graded
+    assert not t["vs_none"]["ok"] and not t["graded"]
+    assert not grade(lambda N, k, r, f: 0.9 - 0.08 * r, flat)["graded"]  # falling: against the expected direction
+    none_cue = mod.graded_readouts(_gate_rows(rise, rise), "none", p, 0)["p_call"]
+    assert none_cue["graded"] and none_cue["vs_none"] is None  # the control cue itself: (a)-(c) only, never primary
+
+
+def test_gate_b_reversal_forced_framings_and_the_pick():
+    """Day-1 fixes: a clear step against the trend fails (b); p_forced is the mean over its three framings and needs
+    every framing's slope in the expected direction; the primary is the graded readout of highest slope / SE, in the
+    pre-registered order stated -> live -> forced choice -> stop."""
+    mod = _exp03()
+    p = {"n_boot": 500, "heldout_r": [1, 4]}
+    dip = mod.graded_readouts(_gate_rows(lambda N, k, r, f: 0.1 + 0.08 * r - 0.3 * (r >= 7), lambda *a: 0.5),
+                              "stated", p, 0)["p_call"]  # fmt: skip
+    assert dip["trend_ok"] and dip["gaps_ok"] and dip["vs_none"]["ok"] and dip["reversal"] and not dip["graded"]
+    assert dip["steps"]["7-6"]["hi"] < 0
+
+    def forced(bad: bool):
+        def f(N, k, r, fr):
+            return 0.9 - 0.02 * r if bad and fr == 1 else 0.1 + 0.08 * r
+
+        rows = _gate_rows(f, lambda *a: 0.5, kind="forced", key="p_forced", framings=(0, 1, 2))
+        return mod.graded_readouts(rows, "stated", p, 0)["p_forced"]
+
+    ok, bad = forced(False), forced(True)
+    assert ok["graded"] and ok["framings_ok"] and set(ok["framings"]) == {"0", "1", "2"}
+    assert ok["by_r"]["1"]["n"] == 160  # one value per base: the mean over its framings
+    assert bad["trend_ok"] and bad["gaps_ok"] and bad["framings"]["1"]["slope"]["mean"] < 0
+    assert not bad["framings_ok"] and not bad["graded"]
+
+    def g(slope, se):
+        return {"graded": True, "slope": {"mean": slope, "se": se, "lo": slope - 1.96 * se, "hi": slope + 1.96 * se}}
+
+    flat = {"graded": False, "slope": {"mean": 0.0, "se": 0.1, "lo": -0.2, "hi": 0.2}}
+    pick = mod.recommend({"stated": {"p_call": g(0.2, 0.05), "p_check": g(0.05, 0.005)}})
+    assert (pick["cue"], pick["readout"]) == ("stated", "p_check")  # slope / SE 10 beats 4 (its CI is nearer 0)
+    assert mod.recommend({"stated": {"p_call": flat}, "live": {"p_call": g(0.1, 0.01)}})["cue"] == "live"
+    assert mod.recommend({"none": {"p_call": g(1.0, 0.01)}, "stated": {"p_call": flat}})["readout"] == "none"
+    fb = mod.recommend(
+        {"stated": {"p_call": flat, "p_forced": flat}, "live": {"p_call": flat, "p_forced": g(0.1, 0.01)}}
     )
-    assert fall["graded"] and fall["slope"]["hi"] < 0  # a falling readout's gaps point down
-    assert step["monotone"] and not step["graded"] and "0" not in step["by_r"]  # the step at r = 0 is not seen
-    assert not flat["graded"] and not kink["graded"] and not kink["gaps_ok"]  # flat from r = 3: no gap at r = 4
-    none = {"p_call": flat}
-    pick = mod.recommend({"stated": {"p_call": step, "p_check": rise}, "live": none})
-    assert pick == {**pick, "cue": "stated", "readout": "p_check"}
-    assert mod.recommend({"stated": {"p_call": flat, "p_check": rise, "p_check_compete": rise}})["cue"] == "stated"
-    assert mod.recommend({"stated": none, "live": {"p_call": rise}})["cue"] == "live"
-    fb = mod.recommend({"stated": {**none, "p_forced": flat}, "live": {**none, "p_forced": rise}})
     assert (fb["cue"], fb["readout"]) == ("live", "p_forced") and "fallback" in mod.outcome(fb)
-    stop = mod.recommend({"stated": none, "live": none})
+    stop = mod.recommend({"stated": {"p_call": flat}, "live": {"p_call": flat}})
     assert stop["readout"] == stop["cue"] == "none"
     assert "steering for the budget rung stops" in mod.outcome(stop) and "represented but ignored" in mod.outcome(stop)
     assert mod.compete_normative([1, 2, 4, 8, 9], [1, 7]) == {"1": 0.0, "2": 1 / 7, "4": 3 / 7, "8": 1.0, "9": 1.0}

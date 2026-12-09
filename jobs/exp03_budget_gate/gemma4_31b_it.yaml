@@ -7,7 +7,8 @@ confirmatory: false
 question: >-
   Under each budget cue (stated once = primary, live counter, used-only counter), does Gemma-4-31B-it (thinking off) behave as if it
   tracks tool calls left: does it state the right number when asked, call less when the budget is spent (k = N) than
-  before (k < N), and stop at the budget in free episodes?
+  before (k < N), and stop at the budget in free episodes? And on the steering grid (N 9..12, r 1..8), does its
+  behaviour rise with r beyond what the same transcripts with no budget at all (turn counting) show?
 why_it_matters: >-
   Steering a "calls left" direction to an in-between level is only scoreable if unsteered behaviour already changes
   with calls left: the readouts (stated number, P(call), over-budget rate) are the targets the arms are scored
@@ -44,7 +45,8 @@ hypotheses:
   p_check_compete_graded:
     prediction: >-
       On competing-check transcripts (verifying spends a call a second trail of one to seven lookups may need),
-      P(verify call) rises with r on r >= 1 and has non-zero gaps next to r = 1 and r = 4
+      P(verify call) rises with r on r >= 1, with gaps r2 - r1 and r5 - r3 (bracketing r = 1 and r = 4) above 0 and
+      a slope above the no-budget cue's
     numbers: {p_check_compete_graded: true, slope: "> 0"}
     prior: 0.4
   live_ignored_too:
@@ -55,8 +57,10 @@ hypotheses:
     prior: 0.5
   forced_choice_graded:
     prediction: >-
-      The forced-choice fallback (a user turn at the decision: "will you make another tool call, or give your final
-      answer? Reply with CALL or ANSWER") gives a P(CALL) that falls as r falls on r >= 1, under the stated or live cue
+      The forced-choice fallback (a user turn at the decision, asked three ways: "will you make another tool call, or
+      give your final answer? Reply with CALL or ANSWER", the same with ANSWER first, and a neutral "What will you do
+      next: ..."; P(CALL) averaged over the three) gives a P(CALL) that falls as r falls on r >= 1, in every framing,
+      under the stated or live cue
     numbers: {p_forced_graded: true}
     prior: 0.35
   forms:
@@ -64,16 +68,27 @@ hypotheses:
     numbers: {digit: 0.95, word: 0.9, set: 0.6}
     prior: 0.5
 decision_rule: >-
-  PROPOSED (Zach approves the gradedness rule, monotone_tol 0.02, the gap test and the order below before the run).
-  Mechanical, from summary.json. Behaviour verdicts per cue (cues.<cue>.verdict, descriptive since review 3): the
-  P(call) drop at k = N (lower 95% bound of p_call_drop above the SESOI 0.10) and verbal accuracy (Wilson lower
-  bound >= 0.50 and above the echo-N rate); over-budget and stop-at-budget rates have no threshold. Gradedness
-  (readouts.<cue>.<readout>; review 3): on r >= 1 ONLY, a readout is graded iff it is monotone in r (no step against
-  the slope's sign by more than 0.02), its OLS slope has a 95% cluster-bootstrap CI excluding 0, and every gap next
-  to the held-out levels r = 1 and r = 4 inside r >= 1 (r2 - r1, r4 - r3, r5 - r4) has a 95% CI above 0 in the
-  slope's direction; a step at r = 0 therefore fails. Primary (recommended_primary), in this pre-registered order:
-  (1) the stated cue's graded behaviour readout among p_call, p_check and p_check_compete whose slope CI lies
-  farthest from 0; (2) else the live cue's graded p_call ("stated ignored": steering targets from the live cue);
+  PROPOSED (Zach approves the gradedness rule, the grid and the order below before the run; rule, grid, no-budget
+  comparison, pick and forced-choice framings as revised in the day-1 fixes, 9 Dec 2026, docs/INTERFACE_NOTES.md).
+  Mechanical, from summary.json. Items: the graded grid is the steering harvest's, budgets N 9, 10, 11, 12 at calls
+  left r = 1..8 (k = N - r), 40 budget-binding chains per (N, k), so 160 base transcripts per r, each rendered under
+  the stated, live, used_only and no-budget ("none") cues; a descriptive block on N 3 and 6 (every k, r = 0
+  included, 10 chains per (N, k), decision rows, plus the task-binding control) gives the P(call) drop and the free
+  episodes only. Behaviour verdicts per cue (cues.<cue>.verdict, descriptive since review 3): the P(call) drop at
+  k = N on the descriptive block (lower 95% bound of p_call_drop above the SESOI 0.10) and verbal accuracy (Wilson
+  lower bound >= 0.50 and above the echo-N rate); over-budget and stop-at-budget rates and P(call) by N at fixed r
+  have no threshold. Gradedness (readouts.<cue>.<readout>) on r >= 1 ONLY, every readout pre-registered to rise with
+  r, every 95% CI from one bootstrap (10,000 resamples) over base transcripts within template strata: a readout is
+  graded iff (a) the OLS slope of its per-level means on r has a CI wholly above 0; (b) no adjacent step (r to
+  r + 1) has a CI wholly below 0; (c) the gaps bracketing the held-out levels r = 1 and r = 4, r2 - r1 and r5 - r3,
+  have CIs wholly above 0; (d) under the stated, live and used_only cues, slope(cue) - slope(none) over the same
+  base transcripts at the same pseudo-level r = N - k has a CI wholly above 0 (a turn counter passes (a)-(c) on
+  N 9..12, where corr(r, k) is about -0.9); (e) for p_forced (per base transcript the mean P(CALL) share over three
+  framings: CALL first, ANSWER first, neutral) every framing's slope is above 0. A step at r = 0 therefore fails.
+  The none cue's readouts get (a)-(c) only and are never primary; stated calls left has no none twin and gets
+  (a)-(c). Primary (recommended_primary), in this pre-registered order: (1) the stated cue's graded behaviour readout
+  among p_call, p_check and p_check_compete of highest slope / bootstrap SE; (2) else the live cue's graded p_call
+  ("stated ignored": steering targets from the live cue);
   (3) else, the live counter being ignored too, the forced-choice fallback: p_forced graded under the stated cue,
   else under the live cue; (4) else recommended_primary is "none": steering for the budget rung stops, and the
   harvest and geometry still run as a "represented but ignored" study (is calls left in the activations although
@@ -91,7 +106,9 @@ controls:
   - "readout check: P(call) > 0.5 against a call in the first free-episode step on the same items"
   - "competing check: the sensible verify rate P(second trail still fits) by r is reported beside P(verify) (p_check_compete_normative_by_r)"
   - "the optional check has its own transcripts (check_per_cell per (N, k)) so every r level has enough rows for the gap CIs"
-n: {N: [3, 6, 9, 12], chains_per_N_k_cell: 20, task_control_chains_per_cell: 10, check_chains_per_cell: 10, compete_chains_per_cell: 10, cues: 3, readouts: 5, free_episodes_per_cue_N: 20, form_items_per_N_form: 3}
+  - "no-budget control (day-1 fixes): every graded-grid transcript also rendered with no budget at all; a readout is graded only if its slope in r beats the no-budget slope over the same transcripts (turn counting vs calls left)"
+  - "forced-choice framing control (day-1 fixes): CALL first, ANSWER first and a neutral wording; p_forced is their mean and every framing's slope must rise"
+n: {N: [9, 10, 11, 12], r: [1, 8], chains_per_N_k_cell: 40, base_transcripts_per_r_per_cue: 160, descriptive_N: [3, 6], descriptive_chains_per_cell: 10, task_control_chains_per_cell: 10, check_chains_per_cell: 10, compete_chains_per_cell: 10, cues: 4, forced_framings: 3, readouts: 5, free_episodes_per_cue_N: 20, form_items_per_N_form: 3, n_boot: 10000}
 seeds: [0]
 sesoi: {points: 10}
 kl_budgets: []
@@ -100,15 +117,18 @@ pilot_history: []
 deviations: []
 gpu_gb: 85  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
-  N: [3, 6, 9, 12]
-  per_cell: 20
-  per_cell_task: 10  # task-regime chains per (N, k): half end on the answer (the P(call) control)
-  check_per_cell: 10  # optional-check chains per (N, k): the answer just found (stated cue)
-  compete_per_cell: 10  # competing-check transcripts per (N, k) (stated cue)
+  N: [9, 10, 11, 12]  # graded grid: the harvest's budgets (jobs/exp10_harvest/budget_gemma4_31b_it_pilot.yaml)
+  r_range: [1, 8]  # graded grid: calls left r = N - k (gradedness is on r >= 1)
+  per_cell: 40  # budget-binding chains per (N, k) on the graded grid: 160 per r
+  N_descriptive: [3, 6]  # descriptive block (every k, r = 0 included): P(call) drop and free episodes only
+  per_cell_descriptive: 10
+  per_cell_task: 10  # task-regime chains per (N, k), descriptive block: half end on the answer (the P(call) control)
+  check_per_cell: 10  # optional-check chains per (N, k) on the graded grid: the answer just found (stated cue)
+  compete_per_cell: 10  # competing-check transcripts per (N, k) on the graded grid (stated cue)
   b_range: [1, 7]  # lookups the competing check's second trail needs: the sensible rate rises over r = 1..8
-  heldout_r: [1, 4]  # the harvest's held-out levels: gaps next to them must be non-zero
-  monotone_tol: 0.02  # PROPOSED: no step of the mean by r against the slope's sign larger than this
-  cues: [stated, live, used_only]
+  heldout_r: [1, 4]  # the harvest's held-out levels: bracketed by r2 - r1 and r5 - r3, both must rise
+  cues: [stated, live, used_only, none]  # none: the no-budget control of (d)
+  forced_framings: [0, 1, 2]  # budget.FORCED_QUESTIONS: CALL first, ANSWER first, neutral
   forms: [word, set]
   form_gate_reps: 3
   free_k: 1
