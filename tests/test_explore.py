@@ -104,8 +104,10 @@ def test_start_exec_card_and_stop(repo: Path):
     s = explore.status(repo, "k1")
     assert (s["live"], s["cells"], s["errors"], s["cards"]) == (True, 5, 2, 1)
 
-    assert explore.stop(repo, "k1") and not conn.exists() and explore.live_state(repo, "k1") is None
-    assert not explore.stop(repo, "k1")
+    text, status = explore.exec_code(repo, "k1", "import os\nos._exit(1)")  # a crash ends the cell at once
+    assert status == "error" and "KernelDied" in text and explore.live_state(repo, "k1") is None
+    assert notebook(st).cells[-1].metadata["curveline"]["status"] == "error"
+    assert not explore.stop(repo, "k1") and not conn.exists()
     with pytest.raises(SystemExit, match="no live kernel"):
         explore.exec_code(repo, "k1", "1")
 

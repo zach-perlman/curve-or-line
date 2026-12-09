@@ -196,11 +196,13 @@ def _merge_streams(outputs: list[Any]) -> list[Any]:
     return out
 
 
-def run_cell(kc: Any, code: str, *, timeout: float, interrupt: Callable[[], None]) -> dict[str, Any]:
+def run_cell(
+    kc: Any, code: str, *, timeout: float, interrupt: Callable[[], None], alive: Callable[[], bool] | None = None
+) -> dict[str, Any]:
     """Execute `code` and collect its outputs (nbformat outputs, streams merged). Past `timeout` seconds the kernel is
-    interrupted and the cell's outputs so far kept. Returns outputs, execution_count, status (ok | error | timeout)
-    and seconds."""
-    from nbformat.v4 import output_from_msg
+    interrupted and the cell's outputs so far kept; a kernel that dies (alive() false: a crash, the OOM killer) ends
+    the cell at once as an error. Returns outputs, execution_count, status (ok | error | timeout) and seconds."""
+    from nbformat.v4 import new_output, output_from_msg
 
     t0 = time.time()
     msg_id = kc.execute(code, store_history=True, allow_stdin=False)
@@ -217,6 +219,11 @@ def run_cell(kc: Any, code: str, *, timeout: float, interrupt: Callable[[], None
         try:
             msg = kc.get_iopub_msg(timeout=min(left, 1.0))
         except Exception:  # queue.Empty
+            if alive is not None and not alive():
+                outputs.append(new_output("error", ename="KernelDied", evalue="the kernel process exited",
+                                          traceback=["KernelDied: the kernel process exited during this cell"]))  # fmt: skip
+                status = "error"
+                break
             continue
         if msg["parent_header"].get("msg_id") != msg_id:
             continue
@@ -407,7 +414,8 @@ def exec_code(
         kc = connect(conn_path(root, name), timeout=30)
         try:
             started = now()
-            res = run_cell(kc, code, timeout=timeout, interrupt=lambda: os.kill(st["pid"], signal.SIGINT))
+            res = run_cell(kc, code, timeout=timeout, interrupt=lambda: os.kill(st["pid"], signal.SIGINT),
+                           alive=lambda: pid_alive(st["pid"], str(conn_path(root, name))))  # fmt: skip
         finally:
             kc.stop_channels()
         save_figures(res["outputs"], run_dir)
@@ -472,7 +480,8 @@ def rerun(root: Path, name: str, *, timeout: float = 3600.0) -> dict[str, Any]:
                 meta = c.metadata.get("curveline", {})
                 timed_out = meta.get("status") == "timeout"  # replayed with its own timeout: interrupted again
                 limit = float(meta.get("timeout", timeout)) if timed_out else timeout
-                res = run_cell(kc, c.source, timeout=limit, interrupt=lambda: proc.send_signal(signal.SIGINT))
+                res = run_cell(kc, c.source, timeout=limit, interrupt=lambda: proc.send_signal(signal.SIGINT),
+                               alive=lambda: proc.poll() is None)  # fmt: skip
                 was, now_ = comparable(c.outputs), comparable(res["outputs"])
                 if res["status"] == "timeout" and not timed_out:
                     verdict = "timeout"
