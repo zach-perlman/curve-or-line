@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import tiny
+import torch
 from test_cache_passes import TOK, _neutral, _p_call, _p_check, _rows
 
 from curveline import cache, readouts
@@ -85,6 +86,33 @@ def test_box_check_fails_on_a_broken_cache(monkeypatch):
     assert all(r["kl_ok"] and r.get("value_ok", True) for c in report["conditions"].values() for r in c.values())
     task = report["clean"]["task"]
     assert not task["kl_ok"] and task["worst_row"] == 0 and task["max_kl"] > 100 * mod.CLEAN_KL_MAX
+    assert task["floor"]["max_kl"] < mod.CLEAN_KL_MAX and task["kl_limit"] == mod.CLEAN_KL_MAX  # the floor is tiny
+
+
+def test_box_check_passes_batch_size_rounding_noise(monkeypatch):
+    """Day-1 fixes: bf16 forwards differ by batch shape alone, so the clean gate is calibrated on the whole-prompt
+    path's own floor (batch size 1 vs bs). Rounding noise on every forward's logits (iid, ~1e-5 nats per row, ten
+    times the scaled CLEAN_KL_MAX) fails a fixed gate but passes the calibrated one; the floor, the thresholds used and
+    the worst row are in the report."""
+    mod = _script()
+    monkeypatch.setattr(mod, "CLEAN_KL_MAX", 1e-6)
+    model = tiny.model("qwen3_5")  # cached: the hook must not outlive this test
+    g = torch.Generator().manual_seed(0)
+    handle = model.get_output_embeddings().register_forward_hook(
+        lambda m, i, out: out + 3e-3 * torch.randn(out.shape, generator=g, dtype=out.dtype)
+    )
+    rows = _rows()
+    try:
+        report = mod.compare(model, TOK, rows, [_p_call()] * len(rows), _neutral(), layer=0, bs=4)
+    finally:
+        handle.remove()
+    assert report["passed"], report
+    task = report["clean"]["task"]
+    assert task["max_kl"] > 3 * mod.CLEAN_KL_MAX  # a fixed gate would have failed this correct cache
+    assert task["floor"]["bs"] == [1, 4] and task["floor"]["max_kl"] > mod.CLEAN_KL_MAX
+    assert task["kl_limit"] == 2 * task["floor"]["max_kl"] and task["max_kl"] <= task["kl_limit"]
+    assert task["value_limit"] == mod.CLEAN_VALUE_MAX and 0 <= task["worst_row"] < len(rows)
+    assert set(report["clean"]) == {"task", "neutral"} and report["clean"]["neutral"]["floor"]["max_abs_dvalue"] is None
 
 
 def test_box_check_builds_budget_decision_rows():

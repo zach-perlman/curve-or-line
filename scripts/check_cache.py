@@ -1,4 +1,4 @@
-"""Box check of the prompt cache (about 6-8 GPU-minutes per model, most of it loading the model): on REAL rows of the
+"""Box check of the prompt cache (about 7-9 GPU-minutes per model, most of it loading the model): on REAL rows of the
 real model, the cached path (passes.USE_CACHE, curveline.cache) must give the outputs of whole-prompt forwards, for
 the kinds of edit and readout the steering jobs use.
 
@@ -30,13 +30,18 @@ PASS iff for every condition and row set
   mean |dKL| <= max(5e-5 nats, 2% of the condition's mean KL)   (5e-5 = 1/1000 of the smallest budget, 0.05) and
   mean |dvalue| <= 0.005                                          (half a percentage point of P(call) / P(verify)),
 and on every row set, without an edit,
-  max over rows KL(cached || whole) <= 1e-3 nats                  (1/50 of the smallest budget) and
-  max over rows |dvalue| <= 0.02                                  (Pinsker: TV <= sqrt(1e-3 / 2) = 0.022).
+  max over rows KL(cached || whole) <= max(1e-3 nats, 2 x floor max KL)       (1e-3: 1/50 of the smallest budget) and
+  max over rows |dvalue| <= max(0.02, 2 x floor max |dvalue|)                (Pinsker: TV <= sqrt(1e-3 / 2) = 0.022).
+The floor (day-1 fixes, 9 Dec 2026) is the rounding noise of the whole-prompt path itself, measured first on every
+row set: the same unedited rows at batch size 1 against batch size --bs (8), per-row KL and |dvalue|; bf16 forwards
+of a 27B model differ by batch shape alone, so a fixed 1e-3 could fail a correct cache. The report gives the floor,
+the thresholds used and the worst row per row set.
 (The cached path's own no-edit KL is 0 by construction, so it checks nothing; the clean check replaces it.) Exit code
 0 on PASS, 1 on FAIL (then run with CURVELINE_NO_CACHE=1: every pass takes the whole-prompt path). The JSON also
 carries the measured ms per row x condition, which the time table should use instead of estimates. Time: the
 whole-prompt path runs ~400 budget-row x condition forwards (~0.17 s each on the H200 at ~1.6k tokens) and the
-cached one ~200 prefills, so ~2 min of compute after the model load (1-4 min from the volume)."""
+cached one ~200 prefills, so ~2 min of compute after the model load (1-4 min from the volume), plus the floor's
+batch-size-1 pass over every row set (~160 rows, under a minute)."""
 
 from __future__ import annotations
 
@@ -158,14 +163,48 @@ def run_path(model: Any, tok: Any, sets: dict[str, tuple[list, list | None, dict
     return out
 
 
-def clean_check(new: torch.Tensor, old: torch.Tensor, dvalue: np.ndarray | None) -> dict[str, Any]:
-    """Per-row KL(cached || whole) over the full vocabulary of the unedited outputs, and |dvalue| without an edit."""
-    kl = (new.exp() * (new - old)).sum(-1).clamp_min(0).double().numpy()
+def row_kl(new: torch.Tensor, old: torch.Tensor) -> np.ndarray:
+    """Per-row KL(new || old) over the full vocabulary of two [n, V] log-prob tensors."""
+    return (new.exp() * (new - old)).sum(-1).clamp_min(0).double().numpy()
+
+
+def rounding_floor(model: Any, tok: Any, sets: dict[str, tuple[list, list | None, dict]], layer: int, bs: int,
+                   batched: dict[str, tuple[torch.Tensor, np.ndarray | None]]) -> dict[str, dict[str, Any]]:  # fmt: skip
+    """The whole-prompt path's own rounding noise per row set: the unedited rows at batch size 1 against `batched`
+    (part -> the same rows' unedited log-probs [n, V] and values at batch size bs, from the whole-prompt run).
+    Per-row KL(bs || 1) and |dvalue|: max, p95 and the worst row."""
+    passes.USE_CACHE = False
+    out: dict[str, dict[str, Any]] = {}
+    for part, (rows, ros, _) in sets.items():
+        one = passes.measure_many(model, tok, rows, [lambda i: None], ros=ros, layer=layer, keep=True, bs=1)[0]
+        lp, value = batched[part]
+        kl = row_kl(lp, one["lp"])
+        rec: dict[str, Any] = {"bs": [1, bs], "max_kl": float(kl.max()), "p95_kl": float(np.percentile(kl, 95)),
+                               "worst_row": int(kl.argmax()), "max_abs_dvalue": None}  # fmt: skip
+        if value is not None:
+            dv = np.abs(value - one["value"])
+            rec.update(max_abs_dvalue=float(np.nanmax(dv)), p95_abs_dvalue=float(np.nanpercentile(dv, 95)))
+        out[part] = rec
+    passes.USE_CACHE = True
+    return out
+
+
+def clean_check(
+    new: torch.Tensor, old: torch.Tensor, dvalue: np.ndarray | None, floor: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Per-row KL(cached || whole) over the full vocabulary of the unedited outputs, and |dvalue| without an edit,
+    against max(CLEAN_KL_MAX, 2 x the floor's max KL) and max(CLEAN_VALUE_MAX, 2 x its max |dvalue|)."""
+    kl = row_kl(new, old)
+    f = floor or {}
+    kl_limit = max(CLEAN_KL_MAX, 2 * f.get("max_kl", 0.0))
+    value_limit = max(CLEAN_VALUE_MAX, 2 * (f.get("max_abs_dvalue") or 0.0))
     rec: dict[str, Any] = {"max_kl": float(kl.max()), "p95_kl": float(np.percentile(kl, 95)), "mean_kl": float(kl.mean()),
-                           "worst_row": int(kl.argmax()), "kl_ok": bool(kl.max() <= CLEAN_KL_MAX)}  # fmt: skip
+                           "worst_row": int(kl.argmax()), "kl_limit": kl_limit, "kl_ok": bool(kl.max() <= kl_limit),
+                           "floor": floor}  # fmt: skip
     if dvalue is not None:
         rec.update(max_abs_dvalue=float(np.nanmax(dvalue)), p95_abs_dvalue=float(np.nanpercentile(dvalue, 95)),
-                   value_ok=bool(np.nanmax(dvalue) <= CLEAN_VALUE_MAX))  # fmt: skip
+                   worst_row_dvalue=int(np.nanargmax(dvalue)), value_limit=value_limit,
+                   value_ok=bool(np.nanmax(dvalue) <= value_limit))  # fmt: skip
     rec["ok"] = rec["kl_ok"] and rec.get("value_ok", True)
     return rec
 
@@ -195,6 +234,8 @@ def compare(model: Any, tok: Any, rows: list, ros: list, neutral: list, *, layer
     new = run_path(model, tok, sets, layer, True, bs)
     old = run_path(model, tok, sets, layer, False, bs)
     passes.USE_CACHE = True
+    batched = {part: (old["clean"][part], old[part][list(c).index("no_edit")]["value"]) for part, (_, _, c) in sets.items()}  # fmt: skip
+    floor = rounding_floor(model, tok, sets, layer, bs, batched)
     ok = True
     names = list(dict.fromkeys(c for _, _, cs in sets.values() for c in cs))
     for name in names:
@@ -216,7 +257,7 @@ def compare(model: Any, tok: Any, rows: list, ros: list, neutral: list, *, layer
     for part, (_, _, part_conds) in sets.items():
         c = list(part_conds).index("no_edit")
         a, b = new[part][c]["value"], old[part][c]["value"]
-        rec = clean_check(new["clean"][part], old["clean"][part], None if a is None else np.abs(a - b))
+        rec = clean_check(new["clean"][part], old["clean"][part], None if a is None else np.abs(a - b), floor[part])
         report["clean"][part] = rec
         ok &= rec["ok"]
     n_rc = sum(len(r) * len(cs) for r, _, cs in sets.values())
@@ -258,7 +299,9 @@ def main() -> int:
         print(f"{name:15s} {parts}")
     for part, r in report["clean"].items():
         print(f"clean {part:9s} KL(cached || whole) max {r['max_kl']:.2e} p95 {r['p95_kl']:.2e} (limit "
-              f"{CLEAN_KL_MAX:.0e})  |dP| max {r.get('max_abs_dvalue', float('nan')):.2e}{'' if r['ok'] else '  FAIL'}")  # fmt: skip
+              f"{r['kl_limit']:.1e}, floor {r['floor']['max_kl']:.1e})  |dP| max "
+              f"{r.get('max_abs_dvalue', float('nan')):.2e} (limit {r.get('value_limit', float('nan')):.2f})"
+              f"{'' if r['ok'] else '  FAIL'}")  # fmt: skip
     print(f"ms per row x condition: whole {t['whole_ms_per_row_condition']:.1f}, cached "
           f"{t['cached_ms_per_row_condition']:.2f} (prompts ~{t['mean_prompt_tokens']:.0f} tokens)")  # fmt: skip
     print(("PASS" if report["passed"] else "FAIL") + f" -> {out}")
