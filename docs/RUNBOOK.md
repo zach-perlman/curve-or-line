@@ -395,6 +395,8 @@ ex.geometry(acts[30], ex.levels(rs))                             # geometry.anal
 - GPU sharing: the kernel's model holds its memory outside the lanes runner's accounting, and the runner fails a GPU
   job that finds no room for 30 min (stall_min). Before a big lanes plan run `ex.free()` in a cell or stop the kernel;
   `box.sh lanes` warns while a `col-kernel-*` session is live.
+- Prompt cache: passes reads CURVELINE_NO_CACHE once, at import, so cells use the cache; on a model whose
+  `make check-cache` failed, run `from curveline import passes; passes.USE_CACHE = False` first.
 - Rerun guard: before anything from a kernel informs a frozen spec, `kernel rerun NAME` replays every code cell in a
   fresh kernel (`notebook.rerun.ipynb`, `rerun.json`); it fails at the first cell that errors where the original did
   not or whose stdout / result text differs (addresses and timestamps normalised; stderr ignored; images by
