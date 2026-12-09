@@ -1149,3 +1149,18 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   despite keyword hits (exclusion_reason returns None for those loader ids with source xstest and label safe
   only). configs/refusal_screen.json regenerated at the pins: XSTest kept 417 -> 421 (excluded 33 -> 29); every
   other exclusion unchanged.
+
+## [explore kernel] (9 Dec 2026)
+
+- 9 Dec 2026, curveline.explore + scripts/kernel.py (new; box.sh kernel): one long-lived IPython kernel per NAME
+  (ipykernel, jupyter_client, nbformat added), bound to 127.0.0.1, connection file runs/explore/.kernels/NAME.json
+  (0600; pull / restore skip .kernels/). Run dir runs/explore/<stamp>_NAME/ (no <exp> level, unlike explore specs):
+  manifest.json first (explore true, kind "kernel", git sha + dirty flag via run.git_state / save_tree_state, host,
+  GPU, run.package_versions), notebook.ipynb, fig_<n>.png, card_<n>.md, LOCAL_ONLY.txt via run.mark_local_only
+  (--local-only, or a NAME containing "refusal"). Cells see RUN_DIR. exec exit codes 0 / 1 error / 3 timeout.
+  rerun: an original error replayed with the same exception type counts as reproduced; a cell that timed out is
+  replayed with its own timeout; stderr is not compared. No W&B: kernels log nothing there. Cell helpers (load,
+  free, items, render, encode, rows, readouts, harvest, levels, geometry) only wrap models / pipeline / chat /
+  prompts / passes / geometry; geometry defaults to n_null = n_boot = 200 (a look, never a gate). box.sh: setup
+  falls back to a bundle when the box's clone of origin fails (GIT_TERMINAL_PROMPT=0, CLONE_TIMEOUT); sync fetches
+  before checkout (a new branch from a bundle); `run WHAT "CMD"`; `kernel ...`; lanes warns on a live col-kernel-*.

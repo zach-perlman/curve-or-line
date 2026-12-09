@@ -26,6 +26,9 @@ What a human has recomputed: [VERIFIED.md](VERIFIED.md). Nothing else counts as 
 - Exception: a spec with `explore: true` (never confirmatory) runs from a dirty tree or uncommitted, into
   `runs/explore/<exp>/<stamp>_<id>/`, with git_status.txt and git_diff.patch saved beside its manifest. Explore runs
   inform the design; they never gate anything and never back a claim.
+- Explore kernels (docs/RUNBOOK.md, "Exploring interactively"): record a one-line prediction before each question's
+  first cell (`--prediction`); one checkpoint card per question, then Zach's go / redirect / stop. Before anything
+  from a kernel informs a frozen spec, `kernel rerun` it from the top in a fresh kernel; refusal: `--local-only`.
 - Runs land in `results/<exp>/<stamp>_<id>/` with manifest.json written before main() and done.json after. Never
   overwrite, hand-edit or delete results; a re-analysis goes in a new folder.
 - Jobs share the GPU only through the lanes runner (`make lanes PLAN=configs/plans/...`), by each spec's declared

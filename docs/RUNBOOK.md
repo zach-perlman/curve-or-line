@@ -332,14 +332,16 @@ installs `/root/run_job.sh` (a command in its own tmux session, log `/workspace/
 `EXIT <code> <time>`). Then, from the VPS checkout:
 ```bash
 bash scripts/box.sh setup session1        # clone to /workspace/curve-or-line (a git bundle of this branch when
-                                          # origin is not a URL the box can reach), box .env with HF_TOKEN and
-                                          # WANDB_API_KEY only (never echoed), infra/setup_box.sh as col-setup-<stamp>
+                                          # origin is not a URL or the box cannot clone it: the private GitHub
+                                          # origin), box .env with HF_TOKEN and WANDB_API_KEY only (never echoed),
+                                          # infra/setup_box.sh as col-setup-<stamp>
 bash scripts/box.sh status col-setup-<MMDD-HHMM>                     # until EXIT 0
 bash scripts/box.sh restore               # a fresh box: results/, runs/, log/, cache/check_cache_*.json from the VPS
-ssh gpu '/root/run_job.sh col-testmodel-<MMDD-HHMM> /workspace/curve-or-line "make test-model"'   # day 1
+bash scripts/box.sh run testmodel "make test-model"                  # day 1; any one-off: col-<what>-<stamp>
 bash scripts/box.sh lanes configs/plans/day1.yaml [-- --skip-done]   # the plan in the foreground of run_job.sh
 bash scripts/box.sh status col-lanes-day1-<MMDD-HHMM>                # EXIT 0 when the whole plan has finished
-bash scripts/box.sh sync                  # after committing on the VPS: fast-forward the box (refuses a dirty box)
+bash scripts/box.sh sync                  # after committing on the VPS: fast-forward the box (refuses a dirty box;
+                                          # re-ships the bundle for a box cloned from one)
 bash scripts/box.sh pull                  # after every session
 ```
 - `lanes` refuses unless the box is at this checkout's commit (`sync` first) and runs `python -m curveline.lanes`
@@ -354,6 +356,52 @@ bash scripts/box.sh pull                  # after every session
   those on the box. Anything matching that appears on the box during a pull is deleted from the VPS copy after it.
 - Do not use the sprint repo's `scripts/gpu.sh` here: its `rsync --delete --exclude .git` strips `.git` (run.py then
   refuses every non-explore job) and wipes the box's results.
+
+## Exploring interactively (explore days)
+On explore days an agent on the VPS keeps one IPython kernel running on the box with a model loaded, sends it small
+cells over ssh and reads the outputs in seconds (scripts/kernel.py, curveline.explore). The kernel binds 127.0.0.1;
+nothing is tunnelled. Like an explore spec, an explore kernel informs the design and never backs a claim.
+```bash
+bash scripts/box.sh sync                                   # the kernel runs the box checkout's code
+bash scripts/box.sh kernel start budget1 --question "does P(call) fall with r at the decision read?"
+                                                           # tmux session col-kernel-budget1; runs/explore/<stamp>_budget1/
+bash scripts/box.sh kernel exec budget1 cell.py --prediction "P(call) falls with r, flat past r = 6"
+echo 'print(len(rs))' | bash scripts/box.sh kernel exec budget1 -     # or code on stdin
+bash scripts/box.sh kernel card budget1 card.md            # one checkpoint card per question
+bash scripts/box.sh kernel status budget1                  # live? pid, run dir, cells, cards, GPU memory
+bash scripts/box.sh kernel list
+bash scripts/box.sh kernel stop budget1
+bash scripts/box.sh kernel rerun budget1                   # the guard, as job col-kernel-rerun-budget1-<MMDD-HHMM>
+bash scripts/box.sh status col-kernel-rerun-budget1-<MMDD-HHMM>   # EXIT 0: every cell reproduced
+```
+A first cell loads the model once; later cells reuse the library through curveline.explore (no new science in cells):
+```python
+from curveline import explore as ex
+model, tok, spec = ex.load("qwen3.6-27b")                        # models.load once per kernel; ex.free() gives it back
+its = ex.items("budget", {...}, {"meta.cue": "stated"})          # pipeline.task_items
+rs = ex.rows(tok, spec, its, read="decision")                    # prompts.make_rows
+acts, vals = ex.harvest(model, tok, rs, [20, 30], {"p_call": ex.readouts(tok, spec, its, rs, "p_call")})
+ex.geometry(acts[30], ex.levels(rs))                             # geometry.analyse, 200 draws: a quick look
+```
+- Every cell and its output lands in `runs/explore/<stamp>_<name>/notebook.ipynb` (prediction, code with execution
+  count and time, outputs); image/png outputs as `fig_<n>.png`; cards as `card_<n>.md`; `manifest.json` (explore:
+  true, git sha and dirty flag, host, GPU) is written first. Cells write their own files under `RUN_DIR`. Plotly
+  figures: `plotting.save(fig, RUN_DIR / "name")` (no png renderer on the box). `exec` exits 1 on an error, 3 on a
+  timeout (`--timeout`, default 600 s: the kernel is interrupted, its state kept).
+- Per question: (1) the prediction, one line, with the question's first exec (`--prediction`), before any output;
+  (2) small cells, a handful of rows first; (3) a card with `Question:`, `Prediction:`, `Ran:`, `Result:` (numbers
+  with n and the cell they came from), `Figures:`, `Examples:` (raw, fixed seed), `Next:` (card refuses a missing
+  field; curveline.explore.CARD_TEMPLATE); (4) Zach says go, redirect or stop.
+- GPU sharing: the kernel's model holds its memory outside the lanes runner's accounting, and the runner fails a GPU
+  job that finds no room for 30 min (stall_min). Before a big lanes plan run `ex.free()` in a cell or stop the kernel;
+  `box.sh lanes` warns while a `col-kernel-*` session is live.
+- Rerun guard: before anything from a kernel informs a frozen spec, `kernel rerun NAME` replays every code cell in a
+  fresh kernel (`notebook.rerun.ipynb`, `rerun.json`); it fails at the first cell that errors where the original did
+  not or whose stdout / result text differs (addresses and timestamps normalised; stderr ignored; images by
+  presence). Stop the kernel first or free its model: the rerun loads its own.
+- Refusal: `kernel start NAME --local-only` (and any NAME containing "refusal") writes LOCAL_ONLY.txt, so `pull`
+  never copies the run dir. exec output still reaches the VPS: in such a kernel print aggregates, never completions.
+  `pull` and `restore` never copy `runs/explore/.kernels/` (connection files).
 
 ## Starting a later session
 The volume keeps the venvs, models, pins, results and `cache/check_cache_*.json`:
