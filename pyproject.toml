@@ -24,6 +24,10 @@ dependencies = [
     "tqdm>=4.66",
     "plotly>=6.0",
     "wandb>=0.31.3",
+    # Explore kernels (scripts/kernel.py): one long-lived IPython kernel on the box, cells saved to a notebook.
+    "ipykernel>=7.4.0",
+    "jupyter-client>=8.10.0",
+    "nbformat>=5.11.1",
 ]
 
 [dependency-groups]
