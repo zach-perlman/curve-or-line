@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -72,6 +73,18 @@ def test_exp00_sanity(job, tmp_path, fake_load):
         assert "error" in sanity["items"]["budget_decision"]["readouts"]["p_call"]  # no <|tool_call> in the toy vocab
     if "qwen" in job:
         assert sanity["items"]["budget_decision"]["readouts"]["p_call"]["candidates"] == {"call": ["<tool_call>"]}
+
+
+def test_exp00_known_facts_text_matches_the_rule():
+    """Day-1 fixes: the known-facts check passes at >= 6 of 8 (decision_rule), and every exp00 spec's prediction says
+    so too."""
+    for path in sorted((ROOT / "jobs" / "exp00_sanity").glob("*.yaml")):
+        spec = load_spec(path)
+        found = re.search(r"known_fact_top1\.k >= (\d+)", spec.decision_rule)
+        assert found, path.name
+        h = spec.hypotheses["known_facts"]
+        assert int(found.group(1)) == 6 and h.numbers["min_correct"] == 6, path.name
+        assert "at least 6 of 8" in h.prediction, path.name
 
 
 def test_exp00_thinking_check_reads_the_template_and_can_fail():

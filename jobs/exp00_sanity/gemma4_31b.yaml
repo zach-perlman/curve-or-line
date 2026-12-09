@@ -17,8 +17,8 @@ hypotheses:
     numbers: {self_test_passed: 3, of: 3}
     prior: 0.95
   known_facts:
-    prediction: at least 7 of 8 raw-text known-fact prompts have the answer's first token as top-1
-    numbers: {min_correct: 7, n: 8}
+    prediction: at least 6 of 8 raw-text known-fact prompts have the answer's first token as top-1
+    numbers: {min_correct: 6, n: 8}
     prior: 0.9
   tokens_and_templates:
     prediction: numbers 0-30 split into single digits; raw-text items render; chat items render if the base tokenizer ships a chat template (recorded either way)
