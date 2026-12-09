@@ -1164,3 +1164,68 @@ Budget, every Gate B row kind (decision, check, check_compete, forced):
   prompts / passes / geometry; geometry defaults to n_null = n_boot = 200 (a look, never a gate). box.sh: setup
   falls back to a bundle when the box's clone of origin fails (GIT_TERMINAL_PROMPT=0, CLONE_TIMEOUT); sync fetches
   before checkout (a new branch from a bundle); `run WHAT "CMD"`; `kernel ...`; lanes warns on a live col-kernel-*.
+
+## [day-1 fixes] (9 Dec 2026)
+
+Seven design fixes to Gate B (exp03) and the day-1 checks, approved 9 Dec 2026. The Gate B ones rest on a CPU
+simulation of the old and new rules on synthetic graded and flat effects. Letters (a)-(e) are exp03's.
+
+- 9 Dec 2026, Gate B gradedness rule (scripts/exp03_budget_gate.py gradedness, EXPECTED; stats.cluster_bootstrap):
+  per cue and readout on r >= 1, every readout pre-registered to rise with r (EXPECTED = +1 for all), graded iff
+  (a) trend: the OLS slope of the per-level means on r has a 95% CI above 0; (b) no clear reversal: no adjacent step
+  (r to r + 1) has a CI wholly below 0 (params.monotone_tol 0.02 removed); (c) bracket gaps: r2 - r1 and r5 - r3,
+  around the held-out r = 1 and 4, have CIs above 0 (replaces the one-step gaps r2 - r1, r4 - r3, r5 - r4); (d) and
+  (e) below. Every CI comes from one bootstrap per readout (params.n_boot 10,000) resampling base transcripts
+  (meta.base) within template strata, so the levels, the no-budget twin and the framings of a base stay paired (was:
+  independent two-stage bootstraps, the 5 templates then items). stats.cluster_bootstrap takes an array-valued stat:
+  (n_boot, *shape) draws, every entry from the same resample. summary.json readouts.<cue>.<readout>: expected_sign,
+  by_r, slope {mean, lo, hi, se}, trend_ok, steps, reversal, gaps, gaps_ok, vs_none, framings, framings_ok, graded.
+  Why: the old rule passed ~0% of synthetic graded effects unless items were near-deterministic (0.02 is ~0.2-0.4 SE
+  over 10 steps; the 5-cluster bootstrap is ~35% wider); the new one passes 14-99% of graded effects, 0% of flat ones.
+  Tests: test_stats.py::test_cluster_bootstrap_vector_stat_shares_each_resample; test_exp_wire_a.py::
+  test_gate_b_rule_end_to_end_on_synthetic_items, ::test_gate_b_reversal_forced_framings_and_the_pick.
+- 9 Dec 2026, Gate B grid (budget.gate_items; budget.build params r_range, id_tag; exp03 params N, r_range, per_cell,
+  N_descriptive, per_cell_descriptive): the graded block (meta.gate_block "graded") is the steering harvest's grid,
+  N 9..12 at r = 1..8 (k = N - r), 40 budget-binding chains per (N, k) (was N 3, 6, 9, 12 at 20 per cell). Rows per
+  r: decision 160 per cue (stated, live, used_only, none); forced 160 bases x 3 framings (stated, live, none);
+  stated_left 160 (stated, live, used_only); check and check_compete 40 each (stated, none). The descriptive block
+  (meta.gate_block "descriptive", ids "budget-desc-...", 720 rows) is N 3 and 6, every k, 10 chains per (N, k),
+  decision rows only, plus the per_cell_task task-binding control (moved there from the graded block): it holds the
+  only r = 0 rows, so the P(call) drop at the budget end, the over-budget rate and the free episodes come from N 3
+  and 6; never in the rule. r_range [lo, hi] keeps decision points with lo <= N - k <= hi on every grid (None: all).
+  ~35-45 GPU-min more per model on day 1 (~16.9k more forwards, mostly the forced choice at 3 framings x 3 cues;
+  RUNBOOK time table). Why: gradedness is tested where the harvest reads and the steering targets lie. Tests:
+  test_budget.py::test_r_range_limits_every_grid_to_those_calls_left,
+  ::test_gate_items_graded_grid_and_descriptive_block.
+- 9 Dec 2026, no-budget cue in Gate B (exp03 params.cues adds "none"; gradedness(control=...)): every graded-grid
+  transcript is also rendered with no budget (budget.NO_BUDGET) and read at the pseudo-level r = N - k. (d): under
+  stated, live and used_only, slope(cue) - slope(none) over the same base transcripts has a CI above 0
+  (readouts.<cue>.<readout>.vs_none {slope_none, diff, ok}); none's own readouts and stated_left (no none twin) get
+  (a)-(c) only and are never primary. Descriptive: P(call) by N at each r and its within-r slope on N
+  (cues.<cue>.p_call_by_N_at_r, p_call_slope_on_N_within_r: a turn counter moves with N at fixed r, a calls-left
+  reader does not) and corr(r, k) on the graded grid (summary.json grid.corr_r_k). Why: on N 9..12 corr(r, k) = -0.9,
+  so a pure turn-count effect passes (a)-(c) without the comparison.
+- 9 Dec 2026, primary readout (exp03 recommend): within each step of the order, the graded readout of highest
+  |slope| / bootstrap SE (was: the slope CI bound farthest from 0). The order stated -> live -> forced -> none and the
+  lead-model rule (pipeline.gate_b_branch) are unchanged. Why: the ratio is scale-free, so a readout with a wider
+  range does not win on scale alone.
+- 9 Dec 2026, forced-choice framings (budget.FORCED_QUESTIONS; render_messages / make_item framing; build params
+  forced_framings; prompt_arm accepts any framing; exp03 params.forced_framings [0, 1, 2]): 0 "... CALL or ANSWER."
+  (FORCED_QUESTION, the default), 1 "... ANSWER or CALL.", 2 neutral ("What will you do next: ..."); all scored on the
+  same CALL / ANSWER labels; meta.framing; ids of framings 1, 2 end -f1, -f2. Gate B: p_forced per base transcript =
+  the mean over its framings; (e) graded only if every framing's slope (point estimate) is above 0
+  (readouts.<cue>.p_forced.framings, framings_ok). Why: one wording cannot tell a calls-left effect from an
+  option-order or wording artefact. OPEN: the harvest's p_forced (exp10 by_readout, default forced_framings [0])
+  still reads framing 0 only, while Gate B grades the three-framing mean. Test: test_budget.py::
+  test_forced_choice_is_asked_three_ways.
+- 9 Dec 2026, cache check floor (scripts/check_cache.py rounding_floor (new), row_kl, clean_check(..., floor)): per
+  row set the unedited rows go through the whole-prompt path at batch size 1 and are compared with the same rows at
+  --bs (8): per-row KL and |dvalue| (max, p95, worst row). PASS needs max KL(cached || whole) <= max(CLEAN_KL_MAX
+  1e-3, 2 x floor max KL) and max |dvalue| <= max(CLEAN_VALUE_MAX 0.02, 2 x floor max |dvalue|); report["clean"][set]
+  adds kl_limit, value_limit, floor, worst_row_dvalue; the printout gives limit and floor. The floor pass (~160 rows
+  at bs 1) adds under a minute: ~7-9 GPU-min per model. Why: bf16 rounding alone (batch shape) can exceed 1e-3 nats,
+  and a false FAIL sends the exp12 picks and confirms to the whole-prompt path, 55-105 GPU-h more. Test:
+  test_cache_check.py::test_box_check_passes_batch_size_rounding_noise.
+- 9 Dec 2026, sanity (jobs/exp00_sanity/*.yaml, all 9): the known_facts prediction and numbers say at least 6 of 8
+  (min_correct 6), as decision_rule (known_fact_top1.k >= 6) already did; they said 7. Test: test_exp_wire_a.py::
+  test_exp00_known_facts_text_matches_the_rule.
