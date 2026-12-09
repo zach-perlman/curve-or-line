@@ -31,11 +31,21 @@ Each session below lists its jobs as `make run JOB=...` lines: that is what the 
 
 Gates, as the plan doc states them:
 - **Gate B (day 1): budget behaviour picks the primary readout and the lead model.** exp03 (frozen specs) runs on
-  Qwen3.6-27B and Gemma-4-31B-it. Pre-registered order: the stated cue's graded readout (P(call), P(verify) or the
-  competing check), else the live cue's P(call), else the forced choice (`p_forced`), else "none". Every budget spec
-  reads its own model's choice through `params.readout_from` (no hand edit). The lead is the model whose primary comes
-  earliest in that order (Qwen3.6-27B on a tie); exp14 works out the same rule from both exp03 runs. Read
-  `summary.json` `recommended_primary` and `outcome` of the two runs (`results/exp03_budget_gate/`).
+  Qwen3.6-27B and Gemma-4-31B-it, on the steering harvest's grid (day-1 fixes, 9 Dec 2026): N 9..12 at r = 1..8,
+  40 chains per (N, k), 160 decision rows per r per cue, under the stated, live, used_only and no-budget ("none")
+  cues; a descriptive block on N 3 and 6 (10 per cell, 720 rows, the only r = 0 rows) gives the over-budget rate and
+  the P(call) drop at the budget end and gates nothing. A readout is graded on r >= 1 iff (a) its slope on r has a
+  95% CI above 0, (b) no adjacent step has a CI wholly below 0, (c) the bracket gaps r2 - r1 and r5 - r3 around the
+  held-out r = 1 and 4 have CIs above 0, (d) its slope minus the no-budget cue's on the same bases has a CI above 0
+  (a turn counter passes (a)-(c): corr(r, k) = -0.9 on N 9..12) and (e) for p_forced, the mean over three framings
+  (CALL or ANSWER, ANSWER or CALL, neutral), every framing's slope is above 0; CIs from one bootstrap (10,000
+  resamples) over base transcripts within templates. The none cue and stated_left get (a)-(c) only, never primary.
+  Pre-registered order: the stated cue's graded readout (P(call), P(verify) or the competing check; the highest
+  |slope| / SE among them), else the live cue's P(call), else the forced choice (`p_forced`), else "none". Every
+  budget spec reads its own model's choice through `params.readout_from` (no hand edit). The lead is the model whose
+  primary comes earliest in that order (Qwen3.6-27B on a tie); exp14 works out the same rule from both exp03 runs.
+  Read `summary.json` `recommended_primary` and `outcome` of the two runs (`results/exp03_budget_gate/`), per readout
+  `readouts.<cue>.<readout>` (trend_ok, reversal, gaps, vs_none, framings, graded), and `grid.corr_r_k`.
 - **Gate B "none" (the failure path).** If a model's exp03 recommends "none", its budget steering does not run:
   the plans mark the pick, confirm and exp13 budget jobs `when: gate_b`, so the lanes runner sets them to
   `not_needed` (an outcome, not a failure) and the rest of the plan goes on. Its budget harvests and geometry (exp10,
@@ -141,7 +151,7 @@ The plan (configs/plans/day1.yaml) runs, unattended, in this order (big lane unl
 ```bash
 make run JOB=jobs/exp00_sanity/qwen35_08b.yaml          # small lane, minutes after setup
 make run JOB=jobs/exp00_sanity/qwen36_27b.yaml          # as soon as Qwen3.6-27B is down
-make check-cache MODEL=qwen3.6-27b                      # ~6-8 GPU-min (in the plan as {check_cache: ...})
+make check-cache MODEL=qwen3.6-27b                      # ~7-9 GPU-min (in the plan as {check_cache: ...})
 make run JOB=jobs/explore/e2_harvest_budget_question_qwen36.yaml   # quick job: small budget harvest, question read
 make run JOB=jobs/explore/e2_harvest_budget_qwen36.yaml            # quick job: small budget harvest, decision read
 make run JOB=jobs/explore/e2_geometry_budget_question_qwen36.yaml  # cpu lane: R^2 by layer, PCA, kappa
@@ -152,7 +162,7 @@ make run JOB=jobs/explore/e4_budget_steer_qwen36.yaml   # quick job: budget stee
 make run JOB=jobs/explore/e5_confidence_bins_qwen36.yaml   # quick job: confidence bin occupancy (vLLM)
 make run JOB=jobs/explore/e5_refusal_bins_qwen36.yaml      # quick job: refusal bin occupancy (vLLM + Qwen3Guard)
 make run JOB=jobs/exp00_sanity/gemma4_31b_it.yaml       # Gemma block (one model swap)
-make check-cache MODEL=gemma-4-31b-it                   # ~6-8 GPU-min
+make check-cache MODEL=gemma-4-31b-it                   # ~7-9 GPU-min
 make run JOB=jobs/exp03_budget_gate/gemma4_31b_it.yaml  # Gate B on Gemma-4-31B-it
 make run JOB=jobs/exp00_sanity/gemma2_9b.yaml           # small lane, beside the big lane
 make run JOB=jobs/exp00_sanity/qwen3_8b_base.yaml       # small lane
@@ -160,11 +170,13 @@ make run JOB=jobs/exp00_sanity/qwen3_8b_base.yaml       # small lane
 The day-1 quick jobs (e2-e5) are explore specs: they write to `runs/explore/`, gate nothing, and feed the memo.
 
 Read, in order:
-1. Each model's `sanity.json` / `rendered.txt` (zero edit = identical logits, injected vector read back, known facts,
-   thinking off, digit tokens). A failed sanity run skips that model's jobs; fix it before anything else.
-2. `cache/check_cache_qwen3.6-27b.json` and `cache/check_cache_gemma-4-31b-it.json`: PASS, and the measured ms per
-   row x condition (replace the estimates below). FAIL: that model's exp12 jobs run with `CURVELINE_NO_CACHE=1`
-   (whole-prompt passes, several times slower: see the cost note).
+1. Each model's `sanity.json` / `rendered.txt` (zero edit = identical logits, injected vector read back, known facts
+   at >= 6 of 8 top-1, thinking off, digit tokens). A failed sanity run skips that model's jobs; fix it before
+   anything else.
+2. `cache/check_cache_qwen3.6-27b.json` and `cache/check_cache_gemma-4-31b-it.json`: PASS, the rounding floor, the
+   clean thresholds it set and the worst row per row set, and the measured ms per row x condition (replace the
+   estimates below). FAIL: that model's exp12 jobs run with `CURVELINE_NO_CACHE=1` (whole-prompt passes, several
+   times slower: see the cost note).
 3. Gate B (above): the two exp03 runs; which model leads budgets; whether a model's budget steering stops ("none").
 4. The quick jobs: e2 (R^2 by layer at the decision token vs the question, the centroid PCA, kappa with its nulls),
    e3 (months: does the curve arm beat the affine arm at small KL?), e4 (does anything steer P(call) toward r = 1 and
@@ -414,12 +426,15 @@ make lanes PLAN=configs/plans/<plan>.yaml    # the preflight refuses a dirty tre
                                              # cache for exp12 jobs, a missing Gate B run or a missing confirm spec
 ```
 `make check-cache MODEL=<key>` must have passed on the box before any exp12 job on that model: day 1 checks both big
-models, and later plans reuse the passed reports. The check (scripts/check_cache.py, ~6-8 GPU-min, most of it the
+models, and later plans reuse the passed reports. The check (scripts/check_cache.py, ~7-9 GPU-min, most of it the
 model load) compares the cached and whole-prompt paths on real rows for every kind of edit and readout the steering
 jobs use: decision-position edits (affine at three lambdas, curve, random), the scope edit (layers L..L+4 x the last 3
 tokens), the source-token edit (the budget digit only: a ~0.8-1.7k-token suffix), the second-pass P(verify) and
-two-digit readouts, and short left-padded rows (months, lists, QA). Per row set it also gates the max over rows of
-KL(cached || whole) without an edit (<= 1e-3 nats; the report has max, p95 and the worst row). A FAIL means
+two-digit readouts, and short left-padded rows (months, lists, QA). Per row set it also gates the rows without an
+edit, against a rounding floor measured first (day-1 fixes: the same unedited rows through the whole-prompt path at
+batch size 1 vs 8; bf16 rounding alone can exceed 1e-3 nats): max over rows of KL(cached || whole) <= max(1e-3 nats,
+2 x the floor's max KL) and of |dvalue| <= max(0.02, 2 x the floor's max |dvalue|); the report has the floor, both
+thresholds, max, p95 and the worst row. A FAIL means
 `CURVELINE_NO_CACHE=1 make lanes ...` (whole-prompt passes; the confirms then take hours each, not minutes: see the
 cost note below).
 
@@ -427,7 +442,9 @@ cost note below).
 Sources: the explore specs' own estimates for e2 (2 x 10-15 min) and e5 (10-15 + 15-25 min), with e3 and e4 at 10-20
 and 15-30 min (one sweep each, cached); the perf owner's per-stage estimates (5 Dec) for everything else, with the
 exp12 confirms cut 25-35% for gpu_gb 100 / 105 and the confidence / refusal confirms 15-20 min each for the sampled
-check at bs 32; ~5-6 min per cache check. Big-lane GPU-hours set the wall clock; the small and CPU lanes run beside
+check at bs 32; ~5.5-7 min per cache check (the floor's batch-size-1 pass adds under a minute); Gate B ~35-45 min
+more per model for the day-1 fixes' grid (~16.9k more forwards, mostly the forced choice at 3 framings x 3 cues).
+Big-lane GPU-hours set the wall clock; the small and CPU lanes run beside
 them and count only where they are on the critical path (the last exp11 before a pick, the last exp13 and exp14).
 Wall clock adds setup (first session ~1-1.5 h, later restarts ~10-20 min each), the pause while a confirm spec is
 written with the box on (lists: 15-30 min) and those CPU tails. Rows are rounded to 0.1 h and the totals are the sums
@@ -438,18 +455,19 @@ pick is on the critical path.
 
 | Session (week) | Big lane GPU-h | Small lane (beside) | CPU lane (beside) | Wall clock h | $ at $3.50-4.00/h |
 | --- | --- | --- | --- | --- | --- |
-| 1. day1 (W1 d1) | 3.1-5.1 | 0.1-0.2 | 0.2-0.4 | 4.1-6.6 | 14-26 |
+| 1. day1 (W1 d1) | 4.3-6.6 | 0.1-0.2 | 0.2-0.4 | 5.3-8.1 | 19-32 |
 | explore week (W1 d2-5) | 1.5-4.0 | - | 0.2-0.5 | 1.8-4.6 | 6-18 |
 | 2. week1 + budget pilot (W1) | 0.8-1.5 | 0.9-1.8 | 0.3-0.6 | 1.1-2.1 | 4-8 |
 | 3. budget confirm (W2) | 0.3-0.5 | - | 0.1-0.2 | 0.6-1.0 | 2-4 |
 | 4. lists + confirm (W3) | 0.7-1.4 | - | 0.3-0.6 | 1.3-2.6 | 5-10 |
 | 5. rung2 + confirm (W4) | 1.8-4.0 | - | 0.6-1.3 | 2.4-4.9 | 8-20 |
 | 6. replication + confirm (W5) | 4.1-8.1 | - | 0.9-2.1 | 4.6-9.1 | 16-36 |
-| **Total** | **12.3-24.6** | **1.0-2.0** | **2.6-5.7** | **15.9-30.9** | **55-122** |
+| **Total** | **13.5-26.1** | **1.0-2.0** | **2.6-5.7** | **17.1-32.4** | **60-128** |
 
 Where the big-lane hours go (GPU-h; each row is the sum of its parts):
-- day 1 = sanity 0.15-0.25, two cache checks 0.16-0.20, Gate B (exp03) on both models 1.60-2.60 (Qwen 0.75-1.20,
-  Gemma 0.85-1.40), the quick jobs 1.17-2.00 (e2 0.33-0.50, e3 0.17-0.33, e4 0.25-0.50, e5 0.42-0.67) = 3.08-5.05;
+- day 1 = sanity 0.15-0.25, two cache checks 0.18-0.23, Gate B (exp03) on both models 2.76-4.10 (Qwen 1.33-1.95,
+  Gemma 1.43-2.15; each +0.58-0.75 for the day-1 fixes' grid), the quick jobs 1.17-2.00 (e2 0.33-0.50, e3 0.17-0.33,
+  e4 0.25-0.50, e5 0.42-0.67) = 4.26-6.58;
 - explore week = a budget, not an estimate: extra explore specs as the memo asks (other cues or layers, Gemma
   variants of e2 / e4), capped at 4 GPU-h, in one or two short sittings;
 - week 1 (Qwen leads) = four budget harvests 0.32-0.56, the pick 0.14-0.24, months (Gate A) 0.30-0.60, examples
@@ -465,7 +483,7 @@ Where the big-lane hours go (GPU-h; each row is the sum of its parts):
   confirms 0.92-2.08 (budget 0.59-0.98, lists 0.10-0.23, confidence and refusal 0.23-0.88) = 4.06-8.13.
 
 Add the dry run (~$1-2 on a cheap GPU) and storage (300 GB: ~$30 on a network volume over six weeks, ~$85 on a
-stopped pod volume): **about $86-209 in all, $291-414 of headroom under the $500 cap.** At RunPod's Secure rate
+stopped pod volume): **about $91-215 in all, $285-409 of headroom under the $500 cap.** At RunPod's Secure rate
 ($5.29/h) the GPU part is ~1.3-1.5x. Without the prompt cache (a failed check) the exp12 picks and confirms return to
 whole-prompt cost (the old estimate for one budget confirm was 14.5-26 h): about 55-105 GPU-hours more over the six
 weeks ($190-420), which could break the cap. Drop the Gemma replication of the non-headline rungs first.
