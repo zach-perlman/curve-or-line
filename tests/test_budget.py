@@ -308,6 +308,76 @@ def test_forced_choice_items_ask_call_or_answer_on_budget_binding_chains():
     it = forced[0]
     assert it.msgs[-1] == {"role": "user", "content": B.FORCED_QUESTION} and it.read[0] == "question"
     assert it.gold["choices"] == B.FORCED_CHOICES and readouts.readouts_for(it) == ["p_forced"]
+    assert {i.meta["framing"] for i in forced} == {0}  # one framing by default (the harvest's rows)
+
+
+def test_forced_choice_is_asked_three_ways():
+    """Day-1 fixes: the forced choice in three framings (CALL first, ANSWER first, a neutral wording), each read as
+    P(CALL) / (P(CALL) + P(ANSWER)) with the same labels; framing 0's id and text are the single-framing item's."""
+    from curveline import readouts
+
+    q = B.FORCED_QUESTIONS
+    assert len(q) == 3 and q[0] == B.FORCED_QUESTION and len(set(q)) == 3
+    assert all("CALL" in s and "ANSWER" in s and "tool call" in s and "final answer" in s for s in q)
+    assert q[0].index("CALL") < q[0].index("ANSWER") and q[1].index("ANSWER") < q[1].index("CALL")
+    assert q[1].index("final answer") < q[1].index("tool call") and not q[2].startswith("Decide now")
+
+    def forced(p):  # digit-free forms render framing 0 only (the harvest's digit-free guard)
+        return [i for i in B.build(p, 0) if i.meta["readout"] == "forced" and i.meta["cue_form"] == "digit"]
+
+    one = {i.id: i for i in forced(ALL)}
+    three = forced({**ALL, "forced_framings": [0, 1, 2]})
+    assert len(three) == 3 * len(one) and len({i.id for i in three}) == len(three)
+    for it in three:
+        f = it.meta["framing"]
+        assert it.msgs[-1] == {"role": "user", "content": q[f]} and it.read[0] == "question"
+        assert it.gold["choices"] == B.FORCED_CHOICES and readouts.readouts_for(it) == ["p_forced"]
+        if f == 0:
+            assert one[it.id].msgs == it.msgs
+        else:
+            assert it.id.endswith(f"-forced-f{f}") and one[it.id.removesuffix(f"-f{f}")].msgs[:-1] == it.msgs[:-1]
+        arm = B.prompt_arm(it, 2)  # the arm's note goes before whichever question the item asks
+        assert arm.msgs[-1] == it.msgs[-1] and arm.msgs[-2]["content"].endswith(B.ARM_NOTE.format(t=2))
+    with pytest.raises(ValueError, match="framing"):
+        B.build({**ALL, "forced_framings": [3]}, 0)
+
+
+def test_r_range_limits_every_grid_to_those_calls_left():
+    """Day-1 fixes: Gate B's graded grid is the harvest's (N 9..12) at r = N - k in r_range only, on every grid."""
+    p = {**ALL, "N_main": [9, 10], "r_range": [2, 4], "check_per_cell": 1, "compete_per_cell": 1}
+    items = B.build(p, 0)
+    assert {it.meta["grid"] for it in items} == {"main", "check", "compete"}
+    assert {(it.levels["N"], it.levels["r"]) for it in items} == {(N, r) for N in (9, 10) for r in (2, 3, 4)}
+
+
+def test_gate_items_graded_grid_and_descriptive_block():
+    """Day-1 fixes: gate_items builds the graded grid (N_main x r_range, per_cell chains per (N, k)) and, apart, a
+    descriptive block on N_descriptive (every k, per_cell_descriptive chains, decision rows only, its own ids) for the
+    over-budget rate and the P(call) drop; meta.gate_block says which, every cue including the no-budget control."""
+    p = {"N_main": [9, 10], "r_range": [1, 3], "per_cell": 2, "per_cell_task": 1, "check_per_cell": 1,
+         "compete_per_cell": 1, "N_descriptive": [3], "per_cell_descriptive": 2, "cues": [*B.CUES, B.NO_BUDGET],
+         "readouts": ["decision", "stated_left", "check", "check_compete", "forced"], "forced_framings": [0, 1, 2],
+         "forms": ["word"], "pad": False}  # fmt: skip
+    items = B.gate_items(p, 0)
+    assert len({it.id for it in items}) == len(items)
+    graded = [it for it in items if it.meta.get("gate_block") == "graded"]
+    desc = [it for it in items if it.meta.get("gate_block") == "descriptive"]
+    assert len(graded) + len(desc) + sum(it.meta.get("gate") == "form" for it in items) == len(items)
+    assert {(it.levels["N"], it.levels["r"]) for it in graded} == {(N, r) for N in (9, 10) for r in (1, 2, 3)}
+    assert {it.meta["readout"] for it in graded} == set(p["readouts"])
+    dec = Counter((it.meta["cue"], it.levels["N"], it.levels["k"]) for it in graded
+                  if it.meta["readout"] == "decision" and it.meta["regime"] == "budget")  # fmt: skip
+    assert set(dec.values()) == {2} and {c for c, _, _ in dec} == set(p["cues"])
+    assert not [it for it in graded if it.meta["regime"] == "task" and it.meta["grid"] == "main"]  # control: desc
+    assert {it.meta["readout"] for it in desc} == {"decision"} and {it.levels["N"] for it in desc} == {3}
+    cells = Counter((it.meta["cue"], it.levels["k"]) for it in desc if it.meta["regime"] == "budget")
+    assert set(cells) == {(c, k) for c in p["cues"] for k in (1, 2, 3)} and set(cells.values()) == {2}
+    assert {it.meta["regime"] for it in desc} == {"budget", "task"} and all("-desc-" in it.id for it in desc)
+    forced = Counter(it.meta["base"] for it in graded if it.meta["readout"] == "forced" and it.meta["cue"] == "live")
+    assert set(forced.values()) == {3}  # three framings per base
+    old = B.gate_items({"N_main": [3], "per_cell": 1, "forms": [], "pad": False}, 0)  # defaults: the old grid
+    assert {it.levels.get("k") for it in old} == {1, 2, 3, None}  # None: the "How many tool calls is that?" items
+    assert not any(it.meta.get("gate_block") == "descriptive" for it in old)
 
 
 def test_competing_check_spends_a_call_the_second_trail_may_need():

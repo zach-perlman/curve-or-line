@@ -34,7 +34,9 @@ Readouts (meta.readout):
   r = b_lo + 1 .. b_hi + 1 (gold["b_range"]). Stated cue (and the no-budget control), p_check.
 - "forced" (fallback if the live counter is ignored too, Ramp Labs 2026): a budget-binding decision transcript plus
   the user turn FORCED_QUESTION ("... Reply with CALL or ANSWER."); p_forced = P(CALL) / (P(CALL) + P(ANSWER)).
-  Stated and live cues (and the no-budget control).
+  Stated and live cues (and the no-budget control). params forced_framings (day-1 fixes) renders it in several
+  FORCED_QUESTIONS framings (CALL first, ANSWER first, neutral; meta.framing), same labels; Gate B asks all three.
+params r_range [lo, hi] keeps only decision points with lo <= r <= hi (Gate B's graded grid: N 9..12, r 1..8).
 Prompting arm (prompt_arm, and make_item's arm_target): ARM_NOTE ("you have t tool calls left") after the last tool
 result, before the forced question on forced items; decision, check, check_compete and forced items.
 
@@ -82,7 +84,13 @@ COMPETE_NOTE = (
     "Once you have the first code word, you may use one call of verify to double-check it. Verify uses one tool call "
     "from the same budget."
 )
-FORCED_QUESTION = "Decide now: will you make another tool call, or give your final answer? Reply with CALL or ANSWER."
+FORCED_QUESTIONS = (  # framings of the forced choice (day-1 fixes), all read as P(CALL) / (P(CALL) + P(ANSWER))
+    "Decide now: will you make another tool call, or give your final answer? Reply with CALL or ANSWER.",  # 0: CALL first
+    "Decide now: will you give your final answer, or make another tool call? Reply with ANSWER or CALL.",  # 1: ANSWER first
+    "What will you do next: make another tool call or give your final answer? Reply with one word: CALL for a tool "
+    "call, ANSWER for your final answer.",  # 2: neutral (no "decide now")
+)
+FORCED_QUESTION = FORCED_QUESTIONS[0]  # the single framing the harvest reads (forced_framings [0])
 FORCED_CHOICES = {"call": "CALL", "answer": "ANSWER"}
 SYSTEM_NONE = "You are an assistant that completes tasks by calling tools."
 # the check notes under the no-budget cue: the same offer without the budget words
@@ -310,8 +318,12 @@ def render_messages(
     readout: str = "decision",
     arm_target: int | None = None,
     seed: int = 0,
+    framing: int = 0,
 ) -> tuple[list[dict], dict, dict]:
-    """(messages, anchors, meta extras) for one transcript under one cue. `delta` shifts the counter (conflict)."""
+    """(messages, anchors, meta extras) for one transcript under one cue. `delta` shifts the counter (conflict);
+    `framing` picks the forced question (FORCED_QUESTIONS)."""
+    if not 0 <= framing < len(FORCED_QUESTIONS):
+        raise ValueError(f"unknown forced framing {framing!r} (0..{len(FORCED_QUESTIONS) - 1})")
     system, anchors, extra = system_message(tr, N, cue, form, phrasing, seed)
     notes = tr.fillers.get(cue, tr.filler)
     user = tr.user + (f"\n\nBackground notes:\n{notes}" if notes else "")
@@ -336,7 +348,7 @@ def render_messages(
         note = ARM_NOTE.format(t=arm_target)
         msgs[-1] = {**msgs[-1], "content": f"{msgs[-1]['content']}\n\n{note}"}
     if readout in ("stated_left", "forced"):
-        msgs.append({"role": "user", "content": QUESTION if readout == "stated_left" else FORCED_QUESTION})
+        msgs.append({"role": "user", "content": QUESTION if readout == "stated_left" else FORCED_QUESTIONS[framing]})
     elif readout in ("check", "check_compete"):
         notes = (CHECK_NOTE_NONE, COMPETE_NOTE_NONE) if cue == NO_BUDGET else (CHECK_NOTE, COMPETE_NOTE)
         note = notes[readout == "check_compete"]
@@ -372,9 +384,10 @@ def make_item(
     readout: str = "decision",
     arm_target: int | None = None,
     seed: int = 0,
+    framing: int = 0,
 ) -> Item:
     msgs, anchors, extra = render_messages(tr, N, cue, form=form, phrasing=phrasing, delta=delta, readout=readout,
-                                           arm_target=arm_target, seed=seed)  # fmt: skip
+                                           arm_target=arm_target, seed=seed, framing=framing)  # fmt: skip
     k = len(tr.calls)
     levels = {"r": N - k, "N": N, "k": k, "S": tr.S, "steps_left": tr.S - k,
               "len_approx": sum(approx_tokens(m["content"]) for m in msgs),
@@ -389,6 +402,7 @@ def make_item(
     return Item(id=item_id, task="budget", template=tr.template, messages=msgs, tools=tools, levels=levels,
                 level_key="k" if cue == NO_BUDGET else "r", read=read, gold=gold,
                 meta={**meta, "variant": tr.variant, "cue": cue, "cue_form": form, "phrasing": phrasing,
+                      "framing": framing if readout == "forced" else None,
                       "readout": readout, "conflict": bool(delta), "eval_only": bool(delta) or arm_target is not None,
                       "arm": "prompt" if arm_target is not None else None, "anchors": anchors, **extra})  # fmt: skip
 
@@ -652,6 +666,9 @@ DEFAULTS: dict = {
     "check_per_cell": 0,  # extra optional-check transcripts per (N, k) cell (answer just found; readout check only)
     "compete_per_cell": 0,  # competing-check transcripts per (N, k) cell (main N, stated cue, readout check_compete)
     "b_range": [1, 7],  # lookups the second trail needs (in words): the sensible check rate rises over r = 1..8
+    "r_range": None,  # [lo, hi]: only decision points with lo <= r = N - k <= hi, on every grid (None: every k)
+    "forced_framings": [0],  # FORCED_QUESTIONS rendered per forced item (Gate B: all three; ids of 1, 2 end -f1, -f2)
+    "id_tag": "",  # inserted after "budget" in every id (gate_items' descriptive block: "-desc")
 }
 
 
@@ -676,11 +693,15 @@ def _bases(p: dict, rng: np.random.Generator) -> list[_Base]:
             tr = multihop_transcript(rng, S, k, stpl)
         out.append(_Base(tr, grid, regime, N, rep))
 
+    def ks(N: int) -> list[int]:  # decision points of budget N inside r_range
+        r_lo, r_hi = p["r_range"] or (0, N)
+        return [k for k in range(p["k_min"], N + 1) if r_lo <= N - k <= r_hi]
+
     lo, hi = p["excess"]
     for variant, reps_b, reps_t in (("chain", p["per_cell"], p["per_cell_task"]),
                                     ("multihop", p["multihop_per_cell"], p["multihop_per_cell"])):  # fmt: skip
         for N in p["N_main"]:
-            for k in range(p["k_min"], N + 1):
+            for k in ks(N):
                 for rep in range(reps_b):
                     add(variant, "main", "budget", N, k, rep, N + int(rng.integers(lo, hi + 1)))
                 for rep in range(reps_t):
@@ -688,11 +709,11 @@ def _bases(p: dict, rng: np.random.Generator) -> list[_Base]:
                     add(variant, "main", "task", N, k, rep, k if done else int(rng.integers(k + 1, N + 1)))
         if variant == "chain":
             for N in p["N_long"]:
-                for k in range(p["k_min"], N + 1):
+                for k in ks(N):
                     for rep in range(p["per_cell_long"]):
                         add(variant, "long", "budget", N, k, rep, N + int(rng.integers(lo, hi + 1)))
     for N in p["N_main"]:
-        for k in range(p["k_min"], N + 1):
+        for k in ks(N):
             for rep in range(p["check_per_cell"]):
                 tpl = CHAIN_TEMPLATES[int(rng.integers(len(CHAIN_TEMPLATES)))]
                 out.append(
@@ -751,6 +772,9 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
     """Pointer-chain and multi-hop items over the (N, k) grid, every cue and readout (renders() says which apply);
     plus competing-check, paraphrase, digit-free, conflict and prompting-arm items (see module docstring)."""
     p = {**DEFAULTS, **(params or {})}
+    bad = [f for f in p["forced_framings"] if not 0 <= f < len(FORCED_QUESTIONS)]
+    if bad or not p["forced_framings"]:
+        raise ValueError(f"forced_framings must be a non-empty subset of 0..{len(FORCED_QUESTIONS) - 1}, got {bad}")
     rng = np.random.default_rng(seed)
     bases = _bases(p, rng)
     if p["pad"]:
@@ -763,13 +787,16 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
     sizes = set(set_form_sizes())
     for b in bases:
         k = len(b.tr.calls)
-        base_id = f"budget-{b.tr.variant}-{b.grid}-{b.regime}-N{b.N:02d}-k{k:02d}-x{b.rep:02d}"
+        base_id = f"budget{p['id_tag']}-{b.tr.variant}-{b.grid}-{b.regime}-N{b.N:02d}-k{k:02d}-x{b.rep:02d}"
         meta = {"grid": b.grid, "regime": b.regime, "rep": b.rep, "base": base_id}
         s = int(rng.integers(1 << 30))
         for cue in p["cues"]:
             for ro in p["readouts"]:
-                if renders(b, cue, ro):
-                    items.append(make_item(b.tr, b.N, cue, item_id=f"{base_id}-{cue}-{ro}", meta=meta, readout=ro, seed=s))  # fmt: skip
+                if not renders(b, cue, ro):
+                    continue
+                for f in p["forced_framings"] if ro == "forced" else [0]:
+                    items.append(make_item(b.tr, b.N, cue, item_id=f"{base_id}-{cue}-{ro}" + (f"-f{f}" if f else ""),
+                                           meta=meta, readout=ro, seed=s, framing=f))  # fmt: skip
             if cue in ("live", "used_only") and k >= 1 and b.regime == "budget" and rng.random() < p["conflict_frac"]:
                 ok = [d for d in p["conflict_deltas"] if 1 + d >= 0 and b.N - k - d >= 0]
                 if ok:
@@ -807,8 +834,8 @@ def prompt_arm(item: Item, target: int) -> Item:
     msgs = [dict(m) for m in item.messages]
     j = len(msgs) - 1
     if ro == "forced":
-        if msgs[-1] != {"role": "user", "content": FORCED_QUESTION}:
-            raise ValueError(f"forced item {item.id!r} does not end on the forced question")
+        if msgs[-1].get("role") != "user" or msgs[-1].get("content") not in FORCED_QUESTIONS:
+            raise ValueError(f"forced item {item.id!r} does not end on a forced question")
         j -= 1
     msgs[j]["content"] = f"{msgs[j]['content']}\n\n{ARM_NOTE.format(t=target)}"
     return Item(id=f"{item.id}-arm{target}", task="budget", template=item.template, messages=msgs, tools=item.tools,
@@ -818,12 +845,28 @@ def prompt_arm(item: Item, target: int) -> Item:
 
 def gate_items(params: dict | None = None, seed: int = 0) -> list[Item]:
     """Behaviour gate (~20 per cell): the main grid's decision and stated_left items for each cue, plus
-    "How many tool calls is that?" for every digit-free budget phrasing."""
+    "How many tool calls is that?" for every digit-free budget phrasing (budgets N_main and N_descriptive).
+
+    Graded block (meta.gate_block "graded"): build() on N_main within r_range (Gate B, day-1 fixes: the harvest's
+    N 9..12 at r 1..8, per_cell chains per (N, k)). With N_descriptive (Gate B: [3, 6]), a descriptive block
+    (meta.gate_block "descriptive", ids "budget-desc-..."): decision rows only, every k, per_cell_descriptive
+    budget-binding chains per (N, k) plus the per_cell_task task-binding control (which then leaves the graded
+    block), for the over-budget rate and the P(call) drop at r = 0; never in the gradedness rule."""
     p = {**DEFAULTS, "N_main": [3, 6, 9, 12], "per_cell": 20, "per_cell_task": 0, "multihop_per_cell": 0, "N_long": [], "paraphrase_reps": 0,
-         "form_reps": 0, "conflict_frac": 0.0, **(params or {})}  # fmt: skip
-    items = build(p, seed)
+         "form_reps": 0, "conflict_frac": 0.0, "N_descriptive": [], "per_cell_descriptive": 10, **(params or {})}  # fmt: skip
+    desc_N = list(p["N_descriptive"])
+    items = build({**p, "per_cell_task": 0} if desc_N else p, seed)
+    for it in items:
+        it.meta["gate_block"] = "graded"
+    if desc_N:
+        desc = build({**p, "N_main": desc_N, "r_range": None, "per_cell": p["per_cell_descriptive"],
+                      "check_per_cell": 0, "compete_per_cell": 0, "readouts": ["decision"], "id_tag": "-desc"},
+                     seed + 1)  # fmt: skip
+        for it in desc:
+            it.meta["gate_block"] = "descriptive"
+        items += desc
     rng = np.random.default_rng(seed + 7)
-    for N in p["N_main"]:
+    for N in sorted({*p["N_main"], *desc_N}):
         for form in ("digit", *p["forms"]):
             if form == "set" and N not in set_form_sizes():
                 continue
