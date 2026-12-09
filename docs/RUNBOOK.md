@@ -389,11 +389,12 @@ bash scripts/box.sh status col-kernel-rerun-budget1-<MMDD-HHMM>   # EXIT 0: ever
 A first cell loads the model once; later cells reuse the library through curveline.explore (no new science in cells):
 ```python
 from curveline import explore as ex
-model, tok, spec = ex.load("qwen3.6-27b")                        # models.load once per kernel; ex.free() gives it back
-its = ex.items("budget", {...}, {"meta.cue": "stated"})          # pipeline.task_items
-rs = ex.rows(tok, spec, its, read="decision")                    # prompts.make_rows
+
+model, tok, spec = ex.load("qwen3.6-27b")  # models.load once per kernel; ex.free() gives it back
+its = ex.items("budget", {...}, {"meta.cue": "stated"})  # pipeline.task_items
+rs = ex.rows(tok, spec, its, read="decision")  # prompts.make_rows
 acts, vals = ex.harvest(model, tok, rs, [20, 30], {"p_call": ex.readouts(tok, spec, its, rs, "p_call")})
-ex.geometry(acts[30], ex.levels(rs))                             # geometry.analyse, 200 draws: a quick look
+ex.geometry(acts[30], ex.levels(rs))  # geometry.analyse, 200 draws: a quick look
 ```
 - Every cell and its output lands in `runs/explore/<stamp>_<name>/notebook.ipynb` (prediction, code with execution
   count and time, outputs); image/png outputs as `fig_<n>.png`; cards as `card_<n>.md`; `manifest.json` (explore:
@@ -483,7 +484,7 @@ Where the big-lane hours go (GPU-h; each row is the sum of its parts):
   confirms 0.92-2.08 (budget 0.59-0.98, lists 0.10-0.23, confidence and refusal 0.23-0.88) = 4.06-8.13.
 
 Add the dry run (~$1-2 on a cheap GPU) and storage (300 GB: ~$30 on a network volume over six weeks, ~$85 on a
-stopped pod volume): **about $91-215 in all, $285-409 of headroom under the $500 cap.** At RunPod's Secure rate
+stopped pod volume): **about $91-215 in all, $385-509 of headroom under the ~$600 cap.** At RunPod's Secure rate
 ($5.29/h) the GPU part is ~1.3-1.5x. Without the prompt cache (a failed check) the exp12 picks and confirms return to
 whole-prompt cost (the old estimate for one budget confirm was 14.5-26 h): about 55-105 GPU-hours more over the six
 weeks ($190-420), which could break the cap. Drop the Gemma replication of the non-headline rungs first.

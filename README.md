@@ -21,7 +21,7 @@ make run JOB=jobs/<exp>/<id>.yaml           # one job alone
 ```
 Jobs share the one GPU by their declared `gpu_gb`: a big-model lane (Qwen3.6-27B, Gemma-4-31B-it, one at a time), a
 small-model lane beside it, and a CPU lane for geometry and analysis; models download in the background
-(configs/prefetch.txt) while the first jobs run. Six weeks of sessions, about 16-31 h of H200 time in all (~$55-122
+(configs/prefetch.txt) while the first jobs run. Six weeks of sessions, about 17-32 h of H200 time in all (~$60-128
 of GPU at $3.50-4.00/h). The order of runs, gates, what to read at each step and the time table: [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
 ## Layout
