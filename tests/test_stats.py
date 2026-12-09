@@ -108,6 +108,16 @@ def test_cluster_bootstrap_custom_stat_on_rows() -> None:
     assert np.all((draws >= 0) & (draws <= 5))
 
 
+def test_cluster_bootstrap_vector_stat_shares_each_resample() -> None:
+    """Day-1 fixes (Gate B): a stat returning an array gives (n_boot, *shape) draws from ONE resample per draw, so
+    differences between its entries are paired (here column 1 = column 0 + 1 on every row: their difference is 1 in
+    every draw, though each column's mean varies)."""
+    a = np.column_stack([np.arange(8.0), np.arange(8.0) + 1])
+    draws = stats.cluster_bootstrap(a, None, lambda v: v.mean(0), 300, seed=0, strata=[0, 0, 0, 0, 1, 1, 1, 1])
+    assert draws.shape == (300, 2) and draws[:, 0].std() > 0.1
+    assert np.allclose(draws[:, 1] - draws[:, 0], 1.0)
+
+
 def test_n_for_ci_width_scales_as_inverse_square() -> None:
     pilot = np.random.default_rng(4).normal(0, 1, 20)
     n_same = stats.n_for_ci_width(pilot, width=1.0, n_boot=4000, seed=0)
