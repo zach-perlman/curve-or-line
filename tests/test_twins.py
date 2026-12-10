@@ -4,12 +4,18 @@ exactly what the task's own builder renders at that level; items without a twin 
 from __future__ import annotations
 
 import itertools
+import json
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
+from curveline import pipeline
+from curveline.run import load_spec
 from curveline.tasks import budget, lists, twins
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def _transcript(seed: int = 0, S: int = 14, k: int = 3) -> budget.Transcript:
@@ -241,3 +247,78 @@ def test_cut_transcript_is_a_prefix_with_the_next_call():
             budget.cut_transcript(tr, 10)
     with pytest.raises(ValueError, match="chain and multi-hop"):
         budget.cut_transcript(budget.compete_transcript(rng, 3, budget.CHAIN_TEMPLATES[0], (1, 3)), 2)
+
+
+def test_kcut_bases_render_the_digit_free_forms_at_every_cut_and_the_set_form_only_there():
+    """Review 9: a k-cut base under form_reps renders the word form (and the set form where a set of N items exists)
+    at every cut, as k-family twins; an N-family base renders the word form (harvest_twins twins it) but no set form
+    (a set of N' = k + r items may not exist, so it would sit at one level). Every digit-free row is its digit row
+    with only the budget phrase changed."""
+    p = {**_KCUT, "N_main": [10, 11], "cues": ["stated"], "readouts": ["decision"], "form_reps": 2,
+         "forms": ["word", "set"], "multihop_per_cell": 0}  # fmt: skip
+    items = twins.harvest_twins(budget.build(p, seed=0), [float(r) for r in range(9)])
+    free = [it for it in items if it.meta["cue_form"] != "digit"]
+    digit = {(it.meta["base"], it.levels["r"]): it for it in items if it.meta["cue_form"] == "digit"}
+    assert all(it.meta["twinned"] for it in free)
+    got = {(it.meta["twin_family"], it.meta["cue_form"], int(it.levels["N"] if it.meta["twin_family"] == "k" else 0))
+           for it in free}  # fmt: skip
+    assert got == {("N", "word", 0), ("k", "word", 10), ("k", "word", 11), ("k", "set", 10)}  # no set of 11 items
+    for (fam, form), n in {("N", "word"): 2, ("k", "word"): 2, ("k", "set"): 1}.items():
+        its = [it for it in free if (it.meta["twin_family"], it.meta["cue_form"]) == (fam, form)]
+        assert len(its) == 9 * n and {it.levels["r"] for it in its} == set(map(float, range(9)))
+        assert len({it.meta["base"] for it in its}) == n  # every base at every r
+    for it in free:
+        twin = digit[(it.meta["base"], it.levels["r"])]
+        assert it.msgs[1:] == twin.msgs[1:] and it.msgs[0] != twin.msgs[0]
+        assert (it.levels["k"], it.levels["N"]) == (twin.levels["k"], twin.levels["N"])
+    assert len({it.id for it in items}) == len(items)
+    plain = budget.build({**p, "kcut_levels": None}, seed=0)  # without k-cut twins the set form stays where it was
+    assert any(it.meta["cue_form"] == "set" and not it.meta.get("twinned") for it in plain)
+
+
+@pytest.mark.parametrize("model", ["qwen36", "gemma4_31b_it"])
+@pytest.mark.parametrize("gate", ["p_call", "p_forced"])
+def test_budget_guards_are_twinned_on_the_main_harvests_transcripts(model, gate, tmp_path):
+    """Review 9: the digit-free and no-budget guards are the main harvest's own build (task_params, seed; their cue
+    and the digit-free forms aside), so with Gate B's rows (pipeline.gate_b_params, a guard's smoke size) every guard
+    row is twinned, every base sits at every level, and each row has the main harvest's row of the same base and
+    level at that size: digit-free, identical but for the budget phrase; no-budget, the same calls and results of a
+    k-cut base."""
+    gb = tmp_path / "gate_b"
+    gb.mkdir()
+    (gb / "summary.json").write_text(json.dumps({"recommended_primary": {"cue": "stated", "readout": gate}}))
+
+    def build(name: str, smoke_params: dict | None = None) -> tuple[dict, list]:
+        spec = load_spec(ROOT / "jobs" / "exp10_harvest" / f"{name}_{model}_pilot.yaml")
+        params = {**spec.params, "readout_from": str(gb)} | ({"smoke_params": smoke_params} if smoke_params else {})
+        p = pipeline.params_of(spec.model_copy(update={"smoke": True, "params": params}), pipeline.DEFAULTS,
+                               pipeline.SMOKE)  # fmt: skip
+        p = pipeline.gate_b_params(p, steering=False)
+        items = pipeline.task_items(p["task"], p["task_params"], p["where"], spec.seeds[0], p["twin_levels"])
+        lo, hi = p["level_range"]
+        return spec.params, [it for it in items if lo <= it.levels[p["level_key"]] <= hi]
+
+    def calls(it: Any) -> list:
+        return [m.get("tool_calls") or m["content"] for m in it.msgs[2:] if m["role"] != "user"]
+
+    drop = ("cues", "form_reps", "forms")
+    main_params = build("budget")[0]
+    for name in ("budget_digitfree", "budget_nobudget"):
+        params, rows = build(name)
+        assert {k: v for k, v in params["task_params"].items() if k not in drop} == {
+            k: v for k, v in main_params["task_params"].items() if k not in drop
+        }, name
+        main = {(it.meta["base"], it.levels["r"], it.meta["framing"]): it
+                for it in build("budget", params["smoke_params"])[1]}  # fmt: skip
+        assert rows and all(it.meta["twinned"] for it in rows), name
+        for b in {it.meta["base"] for it in rows}:
+            assert {it.levels["r"] for it in rows if it.meta["base"] == b} == set(map(float, range(6))), (name, b)
+        for it in rows:
+            twin = main[(it.meta["base"], it.levels["r"], it.meta["framing"])]
+            if name == "budget_digitfree":
+                assert it.msgs[1:] == twin.msgs[1:] and it.msgs[0] != twin.msgs[0]
+            else:
+                assert twin.meta["twin_family"] == "k" and it.levels["k"] == twin.levels["k"]
+                assert calls(it) == calls(twin) and "budget" not in it.msgs[0]["content"]
+        if name == "budget_digitfree":
+            assert {it.meta["cue_form"] for it in rows} == {"word", "set"}

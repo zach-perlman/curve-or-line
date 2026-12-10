@@ -17,8 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TRAIN, HELD, EXTRAP, DESCRIPTIVE = [1.0, 3.0, 4.0, 6.0, 7.0], [2.0, 5.0], 8.0, [0.0]
 LEVELS_TEXT = "train 1, 3, 4, 6, 7; held out 2, 5; extrapolation 8"
 # budget harvests whose level is not calls left r (their own quantity, their own split): the guards' controls
-OTHER_QUANTITY = {"harvest_budget_nobudget_qwen36_pilot": "k", "harvest_budget_nobudget_gemma4_31b_it_pilot": "k",
-                  "harvest_budget_digit_qwen36_pilot": "N"}  # fmt: skip
+# (review 9: the no-budget guards read the main harvest's k-cut bases at the pseudo-level r = N - k, so not here)
+OTHER_QUANTITY = {"harvest_budget_digit_qwen36_pilot": "N"}
 # "held out 2, 5", "held-out levels r = 2 and r = 5", "held-out level (2, 5", "held-out r = 2 and 5"
 HELD_PAIR = re.compile(r"held[- ]out (?:levels? )?(?:r = )?\(?(\d+)(?:, | and )(?:r = )?(\d+)")
 

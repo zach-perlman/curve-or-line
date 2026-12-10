@@ -12,9 +12,11 @@ names the discoveries (the smallest attainable p is 1 / (n_null_sweep + 1)); the
 Controls on other harvests, analysed at THIS run's candidate layers with full nulls (summary.json):
 - params.number_control (a digit-free budget harvest, jobs/exp10_harvest/budget_digitfree_*): number_token_control
   {layers: {L: verdict and kappa with digits / without}, curve_only_with_digits} (decision 4 Dec, Zach).
-- params.turn_counter (the no-budget harvest: the same transcripts without a budget, level = calls made k):
-  turn_counter {layers: {L: verdicts and kappas}, flag}; flag = at some candidate layer both are "curved" and the
-  no-budget kappa reaches this run's kappa CI: the curve may count tool turns rather than calls left.
+- params.turn_counter (the no-budget harvest; review 9: the main harvest's k-cut transcripts without a budget, at the
+  pseudo-level r = N - k, so within a base only calls made move): turn_counter {layers: {L: verdicts and kappas},
+  flag}; flag = at some candidate layer both are "curved" and the no-budget kappa reaches this run's kappa CI: the
+  curve may count tool turns rather than calls left.
+Both budget guards are twinned like the main harvest (review 9), so neither needs calls made k as a nuisance.
 - Under Gate B (params.readout_from) each guard must have been harvested under the same Gate B readout (same row kind
   and read position, guard_rows); otherwise, and for the digit-free guard under a live-cue Gate B (no digit-free
   forms there), the guard reports {harvest, note: "n/a ..."} instead of a comparison.
@@ -58,8 +60,7 @@ def discoveries(geo: dict[int, dict[str, Any]], key: str, q: float) -> dict[str,
 
 def at_layers(pattern: str, layers: list[int], p: dict, seed: int, cluster_by: str) -> tuple[str, dict[int, dict]]:
     """geometry.analyse (full nulls) of another harvest at `layers`: (its run dir, results per layer). A nuisance
-    covariate the guard lacks on some row (review 7: calls made k is the turn-counter guard's own level) is left out
-    of its analysis."""
+    covariate the guard lacks on some row is left out of its analysis."""
     d = pipeline.resolve_run(pattern, smoke=bool(p.get("smoke")))
     h = pipeline.load_harvest(d, layers=layers).dial()
     items = {it.id: it for it in read_items(d / "items.jsonl")}
