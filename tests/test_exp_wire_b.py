@@ -136,6 +136,11 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     ph = chosen["prompt_phrasing"]  # review 9: the note's phrasing, the lowest dial-metric score on dev rows
     assert ph["metric"] == "twin" and set(ph["scores"]) == {"0", "1", "2", "3"} and ph["n_rows"] > 0
     assert ph["value"] == min(range(4), key=lambda k: (ph["scores"][str(k)]["mean"], k))
+    rw = chosen["read_write"]  # review 9: u vs the readout's unembedding contrast and ridge probes, dev rows
+    assert "error" not in rw, rw.get("error")
+    assert rw["layer"] == chosen["layer"] and rw["readout"] == "p_call" and rw["final_norm_gain"]
+    assert {"u_vs_readout", "u_vs_readout_normed", "u_vs_probe_level", "u_vs_probe_readout"} <= set(rw["cos"])
+    assert all(v is None or -1 <= v <= 1 for v in rw["cos"].values()) and rw["chance_sd"] > 0
     template = bjob("exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml", pick=str(pk))
     assert template.params["layer"] is None and template.params["stage"] == "confirm"
     steer_glob = load_spec(ROOT / "jobs" / "exp13_analyze" / "budget_qwen36_pilot.yaml").params["steer"]

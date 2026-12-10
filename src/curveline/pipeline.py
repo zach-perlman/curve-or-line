@@ -2013,6 +2013,120 @@ def anchor_kl(
     return mean_ci(kl.ravel(), cl, n_boot=n_boot, seed=seed)
 
 
+NORM_PATHS = ("model.language_model.norm", "model.norm", "language_model.model.norm", "language_model.norm",
+              "model.decoder.final_layer_norm", "transformer.ln_f", "norm")  # the final norm (models.BLOCK_PATHS' heads)  # fmt: skip
+
+
+def final_norm_gain(model: Any) -> np.ndarray | None:
+    """Review 9: the elementwise gain (d,) of the model's final RMSNorm, read by passing a vector of ones through it
+    (an RMSNorm maps ones to its gain: w, or 1 + w where the weight is stored zero-centred), so logits = W_U (gain *
+    h / rms(h)); None when no final norm is found at NORM_PATHS."""
+    import torch
+
+    for path in NORM_PATHS:
+        mod = models._attr(model, path)
+        w = getattr(mod, "weight", None)
+        if mod is None or not isinstance(w, torch.Tensor) or w.dim() != 1:
+            continue
+        with torch.no_grad():
+            g = mod(torch.ones(1, 1, w.shape[0], dtype=w.dtype, device=w.device)).float().reshape(-1)
+        return g.cpu().numpy().astype(float)
+    return None
+
+
+def readout_direction(model: Any, ro: readouts.Readout) -> dict[str, Any]:
+    """Review 9, the readout's own (read) direction in the residual stream: the unembedding contrast of its first
+    label's tokens (mean row of W_U) against its other labels' (or, for a one-label readout, against the vocabulary
+    mean row), raw and times the final norm's gain (final_norm_gain: the direction a residual change must take to move
+    that logit contrast). Second-pass readouts (p_check's verify path) use their first token only."""
+    import torch
+
+    W = model.get_output_embeddings().weight
+    labels = list(ro.candidates)
+    with torch.no_grad():
+        pick = torch.as_tensor(sorted(set(ro.candidates[labels[0]])), device=W.device)
+        top = W[pick].float().mean(0)
+        if len(labels) > 1:
+            rest = sorted({i for k in labels[1:] for i in ro.candidates[k]} - set(ro.candidates[labels[0]]))
+            base, what = W[torch.as_tensor(rest, device=W.device)].float().mean(0), "+".join(labels[1:])
+        else:
+            base, what = W.float().mean(0), "the vocabulary mean"
+    d = (top - base).cpu().numpy().astype(float)
+    gain = final_norm_gain(model)
+    return {"raw": d, "normed": None if gain is None else d * gain, "contrast": f"{labels[0]} - {what}",
+            "readout": ro.name}  # fmt: skip
+
+
+def _cos(a: np.ndarray | None, b: np.ndarray | None) -> float | None:
+    if a is None or b is None:
+        return None
+    na, nb = float(np.linalg.norm(a)), float(np.linalg.norm(b))
+    return float(a @ b / (na * nb)) if na > 0 and nb > 0 else None
+
+
+def ridge_direction(X: np.ndarray, y: np.ndarray, groups: np.ndarray | None = None) -> dict[str, Any]:
+    """Review 9: a ridge probe's unit weight vector for y on X (sklearn RidgeCV, generalised cross-validation over
+    alphas 10^-2 .. 10^6 times the mean squared row norm), after removing each fixed-effects group's mean from X and
+    y (groups: the steering fit's, so the probe reads the same within-group variation u is fitted on; None entries:
+    one pooled group); its alpha and the GCV R^2."""
+    from sklearn.linear_model import RidgeCV
+
+    X, y = np.asarray(X, float).copy(), np.asarray(y, float).copy()
+    ok = np.isfinite(y)
+    X, y = X[ok], y[ok]
+    if groups is not None:
+        g = np.asarray(groups, object)[ok]
+        for b in set(g.tolist()):
+            m = g == b
+            X[m] -= X[m].mean(0)
+            y[m] -= y[m].mean()
+    X -= X.mean(0)
+    y -= y.mean()
+    scale = float(np.mean(np.sum(X**2, 1))) or 1.0
+    r = RidgeCV(alphas=scale * np.logspace(-2, 6, 17), fit_intercept=False).fit(X, y)
+    w = np.asarray(r.coef_, float)
+    n = float(np.linalg.norm(w))
+    sse = float(np.sum((y - X @ w) ** 2))
+    alpha: Any = r.alpha_  # a float after fit (sklearn types it loosely)
+    return {"direction": w / n if n > 0 else w, "alpha": float(alpha), "n_rows": len(y),
+            "r2_in_sample": 1 - sse / float(np.sum(y**2)) if np.sum(y**2) > 0 else None}  # fmt: skip
+
+
+def read_write(ctx: Ctx, h: Harvest, layer: int) -> dict[str, Any]:
+    """Review 9 (descriptive, the pick): is the steering (write) direction the one the model reads? At `layer`, u
+    fitted on every DEV training-level row (the pick's rules: _fit), its cosine with the readout's own direction
+    (readout_direction: the unembedding contrast of the readout's labels, raw and through the final norm's gain) and
+    with ridge probes on the same rows (ridge_direction, the fit's fixed-effects groups removed) for the level and for
+    the readout; the probes' cosine with the readout direction too. A random unit vector's cosine with any fixed one
+    has SD 1 / sqrt(d) (chance_sd). The unembedding acts at the last layer, `layer` sits earlier: a small cosine is
+    no evidence against u (the model can rotate it on the way), a large one says u already points at the logits."""
+    m = h.split["dev"] & h.split["train"]
+    idx = np.flatnonzero(m)
+    rows = [h.rows[i] for i in idx]
+    fit = _fit(ctx, h, layer, m)
+    groups = fit_kw(ctx, rows, layer, h).get("groups")
+    ro = readouts_of(ctx.tok, ctx.spec, ctx.items, rows[:1], ctx.p["readout"])[0]
+    rd = readout_direction(ctx.model, ro)
+    X = h.acts[layer][m]
+    probes = {"level": ridge_direction(X, h.levels[m], groups),
+              "readout": ridge_direction(X, h.values[ctx.p["readout"]][m], groups)}  # fmt: skip
+    u = np.asarray(fit.direction, float)
+    cos = {
+        "u_vs_readout": _cos(u, rd["raw"]),
+        "u_vs_readout_normed": _cos(u, rd["normed"]),
+        **{f"u_vs_probe_{k}": _cos(u, p["direction"]) for k, p in probes.items()},
+        **{f"probe_{k}_vs_readout_normed": _cos(p["direction"], rd["normed"] if rd["normed"] is not None else rd["raw"])
+           for k, p in probes.items()},
+    }  # fmt: skip
+    return {"layer": int(layer), "readout": rd["readout"], "contrast": rd["contrast"], "cos": cos,
+            "chance_sd": 1 / math.sqrt(len(u)), "final_norm_gain": rd["normed"] is not None,
+            "probes": {k: {f: v for f, v in p.items() if f != "direction"} for k, p in probes.items()},
+            "fixed_effects": None if groups is None else "the steering fit's groups (fit_fe) removed",
+            "rows": "dev training-level rows", "role": "descriptive (review 9): write direction u vs read directions",
+            "note": "the unembedding reads the last layer; a small cosine at an earlier layer is not evidence "
+                    "against u"}  # fmt: skip
+
+
 def discreteness_dev(ctx: Ctx, h: Harvest, layer: int, fit: steer.Fit) -> dict[str, Any]:
     """passes.discreteness on DEV training-level rows (params.discreteness rows of them, spread over levels), with
     the occupancy from every dev training-level row, in the model's own dtype (no fp32 cast)."""

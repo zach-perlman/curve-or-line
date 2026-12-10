@@ -177,6 +177,11 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
     power = pipeline.power_flags(size, out["margin"])  # review 6: UNDERPOWERED held-out levels, in advance
     out.update(sizing=size, snap=snap, size_kl={"value": kl, "how": how, "dev_anchor": anchor}, power=power)
     k = pipeline.curve_k(ctx, h, rule["layer"])
+    try:  # review 9, descriptive: u vs the readout's own direction and ridge probes (dev rows); never fatal
+        rw = pipeline.read_write(ctx, h, rule["layer"])
+    except Exception as e:
+        get_logger("exp12_steer").warning(f"read_write failed: {type(e).__name__}: {e}")
+        rw = {"error": f"{type(e).__name__}: {e}"}
     sampled_mg = pipeline.sampled_margin(ctx, h, spec.sesoi.get("half_gap", 0.5))  # A7's margins, dev rows
     agree = cand.get("family_agreement")  # review 8 (budget): exp11's cos(u_N, u_k) and its reading
     agree_at = pipeline.agreement_at(agree, rule["layer"])
@@ -206,6 +211,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "prompt_rungs": rungs,  # natural-variation rungs: the prompting arm's ladder rung per held-out bin
             "prompt_phrasing": phrasing,  # review 9: the prompting arm's phrasing (budget), chosen on dev rows
             "family_agreement": agree_at,  # review 8 (budget): exp11's at this layer, with its pre-stated reading
+            "read_write": rw,  # review 9: cos(u, the readout's unembedding contrast; ridge probes), descriptive
         },
     )
     io.write_json(run_dir / "pick.json", out)
@@ -250,6 +256,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "snap": snap,
             "prompt_rungs": rungs,
             "prompt_phrasing": phrasing,
+            "read_write": rw,
             "harvest": str(hdir),
             "geometry": str(gdir),
             "family_agreement": agree_summary,  # review 8 (budget): chosen and candidate layers (None: other tasks)
