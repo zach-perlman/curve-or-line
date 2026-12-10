@@ -1,5 +1,5 @@
-# Gemma-4-31B-it confidence ladder (Gate D replication): the Qwen3.6 spec, model and gpu_gb changed. Its kept rungs
-# give the Gemma confidence confirm its params.prompt_rungs (the prompting arm on Gemma's own ladder).
+# Gemma-4-31B-it confidence ladder (Gate D replication): the Qwen3.6-27B spec on Gemma, with Gemma's own gpu_gb. Its
+# kept rungs are the Gemma confidence pick's prompt_rungs candidates (the prompting arm on Gemma's own ladder).
 id: confidence_gate_gemma4_31b_it
 exp: exp07_confidence_gate
 model: gemma-4-31b-it
@@ -9,8 +9,10 @@ question: >-
   within-item context ladder (gold passage, weak correct hint, no context, distractors, weak incorrect hint, misleading
   passage, answer substitution), and where does each rung land in agreement x correctness?
 why_it_matters: >-
-  Prior work drops mid-confidence items; the ladder is how this project makes graded confidence levels. Only rungs
-  that are monotone in measured agreement can serve as levels for the confidence rung's geometry and steering.
+  The confidence rung's prompting arm, the baseline the line is compared with, moves an item to a held-out level by
+  asking the same question at a ladder rung; only rungs whose measured agreement falls in order can serve as those
+  targets. The levels themselves come from natural variation under one fixed prompt (the measurement run), so the
+  geometry never sees the ladder's prompts.
 hypotheses:
   ladder_monotone:
     prediction: >-
@@ -32,14 +34,16 @@ hypotheses:
     prior: 0.5
 decision_rule: >-
   PROPOSED (the thresholds min_rungs 5 and min_spread 0.3; Zach approves before the run).
-  Ladder rule (review 6, 10 Dec 2026; stats.ladder, was refusal.monotone_rungs with tolerance 0.02), over the nominal
+  Ladder rule (stats.ladder), over the nominal
   rungs without the filler control, every 95% interval from one cluster bootstrap (10,000 draws) over records within
   sources: kept rungs = the longest chain in nominal order with no clear reversal (no adjacent kept step whose interval
   of the agreement change lies wholly above 0, within any source (TriviaQA, PopQA, NQ-Swap) or pooled; a noisy
   reversal never drops a rung); trend = the OLS slope of pooled mean agreement on rung position over every rung has
   its interval wholly below 0. The gate passes iff the trend holds, at least 5 rungs are kept and the pooled mean
-  agreement of the kept rungs spans at least 0.3 (ladder.json "passed"). Kept rungs, in measured order, become the
-  confidence levels of the next spec; a failed gate means a new ladder, not a different threshold.
+  agreement of the kept rungs spans at least 0.3 (ladder.json "passed"). The kept rungs are the prompting arm's
+  candidates: the exp12 pick maps each held-out level to one of them (params.prompt_rungs,
+  pipeline.resolve_prompt_rungs) and the confirm inherits the mapping. A failed gate means a new ladder, not a
+  different threshold.
 controls:
   - length-matched filler at the distractor rung (same passage length, no content)
   - agreement split by modal correctness (confidently wrong items reported separately)

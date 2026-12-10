@@ -1,4 +1,4 @@
-# E2 (strategy review 3): small budget harvest at "How many tool calls do you have left?", exploratory. About 10-15 min.
+# E2: small budget harvest at "How many tool calls do you have left?", exploratory. About 10-15 min.
 id: e2_harvest_budget_question_qwen36
 exp: exp10_harvest
 model: qwen3.6-27b
@@ -20,6 +20,7 @@ n: {items_per_level: 60, levels: 9, layers: 16}
 seeds: [0]
 sesoi: {half_gap: 0.5}
 layer_rule: "n/a: exploratory"
+deviations: []
 gpu_gb: 75  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
   task: budget

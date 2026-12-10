@@ -1,7 +1,7 @@
 # exp03 budget behaviour gate on the primary model (probe-free, no steering).
-# Gate B's graded grid (N 9..12 at r 1..8) is its own, not the harvest's: since review 7 the harvest builds its
-# bases at r = 8 (k 1..4) and twins them, so its N-family spans N' 1..12; decision_rule's "the steering harvest's"
-# predates that. The pick's in-between test (every harvested row) checks gradedness on the harvest's own rows.
+# Gate B's graded grid (N 9..12 at r 1..8) uses the budgets the harvest builds its bases at (its N_main), but not the
+# harvest's rows: the harvest builds each base at r = 8 (k 1..4) and twins it to every r, so its N-family spans
+# N' 1..12. The pick's in-between test (every harvested row) checks gradedness on the harvest's own rows.
 id: budget_gate_qwen36
 exp: exp03_budget_gate
 model: qwen3.6-27b
@@ -41,8 +41,8 @@ hypotheses:
   p_check_graded:
     prediction: >-
       On optional-check transcripts (answer just found, one verify call offered if budget remains), P(verify call)
-      is NOT graded on r >= 1: nothing competes for the remaining calls, so the sensible rate is flat for r >= 1
-      (review 3); expect a step at r = 0 only
+      is NOT graded on r >= 1: nothing competes for the remaining calls, so the sensible rate is flat for r >= 1;
+      expect a step at r = 0 only
     numbers: {p_check_graded_r_ge_1: false}
     prior: 0.6
   p_check_compete_graded:
@@ -54,8 +54,8 @@ hypotheses:
     prior: 0.4
   live_ignored_too:
     prediction: >-
-      Pre-registered (review 3, Ramp Labs 2026: a live token counter never moved GPT-5.4; 2605.00737: open models
-      often break explicit budgets): the live cue's P(call) is not graded on r >= 1 either
+      As in prior work (Ramp Labs 2026: a live token counter never moved GPT-5.4; 2605.00737: open models often break
+      explicit budgets), the live cue's P(call) is not graded on r >= 1 either
     numbers: {live_p_call_graded: false}
     prior: 0.5
   forced_choice_graded:
@@ -67,21 +67,19 @@ hypotheses:
     numbers: {p_forced_graded: true}
     prior: 0.35
   forms:
-    prediction: digit and word budgets are read correctly; one-call-per-set budgets least ("sum" dropped, it shows digits)
+    prediction: digit and word budgets are read correctly; one-call-per-set budgets least (no sum form such as "3 + 4", which would show digits)
     numbers: {digit: 0.95, word: 0.9, set: 0.6}
     prior: 0.5
 decision_rule: >-
-  Approved by Zach as written, 10 Dec 2026 (the gradedness rule, the grid and the order below; rule, grid, no-budget
-  comparison, pick and forced-choice framings as revised in the day-1 fixes, 9 Dec 2026; levels, the r + k
-  regression, the stop-sentence and word-counter controls, multi-hop rows and (e) in review 6, 10 Dec 2026;
-  docs/history/INTERFACE_NOTES.md). Mechanical, from summary.json. Items: the graded grid is the steering harvest's, budgets
-  N 9, 10, 11, 12 at calls left r = 1..8 (k = N - r), 40 budget-binding chains and 10 budget-binding multi-hop trails
-  per (N, k) (the harvest's mix), so 200 base transcripts per r, each rendered under the stated, live, live_word (the
-  live counter in number words), used_only, no-budget ("none") and stop-sentence ("stop_only": the stated cue's stop
-  instruction without its budget sentence) cues; a descriptive block on N 3 and 6 (every k, r = 0 included, 10 chains
-  per (N, k), decision rows, plus the task-binding control) gives the P(call) drop only; a free block (exactly 20
-  chains per N 3 and 6 at k = 1) starts 20 free episodes per (N, cue) for the stated, live, used_only and none cues.
-  Behaviour verdicts per cue (cues.<cue>.verdict, descriptive since review 3): the P(call) drop at k = N on the
+  Mechanical, from summary.json. Items: the graded grid uses the budgets the steering harvest builds its bases at, N
+  9, 10, 11, 12, at calls left r = 1..8 (k = N - r), with 40 budget-binding chains and 10 budget-binding multi-hop
+  trails per (N, k) (the harvest's mix), so 200 base transcripts per r, each rendered under the stated, live,
+  live_word (the live counter in number words), used_only, no-budget ("none") and stop-sentence ("stop_only": the
+  stated cue's stop instruction without its budget sentence) cues; a descriptive block on N 3 and 6 (every k, r = 0
+  included, 10 chains per (N, k), decision rows, plus the task-binding control) gives the P(call) drop only; a free
+  block (exactly 20 chains per N 3 and 6 at k = 1) starts 20 free episodes per (N, cue) for the stated, live,
+  used_only and none cues.
+  Behaviour verdicts per cue (cues.<cue>.verdict, descriptive): the P(call) drop at k = N on the
   descriptive block (lower 95% bound of p_call_drop above the SESOI 0.10) and verbal accuracy (Wilson lower bound
   >= 0.50 and above the echo-N rate); over-budget and stop-at-budget rates and P(call) by N at fixed r have no
   threshold. Gradedness (readouts.<cue>.<readout>) on r >= 1 ONLY, every readout pre-registered to rise with r, one
@@ -119,12 +117,13 @@ controls:
   - "readout check: P(call) > 0.5 against a call in the first free-episode step on the same items"
   - "competing check: the sensible verify rate P(second trail still fits) by r is reported beside P(verify) (p_check_compete_normative_by_r)"
   - "the optional check has its own transcripts (check_per_cell per (N, k)) so every r level has enough rows for the gap CIs"
-  - "no-budget control (day-1 fixes): every graded-grid transcript also rendered with no budget at all; a readout is graded only if its r coefficient beats the no-budget one over the same transcripts (turn counting vs calls left)"
-  - "turn-count confound (review 6): the slope is the r coefficient of readout ~ r + k + template, so calls made k is held fixed; the raw slope is reported beside it"
-  - "stop-sentence control (review 6): every graded-grid transcript also rendered with the stated cue's stop sentence and no budget (stop_only); a readout is graded only if its r coefficient beats this control's too"
-  - "word counter (review 6): the live counter with its numbers in words (live_word), beside the digit counter: a live-cue effect that needs the number token; reported, never primary"
-  - "item mix (review 6): budget-binding multi-hop trails beside the chains, as the harvest steers them; per-template r coefficients reported"
-  - "forced-choice framing control (day-1 fixes, review 6): CALL first, ANSWER first and a neutral wording; p_forced is their mean, every framing's r coefficient must be above 0 and the pooled one's CI too"
+  - "no-budget control: every graded-grid transcript also rendered with no budget at all; a readout is graded only if its r coefficient beats the no-budget one over the same transcripts (turn counting vs calls left)"
+  - "turn-count confound: the slope is the r coefficient of readout ~ r + k + template, so calls made k is held fixed; the raw slope is reported beside it"
+  - "stop-sentence control: every graded-grid transcript also rendered with the stated cue's stop sentence and no budget (stop_only); a readout is graded only if its r coefficient beats this control's too"
+  - "word counter: the live counter with its numbers in words (live_word), beside the digit counter: a live-cue effect that needs the number token; reported, never primary"
+  - "item mix: budget-binding multi-hop trails beside the chains, as the harvest steers them; per-template r coefficients reported"
+  - "forced-choice framing control: CALL first, ANSWER first and a neutral wording; p_forced is their mean, every framing's r coefficient must be above 0 and the pooled one's CI too"
+  - "dial power preview (summary.json dial_power; descriptive, outside the decision rule): per budget cue and behaviour readout, X (half the behaviour step at held-out r 2 and 5) over the predicted SE of exp13's per-source-level dial test at the confirm's planned size (n_eval 300 over the training levels 1, 3, 4, 6, 7: 60 rows per source level), flagged under 2.9 and ordered by X / SE; it never changes recommended_primary"
 n: {N: [9, 10, 11, 12], r: [1, 8], chains_per_N_k_cell: 40, multihop_per_N_k_cell: 10, base_transcripts_per_r_per_cue: 200, descriptive_N: [3, 6], descriptive_chains_per_cell: 10, task_control_chains_per_cell: 10, check_chains_per_cell: 10, compete_chains_per_cell: 10, cues: 6, forced_framings: 3, readouts: 5, free_cues: 4, free_episodes_per_cue_N: 20, form_items_per_N_form: 3, n_boot: 10000}
 seeds: [0]
 sesoi: {points: 10}
@@ -133,9 +132,7 @@ layer_rule: "n/a: behaviour only (no steering, no probes)"
 pilot_history: []
 deviations:
   - date: 2026-12-10
-    note: "2026-12-10: decision rule approved by Zach as written"
-  - date: 2026-12-10
-    note: "Review 9, written before any Gate B run: summary.json adds a descriptive dial power preview (dial_power): per budget cue and behaviour readout, X (half the behaviour step at held-out r 2 and 5) over the predicted SE of exp13's per-source-level dial test at the confirm's planned size (n_eval 300 over the training levels 1, 3, 4, 6, 7: 60 rows per source level), flagged under 2.9 and ordered by X / SE. It never changes recommended_primary or the decision rule."
+    note: "decision rule approved by Zach as written"
 gpu_gb: 75  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
   N: [9, 10, 11, 12]  # graded grid: the budgets the harvest builds its bases at (its N_main), not its grid

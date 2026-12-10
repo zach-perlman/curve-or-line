@@ -5,8 +5,9 @@ exp: exp10_harvest
 model: qwen3.6-27b
 confirmatory: false
 question: >-
-  For the items of harvest_budget_qwen36_pilot (same params and seed, so the same item ids), what are Qwen3.6-27B's
-  activations at the budget digit in the system message, at every layer, by the budget N it states?
+  For stated-once, budget-binding decision transcripts over N 9..12 (the main harvest's chain and multi-hop mix and
+  seed, one transcript per (N, k) cell at every k), what are Qwen3.6-27B's activations at the budget digit in the
+  system message, at every layer, by the budget N it states?
 why_it_matters: >-
   The source-token arm edits the token that states the budget, so later positions read an edited budget through
   attention. Its fit and each eval row's digit position come from this run (pipeline.source_arms).
@@ -15,9 +16,13 @@ decision_rule: >-
   digit precedes the tools and the whole transcript, so its activation depends on N (and the template) only: every
   item with the same N has the same prefix up to the digit, whatever k. Calls left r is therefore not in this
   activation; the level is N. A source arm aiming at r* edits toward N' = r* + k per row; an r-level fit here would
-  be degenerate (identical centroids at every r).
+  be degenerate (identical centroids at every r). CAUTION (item ids): pipeline.source_arms fits on, and positions
+  edits at, rows whose item ids match the steered harvest's. The main harvest builds its bases in r = 8 cells, twins
+  them and cuts its k-family (r_range, kcut_levels); this spec builds every (N, k) cell untwinned, so only the main
+  harvest's uncut r = 8 bases share an id with it (budget.build). Align task_params with the main harvest before the
+  source arm is run.
 controls:
-  - the same items (ids) as the stated harvest; the digit anchor is base.anchor_offsets on the system message
+  - the stated harvest's task, cue, regime and seed; the digit anchor is base.anchor_offsets on the system message
   - N 9..12, phrasing 0, digit form only (the digit-free forms have no digit token)
 n:
   rows: 1800 (one per item; 4 distinct prefixes, one per N)

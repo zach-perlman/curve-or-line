@@ -1,4 +1,4 @@
-# Optional (review 3, F2/B3): months and line position on Qwen3-8B-Base, the Qwen model in Simplex's code
+# Optional: months and line position on Qwen3-8B-Base, the Qwen model in Simplex's code
 # (Qwen/Qwen3-8B-Base). Neither task gates; months adds a second model's positive control.
 id: known_curves_qwen3_8b_base
 exp: exp01_known_curves

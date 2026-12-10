@@ -1,4 +1,4 @@
-# Gemma-4-31B-it twin of budget_nobudget_qwen36_pilot (Gate D replication of the turn-counter guard): same items and rule, model changed.
+# Gemma-4-31B-it twin of budget_nobudget_qwen36_pilot (Gate D replication of the turn-counter guard): same items and rule on Gemma.
 id: harvest_budget_nobudget_gemma4_31b_it_pilot
 exp: exp10_harvest
 model: gemma-4-31b-it
@@ -28,14 +28,14 @@ decision_rule: >-
   narrow level_range in a new spec. No verdict here: exp11 reads this harvest beside harvest_budget_gemma4_31b_it_pilot at
   the same layers.
 controls:
-  - "twinned like the main harvest (review 9, 10 Dec; was one transcript per (N, k) cell at level k = 1..9, no longer the main harvest's transcripts since review 7): the main harvest's own build (task_params, seed), filtered to its k-family (meta.twin_family k: 100 bases, 20 chains and 5 multi-hop trails per N 9..12, each cut after k = N - r calls for r = 0..8), so each row has the main harvest's chain and calls at the same cut (meta.base pairs them); the background notes are padded for this cue, so they differ. The N-family has no budget to rewrite here (every twin would be the same prompt), so it is left out: 900 rows, 100 per level (was 1800 at 200 per level on the (N, k) grid). For 200 bases per level, kcut_every 1 would cut every base (1800 rows, about today's GPU time), but the bases would no longer be the main harvest's"
-  - "rows follow Gate B (review 4; params.readout_from, by_readout mirroring the main harvest's rows and task params) under the no-budget cue pinned here - the guard reads the main harvest's row kind and position (decision, optional check, competing check or forced question), whatever Gate B's cue; Gate B none - the decision rows below"
+  - "twinned like the main harvest: the main harvest's own build (task_params, seed), filtered to its k-family (meta.twin_family k: 100 bases, 20 chains and 5 multi-hop trails per N 9..12, each cut after k = N - r calls for r = 0..8), so each row has the main harvest's chain and calls at the same cut (meta.base pairs them); the background notes are padded for this cue, so they differ. The N-family has no budget to rewrite here (every twin would be the same prompt), so it is left out: 900 rows, 100 per level. Cutting every base (kcut_every 1) would give 200 bases per level, but they would not be the main harvest's"
+  - "rows follow Gate B (params.readout_from, by_readout mirroring the main harvest's rows and task params) under the no-budget cue pinned here - the guard reads the main harvest's row kind and position (decision, optional check, competing check or forced question), whatever Gate B's cue; Gate B none - the decision rows below"
   - "Gate B p_check / p_check_compete: a check transcript ends where its answer is found and cannot be cut, so those rows keep one transcript per (N, k) cell (r_range and kcut_levels off; 50 per cell, N 9..12) at the pseudo-level r = N - k, un-twinned, k moving with r (corr about -0.9). The main harvest's check rows hold k fixed within each base and balanced over levels, so there a turn count cannot make the r curve and turn_counter is descriptive only"
   - no budget sentence and no counter, so nothing in the prompt names N or r (a multi-hop question lists its S = N + 8 + 1..3 links)
   - "level = the stated rendering's r = N - k (levels.r; the item's own level key is k): every base at every r, so the N mix is the same at every level"
   - neutral prompts as the whitener reference and the ACE "off" class
 n:
-  items_per_level: 100  # review 9: the main harvest's 100 k-cut bases (was 200 (N, k) transcripts); check rows 200
+  items_per_level: 100  # the main harvest's 100 k-cut bases; check rows 200
   levels: 9
   rows: 900  # p_forced 2700 (three framings); p_check / p_check_compete 1800
 seeds: [0]
@@ -47,7 +47,7 @@ deviations: []
 gpu_gb: 85  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
   task: budget
-  task_params:  # review 9: the main harvest's (budget_gemma4_31b_it_pilot.yaml) under the no-budget cue
+  task_params:  # the main harvest's (budget_gemma4_31b_it_pilot.yaml) under the no-budget cue
     N_main: [9, 10, 11, 12]
     r_range: [8, 8]
     N_long: []
@@ -70,7 +70,7 @@ params:
       read: decision
       where: {meta.regime: budget, meta.readout: decision, meta.grid: main, meta.cue: none, meta.twin_family: k}
       task_params: {readouts: [decision], cues: [none]}
-    p_check:  # cannot be cut: one transcript per (N, k) cell, as before review 9
+    p_check:  # cannot be cut: one transcript per (N, k) cell
       read: decision
       where: {meta.regime: task, meta.readout: check, meta.grid: check, meta.cue: none}
       task_params: {readouts: [check], cues: [none], per_cell: 0, multihop_per_cell: 0, check_per_cell: 50, r_range: null, kcut_levels: null}

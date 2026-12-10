@@ -1,4 +1,4 @@
-# E3 (strategy review 3): does the months positive control work at all on Qwen3.6, and at what KL? One layer band, one
+# E3: does the months positive control work at all on Qwen3.6, and at what KL? One layer band, one
 # sweep: affine vs curve vs 3 random directions at 6 lambdas, 2 held-out months, about 100 rows. Exploratory.
 id: e3_months_qwen36
 exp: exp01_known_curves
@@ -10,14 +10,15 @@ question: >-
   On Qwen3.6-27B, is the answer month at the final token on a circle (PCA, kappa), and do the curve arm and the affine
   arm move the month readout toward held-out months (2 and 7) at small KL, with 3 random directions as the floor?
 why_it_matters: >-
-  Every "line enough" depends on the months control passing at the rung's budget; this finds out on day 1 whether
-  it works at all and at what KL. Exploratory; no claim.
+  Months is the known curve exp13 re-reads, descriptively, at the confidence and refusal rungs' budgets (the positive
+  control); this finds out on day 1 whether it works at all and at what KL. Exploratory; no claim.
 decision_rule: Exploratory, no decision. Read the frontier, the per-level verdicts and the geometry at the chosen layer.
 seeds: [0]
 sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2, 0.5]
 layer_rule: >-
   among the band's layers, the earliest within 90% of the max of R^2 x the better arm's efficacy (exploratory)
+deviations: []
 params:
   layers: [20, 24, 28, 32, 36, 40, 44]
   workers: 12

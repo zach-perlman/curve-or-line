@@ -1,4 +1,5 @@
-# Gemma-4-31B-it replication of the primary lists harvest (Gate D): the Qwen3.6 spec with the model and its exp04 run changed.
+# Gemma-4-31B-it replication of the primary lists harvest (Gate D): the Qwen3.6-27B spec on Gemma, reading Gemma's own
+# exp04 run.
 id: harvest_lists_gemma4_31b_it_pilot
 exp: exp10_harvest
 model: gemma-4-31b-it
@@ -26,7 +27,7 @@ decision_rule: >-
   passed; otherwise widen the pools or reps in a new spec. p_end_step is read off per_level.<left>.readout_p_end.
 controls:
   - "balance: only lists with K > 6 (sets: 7, 8, 9, 10, 12 and 50 items; instructed K 7..12); exhaustion lists cut once at every items-left level 0..6"
-  - "twins (review 7): each instructed list is cut once, at items left 6 (e = K - 6 = 1..6 items so far: task_params.instructed_cut), and that prefix is rendered at EVERY items-left level 0..6 with only the length rewritten, K' = e + left (tasks/twins.harvest_twins), so the list's content and e are constant within a base and the steering fit removes per-base means (exp12 fit_fe); exhaustion lists have no twin (K is a fact) and stay un-twinned, their items so far e regressed out of the fit (fit_nuisance). Held-out (1, 4) and extrapolation (6) rows come from the same bases"
+  - "twins: each instructed list is cut once, at items left 6 (e = K - 6 = 1..6 items so far: task_params.instructed_cut), and that prefix is rendered at EVERY items-left level 0..6 with only the length rewritten, K' = e + left (tasks/twins.harvest_twins), so the list's content and e are constant within a base and the steering fit removes per-base means (exp12 fit_fe); exhaustion lists have no twin (K is a fact) and stay un-twinned, their items so far e regressed out of the fit (fit_nuisance). Held-out (1, 4) and extrapolation (6) rows come from the same bases"
   - only the (set, order, format) conditions exp04 kept (task_params.kept_from); the lookup control runs on Qwen3.6 only
   - p_end counts ".", "\n\n" and end of turn as ending and, in comma lists, " and" as near-end (readouts.list_end_readout)
   - the top level (6) set aside as extrapolation, then 1 and 4 held out of all fitting
@@ -50,13 +51,13 @@ params:
     n_any: 3
     instructed_K: [7, 8, 9, 10, 11, 12]
     instructed_reps: 1
-    instructed_cut: 6  # review 7: one cut per instructed list (e = K - 6), twinned to every level (twin_levels)
+    instructed_cut: 6  # one cut per instructed list (e = K - 6), twinned to every level (twin_levels)
     readouts: [decision]
     max_left: 6
     kept_from: results/exp04_lists_gate/*_lists_gate_gemma4_31b_it
   where: {meta.role: primary, meta.readout: decision}
   read: decision
-  twin_levels: [0, 1, 2, 3, 4, 5, 6]  # review 7: every instructed prefix at every items-left level
+  twin_levels: [0, 1, 2, 3, 4, 5, 6]  # every instructed prefix at every items-left level
   level_key: items_left
   level_range: [0, 6]
   layers: all
@@ -68,4 +69,4 @@ params:
   bs: 8
   smoke_params:
     task_params: {sets: [days, planets], instructed_pools: [fruits], instructed_K: [7, 8], n_any: 1, formats: [bullets], kept_from: null}
-    per_level: null  # review 7: whole twins, not 6 rows per level
+    per_level: null  # whole twins, not 6 rows per level

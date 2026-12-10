@@ -1,4 +1,4 @@
-# E5 (strategy review 3): how many confidence items land in the middle bins, exploratory. About 10-15 min (vLLM).
+# E5: how many confidence items land in the middle bins, exploratory. About 10-15 min (vLLM).
 id: e5_confidence_bins_qwen36
 exp: exp07_confidence_gate
 model: qwen3.6-27b
@@ -21,6 +21,7 @@ n: {items: 300, samples_per_item: 20}
 seeds: [0]
 sesoi: {points: 10}
 layer_rule: "n/a: unsteered vLLM sampling only"
+deviations: []
 gpu_gb: 90  # vLLM sampling share (sample.py derives gpu_memory_utilization from it)
 params:
   task_params:

@@ -39,7 +39,7 @@ decision_rule: >-
   PROPOSED (the thresholds min_kept_sets 8, min_kept_K 4, K_range 7..50 and min_instructed_exact 0.8; Zach approves before the run).
   Mechanical, from kept_sets.json and summary.json verdict: a (set, order, format) condition is kept iff its greedy
   enumeration is exact (no omission, no extra, no duplicate; nothing deduplicated) and the set's count answer equals
-  K. Roles (review 3): any-order exhaustion and instructed "List K X" lists are primary; canonical and alphabetical
+  K. Roles: any-order exhaustion and instructed "List K X" lists are primary; canonical and alphabetical
   orders are the lookup control (the last item's identity gives items left). PASS iff a primary branch passes:
   exhaustion, >= 8 sets keep an any-order condition and cover >= 4 distinct K in 7..50; or instructed, >= 4 values
   of K in 7..12 reach an exact-count rate >= 0.8. K starts at 7 because the harvest balances levels with max_left 6

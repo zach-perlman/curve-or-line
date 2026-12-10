@@ -1,5 +1,5 @@
-# PARKED (Zach, 4 Dec 2026): the length and ABC rungs are out of the run order; the code stays. Do not run this
-# spec unless the rung is revived with a dated deviation.
+# PARKED (Zach's decision): the length and ABC rungs are out of the run order; the code stays. Do not run this spec
+# unless Zach revives the rung.
 # exp05 response-length gate: primary model (behaviour only).
 id: length_gate_qwen36
 exp: exp05_length_gate

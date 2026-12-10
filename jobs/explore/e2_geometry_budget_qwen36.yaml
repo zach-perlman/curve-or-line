@@ -1,4 +1,4 @@
-# E2 (strategy review 3): probe R^2 by layer and centroid PCA on the small exploratory budget harvest (decision read).
+# E2: probe R^2 by layer and centroid PCA on the small exploratory budget harvest (decision read).
 id: e2_geometry_budget_qwen36
 exp: exp11_geometry
 model: qwen3.6-27b
@@ -16,6 +16,7 @@ seeds: [0]
 sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2]
 layer_rule: n/a (exploratory)
+deviations: []
 params:
   harvest: runs/explore/exp10_harvest/*_e2_harvest_budget_qwen36
   cluster_by: meta.base
