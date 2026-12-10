@@ -20,14 +20,14 @@ import itertools
 import math
 import os
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
 import torch
 
 from curveline import cache, hooks, readouts, steer
-from curveline.analysis import LAMBDA_ARMS, PARTS, bracket, mean_ci
+from curveline.analysis import COLLATERAL_SETS, LAMBDA_ARMS, PARTS, bracket, collateral_axis, mean_ci
 from curveline.prompts import Row, levels_of
 from curveline.readouts import Readout
 
@@ -593,6 +593,98 @@ def calibrate(
 
 
 @dataclass
+class Collateral:
+    """Teacher-forced continuations for collateral KL (review 6: the damage axis): each set's rows (indices into
+    steer_eval's task rows, neutral rows and QA rows) and their unsteered greedy replies (replies). Task rows count
+    the reply's positions AFTER the readout token (the readout's own move is the readout-position KL); neutral and QA
+    prompts count every position from the edit on (their last prompt token and the reply)."""
+
+    task_idx: list[int]
+    task_conts: list[list[int]]
+    neutral_idx: list[int] = field(default_factory=list)
+    neutral_conts: list[list[int]] = field(default_factory=list)
+    qa_idx: list[int] = field(default_factory=list)
+    qa_conts: list[list[int]] = field(default_factory=list)
+
+    def head(self, k: int) -> Collateral:
+        """The first k rows of each set (the random arm's calibration rows)."""
+        return Collateral(self.task_idx[:k], self.task_conts[:k], self.neutral_idx[:k], self.neutral_conts[:k],
+                          self.qa_idx[:k], self.qa_conts[:k])  # fmt: skip
+
+    def forwards_per_condition(self) -> dict[str, int]:
+        """Rows and suffix tokens one condition costs on top of the readout-position pass (the cost note)."""
+        sets = (self.task_conts, self.neutral_conts, self.qa_conts)
+        return {"rows": sum(len(c) for c in sets), "tokens": sum(len(x) + 1 for c in sets for x in c)}
+
+
+def _every_position(r: dict[str, np.ndarray], conts: Sequence[Sequence[int]]) -> np.ndarray:
+    """Mean KL over every position from the edit on: (first + rest sum) / (1 + reply length)."""
+    return (r["first"] + r["rest_sum"]) / (1 + np.array([len(c) for c in conts], float))
+
+
+def _collateral(
+    model: Any,
+    tok: Any,
+    rows: Sequence[Row],
+    neutral: Sequence[Row],
+    qa: Sequence[Row],
+    coll: Collateral,
+    task_fns: Sequence[Callable[[int], Any]],
+    other: Sequence[Any],
+    *,
+    layer: int,
+    bs: int,
+) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Per condition (task_fns[c]: task row index -> edit; other[c]: the neutral / QA edit): (task [n] the mean KL
+    over each reply after its readout token, nan off coll.task_idx; neutral [len(neutral_idx)]; QA [len(qa_idx)]: the
+    mean over every position from the edit on)."""
+    ti = coll.task_idx
+    t = continuation_kl(model, tok, [rows[i] for i in ti], coll.task_conts,
+                        [lambda j, f=f: f(ti[j]) for f in task_fns], layer=layer, bs=bs)  # fmt: skip
+
+    def plain(idx: list[int], src: Sequence[Row], conts: list[list[int]]) -> list[np.ndarray]:
+        if not idx:
+            return [np.zeros(0) for _ in other]
+        r = continuation_kl(model, tok, [src[j] for j in idx], conts, [lambda j, o=o: o for o in other], layer=layer,
+                            bs=bs)  # fmt: skip
+        return [_every_position(x, conts) for x in r]
+
+    nn, qq = plain(coll.neutral_idx, neutral, coll.neutral_conts), plain(coll.qa_idx, qa, coll.qa_conts)
+    out = []
+    for c in range(len(task_fns)):
+        ct = np.full(len(rows), math.nan)
+        ct[ti] = t[c]["rest"]
+        out.append((ct, nn[c], qq[c]))
+    return out
+
+
+def _prompt_collateral(
+    model: Any,
+    tok: Any,
+    rows: Sequence[Row],
+    neutral: Sequence[Row],
+    coll: Collateral,
+    arm_rows: Sequence[Row],
+    arm_neutral: Sequence[Row] | None,
+    *,
+    bs: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The prompting arm's collateral KL (swap_kl: its prompt + the row's reply vs the row's own): after the readout
+    token on the task rows, every position on the neutral rows carrying the same words (none: nan); QA nan (no QA
+    prompt carries the words)."""
+    ti = coll.task_idx
+    st = swap_kl(model, tok, [rows[i] for i in ti], [arm_rows[i] for i in ti], coll.task_conts, bs=bs)
+    ct = np.full(len(rows), math.nan)
+    ct[ti] = st["rest"]
+    cn = np.full(len(coll.neutral_idx), math.nan)
+    if arm_neutral is not None and coll.neutral_idx:
+        ni = coll.neutral_idx
+        sn = swap_kl(model, tok, [neutral[j] for j in ni], [arm_neutral[j] for j in ni], coll.neutral_conts, bs=bs)
+        cn = _every_position(sn, coll.neutral_conts)
+    return ct, cn, np.full(len(coll.qa_idx), math.nan)
+
+
+@dataclass
 class _Cond:
     """One steering condition of steer_eval: its edit per task row and the edit of the neutral and QA rows."""
 
@@ -642,6 +734,7 @@ def steer_eval(
     axis: str = "task",
     qa: Sequence[Row] = (),
     qa_gold: Sequence[set[int]] = (),
+    collateral: Collateral | None = None,
     seed: int = 0,
     bs: int = 8,
 ) -> dict[str, Any]:
@@ -658,7 +751,11 @@ def steer_eval(
     `axis` rows at `anchor_targets`) on `calib_rows` rows of the `axis` (every lambda when no budget is given); its grid
     is `lams` plus `random_lams` (pipeline: past 1, so a direction can reach the top budget).
     Every steering condition is planned first, then the task, neutral and QA rows each run all of them in one
-    measure_many (the prompt cache); the unsteered rows and the prompting arm's own prompts run whole."""
+    measure_many (the prompt cache); the unsteered rows and the prompting arm's own prompts run whole.
+    With `collateral` (review 6: the damage axis) every condition also gets kl_coll_task [C, n] (nan off its task
+    rows), kl_coll_neutral and kl_coll_qa: per-token KL over teacher-forced unsteered replies (continuation_kl; the
+    prompting arm: swap_kl, nan on QA); analysis reads them as the "collateral" axis (collateral_axis), and the random
+    directions keep the lambdas bracketing the budgets and the prompting arm's collateral KL too."""
     n = len(rows)
     clean = measure(model, tok, rows, ros=ros, keep=True, bs=bs)
     clean_n = measure(model, tok, neutral, keep=True, bs=bs)["lp"]
@@ -680,8 +777,14 @@ def steer_eval(
             plan.append(_Cond(name, lam, h, task, other))
 
     prompt_kl: dict[float, float] = {}
+    prompt_coll: dict[float, float] = {}
+    no_coll = None
+    if collateral is not None:
+        ct0 = np.full(n, math.nan)
+        ct0[collateral.task_idx] = 0.0
+        no_coll = (ct0, np.zeros(len(collateral.neutral_idx)), np.zeros(len(collateral.qa_idx)))
     for h in targets:
-        plan.append(("unsteered", 0.0, h, clean["value"], zeros_n, zeros_m, acc0))
+        plan.append(("unsteered", 0.0, h, clean["value"], zeros_n, zeros_m, acc0, no_coll))
         for arm in arms:
             if arm in extra:
                 lam_arm(arm, lambda lam, f=extra[arm], h=h: f(h, lam), h)
@@ -697,7 +800,12 @@ def steer_eval(
                 kl_axis = kn if axis == "neutral" else p["kl"]
                 if np.isfinite(kl_axis).any():
                     prompt_kl[h] = float(np.nanmean(kl_axis))
-                plan.append((arm, math.nan, h, p["value"], p["kl"], kn, np.full(len(qa), math.nan)))
+                coll = None
+                if collateral is not None:
+                    coll = _prompt_collateral(model, tok, rows, neutral, collateral, prompt_rows[h],
+                                              (neutral_prompt_rows or {}).get(h), bs=bs)  # fmt: skip
+                    prompt_coll[h] = collateral_axis(coll)
+                plan.append((arm, math.nan, h, p["value"], p["kl"], kn, np.full(len(qa), math.nan), coll))
     if "random" in arms:
         anchor = [prompt_kl[h] for h in anchor_targets if h in prompt_kl]
         goal = [*budgets, *([float(np.mean(anchor))] if anchor else [])]
@@ -717,6 +825,16 @@ def steer_eval(
             if goal
             else [r_lams] * len(hk)
         )
+        coll_anchor = [prompt_coll[h] for h in anchor_targets if h in prompt_coll and math.isfinite(prompt_coll[h])]
+        goal_c = [*budgets, *([float(np.mean(coll_anchor))] if coll_anchor else [])]
+        if collateral is not None and goal_c:  # keep the lambdas bracketing the budgets on the collateral axis too
+            fns = [fn_at(h, k)(lam) for h, k in hk for lam in r_lams]
+            cr = _collateral(model, tok, rows, neutral, qa, collateral.head(calib_rows), [lambda i, f=f: f for f in fns],
+                             fns, layer=layer, bs=bs)  # fmt: skip
+            kls_c, L = [collateral_axis(x) for x in cr], len(r_lams)
+            uses = [
+                sorted({*use, *_keep_lams(kls_c[j * L : (j + 1) * L], r_lams, goal_c)}) for j, use in enumerate(uses)
+            ]
         for (h, k), use in zip(hk, uses, strict=True):
             for lam in use:
                 fn = fn_at(h, k)(lam)
@@ -726,22 +844,34 @@ def steer_eval(
     other = [lambda i, o=c.other: o for c in conds]
     neut = measure_many(model, tok, neutral, other, layer=layer, kl=True, bs=bs)
     qa_r = measure_many(model, tok, qa, other, layer=layer, bs=bs) if qa else []
+    coll_r = (
+        _collateral(model, tok, rows, neutral, qa, collateral, [c.task for c in conds], [c.other for c in conds],
+                    layer=layer, bs=bs)
+        if collateral is not None
+        else []
+    )  # fmt: skip
     out: dict[str, list] = {
         k: [] for k in ("arm", "lam", "target", "value", "error", "kl_task", "kl_neutral", "acc_qa")
     }
+    colls: list[Any] = []
     j = 0
     for c in plan:
         if isinstance(c, _Cond):
             acc = correct(qa_r[j]["top1"]) if qa else np.zeros(0)
-            rec = (c.arm, c.lam, c.target, task[j]["value"], task[j]["kl"], neut[j]["kl"], acc)
+            rec = (c.arm, c.lam, c.target, task[j]["value"], task[j]["kl"], neut[j]["kl"], acc,
+                   coll_r[j] if coll_r else None)  # fmt: skip
             j += 1
         else:
             rec = c
-        arm, lam, h, value, kl_task, kl_n, acc = rec
+        arm, lam, h, value, kl_task, kl_n, acc, coll = rec
         err = readouts.target_error(value, np.full(n, h), table, by, period=period)
         for k, v in zip(out, (arm, lam, h, value, err, kl_task, kl_n, acc), strict=True):
             out[k].append(v)
+        colls.append(coll)
     res: dict[str, Any] = {k: np.array(v) for k, v in out.items()}
+    if collateral is not None:
+        for s_, name in enumerate(COLLATERAL_SETS):
+            res[f"kl_coll_{name}"] = np.array([x[s_] for x in colls])
     res.update(
         level=src,
         template=np.array([r.template for r in rows]),

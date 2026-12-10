@@ -1,0 +1,224 @@
+"""Review 6 (metric): the headline metric (twin per-row error, population bias), the collateral damage axis, the
+in-rung sensitivity and oracle-closes gates, full strength, the two-axis agreement and the leave-one-level-out curve
+test, on synthetic steer results; and collateral KL through steer_eval on a tiny model."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+import pytest
+import tiny
+import torch
+
+from curveline import analysis, passes, steer
+from curveline.prompts import Row
+from curveline.readouts import Readout
+
+X = 0.1  # the margin (half the behaviour step between neighbouring levels)
+TARGETS = (1.0, 4.0)
+GRID = {0.5: 0.1, 1.0: 0.2}  # lambda -> KL on every axis (task, neutral, collateral)
+
+
+def _res(arms: dict[str, Any], *, n: int = 240, sd: float = 8 * X, seed: int = 0, grid: dict = GRID) -> dict:
+    """A steer result: per (target, row) twin readouts spread with SD `sd` around the level's behaviour; each arm's
+    value at each lambda = arms[arm](lam, twin, rng); "error" is the old per-row metric (|value - table mean|)."""
+    rng = np.random.default_rng(seed)
+    b = {1.0: 0.0, 4.0: 0.8}
+    z = rng.standard_normal(n)  # a row's own offset, shared by its twins (the same transcript at both targets)
+    twin = np.stack([b[h] + sd * z + 0.05 * X * rng.standard_normal(n) for h in TARGETS])
+    v0 = 0.4 + sd * z
+    conds = []
+    for t, h in enumerate(TARGETS):
+        conds.append(("unsteered", 0.0, h, v0, 0.0))
+        conds += [(arm, lam, h, f(lam, twin[t], rng), kl) for arm, f in arms.items() for lam, kl in grid.items()]
+    arm, lam, target, value, kl = zip(*conds, strict=True)
+    value = np.array(value)
+    table = {"levels": list(TARGETS), "mean": [b[h] for h in TARGETS], "sd": [sd, sd], "n": [n, n]}
+    err = np.abs(value - np.array([b[h] for h in target])[:, None])
+    klm = np.outer(kl, np.ones(n))
+    return {"arm": np.array(arm), "lam": np.array(lam), "target": np.array(target), "value": value, "error": err,
+            "kl_task": klm, "kl_neutral": np.outer(kl, np.ones(20)), "template": np.array([f"t{i % 40}" for i in range(n)]),
+            "value0": v0, "row": np.arange(n), "level": np.zeros(n), "twin": twin, "twin_target": np.array(TARGETS),
+            "table": table}  # fmt: skip
+
+
+def on(shift: float, jitter: float = 0.02 * X) -> Any:
+    """An arm that lands at its twin + shift (lambda 1; half way at 0.5), with a little per-row jitter."""
+    return lambda lam, twin, rng: twin + lam * shift + jitter * rng.standard_normal(len(twin))
+
+
+def _analyse(res: dict, metric: str, **kw: Any) -> dict:
+    h = analysis.headline(res, metric, res["table"])
+    return analysis.analyse_arms(h, budgets={"b": 0.2}, sesoi=X, table=res["table"], n_boot=500, axis="task", **kw)
+
+
+def test_the_twin_metric_sees_a_biased_line_the_old_metric_misses():
+    """Within-level SD 8X, the line biased by 2X: per-row twin errors call it ("curve better"); the old per-row
+    metric's paired difference is ~0.2X (review 6's arithmetic) and reads "line enough" (its secondary)."""
+    res = _res({"affine": on(2 * X), "curve": on(0.0), "oracle": on(0.0)})
+    a = _analyse(res, "twin")
+    e = a["by_budget"]["b"]
+    c = e["comparisons"]["affine_vs_curve"]
+    assert a["metric"] == "twin" and c["metric"] == "twin" and c["verdict"] == "curve better"
+    assert c["estimate"] == pytest.approx(2 * X, rel=0.05)
+    old = e["secondary_row_metric"]["affine_vs_curve"]
+    assert old["verdict"] == "line enough" and abs(old["estimate"]) < 0.5 * X
+    assert e["arms"]["affine"]["signed"]["mean"] == pytest.approx(2 * X, rel=0.05)
+    assert e["arms"]["affine"]["error_row"]["metric"].startswith("secondary")
+    assert all(d["affine_vs_curve"]["verdict"] == "curve better" for d in e["per_level"].values())
+    h = analysis.headline(res, "twin", res["table"])
+    np.testing.assert_allclose(h["error"], np.abs(h["value"] - h["goal"]))
+    np.testing.assert_allclose(h["error_row"], res["error"])
+    with pytest.raises(ValueError, match="twin readouts"):
+        analysis.headline({k: v for k, v in res.items() if k != "twin"}, "twin", res["table"])
+
+
+def test_population_bias_decides_for_confidence_and_refusal():
+    """A shifted population mean (2X) is "curve better" on the bias metric; unshifted arms are "line enough"."""
+
+    def mean_at(shift: float) -> Any:  # rows spread as the real ones, the population mean moved by `shift`
+        return lambda lam, twin, rng: twin + lam * shift
+
+    kw = {"sd": 2 * X, "n": 400}  # the bias's own noise is sd / sqrt(n): the bias metric needs n for its margin
+    a = _analyse(_res({"affine": mean_at(2 * X), "curve": mean_at(0.0), "oracle": mean_at(0.0)}, **kw), "bias")
+    c = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
+    assert c["verdict"] == "curve better" and c["stat"].startswith("population bias")
+    assert c["estimate"] == pytest.approx(2 * X, abs=0.5 * X)
+    assert a["by_budget"]["b"]["arms"]["affine"]["error"]["method"] == "bootstrap (population bias)"
+    same = _analyse(_res({"affine": mean_at(0.0), "curve": mean_at(0.0), "oracle": mean_at(0.0)}, **kw), "bias")
+    assert same["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
+
+
+def test_the_sensitivity_check_declares_a_blind_metric():
+    """snap reading no worse than the oracle (or the mis-aimed line no worse than affine) blinds the rung: "metric
+    blind", per level and pooled; a working check lets the verdict stand; strict + a missing arm: check missing."""
+    good = {"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0), "snap_lo": on(2 * X), "snap_hi": on(2 * X),
+            "misaimed": on(-2 * X)}  # fmt: skip
+    a = _analyse(_res(good), "twin", checks=True)
+    e = a["by_budget"]["b"]
+    assert e["sensitivity"]["pooled"]["ok"] and e["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
+    assert e["sensitivity"]["pooled"]["pairs"]["snap_vs_oracle"]["lo"] > 0
+    blind = _analyse(_res({**good, "snap_lo": on(0.0), "snap_hi": on(0.0)}), "twin", checks=True)
+    eb = blind["by_budget"]["b"]
+    assert eb["sensitivity"]["pooled"]["ok"] is False
+    assert eb["comparisons"]["affine_vs_curve"]["verdict"] == analysis.BLIND
+    assert all(d["affine_vs_curve"]["verdict"] == analysis.BLIND for d in eb["per_level"].values())
+    off = _analyse(_res(good), "twin")  # checks off (exp01, the pick): nothing changes
+    assert "sensitivity" not in off["by_budget"]["b"]
+    strict = _analyse(_res({k: v for k, v in good.items() if k != "misaimed"}), "twin", checks=True, strict=True)
+    assert strict["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "undetermined: check missing"
+
+
+def test_an_oracle_that_does_not_close_the_gap_at_matched_damage_is_too_local():
+    """The oracle moves the readout only at lambda 1 (the pre-check passes there), not at the budget's lambda 0.5:
+    at that matched damage the edit is too local."""
+
+    def late(lam: float, twin: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        return twin if lam == 1.0 else 0.4 + 8 * X * rng.standard_normal(len(twin))
+
+    res = _res({"affine": on(0.0), "curve": on(0.0), "oracle": late})
+    h = analysis.headline(res, "twin", res["table"])
+    a = analysis.analyse_arms(h, budgets={"b": 0.11}, sesoi=X, table=res["table"], n_boot=500, axis="task", checks=True)
+    c = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
+    assert c["precheck"]["ok"] and c["oracle_closes"]["ok"] is False and c["verdict"] == "edit too local"
+
+
+def test_the_collateral_axis_reads_its_own_kl():
+    """Budgets on the collateral axis read the lambda where the mean over the three sets reaches them; the task
+    axis reads kl_task. Full strength is lambda 1 whatever the KL."""
+    res = _res({"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0)})
+    C, n = len(res["arm"]), len(res["row"])
+    lam = res["lam"].astype(float)
+    res["kl_coll_task"] = np.outer(0.1 * lam, np.ones(n))  # 0.05 at lambda 0.5, 0.1 at 1
+    res["kl_coll_task"][:, ::2] = np.nan  # task rows off the collateral subset
+    res["kl_coll_neutral"] = np.outer(0.2 * lam, np.ones(5))
+    res["kl_coll_qa"] = np.outer(np.full(C, np.nan), np.ones(3))  # e.g. the prompting arm on QA: left out
+    c = int(np.flatnonzero((res["arm"] == "affine") & (lam == 1.0))[0])
+    assert analysis._kl_axis(res, c, "collateral") == pytest.approx((0.1 + 0.2) / 2)
+    m = analysis.arms_at(res, 0.1125, "collateral")  # half way between lambda 0.5 (0.075) and 1 (0.15)
+    assert m["affine"]["lam"][1.0] == pytest.approx(0.75) and m["affine"]["status"][1.0] == "interpolated"
+    assert analysis.arms_at(res, 0.1125, "task")["affine"]["lam"][1.0] == pytest.approx(0.5625)  # 0.1 .. 0.2
+    a = analysis.analyse_arms(analysis.headline(res, "twin", res["table"]), budgets={"b": 0.1125}, sesoi=X,
+                              table=res["table"], n_boot=300, axis="collateral", full=True)  # fmt: skip
+    full = a["by_budget"]["full_strength"]
+    assert full["arms"]["affine"]["lam"] == {1.0: 1.0, 4.0: 1.0}
+    assert full["comparisons"]["affine_vs_curve"]["kl"].startswith("full strength")
+
+
+def test_axes_must_agree():
+    res = _res({"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0)})
+    h = analysis.headline(res, "twin", res["table"])
+    kw = {"sesoi": X, "table": res["table"], "n_boot": 300, "family": [("affine_vs_curve", "b")]}
+    a = analysis.analyse_arms(h, budgets={"b": 0.2}, axis="task", **kw)
+    b = analysis.analyse_arms(h, budgets={"b": 0.2}, axis="task", **kw)
+    assert analysis.combine_axes(a, b)["disagree"] == 0
+    assert (
+        a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
+        and a["holm"][0]["line_enough"]
+    )
+    b["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] = "curve better"
+    out = analysis.combine_axes(a, b)
+    c = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
+    assert out["disagree"] == 1 and c["verdict"] == analysis.AXES_DISAGREE and c["axis_verdict"] == "line enough"
+    assert c["by_axis"] == {"collateral": "line enough", "task": "curve better"} and not a["holm"][0]["line_enough"]
+
+
+def _planted(bend: float, seed: int = 0, n: int = 40, levels: int = 6, d: int = 12) -> tuple[np.ndarray, ...]:
+    rng = np.random.default_rng(seed)
+    u, v = np.eye(d)[0], np.eye(d)[1]
+    q = np.repeat(np.arange(levels, dtype=float), n)
+    X_ = np.outer(q, u) + bend * np.outer((q - (levels - 1) / 2) ** 2, v) + 0.5 * rng.standard_normal((len(q), d))
+    return X_, q, np.arange(len(q))
+
+
+def test_leave_one_level_out_rewards_a_real_curve_not_noise():
+    arc = analysis.loo_curve(*_planted(0.5), k_pca=3, n_boot=60)
+    line = analysis.loo_curve(*_planted(0.0), k_pca=3, n_boot=60)
+    assert arc["left_out"] == [1.0, 2.0, 3.0, 4.0] and arc["relative_gain"] > 0.5 and arc["lo"] > 0
+    assert line["relative_gain"] < 0.2 and line["lo"] < 0  # a spline through noise does not predict better
+    assert line["resampled_within_levels"] is True  # one row per cluster: each cluster sits in one level
+    acts, q, _ = _planted(0.5)
+    spanning = analysis.loo_curve(acts, q, np.arange(len(q)) % 40, k_pca=3, n_boot=10)  # clusters span levels
+    assert spanning["resampled_within_levels"] is False and spanning["relative_gain"] == arc["relative_gain"]
+    assert "skipped" in analysis.loo_curve(*_planted(0.5, levels=3), k_pca=3, n_boot=10)
+
+
+def test_steer_eval_measures_collateral_kl(monkeypatch):
+    """steer_eval with a Collateral: kl_coll_task / neutral / qa per condition, zero for the unsteered rows, the
+    task set equal to continuation_kl after the readout token, nan off the task subset; the random arm calibrates on
+    the collateral axis too."""
+    tok = tiny.tokenizer("qwen")
+    model = tiny.model("qwen3_5")
+    g = torch.Generator().manual_seed(0)
+
+    def ids(k: int) -> list[int]:
+        return torch.randint(20, tiny.VOCAB, (k,), generator=g).tolist()
+
+    rows = [Row(f"r{i}", f"it{i}", f"t{i % 2}", "decision", float(i % 4), ids(12 + i), -1) for i in range(8)]
+    neutral = [Row(f"n{i}", f"n{i}", "c", "decision", float("nan"), ids(10 + i), -1) for i in range(4)]
+    qa = [Row(f"q{i}", f"q{i}", "qa", "decision", 0.0, ids(9 + i), -1) for i in range(3)]
+    acts = passes.harvest(model, tok, rows, [1], {})[0][1]
+    fit = analysis.fit_arms(acts, np.array([r.level for r in rows]), None, k_pca=2)
+    end: list[int] = []
+    coll = passes.Collateral([0, 2, 5], passes.replies(model, tok, [rows[i] for i in (0, 2, 5)], tokens=3, end=end),
+                             [1, 3], passes.replies(model, tok, [neutral[1], neutral[3]], tokens=3, end=end),
+                             [0], passes.replies(model, tok, [qa[0]], tokens=3, end=end))  # fmt: skip
+    ro = Readout("p_call", {"call": [21, 22, 23]})
+    table = {"levels": [0.0, 3.0], "mean": [0.1, 0.4], "sd": [0, 0], "n": [1, 1]}
+    res = passes.steer_eval(model, tok, layer=1, fit=fit, rows=rows, ros=[ro] * 8, neutral=neutral, targets=[1.0],
+                            arms=["affine", "random"], lams=[0.5, 1.0], table=table, qa=qa,
+                            qa_gold=[{20}, {21}, {22}], random_lams=[4.0], budgets=[0.01], collateral=coll,
+                            calib_rows=2)  # fmt: skip
+    C = len(res["arm"])
+    assert res["kl_coll_task"].shape == (C, 8) and res["kl_coll_neutral"].shape == (C, 2)
+    assert res["kl_coll_qa"].shape == (C, 1)
+    u = int(np.flatnonzero(res["arm"] == "unsteered")[0])
+    assert np.all(res["kl_coll_task"][u][[0, 2, 5]] == 0) and np.isnan(res["kl_coll_task"][u][1])
+    c = int(np.flatnonzero((res["arm"] == "affine") & (res["lam"] == 1.0))[0])
+    fn = steer.arm_fn(fit, "affine", 1.0, 1.0)
+    want = passes.continuation_kl(model, tok, [rows[i] for i in (0, 2, 5)], coll.task_conts, [lambda i: fn], layer=1)
+    np.testing.assert_allclose(res["kl_coll_task"][c][[0, 2, 5]], want[0]["rest"], rtol=1e-5, atol=1e-9)
+    assert (res["kl_coll_task"][c][[0, 2, 5]] > 0).all() and (res["kl_coll_neutral"][c] > 0).all()
+    assert analysis._kl_axis(res, c, "collateral") > 0
+    assert coll.forwards_per_condition() == {"rows": 6, "tokens": 24}

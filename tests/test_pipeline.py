@@ -531,14 +531,19 @@ def test_margin_is_half_the_mean_gap_between_neighbouring_training_levels():
         analysis.sesoi_of(spec)
 
 
-def test_line_enough_needs_the_months_positive_control():
+def test_line_enough_needs_the_months_positive_control_only_when_it_gates():
+    """The pre-review-6 rule (gate=True) still works; review 6 made the positive control descriptive by default."""
     grid = {0.005: 0.01, 0.01: 0.02, 0.02: 0.04}
     strong = _arms_res({"affine": 0.5, "curve": 0.5, "oracle": 0.5}, grid)
 
-    def run(control: dict | None) -> tuple[dict, dict]:
+    def run(control: dict | None, gate: bool = True) -> tuple[dict, dict]:
         a = analysis.analyse_arms(strong, budgets={"b": 0.03}, sesoi=0.10, table=TABLE,
                                   family=[("affine_vs_curve", "b")], n_boot=300, axis="neutral")  # fmt: skip
-        return a, analysis.positive_control(a, control)
+        return a, analysis.positive_control(a, control, gate=gate)
+
+    a, pc = run(None, gate=False)
+    assert not pc["passed"] and pc["role"].startswith("descriptive") and a["holm"][0]["line_enough"]
+    assert a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
 
     a, pc = run(None)
     assert not pc["passed"] and not a["holm"][0]["line_enough"]
@@ -1286,7 +1291,7 @@ def test_line_better_is_gated_and_counted_like_line_enough():
     c = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
     assert c["verdict"] == "line better" and c["hits_target"]["ok"] and c["p_line_better"] < 0.025
     assert a["holm"][0]["line_better"] and not a["holm"][0]["line_enough"]
-    pc = analysis.positive_control(a, None)
+    pc = analysis.positive_control(a, None, gate=True)  # the pre-review-6 gate
     assert not pc["passed"] and c["verdict"] == "undetermined: positive control not passed"
     assert not a["holm"][0]["line_better"]
 
