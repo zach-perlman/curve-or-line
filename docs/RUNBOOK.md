@@ -517,6 +517,39 @@ mean |dvalue|). The report has the floor, the thresholds, max, p95 and the worst
 cost note below).
 
 ## Time and cost (one H200, estimates)
+**This table is the single source for GPU time and money**; every other doc points here. Every number is an
+ESTIMATE until `done.json` seconds replace it. Rows marked R6 / R7 are the review 6 / review 7 additions (10 Dec),
+also estimates, split by phase. $ = wall clock x $3.50-4.00/h; the dry run and storage are off the H200 and come last.
+
+| Row (week) | Phase | Big lane GPU-h | Small lane (beside) | CPU lane (beside) | Wall clock h | $ at $3.50-4.00/h |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1. day1 (W1 d1) | 1 | 5.6-8.6 | 0.1-0.2 | 0.2-0.4 | 6.6-10.1 | 23-40 |
+| explore week (W1 d2-5) | 1 | 1.5-4.0 | - | 0.2-0.5 | 1.8-4.6 | 6-18 |
+| 2. week1 + budget pilot (W1) | 1 | 0.8-1.5 | 0.9-1.8 | 0.3-0.6 | 1.1-2.1 | 4-8 |
+| 3. budget confirm (W2) | 1 | 0.3-0.5 | - | 0.1-0.2 | 0.6-1.0 | 2-4 |
+| 5a. rung2 + confirm: confidence (W4; half of session 5) | 1 | 0.9-2.0 | - | 0.3-0.7 | 1.2-2.5 | 4-10 |
+| R6 stats, phase 1: Qwen's confidence measure at 40 samples | 1 | 0.2-0.4 | - | - | 0.2-0.4 | 1-2 |
+| R6 metric, phase 1: twins, collateral KL, misaimed (Qwen budget + confidence) | 1 | 0.3-0.7 | - | - | 0.3-0.7 | 1-3 |
+| R7 method, phase 1: twin goals from the harvest, affine_norm, refits | 1 | -0.1 to 0.1 | - | - | -0.1 to 0.1 | 0 |
+| **Phase 1 subtotal (H200)** | **1** | **9.5-17.8** | **1.0-2.0** | **1.1-2.4** | **11.7-21.5** | **41-85** |
+| 4. lists + confirm (W3) | 2 | 0.7-1.4 | - | 0.3-0.6 | 1.3-2.6 | 5-10 |
+| 5b. rung2 + confirm: refusal (W4; the other half) | 2 | 0.9-2.0 | - | 0.3-0.6 | 1.2-2.4 | 4-10 |
+| 6. replication + confirm (W5) | 2 | 4.1-8.1 | - | 0.9-2.1 | 4.6-9.1 | 16-36 |
+| R6 stats, phase 2: the other measure runs, both refusal sampled checks | 2 | 3.4-6.0 | - | - | 3.4-6.0 | 12-24 |
+| R6 metric, phase 2: the other picks and confirms | 2 | 0.6-1.3 | - | - | 0.6-1.3 | 2-5 |
+| R7 method, phase 2 | 2 | -0.1 to 0.2 | - | - | -0.1 to 0.2 | 0-1 |
+| **Phase 2 subtotal (H200)** | **2** | **9.6-19.0** | **-** | **1.5-3.3** | **11.0-21.6** | **39-86** |
+| **H200 total** | | **19.1-36.8** | **1.0-2.0** | **2.6-5.7** | **22.7-43.1** | **80-171** |
+| dry run (W0, a cheap CUDA-13 GPU) | 1 | - | - | - | 1.0-1.5 | 1-2 |
+| storage, 300 GB for six weeks (~$5 / week network volume, ~$14 / week stopped pod volume) | both | - | - | - | - | 30-85 |
+| **All in** | | | | | | **111-258** |
+
+Phase 1 all in: $41-85 of H200, $1-2 for the dry run and ~$5-14 a week of storage. All in, $111-258 leaves
+$342-489 of headroom under the ~$600 cap. Session 5 runs confidence and refusal in one plan; the per-stage estimates
+do not separate them, so rows 5a and 5b are half each (an estimate on an estimate). Before 11 Dec the docs quoted
+four totals that disagreed ($60-128 in the README, $64-136 in this table's session rows alone, $95-223 in the text
+below without the review 6 / 7 additions, and the research report's ~90 GPU-h under $500); this table replaces them.
+
 Sources: the explore specs' own estimates for e2 (2 x 10-15 min) and e5 (10-15 + 15-25 min), with e3 and e4 at 10-20
 and 15-30 min (one sweep each, cached); the perf owner's per-stage estimates (5 Dec) for everything else, with the
 exp12 confirms cut 25-35% for gpu_gb 100 / 105 and the confidence / refusal confirms 15-20 min each for the sampled
@@ -524,11 +557,11 @@ check at bs 32; ~5.5-7 min per cache check (the floor's batch-size-1 pass adds u
 more per model for the day-1 fixes' grid (~16.9k more forwards, mostly the forced choice at 3 framings x 3 cues) and
 ~40-60 min more for review 6 (22.5k -> 38.4k rows: multi-hop trails, the stop-sentence and word-counter cues, the
 free block; free episodes 80 -> 160 as specified), scaled at the day-1 rate, not measured.
-Review 6 (10 Dec, ESTIMATE, not in the table yet): twins, collateral KL (96 rows x 17 suffix tokens per
+Review 6 (10 Dec, ESTIMATE; the "R6 metric" rows): twins, collateral KL (96 rows x 17 suffix tokens per
 condition), the misaimed arm and the twin-scored pick add ~10-20 GPU-min per budget confirm, ~4-8 per budget pick,
 ~3-8 per lists / confidence / refusal confirm and ~1-3 per pick: ~25-60 GPU-min per model, 1-2 GPU-h in all
 (history/INTERFACE_NOTES "[review 6: metric]"); the day-1 checks add a few kernel minutes per model.
-Review 7 (10 Dec, ESTIMATE, not in the table yet; history/INTERFACE_NOTES "[review 7: method]"): twins are about
+Review 7 (10 Dec, ESTIMATE; the "R7 method" rows; history/INTERFACE_NOTES "[review 7: method]"): twins are about
 cost-neutral: the harvests keep their rows (budget 1,800, p_forced 5,400; lists about the same), the budget prompts
 get shorter (bases at k <= 4, so the padding targets follow a shorter longest transcript), and the twin goals are
 read off the twinned harvest instead of ~900 (confirm) and ~800 (pick) whole-prompt forwards (about -2 to -5
@@ -546,16 +579,8 @@ row x condition). The CPU-lane column predates nuisance removal in the budget an
 each analysis about 3x slower (2.1 s to 5.8 s at n = 1800); measure it on the first exp11 run, since the exp11 before a
 pick is on the critical path.
 
-| Session (week) | Big lane GPU-h | Small lane (beside) | CPU lane (beside) | Wall clock h | $ at $3.50-4.00/h |
-| --- | --- | --- | --- | --- | --- |
-| 1. day1 (W1 d1) | 5.6-8.6 | 0.1-0.2 | 0.2-0.4 | 6.6-10.1 | 23-40 |
-| explore week (W1 d2-5) | 1.5-4.0 | - | 0.2-0.5 | 1.8-4.6 | 6-18 |
-| 2. week1 + budget pilot (W1) | 0.8-1.5 | 0.9-1.8 | 0.3-0.6 | 1.1-2.1 | 4-8 |
-| 3. budget confirm (W2) | 0.3-0.5 | - | 0.1-0.2 | 0.6-1.0 | 2-4 |
-| 4. lists + confirm (W3) | 0.7-1.4 | - | 0.3-0.6 | 1.3-2.6 | 5-10 |
-| 5. rung2 + confirm (W4) | 1.8-4.0 | - | 0.6-1.3 | 2.4-4.9 | 8-20 |
-| 6. replication + confirm (W5) | 4.1-8.1 | - | 0.9-2.1 | 4.6-9.1 | 16-36 |
-| **Total** | **14.8-28.1** | **1.0-2.0** | **2.6-5.7** | **18.4-34.4** | **64-136** |
+The session rows alone (no R6 / R7 rows) sum to 14.8-28.1 big-lane GPU-h, 18.4-34.4 h of wall clock and $64-136:
+the pre-11-Dec table, whose row 5 (rung2 + confirm, W4: 1.8-4.0 / - / 0.6-1.3 / 2.4-4.9 / $8-20) is now 5a + 5b.
 
 Where the big-lane hours go (GPU-h; each row is the sum of its parts):
 - day 1 = sanity 0.15-0.25, two cache checks 0.18-0.23, Gate B (exp03) on both models 4.10-6.10 (Qwen 2.00-2.95,
@@ -574,9 +599,13 @@ Where the big-lane hours go (GPU-h; each row is the sum of its parts):
   example pages 0.12-0.25, two confirms 0.23-0.88 = 1.84-4.01 (the hand-label step is labels-only, on the CPU);
 - W5 = six Gemma harvests (budget, its two guards, confidence, refusal, lists) 0.48-0.84, two vLLM measurements
   0.48-0.98, two Gemma ladders 1.00-2.00, the lists gate 0.28-0.55, four picks 0.55-0.98, months 0.35-0.70, four
-  confirms 0.92-2.08 (budget 0.59-0.98, lists 0.10-0.23, confidence and refusal 0.23-0.88) = 4.06-8.13.
+  confirms 0.92-2.09 (budget 0.59-0.98, lists 0.10-0.23, confidence and refusal 0.23-0.88) = 4.06-8.14 (until 11
+  Dec this line said 2.08 and 8.13: an addition slip; the table row, rounded, is unchanged);
+- R6 / R7 by phase: phase 1 takes Qwen's confidence measure run (half of Qwen's +0.3-0.7, rounded up) and the review
+  6 metric's Qwen budget confirm, budget pick, confidence confirm and pick (18-39 GPU-min); phase 2 the rest of each
+  total below. Review 7 nets about -5 to +10 GPU-min per model, split about evenly.
 
-Review 6 (stats, 10 Dec 2026; history/INTERFACE_NOTES "[review 6: stats]"), not yet folded into the table above, all
+Review 6 (stats, 10 Dec 2026; history/INTERFACE_NOTES "[review 6: stats]"), in the table as the "R6 stats" rows, all
 estimates: the two measure runs per model draw 40 samples (was 20), +0.3-0.7 GPU-h per model (W4 Qwen, W5 Gemma);
 the refusal confirm's sampled check draws 8 replies of 256 tokens (was 4 of 64), up to ~8x its decode tokens,
 +1.5-2.5 GPU-h per refusal confirm (an upper end: refusals stop early), with the guard at bs 64 adding minutes; the
@@ -585,8 +614,9 @@ minutes per confirm. Together about +3.6-6.4 GPU-h over both models (~$13-26). C
 draw 700 nulls per layer (was 200), so their null part takes ~3.5x; measure it on the first exp11 (it sits on the
 critical path before a pick).
 
-Add the dry run (~$1-2 on a cheap GPU) and storage (300 GB: ~$30 on a network volume over six weeks, ~$85 on a
-stopped pod volume): **about $95-223 in all, $377-505 of headroom under the ~$600 cap.** At RunPod's Secure rate
+The dry run (~$1-2 on a cheap GPU) and storage (300 GB: ~$30 on a network volume over six weeks, ~$85 on a
+stopped pod volume) are the table's last rows; all in, see its "All in" row (until 11 Dec this line said $95-223,
+which left out the R6 / R7 rows). At RunPod's Secure rate
 ($5.29/h) the GPU part is ~1.3-1.5x. Without the prompt cache (a failed check) the exp12 picks and confirms return to
 whole-prompt cost (the old estimate for one budget confirm was 14.5-26 h): about 55-105 GPU-hours more over the six
 weeks ($190-420), which could break the cap. Drop the Gemma replication of the non-headline rungs first.
