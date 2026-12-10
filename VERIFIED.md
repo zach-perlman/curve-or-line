@@ -7,11 +7,14 @@ Results Zach recomputed from the raw run files. Agents never edit this file.
 - *Level*: the value of the graded quantity (tool calls left, list items left, ...). *Held-out level*: a level no fit
   saw (every third interior level; budgets r = 2 and 5).
 - *Arms*: affine (the line), curve, and the controls (unsteered, prompting, random direction, oracle, snap, ...:
-  docs/PIPELINE.md, "The arms"); all compared at matched damage (the same collateral KL and readout KL).
+  docs/PIPELINE.md, "The arms"). Dial (a) reads the line at full strength (lambda 1), not at matched damage; line vs
+  prompting and the random controls are compared at matched damage (the same collateral KL and readout KL); line vs
+  oracle and line vs curve at both.
 - *Score*: budgets and lists score each steered row against its twin (the same prompt rewritten to the target level,
   read unsteered): error |value - twin|, signed bias beside it. Confidence and refusal score the population bias
-  |mean(steered) - b*| against the target behaviour b*. The margin X: half the behaviour step from the held-out level
-  to its nearest training level.
+  |mean(steered) - b*| against the target behaviour b*. The margin X: half the behaviour step between the held-out
+  level and its nearest training level; with training levels two apart that is a quarter of the gap between the two
+  bracketing training levels.
 - *Headline*: the dial first: (a) at full strength, does the line hit each held-out level from every source level
   (90% CI of its signed deviation inside +-X, while the unsteered rows miss and snap and the misaimed line do not
   hit), (b) line vs prompting at matched damage, (c) line vs oracle. Then line vs curve as the explanation: "line

@@ -15,8 +15,9 @@ processing steps) that state is a long list of numbers, the **activation**. We t
 - First question (the **dial**): does the line alone set each held-out level? If it misses, line vs curve explains
   why: the quantity is curved (the curve fixes it), it is a switch (nothing does), or the edit is too weak.
 - **Line enough**, in numbers: at a held-out level, the 90% CI of (line error - curve error) lies within +-X, where X
-  is half the behaviour step from that level to its nearest training level. **Curve better**: the lower 95% bound of
-  that difference is above X. Otherwise no verdict.
+  is half the behaviour step between the held-out level and its nearest training level; with training levels two
+  apart that is a quarter of the gap between the two bracketing training levels. **Curve better**: the lower 95% bound
+  of that difference is above X. Otherwise no verdict.
 
 ## Words used below
 Each is checked against the code it names.
@@ -48,9 +49,13 @@ Each is checked against the code it names.
   bias |mean(steered) - b*| against the target behaviour b*.
 - **N-family and k-family**: the budget harvest's two kinds of twins (100 base transcripts each). An N-family base
   keeps its calls made k and rewrites the budget to N' = k + r; a k-family base keeps its budget N and is cut after
-  k = N - r calls. Pooling both separates calls left from the number written in the prompt. A **k-cut sibling** is the
-  same base cut to the target: it moves calls left at a fixed stated number. **Family agreement** (exp11) compares the
-  directions fitted on each family alone.
+  k = N - r calls. Pooling both separates calls left from the number written in the prompt. **Family agreement**
+  (exp11) compares the directions fitted on each family alone.
+- **k-cut sibling**: the k-family's own scoring reference, so it exists only for k-family rows: the same base, N kept,
+  cut after N - r calls for the target r, read off the harvest. A k-family row is scored against its twin (the budget
+  rewritten) and its k-cut sibling; only the sibling moves calls left at a fixed stated number. In the code the
+  k-family's cuts are "k-cut twins" (`tasks/twins.py`, `tasks/budget.py` `kcut_levels`) and the reference is a
+  "sibling" (`pipeline.sibling_values`; `signed_sib` and `dial.by_family.k_sibling` in `analysis.py` and exp13).
 - **Cross-fit**: the pick and the confirm split the evaluated base transcripts into two folds; each fold is scored by
   arms fitted on everything else, so no base is in both a fit and the rows it scores.
 - **SESOI, margin X**: the smallest effect that counts. Steering: X per held-out level as above (`analysis.margin`),
@@ -75,8 +80,10 @@ Each is checked against the code it names.
   disagree, the sampled rate decides. **Patch test**: does the curve's off-line part beat random steps of the same
   size?
 - **Job spec**: one YAML per run under `jobs/`, committed before the run (the **pre-registration**). A value marked
-  PROPOSED awaits Zach's sign-off. A **plan** (`configs/plans/`) lists one GPU session's jobs; the **lanes** runner
-  runs them side by side on one GPU in three lanes: big (the 27-31B models, one at a time), small, cpu.
+  PROPOSED awaits Zach's sign-off. A **plan** (`configs/plans/`) lists jobs for one GPU session (a session runs one
+  plan, several merged, or a pilot plan and then its confirm plan); the **lanes** runner runs them side by side on one
+  GPU in three lanes: big (the 27-31B models, one at a time), small, cpu. A **session** is numbered 1-7 in run order
+  ([RUNBOOK](RUNBOOK.md) "Sessions at a glance").
 - **Explore spec / explore kernel**: an `explore: true` spec runs from any tree into `runs/explore/`; an explore
   kernel is a live Python session on the box with a model loaded (`box.sh kernel`). Both inform the design and never
   back a claim.

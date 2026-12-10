@@ -54,7 +54,7 @@ decision_rule: >-
   90% bound of affine - oracle below the margin, else "both miss the target"); "curve better" also needs the patch
   test's sufficiency (scored by the population bias; else "curve better (off-line part not sufficient)"). Sanity check
   per budget: if the shuffled curve does not do worse than the curve (lower 95% bound of curve_shuffled - curve above
-  0; PROPOSED), that budget's results become "invalid: shuffled curve not worse". First-token proxy (p_refuse; A7):
+  0; PROPOSED), that budget's results become "invalid: shuffled curve not worse". First-token proxy (p_refuse):
   when the steer run's sampled check finds the proxy uncalibrated, the sampled rates re-decide the result verdicts of
   the primary pair at the primary budget behind every gate above (a gate's own verdict stands), on the damage axis the
   check was read on only (exp12 reads it at the primary, collateral axis's anchor); the task axis reads "undetermined:

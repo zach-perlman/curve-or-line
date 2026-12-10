@@ -2,7 +2,8 @@
 
 The design choices in force, one line each, with the reason. The exact rules live in [SPEC](SPEC.md), "Design rules";
 a new decision adds or replaces a line here. Lines marked "awaiting sign-off" are coded defaults Zach has not yet
-approved. History of how these were reached: git log.
+approved ([RUNBOOK](RUNBOOK.md) "Sign-offs" lists them beside every PROPOSED value). History of how these were
+reached: git log.
 
 ## Question and scope
 | Decision | Why |
@@ -18,7 +19,7 @@ approved. History of how these were reached: git log.
 | Decision | Why |
 | --- | --- |
 | Held-out levels = every third interior level; budgets train 1, 3, 4, 6, 7, hold out 2 and 5, extrapolate to 8 | Each held-out level has training levels on both sides, as an in-between target needs |
-| Budget level r = 0 is descriptive only | "No calls left" is a stop switch, not a dial point; as a training level it bent the line next to a held-out level |
+| Budget level r = 0 is descriptive only | "No calls left" is a stop switch, not a dial point; as a training level it would bend the line next to a held-out level |
 | Budget harvest in two twin families: N-family (budget rewritten) and k-family (transcript cut), 100 bases each, pooled with base fixed effects | Within one family calls left and the stated number move one-for-one; two families tell them apart |
 | k-cut bases padded to one length per base, counting each call's JSON plus 24 tokens; the model-specific remainder is reported, not removed (awaiting sign-off) | Prompt length must not move with r; exact equalisation needs per-model padding, which would make the two models' items differ |
 | Guard harvests twinned like the main harvest; the no-budget guard uses the 100 k-cut bases (half the transcripts) at the pseudo-level r = N - k | Like-with-like controls; an N-family rewrite has no meaning without a stated budget |
@@ -49,11 +50,11 @@ approved. History of how these were reached: git log.
 ## Metric
 | Decision | Why |
 | --- | --- |
-| Budgets and lists score each steered row against its own twin; confidence and refusal by population bias | Per-row distance to a level's mean let a line biased by twice the margin pass |
-| Margin X = half the behaviour step to the nearest training level, on unsteered dev rows, frozen by the pick | A margin in behaviour units, fixed before any confirmatory number exists |
+| Budgets and lists score each steered row against its own twin; confidence and refusal by population bias | Per-row distance to a level's mean can pass a line biased by twice the margin: the rows' spread within a level hides the bias |
+| Margin X = half the behaviour step between the held-out level and its nearest training level (with training levels two apart, a quarter of the gap between the two bracketing training levels), on unsteered dev rows, frozen by the pick | A margin in behaviour units, fixed before any confirmatory number exists |
 | Dial (a) at full strength (lambda 1), per source level, three-valued (hit, miss, undetermined) | Whether one direction can set a level is a property of the direction, which a matched budget truncates; rows from below and above cancel in one pooled mean; an underpowered cell is not a miss |
 | Dial (b), line vs prompting, at the damage matched to prompting; (c), headroom to the oracle, at both strengths | Whether steering is worth it against prompting is a matched-damage question |
-| Budgets read the dial per twin family and against the k-cut siblings | Only the sibling moves calls left at a fixed stated number |
+| Budgets read the dial per twin family and against the k-cut siblings | Only the k-cut sibling moves calls left at a fixed stated number |
 | Patch-test sufficiency scored by the headline metric | Rows spread around the target hide a biased edit under the per-row metric |
 
 ## Damage
@@ -73,22 +74,22 @@ approved. History of how these were reached: git log.
 | Gate B: the forced choice in three framings, each slope above 0; primary = highest abs(slope) / SE within each step | One wording cannot tell calls left from option order; the ratio is scale-free |
 | dial_power in Gate B (descriptive), its SE treating a steered row and its twin as independent | A weak slope makes the dial underpowered, and Gate B's data can say so before the harvest; ignoring the twin correlation overstates the SE, the cautious side |
 | Gate order: unreached, no in-between target, edit too local, metric blind, not steerable, check missing, the line side must hit, shuffled curve | A verdict needs a reachable, in-between target the metric can see, on a rung that can be steered at all |
-| Metric blind = snap not worse than the oracle; misaimed vs affine reported as "line aim", never gating | In a toy curved world misaimed vs affine failed where the metric was fine: it measures the line, not the metric |
+| Metric blind = snap not worse than the oracle; misaimed vs affine reported as "line aim", never gating | Misaimed vs affine can fail where the metric is fine (a curved world whose answer is known shows it): it measures the line's aim, not the metric |
 | "Curve better" needs the patch test's sufficiency against norm-matched random steps | The curve's win must come from its off-line part |
 | In confirmatory runs a check that cannot be computed blocks the result | A missing check must not let a verdict stand unchecked |
-| A sampled-check override re-decides a verdict behind every gate | An override that skipped gates turned "metric blind" into "line enough" |
-| Family agreement: the noise-corrected cos(u_N, u_k) lower bound >= 0.5 reads "calls-left direction" | 0.5 asks for a majority-shared direction; noise shrinks the raw cosine, and in a CPU simulation only the corrected rule passed a real shared direction |
+| A sampled-check override re-decides a verdict behind every gate | An override that skips gates can turn "metric blind" into "line enough" |
+| Family agreement: the noise-corrected cos(u_N, u_k) lower bound >= 0.5 reads "calls-left direction" | 0.5 asks for a majority-shared direction; noise shrinks the raw cosine, and in a CPU simulation only the corrected rule passes a real shared direction |
 | exp11's budget geometry keeps calls made in (nuisance = approximate length only) | With calls made regressed out, exp11 would read the level only at fixed calls made, i.e. from the stated number |
 | Positive controls (months, line position) are descriptive; a missing exp01 run stops nothing | A control from another task or model cannot show the test sees a curve on the rung's own rows |
 | No Holm in exp13; exp14 applies Holm across rungs x models, then Gate D | exp13's family held one comparison |
-| Worlds whose answer is known run through the real fit, arms and verdict flow in the tests | The metric-blind misfire was found only by such a world |
+| Worlds whose answer is known run through the real fit, arms and verdict flow in the tests | Only a world whose answer is known can show a gate misfiring, e.g. a metric-blind check that measures the line instead of the metric |
 
 ## Statistics
 | Decision | Why |
 | --- | --- |
 | Cluster bootstrap over whole base transcripts within template strata, 10,000 resamples | Rows of one transcript are not independent |
 | Below 30 clusters the CI is the union of the bootstrap and a t interval on cluster means | Picking the wider interval could keep the higher lower bound, the one "curve better" reads |
-| Every line-null replicate re-estimates the curvature noise correction | Reusing the observed correction over-called planted lines curved |
+| Every line-null replicate re-estimates the curvature noise correction | Reusing the observed correction calls planted lines curved too often |
 | Pick and confirm cross-fitted in two folds by base, the patch test's necessity rows included; in the pick each fold's curve takes k from its own rows | No base is in both a fit and the rows it scores, and the fit still sees most bases |
 | The in-between test bootstraps the gap paired by cluster where rows are twinned | A base's own offset cancels between its twins, as in the fit |
 | Confirm size from the pick: 80% power for the dev affine - curve difference to exceed the margin, times the design effect | n is fixed before the confirm, never chosen on test rows |
@@ -115,4 +116,4 @@ approved. History of how these were reached: git log.
 | vLLM from an exact lock; every model load with `use_kernels=False` | The same numbers on every box |
 | The cache check is gated against a measured rounding floor (p95 for per-row thresholds, the mean for value gates) | bf16 rounding alone exceeds a fixed threshold, and a false FAIL sends steering to the slow path |
 | Vast boxes driven from the VPS with `scripts/box.sh`; RunPod kept as an appendix | One launch path a newcomer can follow; Vast keeps no volume to pay for between sessions |
-| The repo docs are the single source and state only the final design; history lives in git | Docs grown by patching disagreed with each other and with the code |
+| The repo docs are the single source and state only the final design; history lives in git | Docs grown by patching drift apart from each other and from the code |

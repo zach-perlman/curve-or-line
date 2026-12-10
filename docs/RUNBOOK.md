@@ -68,7 +68,8 @@ and money: "Time and cost" below, the one place for them; every number there is 
 4. The quick jobs (`runs/explore/`, gate nothing): e2 (R² by layer at the decision token vs the question, the centroid
    PCA, kappa with its nulls), e3 (months: does the curve beat the line at small KL?), e4 (does anything steer P(call)
    toward r = 2 and 5 before the KL gets large?), e5 (items per middle bin for confidence).
-5. The day-1 checks' cards (run on the box in step 6 above); check (e) decides `pc_space`. Then the memo (step 8).
+5. The day-1 checks' cards (run on the box: "Session 1, day 1", step 6); check (e) decides `pc_space`. Then the memo
+   (the same list, step 8).
 
 ### Every later session
 ```bash
@@ -135,9 +136,10 @@ Phase 1 ends with the confidence confirm (session 4).
 Every value marked PROPOSED (`grep -rn PROPOSED jobs/`) and every [DECISIONS](DECISIONS.md) line awaiting sign-off,
 once each, at the first session that needs it. The runner and the lanes preflight refuse a `confirmatory: true` spec
 (the exp12 confirms, exp13, exp14) that still says PROPOSED anywhere, comments included; the other rows are checked
-by hand. Paths name the Qwen3.6-27B spec: its Gemma-4-31B-it twin carries the same key and value
-(`tests/test_spec_twins.py`) and is signed with it. To approve, delete the word PROPOSED (or change the value) and
-commit; for a code constant, approve or change it and drop "awaiting sign-off" from its DECISIONS line.
+by hand. Paths name the Qwen3.6-27B spec; its Gemma-4-31B-it twin carries the same key and value
+(`tests/test_spec_twins.py`) and needs the same sign-off before Gemma's runs (the last row). To approve, delete the word
+PROPOSED (or change the value) and commit; for a code constant, approve or change it and drop "awaiting sign-off" from
+its DECISIONS line.
 
 | Before | What Zach approves | File: key | Value now (the recommendation) |
 | --- | --- | --- | --- |

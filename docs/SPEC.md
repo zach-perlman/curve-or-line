@@ -53,7 +53,10 @@ src/curveline/
 scripts/         expNN_*.py (one experiment each), box.sh (drive a rented box from the VPS), kernel.py, check_cache.py,
                  sample_vllm.py (runs in .venv-vllm), validate_geometry.py, prefetch.py, run.sh
 jobs/<exp>/*.yaml  pre-registered job specs; jobs/explore/ holds the explore specs
-configs/         plans/ (one GPU session each), revisions.json, vllm.lock.txt, prefetch.txt, refusal_screen.json
+configs/         plans/ (the jobs of one GPU session, or of its pilot or confirm part), revisions.json,
+                 vllm.lock.txt, prefetch.txt, refusal_screen.json
+infra/           set-gpu (from the VPS: the `gpu` ssh alias for a new box), gpu_bootstrap.sh (run on the box by
+                 set-gpu: /root/run_job.sh), setup_box.sh (the repo's environment on the box)
 tests/           unit tests per module; test_known_truth.py (worlds whose answer is known); test_docs_consistency.py
 ```
 If an interface below is wrong, write the problem as a dated entry in [LOG](LOG.md) instead of working around it; once
@@ -140,8 +143,10 @@ def fit(acts, levels, *, k_pca, ref_mask=None, direction="slope", curve="crossfi
         nuisance=None, whitener=None) -> Fit
 def target(fit, point, level, rng=None) -> np.ndarray   # curve, chord, snap_lo / snap_hi, line_point, random
 ARMS = ("random", "affine", "curve", "chord", "snap")
-def arm_fn(fit, arm, level, lam, rng=None) -> Callable  # every arm as a lambda-indexed edit
-def replace_fn(target, lam); add_fn(direction, alpha); offline_basis(fit); compose(*fns); matched_fn(...)
+Edit = Callable[[Any], Any]  # [n, d] states -> new states; hooks.Edit carries one as its fn
+def arm_fn(fit, arm, level, lam, rng=None) -> Edit      # every arm as a lambda-indexed edit
+def replace_fn(target, lam); add_fn(direction, alpha); compose(*fns); matched_fn(...)   # each -> Edit
+def offline_basis(fit) -> np.ndarray
 def random_direction(fit, rng, where="inside" | "outside") -> np.ndarray
 ```
 Prompting is an arm too, but it lives in the task (a prompt variant that states the target level). The arms not
@@ -287,7 +292,7 @@ The one full statement (exp03, `scripts/exp03_budget_gate.py`; approved by Zach 
   spec's own decision rows with p_call ("represented but ignored"); exp14 reads the rung as "not steerable (Gate B: no
   readout)", outside Holm.
 - Also reported, never gating: P(call) by N at each r, corr(r, k), per-template slopes, and `dial_power`: per cue and
-  readout, X (half the behaviour step at r 2 and 5) over the predicted SE of the dial's per-source test at the
+  readout, X (the margin at r 2 and 5, `analysis.margin`) over the predicted SE of the dial's per-source test at the
   confirm's planned size (300 rows over five training levels: 60 per source level; SE = sqrt(2) x the within-template
   SD of the per-base readout / sqrt(60), a steered row and its twin taken as independent), flagged under 2.9.
 
@@ -387,8 +392,9 @@ harvest, geometry and every frozen choice from `params.pick`, and refuses a spec
 **Headline metric** (`analysis.headline`): budgets and lists score each steered row against its own twin, error
 |value - twin| with the signed bias beside it; confidence and refusal score the population bias |mean(steered) - b*|
 per target. Rows with no twin are nan and drop out. The per-row distance to the level's mean behaviour is a labelled
-secondary, never a verdict. Margin X per held-out level = half the behaviour step from that
-level to its nearest training level, read off the line through its bracketing training levels on unsteered dev rows
+secondary, never a verdict. Margin X per held-out level = half the behaviour step between the held-out level and its
+nearest training level; with training levels two apart that is a quarter of the gap between the two bracketing
+training levels. The step is read off the line through the bracketing training levels' unsteered dev behaviour
 (`analysis.margin`); pooled X = the mean.
 
 **The dial** (`analysis.dial_split`), what the summary and gate note lead with:

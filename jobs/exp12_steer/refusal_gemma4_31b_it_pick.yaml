@@ -64,4 +64,4 @@ params:
   cluster: template
   strata: meta.source
   bs: 8
-  sampled: {target_field: levels.measured_value}  # the first-token proxy check (A7): the pick freezes the sampled-unit margins on dev rows
+  sampled: {target_field: levels.measured_value}  # the first-token proxy check: the pick freezes the sampled-unit margins on dev rows
