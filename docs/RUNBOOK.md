@@ -481,6 +481,10 @@ and 15-30 min (one sweep each, cached); the perf owner's per-stage estimates (5 
 exp12 confirms cut 25-35% for gpu_gb 100 / 105 and the confidence / refusal confirms 15-20 min each for the sampled
 check at bs 32; ~5.5-7 min per cache check (the floor's batch-size-1 pass adds under a minute); Gate B ~35-45 min
 more per model for the day-1 fixes' grid (~16.9k more forwards, mostly the forced choice at 3 framings x 3 cues).
+Review 6 (10 Dec, ESTIMATE, not in the table yet): twins, collateral KL (96 rows x 17 suffix tokens per
+condition), the misaimed arm and the twin-scored pick add ~10-20 GPU-min per budget confirm, ~4-8 per budget pick,
+~3-8 per lists / confidence / refusal confirm and ~1-3 per pick: ~25-60 GPU-min per model, 1-2 GPU-h in all
+(INTERFACE_NOTES "[review 6: metric]"); the day-1 checks add a few kernel minutes per model.
 Big-lane GPU-hours set the wall clock; the small and CPU lanes run beside
 them and count only where they are on the critical path (the last exp11 before a pick, the last exp13 and exp14).
 Wall clock adds setup (first session ~1-1.5 h, later restarts ~10-20 min each), the pause while a confirm spec is

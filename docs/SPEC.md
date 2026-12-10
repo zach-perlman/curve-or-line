@@ -178,7 +178,8 @@ def arm_fn(fit, arm, level, lam, rng=None) -> Callable    # every arm as a lambd
 # Not fitted (pipeline.extra_arms): oracle (the true held-out centroid's span coordinates, a ceiling in the curve's
 # form), oracle_shift (the full-space centroid shift h + lam (mu_target - mu_row level), add_fn: what any edit at
 # this layer and position can do), curve_shuffled (the curve of a fit on shuffled labels, its own span, a negative
-# control); with params.scope the @scope variants, with params.source the @source variants.
+# control), misaimed (review 6: affine aimed at the neighbouring training level, the sensitivity check's mis-aimed
+# line); with params.scope the @scope variants, with params.source the @source variants.
 def replace_fn(target: np.ndarray, lam: float) -> Callable   # h' = (1 - lam) h + lam * target
 def add_fn(direction: np.ndarray, alpha: float) -> Callable  # h' = h + alpha v (oracle_shift, scope / Simplex edits)
 def offline_basis(fit) -> np.ndarray                         # the span minus u (pca[1:]): the patch test's subspace
@@ -326,22 +327,34 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
 - Geometry guards (review 4): nuisance removal inside the analysis is on (params.nuisance: budget len_approx, lists
   e = items so far); lists get the organisation test additive f(K) + g(e) vs one-hot(items left); the Gemma budget
   geometry gets the digit-free and no-budget controls too.
-- Decision (review 3, order and line side review 4): a verdict per held-out level, margin = half the behaviour step
-  from that level to its nearest training level, read off the line through its bracketing training levels (pooled:
-  their mean), frozen by the pick. Matched KL on the task rows (params.kl_axis "task"; neutral reported; "within
-  budget" when an arm is capped). Gates in order: unreached (a budget below the lambda grid: no verdict), no
-  in-between target (analysis.in_between on unsteered behaviour), edit too local (the FULL oracle edit, lambda 1,
-  cannot move behaviour by the margin: analysis.precheck), not steerable (contrast efficacy over the targets
-  reached at the budget, lower 95% bound <= 0; replaces the line side and "undetermined"; fewer than two targets
-  reached: the line side is "undetermined: steerability undefined"), and the line side ("line enough" and "line better" alike) must hit the
-  target (affine - oracle upper 90% bound below the margin, else "both miss the target"); then the positive control
-  (re-read at the rung's own primary budget, plus its planted arc called curved; else the line side becomes
-  "undetermined: positive control not passed"): Gate A's months "curve better" for confidence and refusal; for the
-  countdown rungs (budget, lists) line position on the Gemma-2-9B exp01 run (a real countdown, curved from layer 15;
-  exp13 params.positive_control {source: linepos}, review 5), since damage matching penalises curve edits and months'
-  strong circle could pass where a mild countdown bend reads "line enough". In confirmatory runs a check that could not
-  be computed (in-between test or edit-scope pre-check None) blocks the result: "undetermined: check missing" (review
-  5). Shuffled-curve sanity check per budget: if
+- Decision (review 3, order and line side review 4; metric, damage axis and gates review 6, 10 Dec 2026,
+  INTERFACE_NOTES.md "[review 6: metric]"): a verdict per held-out level, margin X = half the behaviour step from
+  that level to its nearest training level, read off the line through its bracketing training levels (pooled: their
+  mean), frozen by the pick. Headline metric (analysis.headline): budgets and lists score each steered row against
+  its own TWIN (the same transcript with the quantity rewritten so its level is the target, read unsteered:
+  tasks/twins.py), error |value - twin|, signed bias beside it; confidence and refusal score the POPULATION bias
+  |mean(steered) - b*| per target, TOST / superiority on cluster-bootstrap draws of that statistic. The old per-row
+  |value - mean target| is a labelled secondary, never a verdict. Damage: COLLATERAL KL is the primary matching axis
+  (mean over task rows after the readout token, neutral prompts and QA prompts of the per-token KL over a
+  teacher-forced continuation of the model's own unsteered reply); readout-position KL on the task rows is
+  co-primary: a verdict stands only where both axes give it, else "axes disagree" (reported per axis, not
+  conclusive); budgets per axis, "anchor" = the prompting arm's KL on that axis; an arm capped below a budget is
+  compared "within budget". The full-strength (lambda 1) comparison is reported as co-primary. Gates in order, per budget and
+  level: unreached (a budget below the lambda grid: no verdict); no in-between target (analysis.in_between on
+  unsteered behaviour); edit too local (the full oracle edit, lambda 1, cannot move behaviour by the margin:
+  analysis.precheck; or, at the matched damage, the oracle does not close the margin of the gap the unsteered rows
+  leave: analysis.oracle_closes); metric blind (the in-rung sensitivity check, analysis.sensitivity: snap, the
+  neighbouring training centroid, must score worse than the oracle, and the misaimed line, affine aimed at that
+  neighbour, worse than affine, each by the interval, lower 95% bound of the difference above 0; else no line /
+  curve verdict); not steerable (contrast efficacy over the targets reached at the budget, lower 95% bound <= 0;
+  fewer than two targets reached: the line side is "undetermined: steerability undefined"); and the line side ("line
+  enough" and "line better" alike) must hit the target (affine - oracle upper 90% bound below the margin, else "both
+  miss the target"). The old positive controls (Gate A's months for confidence and refusal; line position on the
+  Gemma-2-9B exp01 run for the countdown rungs, exp13 params.positive_control) are DESCRIPTIVE runs now, never gates
+  (params.positive_control.gate: true restores the review-5 rule). In confirmatory runs a check that could not be
+  computed (in-between test, edit-scope pre-check, oracle_closes or the sensitivity check None) blocks the result:
+  "undetermined: check missing" (review 5); a twin metric without twins or a collateral axis without collateral KL
+  raises. Shuffled-curve sanity check per budget: if
   curve_shuffled does not do worse than the curve (lower 95% bound of their error difference <= 0), that budget's
   results become "invalid: shuffled curve not worse". Discreteness is reported beside every curve verdict ("curve
   better (discrete-like)": the comparison's label; never gating). First-token proxies (p_refuse, p_abstain) are
@@ -354,10 +367,17 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   rows, against norm-matched random steps, above the floor) gates "curve better" (the curve matters = curve better
   AND sufficiency; without it "curve better (off-line part not sufficient)", not conclusive in exp14's Holm family or
   Gate D: analysis.patch_sufficiency, review 5); necessity runs on held-out-level test rows (the
-  real target prompts) and is descriptive. Holm across rungs x models in exp14 (line enough: p_equiv; line better:
+  real target prompts) and is descriptive. Curve noise (review 6, descriptive): the leave-one-training-level-out
+  test (analysis.loo_curve) reports how much better the curve than the line predicts each left-out interior
+  training centroid. Holm across rungs x models in exp14 (line enough: p_equiv; line better:
   p_line_better; curve better: p_superior) and Gate D (the line side and "curve better" are the two conclusive
-  sides). Cluster bootstrap over base transcripts within templates
+  sides; "metric blind" and "axes disagree" are neither). Cluster bootstrap over base transcripts within templates
   (budget); per-template estimates and leave-one-template-out verdicts reported. Months: dev/test split by problem.
+  Verdict flow (review 6): metric (twin / bias) -> per axis (collateral, readout KL) and budget: unreached ->
+  in-between -> edit too local (pre-check, oracle closes) -> metric blind -> not steerable -> TOST / superiority ->
+  line hits target -> shuffled curve -> sampled check -> patch sufficiency -> axes agree? -> discreteness label ->
+  Holm (exp14) -> Gate D. Day-1 checks (curveline.day1_checks, RUNBOOK) look at the spread, the KL share, the read
+  position and the proxy before the first steering run; they gate nothing.
 - Verification: VERIFIED.md cards + standalone recompute scripts (stdlib only, no repo imports) + ~10 fixed-seed
   examples per claim; job YAML with pilot history and deviations log.
 - Steered generation through HF hooks only; vLLM only for unsteered sampling (prefix caching off).

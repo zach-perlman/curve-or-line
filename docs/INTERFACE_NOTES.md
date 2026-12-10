@@ -1229,3 +1229,102 @@ simulation of the old and new rules on synthetic graded and flat effects. Letter
 - 9 Dec 2026, sanity (jobs/exp00_sanity/*.yaml, all 9): the known_facts prediction and numbers say at least 6 of 8
   (min_correct 6), as decision_rule (known_fact_top1.k >= 6) already did; they said 7. Test: test_exp_wire_a.py::
   test_exp00_known_facts_text_matches_the_rule.
+
+## [review 6: metric] (10 Dec 2026)
+
+Zach's review of the headline metric and the damage axis, approved 10 Dec 2026 "before the first confirmatory run".
+Four problems, each with a CPU test; no GPU run yet, so every cost below is an estimate to be replaced by `done.json`.
+
+- 10 Dec 2026, headline metric (analysis.headline, METRICS, METRIC_OF; pipeline params.metric). The old error,
+  readouts.target_error = per row |achieved - mean real readout at the target level|, averaged, is blind to a biased
+  line when the within-level spread is large: with SD 8X a bias of 2X raises the mean |error| by ~0.2X (folded normal;
+  day1_checks.mean_error_inflation; test_day1_checks.py::test_a_large_spread_hides_a_biased_line_from_the_mean_
+  absolute_error checks the arithmetic on simulated rows through target_error). Now, by task:
+  - "twin" (budget, lists): each steered row is scored against its own TWIN, the same transcript with the quantity
+    rewritten so its level is the target, read unsteered (tasks/twins.py, new: budget N' = k + r*, digit or word form,
+    every live block's remaining; instructed lists K' = e + left. No twin: no-budget cue, set form, conflict and
+    prompting-arm items, exhaustion lists; such rows are nan and drop out of the paired tests). pipeline.twin_values:
+    one whole-prompt forward per (target, row) with a twin; exp12 frontier.npz twin [targets, rows] + twin_target,
+    summary twins.share_with_twin. Per-row error |value - twin|, signed bias mean(value - twin) beside it. budget.py
+    and lists.py are untouched (gate_items is another worker's).
+  - "bias" (confidence, refusal): the population bias |mean(steered values) - b*| per target (b* = the table's mean
+    real readout), mean over targets; TOST / superiority run on bootstrap draws of that statistic (paired cluster
+    bootstrap over rows' clusters within strata: analysis.compare_metric / diff_ci / score_ci). No small-G t check for
+    this statistic (it is not a mean of cluster means): flagged in ci_method when G < 30; confidence / refusal
+    cluster by item, so G is in the hundreds. Sizing (exp13 sizing, the pick's size_confirm) uses the linearised
+    per-pair values (analysis.paired_values), exact at the point estimate.
+  - "row": the old metric, still the default for exp01's known curves (months, linepos), and kept everywhere as a
+    labelled secondary: arms.<arm>.error_row and secondary_row_metric.affine_vs_curve (never a verdict).
+  Every comparison, check and gate reads the metric through analysis.score / diff_ci / compare_metric (precheck,
+  hits_target, shuffled_check, steerability's fallback, median_arm, best_part, template_sensitivity,
+  prompting_minus_best, frontier). Contrast efficacy and the wrong-way share use each row's own goal (its twin) under
+  "twin". at_budget interpolates the signed deviation, so a twin error at a budget is |interpolated value - twin|.
+  The pick: the layer rule still reads the raw result (another worker owns it); its sizing and snap choice score dev
+  rows by the headline metric (pipeline.dev_eval(scored=True): twins of the dev rows at the training / held-out
+  targets, ~800 extra whole-prompt forwards per budget pick).
+- 10 Dec 2026, sensitivity gate (analysis.sensitivity; analyse_arms(checks=True), exp13 only): at each budget, pooled
+  and per level, snap (the neighbouring training centroid, curve form) must score worse than the oracle (the true
+  target centroid, same form) and misaimed (new extra arm: affine aimed at the neighbouring training level, the snap
+  neighbour the pick chose, else the nearer: pipeline.misaimed_level; added to every confirm with affine,
+  params.misaimed) must score worse than affine, each by the interval: lower 95% bound of the score difference > 0.
+  Either failing: the gated verdicts read analysis.BLIND = "metric blind" (no line / curve verdict); a missing arm
+  under strict: "undetermined: check missing". Same-form pairs on purpose: comparing with the better of affine and
+  curve would make the gate depend on the comparison it guards (a badly biased line is as far off as snap). snap and
+  misaimed against the curve are reported (sensitivity.seen), never gating. "By the interval" is read as the 95%
+  bound above 0, not above the margin; the estimate sits beside it in summary.json sensitivity for Zach's call.
+- 10 Dec 2026, damage axis (passes.Collateral, continuation_kl, swap_kl, replies; steer_eval(collateral=...);
+  pipeline.collateral_rows; analysis axis "collateral"). Readout-position KL mostly re-measures how far the readout
+  moved (day1_checks.kl_share measures how much). COLLATERAL KL = the mean over three sets of their mean per-token KL
+  (steered vs unsteered, the edit on from the read position, the reply's positions included as in steered
+  generation) over a teacher-forced continuation of the model's own unsteered greedy reply (16 tokens, cut at EOS /
+  end of turn; generate.generate_ids keeps special tokens): (i) 32 task rows spread over levels, positions AFTER the
+  readout token; (ii) 32 of the neutral decision prompts and (iii) 32 of the QA prompts (tasks/qa.py, the repo's QA
+  set), every position from the edit on. Each set counts once (analysis.collateral_axis). The prompting arm rewrites
+  the prompt, so its collateral is KL(arm prompt + reply || prompt + reply) (swap_kl; nan on QA, which carries no
+  arm words). The random directions keep the lambdas that bracket the budgets and the prompting arm's collateral KL
+  on the collateral axis too (calibrated on the first calib_rows rows of each set). exp12 frontier.npz
+  kl_coll_task [C, n] (nan off the task subset), kl_coll_neutral, kl_coll_qa; summary collateral (rows, tokens,
+  per-condition rows and suffix tokens, total suffix tokens, greedy replies) and anchor_kl_axes {task, neutral,
+  collateral}. exp13 params.axes (default [collateral, task]): budgets per axis with that axis's anchor; the gated
+  verdicts are computed on both and stand only where they agree, else analysis.AXES_DISAGREE = "axes disagree"
+  (by_axis on every gated entry, axis_verdict = the primary's; Holm flags off; analysis.combine_axes); summary
+  heldout = primary axis (combined), heldout_axes = the co-primary's own analysis. Full strength (lambda 1, KL
+  unmatched) is co-primary: heldout.by_budget.full_strength (analyse_arms(full=True), at_lam / arms_at(lam=1)).
+  A confirmatory exp13 on a steer run without twins (metric twin) or collateral KL (axis collateral) raises; a
+  non-confirmatory one falls back with a note (summary notes).
+- 10 Dec 2026, oracle closes the gap at the matched damage (analysis.oracle_closes; gate_verdict closes=): at each
+  budget (pooled; per level at that level's margin) the lower 95% bound of score(unsteered) - score(oracle) must
+  exceed the margin X, else "edit too local". The lambda-1 pre-check stays. Gate order now: unreached, no in-between
+  target, edit too local (pre-check or oracle_closes), metric blind, not steerable, the line side needs hits_target;
+  then shuffled curve, sampled check, patch sufficiency as before; then axis agreement.
+- 10 Dec 2026, positive control (analysis.positive_control(..., gate=False)): the exp01 months / linepos control is
+  DESCRIPTIVE by default (role "descriptive (review 6: never gating)"); exp13 params.positive_control.gate: true
+  restores the old gate. The sensitivity check above replaces it as the gate. lanes' preflight still waits for the
+  control's exp01 run (unchanged; it is still reported).
+- 10 Dec 2026, curve noise (analysis.loo_curve; exp12 loo_curve.json, summary loo_curve; exp13 summary loo_curve and a
+  gate-note line): each interior training level left out in turn, steer.fit on the rest (span dimension frozen by
+  the pick), q's centroid predicted by the curve and by the line (the same PCHIP step on u; the curve adds the
+  natural spline off u), squared distances to the real centroid minus its sampling noise; relative gain 1 - sum
+  d_curve^2 / sum d_line^2 with a cluster-bootstrap 95% interval (200 resamples, every fit redone; within levels
+  when clusters are nested in them). Descriptive: a spline through noise predicts left-out levels worse (gain < 0).
+  CPU, ~1-3 min at d = 5120 and ~1000 fit rows, inside the confirm job.
+- 10 Dec 2026, day-1 check helpers (curveline.day1_checks; RUNBOOK "Day-1 checks"): level_spread (within-level SD vs
+  X per held-out level and the error rise a 2X bias causes), kl_share (KL at the readout token vs the reply's
+  tokens), centroid_shifts + patch_sweep (the centroid shift at one position at a time over the last 8 tokens),
+  sampled_agreement (first-token p_call vs 8 sampled replies: same-quantity and behaviour agreement).
+- Cost (ESTIMATES, not measured): per condition the collateral axis adds 96 rows x 17 suffix tokens on the prompt
+  cache (vs ~460 one-token rows now); the random calibration ~600 families x 48 rows x 17 tokens; one 16-token greedy
+  reply per collateral row; twins one whole-prompt forward per (target, row) (budget confirm ~900 at ~1.5k tokens,
+  budget pick ~800); misaimed +10 conditions per target. Budget confirm +10-20 GPU-min, budget pick +4-8, lists /
+  confidence / refusal confirms +3-8 each (short prompts, no twins for the bias rungs), their picks +1-3: about 25-60
+  GPU-min per model, 1-2 GPU-h over both models (~$4-8 at $3.50-4.00/h). Replace with done.json seconds.
+- Not changed (other owners): readouts.tool_name_follow, confidence / refusal binning, the sampled-check rule (A7's
+  sampled_override still compares per-row |sampled rate - target|, not the population bias: OPEN for Zach),
+  discreteness, stats.py internals, the layer pick's rule, box.sh / check_cache. readouts.target_error is unchanged
+  (it is the secondary). No job spec was edited: the new arm, collateral axis and metric are defaults (pipeline
+  DEFAULTS; exp13 DEFAULTS axes, positive_control.gate), so approved specs change behaviour without an edit: a dated
+  `deviations` note on any spec Zach has already approved is his call.
+- Tests: test_twins.py (each twin equals the builder's rendering at the target), test_metric.py (the twin metric sees
+  a 2X bias the old metric calls "line enough"; population bias; metric blind; oracle closes; the collateral axis;
+  axis agreement; LOO on planted line / arc; steer_eval's collateral KL on the tiny Qwen3.5; misaimed_level),
+  test_day1_checks.py, and the review-6 outputs asserted in test_exp_wire_b.py's budget and confidence chains.

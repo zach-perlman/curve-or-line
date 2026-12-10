@@ -19,8 +19,8 @@ Controls (random, unsteered, prompting vs affine; chord, snap, curve_shuffled, o
 oracle; snap vs oracle) are labelled "<y> beats <x>" / "equivalent". Holm across params.family on the pooled verdicts
 (line enough: p_equiv; line better: p_line_better; curve better: p_superior). Positive control
 (params.positive_control = {source, run}: an exp01 run and its task, review 5): pipeline.controls_at re-reads that
-run's `source` comparison at THIS rung's primary budget; the line side stands only if it reads "curve better" there
-and its planted arc is curved. source "months": Gate A's months on the model's own exp01 run (confidence, refusal);
+run's `source` comparison at THIS rung's primary budget (review 6: reported, DESCRIPTIVE; with positive_control.gate
+true the review-5 rule: the line side stands only if it reads "curve better" there and its planted arc is curved). source "months": Gate A's months on the model's own exp01 run (confidence, refusal);
 "linepos": line position on the Gemma-2-9B exp01 run (a real countdown, curved from layer 15), for the countdown
 rungs (budget, lists), since damage matching penalises curve edits and months' strong circle could pass where a
 mild countdown bend would read "line enough". Patch sufficiency (review 5): "curve
