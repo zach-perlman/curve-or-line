@@ -62,6 +62,15 @@ included; summary crossfit gives the sizes per fold; the reported fit (summary f
 exp13 reads "curve's gain is magnitude" off it), and a twinned harvest's twins are read off its own rows
 (twin_values).
 
+Review 9 (controls; descriptive except the prompting arm's aim). The pick aims the prompting arm by the readout the
+dial scores, on dev rows: the budget note's phrasing among budget.ARM_NOTES (pipeline.aim_phrasing, params
+prompt_phrasing "pick"; the confirm takes chosen_layer.json's) and a ladder rule's rung per held-out bin
+(pipeline.aim_rungs, params.prompt_aim "readout"; the ladder's own mapping kept as by_ladder); and reports read vs
+write directions at the chosen layer (pipeline.read_write: cos(u, the readout's unembedding contrast) and ridge
+probes). The confirm adds the random_pc arm (params.random_pc_dirs; steer.RANDOM_PC), the patch test's inside_pc8
+null, and the passes of curveline.descriptive: steered generation for budgets (steered_generation.json) and the
+confidence -> refusal cross-talk (crosstalk.json, first-token p_refuse only); exp13 reads them (curveline.controls).
+
 Writes self_test.json and, for pick: chosen_layer.json, pick.json, layer_rule.html/.json, summary.json; for confirm /
 explore: frontier.npz (all conditions x rows), per_item.jsonl, neutral_kl.jsonl, table.json, patching.json,
 loo_curve.json, examples.jsonl + examples.html (fixed-seed rows, chosen before any result), summary.json, then

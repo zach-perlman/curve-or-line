@@ -43,6 +43,8 @@ deviations:
     note: "Review 7 (method): defaults changed without a spec edit: the fit's level-slope direction (params.direction slope; the median split reported as a cosine), cross-fitted curve knots (curve_fit crossfit), base fixed effects on the twinned instructed lists and items so far e regressed out of the un-twinned exhaustion lists (fit_fe / fit_nuisance task); the test rows steered are whole lists (meta.base), never in the fit; the affine_norm arm (params.affine_norm true, descriptive)."
   - date: 2026-12-11
     note: "Review 8 (verdict): a default changed without a spec edit: the steering fit is two-fold cross-fitted by base: each half of the steered bases is scored by arms fitted on every other training row of the pool (pick: the dev rows; confirm: params.fit_on), the other half's included, and no base is in both a fit and the rows it scores."
+  - date: 2026-12-10
+    note: "Review 9 (controls), written before any confirmatory number: defaults changed without a spec edit: the random_pc arm (params.random_pc_dirs 10: a random direction in the top 8 activation PCs of the training rows, u projected out, on affine's schedule, read at affine's KL budget; reported by exp13 controls beside random, never gating) and the patch test's inside_pc8 null (descriptive, not in beyond_random)."
 params:
   stage: confirm
   pick: results/exp12_steer/*_steer_lists_gemma4_31b_it_pick

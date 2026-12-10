@@ -43,7 +43,7 @@ GEN_SEED = 900  # episodes are seeded ctx.seed + 900 (the sampled continuations:
 CROSS_SEED = 77  # crosstalk: the random control direction's seed offset
 # smoke runs shrink these passes here, not through pipeline.SMOKE, so a spec's null stays null (pipeline's
 # SMOKE_COLLATERAL pattern)
-SMOKE_GEN = {"rows": 4, "n": 2, "max_new_tokens": 8, "episodes": 2, "extra_steps": 1}
+SMOKE_GEN = {"rows": 4, "n": 2, "max_new_tokens": 8, "episodes": 2, "extra_steps": 1, "bs": 8}
 SMOKE_CROSS = {"n": 4}
 TRANSFER = ("forced-choice rows: the forced question is dropped so the agent can act; the edit fitted at the "
             "question's read is applied at the decision read (a transfer)")  # fmt: skip

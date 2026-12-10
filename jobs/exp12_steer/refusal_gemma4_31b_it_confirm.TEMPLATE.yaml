@@ -43,6 +43,8 @@ deviations:
     note: "Review 6 (metric): defaults changed without a spec edit: the headline metric (params.metric null: bias for refusal), the misaimed arm (params.misaimed true, the in-rung sensitivity check) and collateral KL over teacher-forced replies on task, neutral and QA rows (params.collateral)."
   - date: 2026-12-10
     note: "Review 7 (method): defaults changed without a spec edit: the fit's level-slope direction (params.direction slope; the median split reported as a cosine), cross-fitted curve knots (curve_fit crossfit), source and category fixed effects (stratum means removed before the centroids) (fit_fe / fit_nuisance task); the affine_norm arm (params.affine_norm true, descriptive)."
+  - date: 2026-12-10
+    note: "Review 9 (controls), written before any confirmatory number: defaults changed without a spec edit: the random_pc arm (params.random_pc_dirs 10: a random direction in the top 8 activation PCs of the training rows, u projected out, on affine's schedule, read at affine's KL budget; reported by exp13 controls beside random, never gating) and the patch test's inside_pc8 null (descriptive, not in beyond_random)."
 params:
   stage: confirm
   pick: results/exp12_steer/*_steer_refusal_gemma4_31b_it_pick

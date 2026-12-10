@@ -212,6 +212,7 @@ DEFAULTS: dict[str, Any] = {
         "max_new_tokens": 96,
         "episodes": 50,
         "extra_steps": 3,
+        "bs": 32,  # generation batch (the sampled check runs bs 32 on the H200); smoke runs: 8
     },
     "crosstalk": {"n": 64, "from": None, "path": None, "cache_dir": "data/raw"},
     # the layer rule's KL (review 6): "anchor" = the prompting arm's KL on dev rows (dev_anchor), else PICK_FALLBACK_KL;
