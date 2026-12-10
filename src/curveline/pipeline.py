@@ -163,6 +163,9 @@ DEFAULTS: dict[str, Any] = {
     "period": None,
     "arms": ["prompting", "random", "affine", "curve", "chord", "snap", "oracle", "oracle_shift", "curve_shuffled"],
     "random_dirs": 10,  # the random arm's directions; analysis uses the median direction (by mean error)
+    # review 9: the confirm adds random_pc (a random direction in the top 8 activation PCs, u projected out, affine's
+    # schedule, read at affine's KL budget: steer.arm_fn), this many directions (0: off); exp13 reports it beside random
+    "random_pc_dirs": 10,
     "calib_rows": 16,  # rows (of the KL axis) on which each random direction's lambdas are calibrated to the budgets
     # natural-variation rungs: {target bin: ladder rung} of the prompting arm (else the target), or (review 6, pick
     # specs) a rule {from: an exp07 / exp08 ladder run} the pick resolves and freezes (resolve_prompt_rungs)
@@ -246,6 +249,7 @@ SMOKE: dict[str, Any] = {
     "n_patch": 6,
     "n_random": 1,
     "random_dirs": 2,
+    "random_pc_dirs": 1,
     "random_lams": [4.0],
     "qa_items": 4,
     "discreteness": {"rows": 2, "per_step": 1, "n_random": 1},
@@ -1699,7 +1703,8 @@ def confirm(
     names the pool ("all": every training row; "dev": the dev bases' training rows only, where there is nothing to
     cross), each half of the evaluated bases is scored by arms (scope and source fits, the shuffled curve and every
     extra arm included) fitted on the pool minus that half's bases; "fits" / "fit_masks" / "fold" in the output,
-    "fit" / "fit_mask" fold 0's (the reported fit), "crossfit" the sizes per fold."""
+    "fit" / "fit_mask" fold 0's (the reported fit), "crossfit" the sizes per fold. Review 9: random_pc joins the arms
+    (params.random_pc_dirs directions; a second null beside random, exp13 controls)."""
     p = ctx.p
     s = h.split
     idx, rows, ros = _eval_rows(ctx, h, s["test"] & s["train"], p["n_eval"], ctx.seed)
@@ -1735,7 +1740,8 @@ def confirm(
                 x["range"] = rng_
     mis = ("misaimed",) if p["misaimed"] and "affine" in p["arms"] and "misaimed" not in p["arms"] else ()
     nrm = ("affine_norm",) if p["affine_norm"] and "affine" in p["arms"] and "affine_norm" not in p["arms"] else ()
-    arms = [*p["arms"], *mis, *nrm, *(SCOPE_ARMS if scope else ()), *(SOURCE_ARMS if source else ())]
+    rpc = (steer.RANDOM_PC,) if p["random_pc_dirs"] and "affine" in p["arms"] and "random_pc" not in p["arms"] else ()
+    arms = [*p["arms"], *mis, *nrm, *rpc, *(SCOPE_ARMS if scope else ()), *(SOURCE_ARMS if source else ())]
     snap_f = None if snap is None else {float(k): v for k, v in snap.items()}
     extras = [
         extra_arms(ctx, h, f, layer, mk, targets, rows=rows, snap=snap_f, source=sources[k],
@@ -1763,6 +1769,7 @@ def confirm(
         fold=fold,
         snap=snap_f,
         random_dirs=p["random_dirs"],
+        random_pc_dirs=int(p["random_pc_dirs"] or 0),
         random_lams=p["random_lams"],
         budgets=budgets,
         anchor_targets=held,

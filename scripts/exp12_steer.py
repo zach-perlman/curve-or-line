@@ -78,7 +78,7 @@ from typing import Any
 
 import numpy as np
 
-from curveline import analysis, io, models, pages, passes, pipeline, plotting, report
+from curveline import analysis, controls, io, models, pages, passes, pipeline, plotting, report
 from curveline.run import JobSpec, export_numbers, get_logger, mark_local_only, write_numbers
 from curveline.tasks.base import read_items
 
@@ -383,6 +383,7 @@ def run_confirm(
         "source": out["source"],
         "random_dirs": p["random_dirs"],
         "random_lams": {d: sorted({float(x) for x in res["lam"][res["arm"] == d]}) for d in analysis.random_dirs(res)},
+        "random_pc_lams": {d: sorted({float(x) for x in res["lam"][res["arm"] == d]}) for d in controls.pc_dirs(res)},
         "prompt_rungs": p["prompt_rungs"],
         "qa_items": len(res["qa_row"]),
         "finite_readouts": finite_readouts(res),

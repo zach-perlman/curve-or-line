@@ -39,7 +39,9 @@ __all__ = [
     "ARMS",
     "CURVE_FITS",
     "DIRECTIONS",
+    "PC_NULL_K",
     "POINTS",
+    "RANDOM_PC",
     "SPAN_ARMS",
     "Fit",
     "Unidentified",
@@ -57,6 +59,7 @@ __all__ = [
     "norm_at",
     "norm_fn",
     "offline_basis",
+    "pc_direction",
     "project_fn",
     "random_direction",
     "random_norm",
@@ -72,6 +75,11 @@ ARMS = ("random", "affine", "curve", "chord", "snap")
 # target points (target); the random point is validate_geometry's null, the random ARM is a projection (arm_fn)
 POINTS = ("line_point", "curve", "chord", "snap_lo", "snap_hi", "random")
 SPAN_ARMS = ("curve", "chord", "snap_lo", "snap_hi")  # projection form on the centroids' PCA span (span_fn)
+# review 9: a second null for the line (params.random_pc_dirs): a random direction in the span of the top PC_NULL_K
+# activation PCs of the training rows (u projected out), on affine's schedule, read at affine's KL budget (arm_fn);
+# not in ARMS: it runs as random_pc_0 .. like random (passes.steer_eval)
+RANDOM_PC = "random_pc"
+PC_NULL_K = 8
 # review 7: the line direction u. "slope" (primary): the least-squares slope of the centroids on the level value,
 # u ∝ sum_l w_l (l - lbar_w)(mu_l - mubar_w), w_l = rows per level (the row-level least-squares slope of the
 # activations on the level; equal weights when the levels are balanced, as twins are), so every level enters and far
@@ -639,18 +647,39 @@ def norm_fn(fit: Fit, level: float, lam: float, source: float | None = None) -> 
     return fn
 
 
+def pc_direction(fit: Fit, rng: int | np.random.Generator, k: int = PC_NULL_K) -> np.ndarray:
+    """Review 9 (the random_pc null): a seeded random unit vector (d,) drawn uniformly from the part of the span of
+    the top k activation PCs of the training rows (fit.act_pcs[:k], orthonormal) orthogonal to u: an in-distribution,
+    high-variance direction that is not the line's. Raises when there are no PCs or no room orthogonal to u."""
+    P = np.asarray(fit.act_pcs[:k], float)
+    if len(P) == 0:
+        raise ValueError("random_pc needs the training rows' activation PCs (fit.act_pcs is empty)")
+    a = P @ np.asarray(fit.direction, float)  # u's coordinates on the PCs: the coefficients c with c·a = 0 are u⊥
+    _, s, Vt = np.linalg.svd(a[None, :], full_matrices=True)
+    room = Vt[int(np.sum(s > 1e-10)) :]
+    if len(room) == 0:
+        raise ValueError("no activation-PC direction orthogonal to u for random_pc")
+    v = (np.random.default_rng(rng).standard_normal(len(room)) @ room) @ P
+    return v / np.linalg.norm(v)
+
+
 def arm_fn(fit: Fit, arm: str, level: float, lam: float, rng: int | np.random.Generator | None = None) -> Edit:
     """The edit of a λ-indexed arm steering toward `level`: affine -> project_fn(u, affine_coord(level), lam); random
     -> the same along a seeded random unit v, project_fn(v, ref·v + ref_step(level), lam) (affine's reference and step
-    schedule, another direction); the SPAN_ARMS -> span_fn(span, their point, lam) (only the span coordinates move)."""
+    schedule, another direction); random_pc (review 9, RANDOM_PC) -> the same along pc_direction (a random direction
+    in the top PC_NULL_K activation PCs, u projected out), compared with affine at the same KL budget (analysis reads
+    every arm at the budget: KL-matched, not norm-matched); the SPAN_ARMS -> span_fn(span, their point, lam) (only the
+    span coordinates move)."""
     if arm == "affine":
         return project_fn(fit.direction, affine_coord(fit, level), lam)
-    if arm == "random":
-        v = _unit(rng, len(fit.mean))
+    if arm in ("random", RANDOM_PC):
+        if rng is None:
+            raise ValueError(f"the {arm} arm needs rng (an int seed or np.random.Generator)")
+        v = _unit(rng, len(fit.mean)) if arm == "random" else pc_direction(fit, rng)
         return project_fn(v, float(fit.ref @ v) + ref_step(fit, level), lam)
     if arm in SPAN_ARMS:
         return span_fn(fit.pca, target(fit, arm, level), lam)
-    raise ValueError(f"arm must be one of {ARMS} (snap as snap_lo / snap_hi), got {arm!r}")
+    raise ValueError(f"arm must be one of {ARMS} or {RANDOM_PC} (snap as snap_lo / snap_hi), got {arm!r}")
 
 
 def geometric_error(
@@ -772,12 +801,19 @@ def matched_fn(basis: ArrayLike, point: ArrayLike, direction: ArrayLike) -> Edit
 def random_direction(fit: Fit, rng: int | np.random.Generator, where: str = "outside") -> np.ndarray:
     """Seeded random unit vector (d,) orthogonal to the centroids' span and the curve's span: inside the top activation
     PCs of the training rows (fit.act_pcs, 'inside': in their intersection with that complement) or orthogonal to them
-    too ('outside'); the patch test's norm-matched control."""
+    too ('outside'); review 9, 'inside_pc8': a random direction in the top PC_NULL_K PCs (the random_pc arm's space)
+    with the spans projected out (their strict intersection is usually empty: the spans can have more dimensions than
+    8 PCs); the patch test's norm-matched control."""
     g = np.random.default_rng(rng)
     _, s, Vt = np.linalg.svd(fit.centroids - fit.mean, full_matrices=False)
     span = np.linalg.qr(np.vstack([Vt[s > s[0] * 1e-10], fit.pca]).T)[0].T  # orthonormal; contains u
     P = fit.act_pcs
-    if where == "inside":  # orthonormal basis of span(P) ∩ span⊥ = P^T null(span P^T)
+    if where == "inside_pc8":
+        if len(P) == 0:
+            raise ValueError("no activation PCs for an 'inside_pc8' direction")
+        a = g.standard_normal(len(P[:PC_NULL_K])) @ P[:PC_NULL_K]
+        a = a - (a @ span.T) @ span
+    elif where == "inside":  # orthonormal basis of span(P) ∩ span⊥ = P^T null(span P^T)
         if len(P) == 0:
             raise ValueError("no activation PCs for an 'inside' direction")
         _, sc, Wt = np.linalg.svd(span @ P.T, full_matrices=True)
@@ -790,7 +826,7 @@ def random_direction(fit: Fit, rng: int | np.random.Generator, where: str = "out
         a = g.standard_normal(len(fit.mean))
         a = a - (a @ Q.T) @ Q
     else:
-        raise ValueError(f"where must be 'inside' or 'outside', got {where!r}")
+        raise ValueError(f"where must be 'inside', 'inside_pc8' or 'outside', got {where!r}")
     norm = float(np.linalg.norm(a))
     if norm < 1e-10:
         raise ValueError(f"no room for a random direction {where} the activation PCs")

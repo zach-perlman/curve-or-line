@@ -857,6 +857,34 @@ def test_random_arm_is_calibrated_per_direction_and_target():
             assert not np.allclose(res["value"][top[0]], res["value"][top[1]])  # a different edit per level
 
 
+def test_random_pc_runs_beside_random_calibrated_alike_and_the_patch_test_reports_its_null():
+    """Review 9: random_pc runs as random_pc_0 .. with its own seeds, at the calibrated lambdas like random; random's
+    directions stay random_0 ..; the patch test reports the inside_pc8 null, outside beyond_random."""
+    from curveline import controls
+
+    model, tok = tiny.model("llama"), tiny.tokenizer("qwen")
+    items = _budget_items(6)
+    rows = prompts.make_rows(tok, QWEN, items, read="decision")
+    ros = [readouts.for_item(tok, QWEN, it, "p_call") for it in items]
+    nrows = prompts.neutral_rows(tok, QWEN, prompts.neutral_items(QWEN, 4), positions=1)
+    acts = passes.harvest(model, tok, rows, [1], {})[0][1]
+    fit = analysis.fit_arms(acts, prompts.levels_of(rows), None, k_pca=2)
+    table = readouts.behaviour_table(np.linspace(0, 1, len(rows)), prompts.levels_of(rows))
+    lams = [0.001, 0.01, 0.1, 0.5, 1.0]
+    res = passes.steer_eval(model, tok, layer=1, fit=fit, rows=rows, ros=ros, neutral=nrows, targets=[1.0],
+                            arms=["random", "random_pc", "affine"], lams=lams, table=table, random_dirs=1,
+                            random_pc_dirs=2, budgets=[1e-3], calib_rows=3, bs=4)  # fmt: skip
+    assert analysis.random_dirs(res) == ["random_0"] and controls.pc_dirs(res) == ["random_pc_0", "random_pc_1"]
+    for d in ("random_pc_0", "random_pc_1"):
+        assert 0 < ((res["arm"] == d) & (res["target"] == 1.0)).sum() < len(lams)  # only the calibrated lambdas
+    top = [(res["arm"] == d) & (res["lam"] == 1.0) for d in ("random_pc_0", "random_pc_1")]
+    if all(x.any() for x in top):
+        assert not np.allclose(res["value"][top[0]], res["value"][top[1]])  # two directions
+    pat = passes.patching(model, tok, layer=1, fit=fit, rows=rows, ros=ros, targets=[1.0],
+                          target_acts={1.0: acts.mean(0)}, table=table, floor=0.0, n_random=1, n_boot=50, bs=3)  # fmt: skip
+    assert "random_inside_pc8" in pat["sufficiency"] and set(pat["descriptive_nulls"]) == {"inside_pc8"}
+
+
 def test_headline_bounds_take_the_curves_projection_form():
     """Round 3: oracle (the true held-out centroid) and curve_shuffled (a curve fitted on shuffled labels) move only
     the coordinates of their fit's PCA span, like the headline curve."""

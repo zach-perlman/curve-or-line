@@ -420,9 +420,11 @@ def compare_metric(
 def _kl_axis(res: dict[str, Any], c: int | np.integer, axis: str) -> float:
     """Mean KL of condition c on the axis rows; rows an arm did not edit (nan: pipeline.mask_source) are left out.
     "collateral" (review 6): the mean over the task, neutral and QA sets of their per-token KL over teacher-forced
-    replies (res kl_coll_*: collateral_axis); nan when the run measured none."""
-    if axis == "collateral":
-        return collateral_axis([res[f"kl_coll_{k}"][c] for k in COLLATERAL_SETS if f"kl_coll_{k}" in res])
+    replies (res kl_coll_*: collateral_axis); nan when the run measured none. Review 9: "collateral:<set>+<set>" the
+    same over the named sets only (controls.vs_prompting_same_rows: the sets line and prompting both have)."""
+    if axis == "collateral" or axis.startswith("collateral:"):
+        sets = COLLATERAL_SETS if axis == "collateral" else tuple(axis.split(":", 1)[1].split("+"))
+        return collateral_axis([res[f"kl_coll_{k}"][c] for k in sets if f"kl_coll_{k}" in res])
     kl = np.asarray(res["kl_neutral"][c] if axis == "neutral" else res["kl_task"][c], float)
     kl = kl[np.isfinite(kl)]
     return float(kl.mean()) if len(kl) else math.nan
@@ -1209,8 +1211,9 @@ def template_sensitivity(a: dict[str, Any], b: dict[str, Any], sesoi: float, *, 
 
 
 def random_dirs(res: dict[str, Any]) -> list[str]:
-    """The random arm's directions in `res` (random_0, random_1, ...)."""
-    return sorted((a for a in set(res["arm"].tolist()) if a.startswith("random_")), key=lambda a: int(a[7:]))
+    """The random arm's directions in `res` (random_0, random_1, ...; review 9's random_pc_0 .. are not among them)."""
+    dirs = (a for a in set(res["arm"].tolist()) if a.startswith("random_") and a[7:].isdigit())
+    return sorted(dirs, key=lambda a: int(a[7:]))
 
 
 def median_arm(ms: Sequence[dict[str, Any]]) -> dict[str, Any]:
