@@ -44,7 +44,7 @@ def gate_note(
     dumbest: Sequence[tuple[str, str]],
     extra: str = "",
 ) -> str:
-    """Markdown gate-note draft (docs/EXPERIMENTS.md): numbers with n and CI (each line names its summary.json key),
+    """Markdown gate-note draft (docs/SPEC.md, "Experiment scripts"): numbers with n and CI (each line names its summary.json key),
     one figure, the pre-registered rule applied mechanically, and the three dumbest ways it could be wrong."""
     lines = [
         f"# Gate note draft: {title}",

@@ -135,7 +135,8 @@ def test_every_relative_markdown_link_resolves(doc):
 
 
 def test_no_doc_or_code_points_at_the_pre_history_paths():
-    names = ("INTERFACE_NOTES.md", "research_report.md")  # split so this file does not match itself
+    # split so this file does not match itself; EXPERIMENTS and the style digest moved to history/ on 10 Dec too
+    names = ("INTERFACE_NOTES.md", "research_report.md", "EXPERIMENTS.md", "style_digest.md")
     old = [prefix + name for name in names for prefix in ("docs/", "](")]
     files = [*_markdown(), ROOT / "Makefile", *(ROOT / "src").rglob("*.py"), *(ROOT / "scripts").glob("*")]
     files += [*(ROOT / "jobs").rglob("*.yaml"), *(ROOT / "configs").rglob("*.yaml"), *(ROOT / "tests").glob("*.py")]

@@ -1,3 +1,6 @@
+> **History, frozen on 10 Dec 2026:** the style digest the repo's conventions were drawn from (3 Dec), kept as written; do not edit.
+> The conventions in force: AGENTS.md and SPEC.md ("Principles", "Tooling").
+
 # Style digest: bridge-jspace (BJ) -> curveline
 
 Sources: bridge-jspace (HEAD 42794188; history to 30 Oct) and curveline.

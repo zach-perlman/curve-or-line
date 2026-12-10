@@ -6,51 +6,26 @@ Where it can't, is the quantity curved, and does steering along the curve fix it
 
 Solo project by Zach Perlman. Status: code written and tested on CPU (tiny random models); no GPU results yet.
 
-**Start here: [docs/PIPELINE.md](docs/PIPELINE.md)**, the whole pipeline on one page (stages, arms, phases). The
-current design: [docs/SPEC.md](docs/SPEC.md). Commands, gates and the one cost table: [docs/RUNBOOK.md](docs/RUNBOOK.md).
+## Which doc for what
+Pick your purpose and read down its list in order. Times are rough reading times.
 
-## Quick start
-```bash
-uv sync && make check          # ruff, pyright, unit tests (CPU, no network)
-make dryrun                    # step 0 on a cheap CUDA-13 GPU (~$2): setup, tests, vLLM, pins, the lanes runner
-                               # then commit + push configs/revisions.json (the pins)
-make day1                      # on the H200 (driver >= 580, 300 GB disk): setup, then sanity, the cache checks,
-                               # Gate B and the day-1 quick jobs side by side through the lanes runner in tmux
-make lanes PLAN=configs/plans/<plan>.yaml   # each later session (week1 + the lead's budget_pilot, its budget_confirm,
-                                            # lists, rung2, replication + the replica's budget chain); several plans
-                                            # merge: PLAN="a.yaml b.yaml"; ARGS=--skip-done resumes
-make check-cache MODEL=<key>                # the prompt-cache box check, before any exp12 job on that model
-make run JOB=jobs/<exp>/<id>.yaml           # one job alone
-```
-Jobs share the one GPU by their declared `gpu_gb`: a big-model lane (Qwen3.6-27B, Gemma-4-31B-it, one at a time), a
-small-model lane beside it, and a CPU lane for geometry and analysis; models download in the background
-(configs/prefetch.txt) while the first jobs run. Phase 1 is budgets and confidence on Qwen3.6-27B; phase 2 is lists,
-refusal, the Gemma replication and the cross-rung summary (docs/PIPELINE.md, "Phases"). GPU hours and money, phase-1
-subtotal included: the "Time and cost" table in [docs/RUNBOOK.md](docs/RUNBOOK.md), the single source for cost.
+| Purpose | Read, in order | Time |
+| --- | --- | --- |
+| (a) The question in 30 minutes | 1. this page, the paragraph above; 2. [PIPELINE](docs/PIPELINE.md) "The idea, bottom-up" and its word list; 3. PIPELINE "What exp13 answers" and "The arms"; 4. [SPEC](docs/SPEC.md) "Current state at a glance"; 5. [DECISIONS](docs/DECISIONS.md), the review 8 lines | 30 min |
+| (b) The pipeline end to end | 1. PIPELINE "The flow" and stages 1-8; 2. PIPELINE "Phases"; 3. [RUNBOOK](docs/RUNBOOK.md) "Sessions in detail"; 4. the first lines of `configs/plans/*.yaml`; 5. SPEC "Layout and ownership" and "Experiment scripts" | 45 min |
+| (c) Run day 1 | 1. RUNBOOK "The path" (the off-repo pieces, W0, Day 1); 2. RUNBOOK "Reading day 1"; 3. RUNBOOK "Sign-offs"; 4. the header of `scripts/box.sh`; 5. `configs/plans/day1.yaml` and `day1_gemma.yaml`; 6. RUNBOOK "Day-1 checks" | 40 min, then 4.3-6.5 h on the box |
+| (d) How a verdict is reached, down to the code | 1. PIPELINE "What exp13 answers"; 2. SPEC "Decision" (under "Decisions already made"); 3. `src/curveline/analysis.py`: `dial`, `combine_dial`, `explanation`, `sensitivity`, `precheck`, `oracle_closes`, `hits_target`, `margin`, `in_between`; 4. `src/curveline/stats.py`: `decide`, `tost`, `cluster_bootstrap`; 5. `scripts/exp13_analyze.py`; 6. `tests/test_known_truth.py` (worlds whose answer is known) | 2 h |
+| (e) Verify a result yourself | 1. [VERIFIED](VERIFIED.md) "How to read" and "How to add a card"; 2. [verification/README.md](verification/README.md) (the rules and the script template); 3. the run's job spec: `decision_rule`, `deviations`; 4. the run dir: `manifest.json`, `summary.json`, `gate_note.md`, `examples.html`; 5. [AGENTS](AGENTS.md) "Report format" and "Evidence norms" | 1 h per card |
+| (f) Change or add an arm or a rung | 1. PIPELINE "The arms"; 2. SPEC "steer.py", "tasks/base.py" and the "Arms" decision; 3. `src/curveline/steer.py` (`ARMS`, `arm_fn`) and `pipeline.extra_arms`; 4. one spec chain, e.g. `jobs/exp12_steer/budget_qwen36_pick.yaml`, and `tests/test_spec_twins.py`; 5. AGENTS "Experiments"; 6. `tests/test_known_truth.py` (add a world), then one line in DECISIONS | 1.5 h |
 
-## Layout
-```
-src/curveline/      library: models, chat (thinking off), hooks (block-output edits in fp32), generate, cache
-                    (prompt cache: one prefill, every condition as a suffix forward), readouts, agent (tool loop),
-                    sample (vLLM, unsteered only), geometry, steer (arms: random, affine, curve, chord, snap), stats,
-                    pipeline (stages) with prompts / passes / analysis / report,
-                    run (job specs, manifests), lanes + gpu (jobs side by side on one GPU), pages (raw-example
-                    pages, explorers), plotting (Plotly)
-src/curveline/tasks budget, lists, confidence, refusal, linepos, months, neutral, qa (held-out QA for capability
-                    damage); length and abc are parked
-scripts/expNN_*.py  one experiment each: main(spec, run_dir) (exp00-exp14); check_cache.py (box check of the cache)
-jobs/<exp>/*.yaml   job specs: pre-registered ones are committed before the run; `explore: true` ones run from any
-                    tree into runs/explore/ and are never confirmatory
-configs/            prefetch.txt (download lists per session), plans/ (lanes plans), revisions.json (model pins)
-configs/plans/      phase 1: dryrun, day1, week1, budget_pilot_qwen36, budget_confirm_qwen36, rung2 and rung2_confirm
-                    (their confidence jobs); phase 2: lists, lists_confirm, rung2 and rung2_confirm (their refusal
-                    jobs), replication, replication_confirm, budget_*_gemma4_31b_it (each file's first line says so)
-tests/              CPU tests on tiny models built from configs; `model` tests run on the box
-docs/               PIPELINE (the one-page map: start here), SPEC (the current design), RUNBOOK (commands, the cost
-                    table), EXPERIMENTS, DECISIONS, LOG, LESSONS; history/ (INTERFACE_NOTES and the research report,
-                    frozen 10 Dec: how the design got here)
-VERIFIED.md         claims a human has recomputed (empty until the first gate)
-```
+You can skip the Gemma-4-31B-it job specs: `tests/test_spec_twins.py` checks that each mirrors its Qwen3.6-27B twin
+apart from a listed set of keys (GPU memory, the question's model wording, Gemma's layer count, ...).
+
+Records: [DECISIONS](docs/DECISIONS.md) (one line per decision), [LOG](docs/LOG.md) (dated research log),
+[LESSONS](docs/LESSONS.md) (one line per past mistake), [RELEASE](RELEASE.md) (what may be released).
+`docs/history/` is frozen (INTERFACE_NOTES, the research report, the old EXPERIMENTS wiring spec, the style digest):
+how the design got here; where it differs from SPEC, SPEC wins. GPU hours and money: the RUNBOOK's "Time and cost"
+table, the single source for cost.
 
 ## Rules
 Agents and humans follow [AGENTS.md](AGENTS.md): manifest before every run, results never overwritten, approved

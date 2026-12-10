@@ -4,6 +4,15 @@ Dated entries, newest first: what was decided, run or learned, and what is still
 rests on. Decisions also go to [DECISIONS.md](DECISIONS.md), lessons to [LESSONS.md](LESSONS.md). Numbers stay in run
 files: quote the file and key, never the number.
 
+## 2026-12-10, evening (docs: one launch path, slim day 1)
+**Decided:** three lines in DECISIONS.md (sampling settings vs the model cards; slim day 1; the docs layout).
+Dates written as 11 Dec last night corrected to 10 Dec (specs' deviation notes say so). README has the "which doc
+for what" table; RUNBOOK leads with the Vast path; PIPELINE has the glossary and the dial block; EXPERIMENTS.md and
+the style digest moved to docs/history/.
+**Ran:** no model runs. CPU: tests/test_spec_twins.py (new), test_lanes, test_docs_consistency.
+**Open:** exp03's decision_rule still says its graded grid is "the steering harvest's" (left for the worker editing
+its PROPOSED markers; the spec's header comment corrects it); docs/history's two older frozen headers still say 11 Dec.
+
 ## 2026-12-10 (docs reorganisation)
 **Decided:** the docs layout and the two phases (DECISIONS.md, 10 Dec). docs/PIPELINE.md is new; INTERFACE_NOTES and
 the research report moved to docs/history/ (frozen); SPEC gained "Current state at a glance" and the rules that lived
