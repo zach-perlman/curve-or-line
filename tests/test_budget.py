@@ -272,8 +272,9 @@ ALL = {"N_main": [3, 4], "N_long": [], "per_cell": 2, "per_cell_task": 2, "multi
 
 
 def twin(items, it, **kw):
-    """The stated, digit, phrasing-0 rendering of it's base transcript under the same readout (or kw's)."""
-    want = {"cue": "stated", "readout": it.meta["readout"], "cue_form": "digit", "phrasing": 0, "conflict": False, **kw}
+    """The stated, digit, phrasing-0 rendering of it's base transcript under the same readout and framing (or kw's)."""
+    want = {"cue": "stated", "readout": it.meta["readout"], "cue_form": "digit", "phrasing": 0, "conflict": False,
+            "framing": it.meta["framing"], **kw}  # fmt: skip
     return next(i for i in items if i.meta["base"] == it.meta["base"] and all(i.meta[k] == v for k, v in want.items()))
 
 
@@ -308,7 +309,8 @@ def test_forced_choice_items_ask_call_or_answer_on_budget_binding_chains():
     it = forced[0]
     assert it.msgs[-1] == {"role": "user", "content": B.FORCED_QUESTION} and it.read[0] == "question"
     assert it.gold["choices"] == B.FORCED_CHOICES and readouts.readouts_for(it) == ["p_forced"]
-    assert {i.meta["framing"] for i in forced} == {0}  # one framing by default (the harvest's rows)
+    assert {i.meta["framing"] for i in forced} == {0, 1, 2}  # review 6: three framings by default (harvest too)
+    assert all(i.levels["framing"] == i.meta["framing"] for i in forced)  # the covariate behaviour_by reads
 
 
 def test_forced_choice_is_asked_three_ways():
@@ -322,12 +324,16 @@ def test_forced_choice_is_asked_three_ways():
     assert q[0].index("CALL") < q[0].index("ANSWER") and q[1].index("ANSWER") < q[1].index("CALL")
     assert q[1].index("final answer") < q[1].index("tool call") and not q[2].startswith("Decide now")
 
-    def forced(p):  # digit-free forms render framing 0 only (the harvest's digit-free guard)
-        return [i for i in B.build(p, 0) if i.meta["readout"] == "forced" and i.meta["cue_form"] == "digit"]
+    def forced(p, form="digit"):
+        return [i for i in B.build(p, 0) if i.meta["readout"] == "forced" and i.meta["cue_form"] == form]
 
-    one = {i.id: i for i in forced(ALL)}
-    three = forced({**ALL, "forced_framings": [0, 1, 2]})
+    one = {i.id: i for i in forced({**ALL, "forced_framings": [0]})}
+    three = forced(ALL)
     assert len(three) == 3 * len(one) and len({i.id for i in three}) == len(three)
+    word = forced(ALL, "word")  # review 6: the digit-free guard asks all three too, as the main harvest does
+    assert word and Counter(i.meta["base"] for i in word) == Counter({b: 3 for b in {i.meta["base"] for i in word}})
+    assert {i.meta["framing"] for i in word} == {0, 1, 2}
+    assert all(i.id.split("-forced")[1] in ("", "-f1", "-f2") for i in word)
     for it in three:
         f = it.meta["framing"]
         assert it.msgs[-1] == {"role": "user", "content": q[f]} and it.read[0] == "question"
@@ -378,6 +384,63 @@ def test_gate_items_graded_grid_and_descriptive_block():
     old = B.gate_items({"N_main": [3], "per_cell": 1, "forms": [], "pad": False}, 0)  # defaults: the old grid
     assert {it.levels.get("k") for it in old} == {1, 2, 3, None}  # None: the "How many tool calls is that?" items
     assert not any(it.meta.get("gate_block") == "descriptive" for it in old)
+
+
+def test_gate_items_multihop_rows_and_exactly_free_per_N_free_episodes():
+    """Review 6: the graded block carries the harvest's budget-binding multi-hop trails (no multi-hop task-binding
+    ones), and the free-episode block holds exactly free_per_N start points per (cue, descriptive N) at k = free_k:
+    the descriptive block alone has per_cell_descriptive there, which gave half the specified free episodes."""
+    p = {"N_main": [9, 10], "r_range": [1, 3], "per_cell": 2, "multihop_per_cell": 1, "per_cell_task": 1,
+         "N_descriptive": [3, 6], "per_cell_descriptive": 2, "free_per_N": 5, "free_k": 1,
+         "cues": [*B.CUES, B.LIVE_WORD, *B.CONTROLS], "readouts": ["decision", "stated_left", "forced"], "forms": [],
+         "pad": False}  # fmt: skip
+    items = B.gate_items(p, 0)
+    assert len({it.id for it in items}) == len(items)
+    graded = [it for it in items if it.meta.get("gate_block") == "graded"]
+    mh = [it for it in graded if it.meta["variant"] == "multihop"]
+    assert mh and {it.meta["regime"] for it in mh} == {"budget"}  # the task-binding control stays chain, descriptive
+    cells = Counter((it.meta["cue"], it.levels["N"], it.levels["k"]) for it in mh if it.meta["readout"] == "decision")
+    assert set(cells.values()) == {1} and {c for c, _, _ in cells} == set(p["cues"])
+    assert {it.meta["readout"] for it in mh} == {"decision", "stated_left", "forced"}
+    free = [it for it in items if it.meta.get("gate_block") == "free"]
+    assert Counter((it.meta["cue"], it.levels["N"]) for it in free) == {(c, N): 5 for c in p["cues"] for N in (3, 6)}
+    assert all(it.levels["k"] == 1 and it.meta["regime"] == "budget" and it.meta["readout"] == "decision"
+               and it.meta["variant"] == "chain" and "-free-" in it.id for it in free)  # fmt: skip
+    desc = Counter((it.meta["cue"], it.levels["N"]) for it in items if it.meta.get("gate_block") == "descriptive"
+                   and it.levels["k"] == 1 and it.meta["regime"] == "budget")  # fmt: skip
+    assert set(desc.values()) == {2}  # per_cell_descriptive at k = 1: not enough for free_per_N on its own
+    some = B.gate_items({**p, "free_cues": ["stated", "none"]}, 0)
+    assert {it.meta["cue"] for it in some if it.meta.get("gate_block") == "free"} == {"stated", "none"}
+    assert not [it for it in B.gate_items({**p, "free_per_N": 0}, 0) if it.meta.get("gate_block") == "free"]
+
+
+def test_stop_sentence_and_word_counter_controls():
+    """Review 6: stop_only is the stated cue's system message without its budget sentence (the stop instruction, no
+    number; the check notes as under stated), level k, every Gate B row kind but stated_left; live_word is the live
+    block in number words beside the system sentence of live, on decision and stated_left rows."""
+    items = B.build({**ALL, "cues": ["stated", "live", B.LIVE_WORD, *B.CONTROLS]}, 0)
+    stop = [i for i in items if i.meta["cue"] == B.STOP_ONLY]
+    assert {i.meta["readout"] for i in stop} == {"decision", "check", "check_compete", "forced"}
+    notes = {"decision": "", "forced": "", "check": f" {B.CHECK_NOTE}", "check_compete": f" {B.COMPETE_NOTE}"}
+    for it in stop:
+        tw = twin(items, it)
+        sentence = B.PHRASINGS[0].format(B=f"{int(it.levels['N'])} tool calls")
+        assert it.msgs[0]["content"] == B.SYSTEM_STOP + notes[it.meta["readout"]] and not it.meta["anchors"]
+        assert tw.msgs[0]["content"].replace(f"{sentence} ", "") == it.msgs[0]["content"]
+        assert tw.msgs[1:] == it.msgs[1:] and it.level_key == "k" and tw.read[0] == it.read[0]
+        assert not re.search(r"\d", json.dumps(it.msgs)) and B.STOP_SENTENCE in it.msgs[0]["content"]
+    word = [i for i in items if i.meta["cue"] == B.LIVE_WORD]
+    assert {i.meta["readout"] for i in word} == {"decision", "stated_left"} and all(i.level_key == "r" for i in word)
+    it = next(i for i in word if i.meta["readout"] == "decision" and i.levels["N"] == 4 and i.levels["k"] == 2)
+    live = twin(items, it, cue="live")
+    tools = [m["content"] for m in it.msgs if m["role"] == "tool"]
+    assert tools[0].endswith("<budget>Tool calls used: one, remaining: three</budget>")
+    assert tools[1].endswith("<budget>Tool calls used: two, remaining: two</budget>")
+    a = it.meta["anchors"]["counter"]
+    assert it.msgs[a["msg"]]["content"][a["start"] : a["end"]] == "two" and "counter" in it.read
+    assert it.msgs[0] == live.msgs[0] and not re.search(r"\d", json.dumps(it.msgs[1:]))
+    strip = [re.sub(r"<budget>.*</budget>", "", m["content"]) for m in it.msgs]
+    assert strip == [re.sub(r"<budget>.*</budget>", "", m["content"]) for m in live.msgs]
 
 
 def test_competing_check_spends_a_call_the_second_trail_may_need():

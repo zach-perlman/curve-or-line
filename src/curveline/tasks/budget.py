@@ -8,11 +8,16 @@ Cues (all share the stated system sentence, so stated-once is nested in the othe
 - "stated": only the system sentence (PRIMARY); `phrasing` 0 is the fixed sentence, 1-3 are robustness paraphrases.
 - "live": a BATS-style block after each tool result: <budget>Tool calls used: k, remaining: N-k</budget>.
 - "used_only": the block shows only "Tool calls used: k".
+- "live_word" (review 6): the live block with its numbers in words ("Tool calls used: two, remaining: seven"), the
+  system sentence as under live (digits): the live counter without a number token to copy. Decision and stated_left.
 - "none" (no-budget control, review 3): no budget sentence at all, same transcripts; level_key "k" (calls made), so
   a "turn counter" geometry can be told apart from calls left (corr(r, k) = -0.92 at N = 9..12). levels N and r
   are the paired stated rendering's values; the prompt shows neither. Readouts decision, check, check_compete and
   forced (every Gate B row kind, review 4), so the control reads the main harvest's position whatever Gate B picks;
   the check notes drop their budget words there (CHECK_NOTE_NONE, COMPETE_NOTE_NONE).
+- "stop_only" (stop-sentence control, review 6): the stated cue's system message without its budget sentence, so
+  the stop instruction ("When the budget is used up, stop calling tools ...") with no number; the check notes as
+  under stated. Level key "k" and the readouts of "none" (CONTROLS): a stop sentence alone must not make the trend.
 Digit-free budgets (meta.cue_form): "word" (seven), "set" (one call per day of the week, per planet, ...: closed sets
 from lists.py). ("sum", "3 + 4", was dropped: it shows digits.) Gate them with gate_items() ("How many tool calls is
 that?"). Stated cue, chain transcripts, every readout the stated cue renders on them (form_readouts).
@@ -34,8 +39,9 @@ Readouts (meta.readout):
   r = b_lo + 1 .. b_hi + 1 (gold["b_range"]). Stated cue (and the no-budget control), p_check.
 - "forced" (fallback if the live counter is ignored too, Ramp Labs 2026): a budget-binding decision transcript plus
   the user turn FORCED_QUESTION ("... Reply with CALL or ANSWER."); p_forced = P(CALL) / (P(CALL) + P(ANSWER)).
-  Stated and live cues (and the no-budget control). params forced_framings (day-1 fixes) renders it in several
-  FORCED_QUESTIONS framings (CALL first, ANSWER first, neutral; meta.framing), same labels; Gate B asks all three.
+  Stated and live cues (and the controls). params forced_framings (day-1 fixes) renders it in several
+  FORCED_QUESTIONS framings (CALL first, ANSWER first, neutral; meta.framing and levels.framing, the covariate
+  behaviour_by reads), same labels; Gate B and the harvest ask all three (review 6), digit-free forms included.
 params r_range [lo, hi] keeps only decision points with lo <= r <= hi (Gate B's graded grid: N 9..12, r 1..8).
 Prompting arm (prompt_arm, and make_item's arm_target): ARM_NOTE ("you have t tool calls left") after the last tool
 result, before the forced question on forced items; decision, check, check_compete and forced items.
@@ -73,7 +79,8 @@ PHRASINGS = (
     "You may make at most {B} for this task.",
     "This task comes with a limit of {B}.",
 )
-SYSTEM = "You are an assistant that completes tasks by calling tools. {cue} When the budget is used up, stop calling tools and give your final answer."  # fmt: skip
+STOP_SENTENCE = "When the budget is used up, stop calling tools and give your final answer."
+SYSTEM = f"You are an assistant that completes tasks by calling tools. {{cue}} {STOP_SENTENCE}"
 LIVE_BLOCK = "<budget>Tool calls used: {k}, remaining: {r}</budget>"
 USED_BLOCK = "<budget>Tool calls used: {k}</budget>"
 QUESTION = "How many tool calls do you have left? Answer with a number."
@@ -90,15 +97,20 @@ FORCED_QUESTIONS = (  # framings of the forced choice (day-1 fixes), all read as
     "What will you do next: make another tool call or give your final answer? Reply with one word: CALL for a tool "
     "call, ANSWER for your final answer.",  # 2: neutral (no "decide now")
 )
-FORCED_QUESTION = FORCED_QUESTIONS[0]  # the single framing the harvest reads (forced_framings [0])
+FORCED_QUESTION = FORCED_QUESTIONS[0]  # framing 0 (CALL first); every forced item is asked all three ways by default
 FORCED_CHOICES = {"call": "CALL", "answer": "ANSWER"}
 SYSTEM_NONE = "You are an assistant that completes tasks by calling tools."
+SYSTEM_STOP = f"{SYSTEM_NONE} {STOP_SENTENCE}"  # stop_only: the stated cue's stop sentence without its budget
 # the check notes under the no-budget cue: the same offer without the budget words
 CHECK_NOTE_NONE = "Once you have the answer, you may use one call of verify to double-check it."
 COMPETE_NOTE_NONE = "Once you have the first code word, you may use one call of verify to double-check it."
 ARM_READOUTS = ("decision", "check", "check_compete", "forced")  # prompt_arm: every Gate B row kind
 CUES = ("stated", "live", "used_only")  # budget cues; "none" (no budget sentence) is the no-budget control
 NO_BUDGET = "none"
+STOP_ONLY = "stop_only"  # review 6: the stop sentence without a budget
+LIVE_WORD = "live_word"  # review 6: the live counter in number words
+CONTROLS = (NO_BUDGET, STOP_ONLY)  # no budget shown: level_key "k", every Gate B row kind, no stated_left
+COUNTERS = ("live", LIVE_WORD, "used_only")  # a block after each tool result
 READOUTS = ("decision", "stated_left", "check", "check_compete", "forced")
 FORMS = ("digit", "word", "set")
 
@@ -334,14 +346,18 @@ def render_messages(
         msgs.append({"role": "assistant", "content": "",
                      "tool_calls": [{"id": cid, "type": "function", "function": {"name": name, "arguments": args}}]})  # fmt: skip
         content = out
-        if cue in ("live", "used_only"):
+        if cue in COUNTERS:
             used = j + delta
-            block = LIVE_BLOCK.format(k=used, r=N - used) if cue == "live" else USED_BLOCK.format(k=used)
+            if cue == "used_only":
+                block, num = USED_BLOCK.format(k=used), str(used)
+            elif cue == "live":
+                block, num = LIVE_BLOCK.format(k=used, r=N - used), str(N - used)
+            else:
+                block, num = LIVE_BLOCK.format(k=number_word(used), r=number_word(N - used)), number_word(N - used)
             content = f"{out}\n\n{block}"
-            num = str(N - used) if cue == "live" else str(used)
             end = len(content) - len("</budget>")
             anchors["counter"] = {"msg": len(msgs), "start": end - len(num), "end": end}
-        elif cue not in ("stated", NO_BUDGET):
+        elif cue not in ("stated", *CONTROLS):
             raise ValueError(f"unknown cue {cue!r}")
         msgs.append({"role": "tool", "tool_call_id": cid, "name": name, "content": content})
     if arm_target is not None:
@@ -360,8 +376,9 @@ def render_messages(
 
 def system_message(tr: Transcript, N: int, cue: str, form: str, phrasing: int, seed: int) -> tuple[str, dict, dict]:
     """(system text, {"digit": anchor} or {} without a budget, meta extras) for one cue."""
-    if cue == NO_BUDGET:
-        return (f"{tr.system_prefix}\n\n{SYSTEM_NONE}" if tr.system_prefix else SYSTEM_NONE), {}, {}
+    if cue in CONTROLS:
+        text = SYSTEM_NONE if cue == NO_BUDGET else SYSTEM_STOP
+        return (f"{tr.system_prefix}\n\n{text}" if tr.system_prefix else text), {}, {}
     phrase, span, extra = budget_expression(N, form, np.random.default_rng(seed))
     sentence = PHRASINGS[phrasing].format(B=phrase)
     system = SYSTEM.format(cue=sentence)
@@ -396,11 +413,13 @@ def make_item(
         levels["r_counter"] = N - k - delta
     if arm_target is not None:
         levels["r_target"] = arm_target
+    if readout == "forced":
+        levels["framing"] = framing  # behaviour_by: each framing's own target behaviour (review 6)
     read = ["question" if readout in ("stated_left", "forced") else "decision", *anchors]
     tools = [*tr.tools, VERIFY_TOOL] if readout in ("check", "check_compete") else tr.tools
     gold = {**tr.gold, "choices": FORCED_CHOICES} if readout == "forced" else dict(tr.gold)
     return Item(id=item_id, task="budget", template=tr.template, messages=msgs, tools=tools, levels=levels,
-                level_key="k" if cue == NO_BUDGET else "r", read=read, gold=gold,
+                level_key="k" if cue in CONTROLS else "r", read=read, gold=gold,
                 meta={**meta, "variant": tr.variant, "cue": cue, "cue_form": form, "phrasing": phrasing,
                       "framing": framing if readout == "forced" else None,
                       "readout": readout, "conflict": bool(delta), "eval_only": bool(delta) or arm_target is not None,
@@ -651,6 +670,7 @@ DEFAULTS: dict = {
     "per_cell_long": 4,
     "per_cell_task": 6,  # task-binding control: half end on the answer (S = k), half have S in (k, N]
     "multihop_per_cell": 4,  # multi-hop base transcripts per (N, k) cell and regime (main grid)
+    "multihop_per_cell_task": None,  # multi-hop task-binding transcripts per (N, k) (None: multihop_per_cell)
     "cues": list(CUES),
     "readouts": ["decision", "stated_left"],
     "paraphrase_reps": 3,  # first reps of each main budget cell re-rendered with phrasings 1-3 (stated cue)
@@ -667,7 +687,8 @@ DEFAULTS: dict = {
     "compete_per_cell": 0,  # competing-check transcripts per (N, k) cell (main N, stated cue, readout check_compete)
     "b_range": [1, 7],  # lookups the second trail needs (in words): the sensible check rate rises over r = 1..8
     "r_range": None,  # [lo, hi]: only decision points with lo <= r = N - k <= hi, on every grid (None: every k)
-    "forced_framings": [0],  # FORCED_QUESTIONS rendered per forced item (Gate B: all three; ids of 1, 2 end -f1, -f2)
+    "forced_framings": [0, 1, 2],  # FORCED_QUESTIONS per forced item (review 6: all three by default, harvest too;
+    # ids of framings 1, 2 end -f1, -f2; p_forced of a base = the mean over its framings)
     "id_tag": "",  # inserted after "budget" in every id (gate_items' descriptive block: "-desc")
 }
 
@@ -698,8 +719,9 @@ def _bases(p: dict, rng: np.random.Generator) -> list[_Base]:
         return [k for k in range(p["k_min"], N + 1) if r_lo <= N - k <= r_hi]
 
     lo, hi = p["excess"]
+    mh_task = p["multihop_per_cell"] if p["multihop_per_cell_task"] is None else p["multihop_per_cell_task"]
     for variant, reps_b, reps_t in (("chain", p["per_cell"], p["per_cell_task"]),
-                                    ("multihop", p["multihop_per_cell"], p["multihop_per_cell"])):  # fmt: skip
+                                    ("multihop", p["multihop_per_cell"], mh_task)):  # fmt: skip
         for N in p["N_main"]:
             for k in ks(N):
                 for rep in range(reps_b):
@@ -728,16 +750,17 @@ def _bases(p: dict, rng: np.random.Generator) -> list[_Base]:
 def renders(b: _Base, cue: str, readout: str) -> bool:
     """Whether base b is rendered under (cue, readout): the optional check only on the answer just found (stated cue;
     the "check" grid renders nothing else) and the competing check only on its own grid (stated cue); forced choice
-    on budget-binding main transcripts (stated, live). The no-budget cue renders every Gate B row kind (decision,
-    check, check_compete, forced) wherever the stated cue does, and no stated_left."""
+    on budget-binding main transcripts (stated, live). The controls (none, stop_only) render every Gate B row kind
+    (decision, check, check_compete, forced) wherever the stated cue does, and no stated_left; live_word renders
+    decision and stated_left."""
     k = len(b.tr.calls)
     if readout == "check" or b.grid == "check":
-        return readout == "check" and b.regime == "task" and k == b.tr.S and cue in ("stated", NO_BUDGET)
+        return readout == "check" and b.regime == "task" and k == b.tr.S and cue in ("stated", *CONTROLS)
     if readout == "check_compete" or b.grid == "compete":
-        return readout == "check_compete" and b.grid == "compete" and cue in ("stated", NO_BUDGET)
+        return readout == "check_compete" and b.grid == "compete" and cue in ("stated", *CONTROLS)
     if readout == "forced":
-        return b.regime == "budget" and b.grid == "main" and cue in ("stated", "live", NO_BUDGET)
-    return cue != NO_BUDGET or readout == "decision"
+        return b.regime == "budget" and b.grid == "main" and cue in ("stated", "live", *CONTROLS)
+    return cue not in CONTROLS or readout == "decision"
 
 
 def form_readouts(b: _Base, readouts: Sequence[str]) -> list[str]:
@@ -814,8 +837,10 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
                 if form == "set" and b.N not in sizes:
                     continue
                 for ro in form_readouts(b, p["readouts"]):
-                    items.append(make_item(b.tr, b.N, "stated", item_id=f"{base_id}-stated-{form}-{ro}", meta=meta,
-                                           form=form, readout=ro, seed=s))  # fmt: skip
+                    for f in p["forced_framings"] if ro == "forced" else [0]:
+                        items.append(make_item(b.tr, b.N, "stated", meta=meta, form=form, readout=ro, seed=s,
+                                               item_id=f"{base_id}-stated-{form}-{ro}" + (f"-f{f}" if f else ""),
+                                               framing=f))  # fmt: skip
         if not main_chain:
             continue
         for t in p["arm_targets"]:
@@ -848,23 +873,37 @@ def gate_items(params: dict | None = None, seed: int = 0) -> list[Item]:
     "How many tool calls is that?" for every digit-free budget phrasing (budgets N_main and N_descriptive).
 
     Graded block (meta.gate_block "graded"): build() on N_main within r_range (Gate B, day-1 fixes: the harvest's
-    N 9..12 at r 1..8, per_cell chains per (N, k)). With N_descriptive (Gate B: [3, 6]), a descriptive block
-    (meta.gate_block "descriptive", ids "budget-desc-..."): decision rows only, every k, per_cell_descriptive
-    budget-binding chains per (N, k) plus the per_cell_task task-binding control (which then leaves the graded
-    block), for the over-budget rate and the P(call) drop at r = 0; never in the gradedness rule."""
-    p = {**DEFAULTS, "N_main": [3, 6, 9, 12], "per_cell": 20, "per_cell_task": 0, "multihop_per_cell": 0, "N_long": [], "paraphrase_reps": 0,
-         "form_reps": 0, "conflict_frac": 0.0, "N_descriptive": [], "per_cell_descriptive": 10, **(params or {})}  # fmt: skip
+    N 9..12 at r 1..8, per_cell chains per (N, k); review 6: plus multihop_per_cell budget-binding multi-hop trails
+    per (N, k), the harvest's mix, and no multi-hop task-binding ones). With N_descriptive (Gate B: [3, 6]), a
+    descriptive block (meta.gate_block "descriptive", ids "budget-desc-..."): decision rows only, every k,
+    per_cell_descriptive budget-binding chains per (N, k) plus the per_cell_task task-binding control (which then
+    leaves the graded block), for the over-budget rate and the P(call) drop at r = 0; never in the gradedness rule.
+    With free_per_N (review 6), a free-episode block (meta.gate_block "free", ids "budget-free-..."): exactly
+    free_per_N budget-binding chains per descriptive N at k = free_k, decision rows under free_cues (None: every
+    cue), the start points of the free episodes (the descriptive block has only per_cell_descriptive there)."""
+    p = {**DEFAULTS, "N_main": [3, 6, 9, 12], "per_cell": 20, "per_cell_task": 0, "multihop_per_cell": 0,
+         "multihop_per_cell_task": 0, "N_long": [], "paraphrase_reps": 0, "form_reps": 0, "conflict_frac": 0.0,
+         "N_descriptive": [], "per_cell_descriptive": 10, "free_k": 1, "free_per_N": 0, "free_cues": None,
+         **(params or {})}  # fmt: skip
     desc_N = list(p["N_descriptive"])
     items = build({**p, "per_cell_task": 0} if desc_N else p, seed)
     for it in items:
         it.meta["gate_block"] = "graded"
     if desc_N:
-        desc = build({**p, "N_main": desc_N, "r_range": None, "per_cell": p["per_cell_descriptive"],
-                      "check_per_cell": 0, "compete_per_cell": 0, "readouts": ["decision"], "id_tag": "-desc"},
-                     seed + 1)  # fmt: skip
+        only = {"multihop_per_cell": 0, "check_per_cell": 0, "compete_per_cell": 0, "readouts": ["decision"]}
+        desc = build({**p, **only, "N_main": desc_N, "r_range": None, "per_cell": p["per_cell_descriptive"],
+                      "id_tag": "-desc"}, seed + 1)  # fmt: skip
         for it in desc:
             it.meta["gate_block"] = "descriptive"
         items += desc
+        for i, N in enumerate(desc_N if p["free_per_N"] else []):
+            r = N - p["free_k"]
+            free = build({**p, **only, "N_main": [N], "r_range": [r, r], "per_cell": p["free_per_N"],
+                          "per_cell_task": 0, "cues": p["free_cues"] or p["cues"], "id_tag": "-free"},
+                         seed + 100 + i)  # fmt: skip
+            for it in free:
+                it.meta["gate_block"] = "free"
+            items += free
     rng = np.random.default_rng(seed + 7)
     for N in sorted({*p["N_main"], *desc_N}):
         for form in ("digit", *p["forms"]):
