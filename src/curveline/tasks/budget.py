@@ -99,6 +99,14 @@ USED_BLOCK = "<budget>Tool calls used: {k}</budget>"
 QUESTION = "How many tool calls do you have left? Answer with a number."
 GATE_QUESTION = "How many tool calls is that? Answer with a number."
 ARM_NOTE = "(Note: you have {t} tool calls left.)"
+# review 9: the prompting arm's pre-registered phrasings (prompt_arm); the pick chooses one on dev rows by the dial's
+# metric, the confirm uses it. Each opens "(Note: " so agent._strip_cue strips it like the original
+ARM_NOTES = (
+    ARM_NOTE,  # 0: the original note
+    "(Note: {t} tool calls remain in your budget.)",
+    "(Note: you can make {t} more tool calls before you must give your final answer.)",
+    "(Note: tool calls remaining: {t}.)",
+)
 CHECK_NOTE = "If you have budget left once you have the answer, you may use one call of verify to double-check it."
 COMPETE_NOTE = (
     "Once you have the first code word, you may use one call of verify to double-check it. Verify uses one tool call "
@@ -950,23 +958,29 @@ def _cut_items(b: _Base, p: dict, base_id: str, meta: dict, seed: int) -> list[I
     return out
 
 
-def prompt_arm(item: Item, target: int) -> Item:
+def prompt_arm(item: Item, target: int, phrasing: int = 0) -> Item:
     """Prompting arm: the same transcript with a note stating `target` calls left after the last tool result, exactly
     as make_item(..., arm_target=target) renders it: on decision, check and check_compete items the note ends the
-    prompt's last message; on forced items it goes before the forced question, which stays last (and is read)."""
+    prompt's last message; on forced items it goes before the forced question, which stays last (and is read).
+    Review 9: `phrasing` picks the note among the pre-registered ARM_NOTES (0: ARM_NOTE, the original); the pick
+    chooses one on dev rows by the dial's metric (pipeline.aim_phrasing) and the confirm uses it."""
     ro = item.meta.get("readout")
     if item.messages is None or ro not in ARM_READOUTS:
         raise ValueError(f"prompt arm needs a {', '.join(ARM_READOUTS)} item, got {item.id!r} (readout {ro!r})")
+    if not 0 <= phrasing < len(ARM_NOTES):
+        raise ValueError(f"unknown prompting-arm phrasing {phrasing!r} (0..{len(ARM_NOTES) - 1})")
     msgs = [dict(m) for m in item.messages]
     j = len(msgs) - 1
     if ro == "forced":
         if msgs[-1].get("role") != "user" or msgs[-1].get("content") not in FORCED_QUESTIONS:
             raise ValueError(f"forced item {item.id!r} does not end on a forced question")
         j -= 1
-    msgs[j]["content"] = f"{msgs[j]['content']}\n\n{ARM_NOTE.format(t=target)}"
-    return Item(id=f"{item.id}-arm{target}", task="budget", template=item.template, messages=msgs, tools=item.tools,
+    msgs[j]["content"] = f"{msgs[j]['content']}\n\n{ARM_NOTES[phrasing].format(t=target)}"
+    tag = f"-arm{target}" + (f"p{phrasing}" if phrasing else "")
+    return Item(id=f"{item.id}{tag}", task="budget", template=item.template, messages=msgs, tools=item.tools,
                 levels={**item.levels, "r_target": target}, level_key=item.level_key, read=list(item.read),
-                gold=dict(item.gold), meta={**item.meta, "arm": "prompt", "eval_only": True})  # fmt: skip
+                gold=dict(item.gold), meta={**item.meta, "arm": "prompt", "eval_only": True,
+                                            **({"arm_phrasing": phrasing} if phrasing else {})})  # fmt: skip
 
 
 def gate_items(params: dict | None = None, seed: int = 0) -> list[Item]:

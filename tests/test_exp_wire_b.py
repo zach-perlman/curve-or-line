@@ -133,6 +133,9 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert chosen["pick_kl"]["how"].startswith("dev anchor") and chosen["pick_kl"]["value"] > 0
     assert chosen["secondary"]["kl"] == 0.05 and isinstance(chosen["secondary"]["agrees"], bool)
     assert all("efficacy_secondary" in v for v in per.values())
+    ph = chosen["prompt_phrasing"]  # review 9: the note's phrasing, the lowest dial-metric score on dev rows
+    assert ph["metric"] == "twin" and set(ph["scores"]) == {"0", "1", "2", "3"} and ph["n_rows"] > 0
+    assert ph["value"] == min(range(4), key=lambda k: (ph["scores"][str(k)]["mean"], k))
     template = bjob("exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml", pick=str(pk))
     assert template.params["layer"] is None and template.params["stage"] == "confirm"
     steer_glob = load_spec(ROOT / "jobs" / "exp13_analyze" / "budget_qwen36_pilot.yaml").params["steer"]
@@ -149,6 +152,7 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
         set(zip(*(np.load(c / "frontier.npz")[k].tolist() for k in ("arm", "lam", "target")), strict=True))
     )
     assert cs["margin"] == chosen["margin"] and cs["margin"]["value"] > 0  # frozen by the pick, carried unchanged
+    assert cs["prompt_phrasing"] == ph["value"]  # review 9: the confirm's prompting arm uses the pick's phrasing
     assert io.read_json(c / "patching.json")["floor"] == pytest.approx(cs["margin"]["value"] / 2)  # patch_floor null
     assert cs["random_dirs"] == 2 and cs["qa_items"] == 4 and cs["kl_axis"] == "task" and cs["confirmatory"]
     assert set(cs["random_lams"]) == {"random_0", "random_1"} and cs["fit"]["k_pca"] == chosen["k_pca"]
@@ -493,6 +497,12 @@ def test_confirm_refuses_a_layer_or_inputs_the_pick_did_not_freeze_before_loadin
         spec = template.model_copy(update={"params": {**template.params, **params}})
         with pytest.raises(ValueError, match=match):
             script("exp12_steer").main(spec, tmp_path)
+    # review 9: the prompting arm's phrasing is the pick's; a spec's own must match it
+    io.write_json(pick / "chosen_layer.json", {"layer": 3, "harvest": "h", "geometry": "g",
+                                               "prompt_phrasing": {"value": 1}})  # fmt: skip
+    spec = template.model_copy(update={"params": {**template.params, "layer": 3, "prompt_phrasing": 2}})
+    with pytest.raises(ValueError, match="prompt_phrasing 2 differs"):
+        script("exp12_steer").main(spec, tmp_path)
 
 
 def test_the_pick_refuses_a_geometry_run_of_another_harvest(tmp_path, monkeypatch):
@@ -600,14 +610,20 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     pk = run(job(pick, harvest=str(h), geometry=str(g), prompt_rungs={"from": str(lad)}), tmp_path / "pick")
     chosen = io.read_json(pk / "chosen_layer.json")
     rungs = chosen["prompt_rungs"]
-    assert rungs["mapping"] == {"1": "distractors"} and rungs["bin_means"] == {"1": pytest.approx(0.5)}
+    assert rungs["by_ladder"] == {"1": "distractors"} and rungs["bin_means"] == {"1": pytest.approx(0.5)}
+    # review 9: the mapping is aimed by the scored readout (p_abstain) on dev rows: the lowest dial-metric score
+    sc = rungs["aim"]["scores"]
+    assert set(sc) == set(rungs["candidates"]) and rungs["aim"]["metric"] == "bias" and rungs["aim"]["n_rows"] > 0
+    assert rungs["mapping"] == {"1": min(rungs["candidates"], key=lambda r: sc[r]["1"])}
     assert "none" not in rungs["candidates"] and chosen["pick_kl"]["how"].startswith("dev anchor")
+    assert chosen["prompt_phrasing"] is None  # phrasings are the budget's (ARM_NOTES)
     confirm = job("exp12_steer/confidence_qwen36_confirm.TEMPLATE.yaml", pick=str(pk), layer=chosen["layer"])
+    other = next(r for r in rungs["candidates"] if r != rungs["mapping"]["1"])
     with pytest.raises(ValueError, match="differs from"):
-        run(confirm.model_copy(update={"params": {**confirm.params, "prompt_rungs": {1: "gold"}}}), tmp_path / "cx")
+        run(confirm.model_copy(update={"params": {**confirm.params, "prompt_rungs": {1: other}}}), tmp_path / "cx")
     c = run(confirm, tmp_path / "c")
     cs = io.read_json(c / "summary.json")
-    assert cs["prompt_rungs"] == {"1": "distractors"}
+    assert cs["prompt_rungs"] == rungs["mapping"]
     assert cs["heldout_levels"] == [1.0] and cs["extrap_level"] is None
     assert (
         cs["anchor_kl"]["n"] > 0
