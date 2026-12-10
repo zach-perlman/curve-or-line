@@ -434,8 +434,9 @@ tokens), the source-token edit (the budget digit only: a ~0.8-1.7k-token suffix)
 two-digit readouts, and short left-padded rows (months, lists, QA). Per row set it also gates the rows without an
 edit, against a rounding floor measured first (day-1 fixes: the same unedited rows through the whole-prompt path at
 batch size 1 vs 8; bf16 rounding alone can exceed 1e-3 nats): max over rows of KL(cached || whole) <= max(1e-3 nats,
-2 x the floor's max KL) and of |dvalue| <= max(0.02, 2 x the floor's max |dvalue|); the report has the floor, both
-thresholds, max, p95 and the worst row. A FAIL means
+2 x the floor's p95 KL) and of |dvalue| <= max(0.02, 2 x the floor's p95 |dvalue|) (review 6: p95 over rows, an
+observed row, so one outlier row cannot loosen them); every condition's mean |dvalue| <= max(0.005, 2 x the floor's
+mean |dvalue|). The report has the floor, the thresholds, max, p95 and the worst row. A FAIL means
 `CURVELINE_NO_CACHE=1 make lanes ...` (whole-prompt passes; the confirms then take hours each, not minutes: see the
 cost note below).
 

@@ -28,14 +28,18 @@ full vocabulary between the CACHED unedited output and the WHOLE-PROMPT unedited
 
 PASS iff for every condition and row set
   mean |dKL| <= max(5e-5 nats, 2% of the condition's mean KL)   (5e-5 = 1/1000 of the smallest budget, 0.05) and
-  mean |dvalue| <= 0.005                                          (half a percentage point of P(call) / P(verify)),
+  mean |dvalue| <= max(0.005, 2 x floor mean |dvalue|)            (half a percentage point of P(call) / P(verify)),
 and on every row set, without an edit,
-  max over rows KL(cached || whole) <= max(1e-3 nats, 2 x floor max KL)       (1e-3: 1/50 of the smallest budget) and
-  max over rows |dvalue| <= max(0.02, 2 x floor max |dvalue|)                (Pinsker: TV <= sqrt(1e-3 / 2) = 0.022).
+  max over rows KL(cached || whole) <= max(1e-3 nats, 2 x floor p95 KL)       (1e-3: 1/50 of the smallest budget) and
+  max over rows |dvalue| <= max(0.02, 2 x floor p95 |dvalue|)                (Pinsker: TV <= sqrt(1e-3 / 2) = 0.022).
 The floor (day-1 fixes, 9 Dec 2026) is the rounding noise of the whole-prompt path itself, measured first on every
 row set: the same unedited rows at batch size 1 against batch size --bs (8), per-row KL and |dvalue|; bf16 forwards
-of a 27B model differ by batch shape alone, so a fixed 1e-3 could fail a correct cache. The report gives the floor,
-the thresholds used and the worst row per row set.
+of a 27B model differ by batch shape alone, so a fixed 1e-3 could fail a correct cache. Review 6 (10 Dec 2026): the
+per-row thresholds use the floor's 95th percentile over rows (numpy's "lower" method: an observed row, never one
+interpolated toward the max; with 2 to 21 rows the second largest), not its max, so one outlier row cannot loosen a
+threshold; the per-condition mean |dvalue| gate is calibrated on the floor's mean |dvalue| like the others (batch
+shape moves the values of every condition, edited or not). The report gives the floor, the thresholds used and the
+worst row per row set.
 (The cached path's own no-edit KL is 0 by construction, so it checks nothing; the clean check replaces it.) Exit code
 0 on PASS, 1 on FAIL (then run with CURVELINE_NO_CACHE=1: every pass takes the whole-prompt path). The JSON also
 carries the measured ms per row x condition, which the time table should use instead of estimates. Time: the
@@ -168,23 +172,35 @@ def row_kl(new: torch.Tensor, old: torch.Tensor) -> np.ndarray:
     return (new.exp() * (new - old)).sum(-1).clamp_min(0).double().numpy()
 
 
+def p95(x: np.ndarray) -> float:
+    """The 95th percentile over rows by numpy's "lower" method: an observed row, never interpolated toward the max
+    (with 2 to 21 rows the second largest), so a single outlier row does not set it."""
+    return float(np.nanpercentile(x, 95, method="lower"))
+
+
+def floor_record(kl: np.ndarray, dvalue: np.ndarray | None, bs: int) -> dict[str, Any]:
+    """One row set's rounding floor from its per-row KL(bs || 1) and |dvalue| (None: no readout): max, p95 (the
+    thresholds' input), mean (the per-condition value gate's input) and the worst row."""
+    rec: dict[str, Any] = {"bs": [1, bs], "max_kl": float(kl.max()), "p95_kl": p95(kl), "mean_kl": float(kl.mean()),
+                           "worst_row": int(kl.argmax()), "max_abs_dvalue": None, "p95_abs_dvalue": None,
+                           "mean_abs_dvalue": None}  # fmt: skip
+    if dvalue is not None:
+        rec.update(max_abs_dvalue=float(np.nanmax(dvalue)), p95_abs_dvalue=p95(dvalue),
+                   mean_abs_dvalue=float(np.nanmean(dvalue)))  # fmt: skip
+    return rec
+
+
 def rounding_floor(model: Any, tok: Any, sets: dict[str, tuple[list, list | None, dict]], layer: int, bs: int,
                    batched: dict[str, tuple[torch.Tensor, np.ndarray | None]]) -> dict[str, dict[str, Any]]:  # fmt: skip
     """The whole-prompt path's own rounding noise per row set: the unedited rows at batch size 1 against `batched`
     (part -> the same rows' unedited log-probs [n, V] and values at batch size bs, from the whole-prompt run).
-    Per-row KL(bs || 1) and |dvalue|: max, p95 and the worst row."""
+    Per-row KL(bs || 1) and |dvalue|: floor_record."""
     passes.USE_CACHE = False
     out: dict[str, dict[str, Any]] = {}
     for part, (rows, ros, _) in sets.items():
         one = passes.measure_many(model, tok, rows, [lambda i: None], ros=ros, layer=layer, keep=True, bs=1)[0]
         lp, value = batched[part]
-        kl = row_kl(lp, one["lp"])
-        rec: dict[str, Any] = {"bs": [1, bs], "max_kl": float(kl.max()), "p95_kl": float(np.percentile(kl, 95)),
-                               "worst_row": int(kl.argmax()), "max_abs_dvalue": None}  # fmt: skip
-        if value is not None:
-            dv = np.abs(value - one["value"])
-            rec.update(max_abs_dvalue=float(np.nanmax(dv)), p95_abs_dvalue=float(np.nanpercentile(dv, 95)))
-        out[part] = rec
+        out[part] = floor_record(row_kl(lp, one["lp"]), None if value is None else np.abs(value - one["value"]), bs)
     passes.USE_CACHE = True
     return out
 
@@ -193,16 +209,16 @@ def clean_check(
     new: torch.Tensor, old: torch.Tensor, dvalue: np.ndarray | None, floor: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     """Per-row KL(cached || whole) over the full vocabulary of the unedited outputs, and |dvalue| without an edit,
-    against max(CLEAN_KL_MAX, 2 x the floor's max KL) and max(CLEAN_VALUE_MAX, 2 x its max |dvalue|)."""
+    against max(CLEAN_KL_MAX, 2 x the floor's p95 KL) and max(CLEAN_VALUE_MAX, 2 x its p95 |dvalue|)."""
     kl = row_kl(new, old)
     f = floor or {}
-    kl_limit = max(CLEAN_KL_MAX, 2 * f.get("max_kl", 0.0))
-    value_limit = max(CLEAN_VALUE_MAX, 2 * (f.get("max_abs_dvalue") or 0.0))
-    rec: dict[str, Any] = {"max_kl": float(kl.max()), "p95_kl": float(np.percentile(kl, 95)), "mean_kl": float(kl.mean()),
+    kl_limit = max(CLEAN_KL_MAX, 2 * (f.get("p95_kl") or 0.0))
+    value_limit = max(CLEAN_VALUE_MAX, 2 * (f.get("p95_abs_dvalue") or 0.0))
+    rec: dict[str, Any] = {"max_kl": float(kl.max()), "p95_kl": p95(kl), "mean_kl": float(kl.mean()),
                            "worst_row": int(kl.argmax()), "kl_limit": kl_limit, "kl_ok": bool(kl.max() <= kl_limit),
                            "floor": floor}  # fmt: skip
     if dvalue is not None:
-        rec.update(max_abs_dvalue=float(np.nanmax(dvalue)), p95_abs_dvalue=float(np.nanpercentile(dvalue, 95)),
+        rec.update(max_abs_dvalue=float(np.nanmax(dvalue)), p95_abs_dvalue=p95(dvalue),
                    worst_row_dvalue=int(np.nanargmax(dvalue)), value_limit=value_limit,
                    value_ok=bool(np.nanmax(dvalue) <= value_limit))  # fmt: skip
     rec["ok"] = rec["kl_ok"] and rec.get("value_ok", True)
@@ -249,9 +265,10 @@ def compare(model: Any, tok: Any, rows: list, ros: list, neutral: list, *, layer
             limit = max(KL_ABS, KL_REL * float(np.mean(b["kl"])))
             rec[part] = {"mean_kl_whole": float(np.mean(b["kl"])), "mean_kl_cached": float(np.mean(a["kl"])),
                          "mean_abs_dkl": dkl, "kl_limit": limit, "kl_ok": dkl <= limit}  # fmt: skip
-            if a["value"] is not None:
+            if a["value"] is not None:  # batch shape moves every condition's values: the floor's mean calibrates it
                 dv = float(np.nanmean(np.abs(a["value"] - b["value"])))
-                rec[part].update(mean_abs_dvalue=dv, value_ok=dv <= VALUE_ABS)
+                vlimit = max(VALUE_ABS, 2 * (floor[part]["mean_abs_dvalue"] or 0.0))
+                rec[part].update(mean_abs_dvalue=dv, value_limit=vlimit, value_ok=dv <= vlimit)
             ok &= rec[part]["kl_ok"] and rec[part].get("value_ok", True)
         report["conditions"][name] = rec
     for part, (_, _, part_conds) in sets.items():
@@ -295,11 +312,12 @@ def main() -> int:
     t = report["timing"]
     for name, rec in report["conditions"].items():
         parts = "  ".join(f"{part} |dKL| {r['mean_abs_dkl']:.2e} (limit {r['kl_limit']:.1e}) |dP| "
-                          f"{r.get('mean_abs_dvalue', float('nan')):.2e}" for part, r in rec.items() if isinstance(r, dict))  # fmt: skip
+                          f"{r.get('mean_abs_dvalue', float('nan')):.2e} (limit {r.get('value_limit', float('nan')):.1e})"
+                          for part, r in rec.items() if isinstance(r, dict))  # fmt: skip
         print(f"{name:15s} {parts}")
     for part, r in report["clean"].items():
         print(f"clean {part:9s} KL(cached || whole) max {r['max_kl']:.2e} p95 {r['p95_kl']:.2e} (limit "
-              f"{r['kl_limit']:.1e}, floor {r['floor']['max_kl']:.1e})  |dP| max "
+              f"{r['kl_limit']:.1e}, floor p95 {r['floor']['p95_kl']:.1e})  |dP| max "
               f"{r.get('max_abs_dvalue', float('nan')):.2e} (limit {r.get('value_limit', float('nan')):.2f})"
               f"{'' if r['ok'] else '  FAIL'}")  # fmt: skip
     print(f"ms per row x condition: whole {t['whole_ms_per_row_condition']:.1f}, cached "

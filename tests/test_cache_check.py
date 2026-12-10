@@ -93,9 +93,12 @@ def test_box_check_passes_batch_size_rounding_noise(monkeypatch):
     """Day-1 fixes: bf16 forwards differ by batch shape alone, so the clean gate is calibrated on the whole-prompt
     path's own floor (batch size 1 vs bs). Rounding noise on every forward's logits (iid, ~1e-5 nats per row, ten
     times the scaled CLEAN_KL_MAX) fails a fixed gate but passes the calibrated one; the floor, the thresholds used and
-    the worst row are in the report."""
+    the worst row are in the report. Review 6: the per-condition mean |dvalue| gate is calibrated too (2 x the floor's
+    mean |dvalue|), and the per-row thresholds take the floor's p95, not its max."""
     mod = _script()
     monkeypatch.setattr(mod, "CLEAN_KL_MAX", 1e-6)
+    monkeypatch.setattr(mod, "VALUE_ABS", 1e-9)  # scaled to the tiny model, as CLEAN_KL_MAX: rounding alone exceeds it
+    monkeypatch.setattr(mod, "CLEAN_VALUE_MAX", 1e-9)
     model = tiny.model("qwen3_5")  # cached: the hook must not outlive this test
     g = torch.Generator().manual_seed(0)
     handle = model.get_output_embeddings().register_forward_hook(
@@ -110,9 +113,39 @@ def test_box_check_passes_batch_size_rounding_noise(monkeypatch):
     task = report["clean"]["task"]
     assert task["max_kl"] > 3 * mod.CLEAN_KL_MAX  # a fixed gate would have failed this correct cache
     assert task["floor"]["bs"] == [1, 4] and task["floor"]["max_kl"] > mod.CLEAN_KL_MAX
-    assert task["kl_limit"] == 2 * task["floor"]["max_kl"] and task["max_kl"] <= task["kl_limit"]
-    assert task["value_limit"] == mod.CLEAN_VALUE_MAX and 0 <= task["worst_row"] < len(rows)
+    assert task["kl_limit"] == 2 * task["floor"]["p95_kl"] and task["max_kl"] <= task["kl_limit"]
+    assert task["value_limit"] == 2 * task["floor"]["p95_abs_dvalue"] and 0 <= task["worst_row"] < len(rows)
     assert set(report["clean"]) == {"task", "neutral"} and report["clean"]["neutral"]["floor"]["max_abs_dvalue"] is None
+    for name, rec in report["conditions"].items():  # every condition's values move with batch shape, not only no_edit
+        t = rec["task"]
+        assert t["mean_abs_dvalue"] > mod.VALUE_ABS, name  # a fixed gate would have failed this correct cache
+        assert t["value_limit"] == 2 * task["floor"]["mean_abs_dvalue"] and t["value_ok"], name
+
+
+def test_one_outlier_floor_row_cannot_loosen_the_thresholds():
+    """Review 6: the floor's per-row thresholds use its p95 over rows (an observed row, numpy's "lower" method), so
+    one row that rounds badly at batch size 1 leaves them where the other rows put them; a 2 x max rule would have let
+    a broken row through."""
+    mod = _script()
+    kl, dv = np.full(16, 1e-5), np.full(16, 1e-3)
+    kl[3], dv[5] = 0.5, 0.4  # one outlier row each
+    floor = mod.floor_record(kl, dv, 8)
+    assert floor["max_kl"] == 0.5 and floor["p95_kl"] == 1e-5 and floor["worst_row"] == 3
+    assert floor["max_abs_dvalue"] == 0.4 and floor["p95_abs_dvalue"] == 1e-3
+    assert floor["mean_abs_dvalue"] == pytest.approx((15 * 1e-3 + 0.4) / 16)
+    g = torch.Generator().manual_seed(0)
+    logits = torch.randn(16, 50, generator=g)
+    old = torch.log_softmax(logits, -1)
+    new = old.clone()
+    new[0] = torch.log_softmax(logits[0] + 0.5 * torch.randn(50, generator=g), -1)  # the cache is wrong on row 0
+    bad = float(mod.row_kl(new, old)[0])
+    assert 2 * floor["p95_kl"] < mod.CLEAN_KL_MAX < bad < 2 * floor["max_kl"]  # 2 x max would have passed it
+    dvalue = np.zeros(16)
+    dvalue[0] = 0.1
+    rec = mod.clean_check(new, old, dvalue, floor)
+    assert rec["kl_limit"] == mod.CLEAN_KL_MAX and not rec["kl_ok"] and rec["worst_row"] == 0
+    assert rec["value_limit"] == mod.CLEAN_VALUE_MAX and not rec["value_ok"] and not rec["ok"]
+    assert mod.p95(np.array([1.0, 2.0])) == 1.0 and mod.p95(np.arange(21.0)) == 19.0  # the second largest
 
 
 def test_box_check_builds_budget_decision_rows():
