@@ -12,10 +12,10 @@ Results Zach recomputed from the raw run files. Agents never edit this file.
   read unsteered): error |value - twin|, signed bias beside it. Confidence and refusal score the population bias
   |mean(steered) - b*| against the target behaviour b*. The margin X: half the behaviour step from the held-out level
   to its nearest training level.
-- *Headline*: the dial block first: (a) does the line hit each held-out level (90% CI of its signed deviation inside
-  +-X, while the unsteered rows miss), (b) line vs prompting, (c) line vs oracle. Then line vs curve as the
-  explanation: "line enough" = the 90% CI of line minus curve error inside +-X; "curve better" = its lower 95% bound
-  above X.
+- *Headline*: the dial first: (a) at full strength, does the line hit each held-out level from every source level
+  (90% CI of its signed deviation inside +-X, while the unsteered rows miss and snap and the misaimed line do not
+  hit), (b) line vs prompting at matched damage, (c) line vs oracle. Then line vs curve as the explanation: "line
+  enough" = the 90% CI of line minus curve error inside +-X; "curve better" = its lower 95% bound above X.
 - *Numbers*: 19/63 = 19 of 63 items; [20-42%] = 95% CI (cluster bootstrap: whole clusters resampled within strata,
   e.g. base transcripts within templates for budgets) unless a card says otherwise.
 - *Limits*: what stops the claim from generalising.
@@ -40,8 +40,9 @@ Results Zach recomputed from the raw run files. Agents never edit this file.
     refusal)>, in readout units; margin X `<x>` per held-out level.
   - *Control*: <random direction at matched KL; prompting arm; oracle; snap>.
 - **Result**:
-  - Dial (a), per held-out level: the line's signed deviation `<d>`, 90% CI [`<lo>`, `<hi>`] vs +-X -> `<hits / misses>`;
-    unsteered `<d>` [CI] -> `<misses>`. (b) line vs prompting: `<verdict>`. (c) line minus oracle: `<diff>` [CI].
+  - Dial (a) at lambda 1, per held-out level and source level: the line's signed deviation `<d>`, 90% CI [`<lo>`,
+    `<hi>`] vs +-X -> `<hit / miss / undetermined>`; unsteered `<d>` [CI] -> `<miss>`; snap, misaimed -> `<no hit>`.
+    (b) line vs prompting at matched damage: `<verdict>`. (c) line minus oracle: `<diff>` [CI].
   - Explanation, line minus curve error: `<diff>`, 90% CI [`<lo>`, `<hi>`] -> `<line enough / curve better / neither>`.
   - Baseline (unsteered): `<value>` [CI]. Control (random): `<value>` [CI]. Collateral KL: `<value>`.
 - **Limits**:
