@@ -58,6 +58,13 @@ rule and its cosine with the median split, cross-fitted knots and their excursio
 is carried into summary fit and the gate note. The A7 sampled check decides by the headline metric (population bias
 for confidence and refusal).
 
+Review 8 (verdict; "dials or switches"): summary.json and the gate note LEAD with the dial (dial_report: analysis.dial
+at the primary budget on each damage axis, its answers standing where the axes agree): (a) does the line hit each
+held-out target (TOST of its signed deviation within +-X; snap must miss), (b) line vs prompting, (c) line vs oracle;
+then the explanation (analysis.explanation): the line-vs-curve verdicts above, unchanged, read as why the line
+misses (curvature, switch, weak edit). "Metric blind" reads snap vs oracle only; misaimed vs affine is reported as
+line aim. No Holm here (above). The exp01 positive-control run is optional.
+
 Writes summary.json, frontier.html/.json, explorer.html, gate_note.md.
 """
 
@@ -177,6 +184,55 @@ def magnitude_report(a: dict[str, Any], budget: str) -> dict[str, Any]:
             "curve_gain_is_magnitude": gain}  # fmt: skip
 
 
+def dial_report(
+    held: dict[str, Any],
+    a: dict[str, Any],
+    kw: dict[str, Any],
+    budgets_ax: dict[str, dict[str, float]],
+    budget: str,
+    *,
+    sampled: dict[str, Any],
+    patch_passed: bool,
+    disc: str | None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Review 8, what the summary leads with: the dial (analysis.dial) at the primary budget on every damage axis that
+    has it, its answers standing only where the axes agree (analysis.combine_dial), and the explanation block
+    (analysis.explanation: the unchanged line-vs-curve verdicts read as why the line misses). With an uncalibrated or
+    missing first-token proxy check (sampled), the dial still reads the proxy and says so."""
+    dials = {
+        ax: analysis.dial(analysis.arms_at(held, b[budget], ax), sesoi=kw["sesoi"], margins=kw["margins"],
+                          n_boot=kw["n_boot"], seed=kw["seed"])
+        for ax, b in budgets_ax.items() if budget in b
+    }  # fmt: skip
+    dial = analysis.combine_dial(dials)
+    dial.update(budget=budget, axes=list(dials))
+    if sampled.get("applied") or sampled.get("missing"):
+        dial["answer"] += " [read on the first-token proxy, which the sampled check did not calibrate]"
+    return dial, analysis.explanation(a["by_budget"][budget], dial["answer"], patch_passed=patch_passed,
+                                      discreteness=disc)  # fmt: skip
+
+
+def dial_lines(dial: dict[str, Any], expl: dict[str, Any], budget: str) -> list[tuple[str, str]]:
+    """The gate note's first lines (review 8): the dial's three answers, then the explanation's reading."""
+    hit = dial.get("hits_target") or {}
+    per = "; ".join(
+        f"level {h}: line {report.fmt(r.get('affine'))} (90% CI) vs +-{r['margin']:.4g} -> {r['answer']}, snap hits "
+        f"{(r.get('snap') or {}).get('hits')}, oracle hits {(r.get('oracle') or {}).get('hits')}"
+        for h, r in hit.get("per_level", {}).items()
+    )
+    vp, vo = dial.get("vs_prompting") or {}, dial.get("vs_oracle") or {}
+    return [
+        (f"DIAL (a): does the line hit each held-out target at {budget}? TOST of its signed deviation from the target "
+         "within +-X (dial.hits_target; snap must miss)", f"{hit.get('answer', dial.get('note'))}; {per}"),
+        (f"DIAL (b): line vs prompting at {budget}, matched damage (dial.vs_prompting; prompting KL "
+         f"{vp.get('prompting_kl')})", f"{vp.get('answer')}: {report.fmt(vp) if 'verdict' in vp else ''}"),
+        (f"DIAL (c): line vs oracle, the headroom left (dial.vs_oracle: {vo.get('diff', 'n/a')}, 90% CI)",
+         f"{report.fmt(vo)}, within the margin: {vo.get('within_margin')}"),
+        ("EXPLANATION, read when the line misses (explanation; the line-vs-curve verdicts below, unchanged)",
+         expl["reading"]),
+    ]  # fmt: skip
+
+
 def decision_text(a: dict[str, Any], budget: str) -> tuple[str, str]:
     """(result, verdict) lines for the decision card and the gate note: the primary pair per level, then pooled."""
     entry = a["by_budget"][budget]
@@ -283,6 +339,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         ga = io.read_json(cdir / "guard_accuracy.json") if cdir and (cdir / "guard_accuracy.json").exists() else None
         corr = analysis.guard_correction(ga, samp_json, s12["heldout_levels"])
     result, verdict = decision_text(a, main_budget)
+    dial, expl = dial_report(held, a, kw, budgets_ax, main_budget, sampled=sampled, patch_passed=sufficiency["passed"],
+                             disc=disc.get("verdict") if disc.get("status") == "ok" else None)  # fmt: skip
     m = analysis.arms_at(held, budgets[main_budget], axes[0])
     sized = sizing(held, m, sesoi, seed)
     power = power_report(s12, a, main_budget)
@@ -346,6 +404,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     io.write_json(
         run_dir / "summary.json",
         {
+            "dial": dial,  # review 8, the headline first: does one direction set each held-out level? (analysis.dial)
+            "explanation": expl,  # review 8: the line-vs-curve verdicts (heldout, unchanged) read as why it misses
             "steer_run": str(sdir),
             "layer": int(res["layer"]),
             "sesoi": sesoi,
@@ -378,6 +438,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "patching": io.read_json(sdir / "patching.json"),
             "decision": {
                 "rule": spec.decision_rule,
+                "dial": dial["answer"],
+                "explanation": expl["reading"],
                 "result": result,
                 "verdict": verdict,
                 "confirmatory": spec.confirmatory,
@@ -388,6 +450,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     prim = a["by_budget"][main_budget]["comparisons"].get("affine_vs_curve", {})
     full = a["by_budget"].get("full_strength", {}).get("comparisons", {}).get("affine_vs_curve") or {}
     numbers = [
+        *dial_lines(dial, expl, main_budget),  # review 8: the dial leads, then the explanation
         (f"margin (sesoi; margin from the pick: {s12.get('margin')})", f"{sesoi:.4g}"),
         ("headline metric (metric; review 6: twin = each row vs its own twin, bias = population |mean - b*|)",
          f"{metric}" + (f"; twins: {s12.get('twins')}" if metric == "twin" else "") + (f"; {notes}" if notes else "")),
@@ -508,7 +571,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             title=f"line or curve at held-out levels ({spec.id})",
             numbers=numbers,
             figure=str(figure.name),
-            outcome=f"{verdict}. {result}",
+            outcome=f"{dial['answer']}. Explanation: {expl['reading']}. Line vs curve: {verdict}. {result}",
             dumbest=[
                 (
                     "Hook mismatch between arms.",
@@ -535,4 +598,4 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             extra=f"Extrapolation level {s12['extrap_level']} analysed apart: summary.json extrapolation.",
         )
     )
-    log.info(f"{verdict} | {result}")
+    log.info(f"{dial['answer']} | {expl['reading']} | {verdict} | {result}")

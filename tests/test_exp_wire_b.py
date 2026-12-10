@@ -179,6 +179,12 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert all("twin" in r and "kl_coll_task" in r for r in rows)  # per_item.jsonl: recompute the twin errors
     a = run(bjob("exp13_analyze/budget_qwen36_pilot.yaml", steer=str(c)), tmp_path / "a")
     s = io.read_json(a / "summary.json")
+    assert list(s)[:2] == ["dial", "explanation"]  # review 8: the dial leads, the line-vs-curve verdicts explain
+    assert {"hits_target", "vs_prompting", "vs_oracle", "answer"} <= set(s["dial"]) and s["dial"]["budget"] == "anchor"
+    assert s["decision"]["dial"] == s["dial"]["answer"] and s["explanation"]["reading"] == s["decision"]["explanation"]
+    note = (a / "gate_note.md").read_text()
+    assert note.index("DIAL (a)") < note.index("DIAL (b)") < note.index("DIAL (c)") < note.index("EXPLANATION")
+    assert note.index("EXPLANATION") < note.index("margin (sesoi") and "Outcome: " + s["dial"]["answer"] in note
     assert s["metric"] == "twin" and s["axes"] == ["collateral", "task"] and s["axis_agreement"]["axes"] == s["axes"]
     assert set(s["heldout_axes"]) == {"task"} and s["positive_control"]["role"].startswith("descriptive")
     assert "pooled" in s["sensitivity"] and "full_strength" in s["heldout"]["by_budget"]

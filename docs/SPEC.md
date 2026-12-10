@@ -443,10 +443,19 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   [review 6: stats] A held-out level is flagged UNDERPOWERED in advance when its margin is under 2.9 standard errors
   of affine - curve predicted at the confirm's size (80% TOST power at a true difference of 0; pipeline.power_flags in
   the pick, chosen_layer.json power, exp13 summary.json underpowered); reported, never gating.
-  Verdict flow (review 6): metric (twin / bias) -> per axis (collateral, readout KL) and budget: unreached ->
-  in-between -> edit too local (pre-check, oracle closes) -> metric blind -> not steerable -> TOST / superiority ->
-  line hits target -> shuffled curve -> sampled check -> patch sufficiency -> axes agree? -> discreteness label ->
-  Holm (exp14) -> Gate D. Day-1 checks (curveline.day1_checks, RUNBOOK) look at the spread, the KL share, the read
+  Summary order (review 8, 11 Dec 2026: "dials or switches"): exp13's summary.json and gate note lead with the DIAL
+  at the primary budget (the matched damage), on each damage axis, standing only where the axes agree
+  (analysis.dial, combine_dial): (a) does the line hit each held-out target? TOST of the line's signed deviation from
+  the target (value - twin for budgets / lists; the population bias mean - b* for confidence / refusal), 90% CI
+  inside +-X per level, pooled = every level, and snap must miss the same test (else "blind"); (b) line vs prompting
+  (stats.decide on score(prompting) - score(affine) at X: does steering beat telling the model?); (c) line vs
+  oracle (score(affine) - score(oracle), 90% CI: the headroom left). Then the EXPLANATION (analysis.explanation),
+  read when the line misses: the line-vs-curve verdicts below, unchanged, read as curvature ("curve better", patch
+  test passed), a switch (no in-between target, or discreteness discrete-like) or a weak edit (edit too local, not
+  steerable, unreached). Verdict flow (review 6), unchanged: metric (twin / bias) -> per axis (collateral, readout
+  KL) and budget: unreached -> in-between -> edit too local (pre-check, oracle closes) -> metric blind -> not
+  steerable -> TOST / superiority -> line hits target -> shuffled curve -> sampled check -> patch sufficiency -> axes
+  agree? -> discreteness label -> Holm (exp14) -> Gate D. Day-1 checks (curveline.day1_checks, RUNBOOK) look at the spread, the KL share, the read
   position and the proxy before the first steering run; they gate nothing.
 - Verification: VERIFIED.md cards + standalone recompute scripts (stdlib only, no repo imports) + ~10 fixed-seed
   examples per claim; job YAML with pilot history and deviations log.

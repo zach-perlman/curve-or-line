@@ -1320,6 +1320,136 @@ def prompting_minus_best(m: dict[str, dict[str, Any]], *, n_boot: int, seed: int
     return {"best": best, **diff_ci(m["prompting"], m[best], metric_of(m[best]), level=0.95, n_boot=n_boot, seed=seed)}
 
 
+# review 8, the dial headline ("dials or switches": can one direction set a held-out in-between level?)
+HITS, MISSES, SNAP_HITS = "line hits the target", "line misses the target", "blind: snap hits the target too"
+VS_PROMPTING = {"curve better": "steering beats prompting", "line better": "prompting beats steering",
+                "line enough": "steering and prompting equivalent"}  # stats.decide on prompting - affine  # fmt: skip
+
+
+def on_target(v: dict[str, Any], h: float, margin: float, *, n_boot: int, seed: int) -> dict[str, Any]:
+    """TOST of an arm's signed deviation from the goal at target h (headline(): value - the row's twin, or - the
+    target behaviour b* for "bias", whose mean IS the population bias) within +-margin: the 90% cluster-bootstrap
+    interval (mean_ci, small-G union) inside (-margin, margin) -> hits. None when the arm leaves h unreached."""
+    if h in v["unreached"] or "signed" not in v:
+        return {"hits": None, "note": "unreached at this budget" if h in v["unreached"] else "no signed deviation"}
+    s = _subset_pairs(v, h)
+    ci = mean_ci(s["signed"], s["cluster"], strata=s["stratum"], level=0.90, n_boot=n_boot, seed=seed)
+    ok = ci["lo"] is not None and stats.tost((ci["lo"], ci["hi"]), margin) == "equivalent"
+    return {**ci, "margin": margin, "hits": bool(ok)}
+
+
+def dial(
+    m: dict[str, dict], *, sesoi: float, margins: dict[float, float] | None = None, n_boot: int, seed: int
+) -> dict[str, Any]:
+    """Review 8, the dial headline at one budget (exp13: the primary budget, i.e. the matched damage), in order:
+    (a) does the line hit each held-out target? on_target of affine at every level within that level's margin X
+    (pooled: every level must hit, an intersection-union test, so no correction), beside the same test of snap (the
+    neighbouring training centroid: a known-bad arm that must MISS, else "blind"), the oracle (ceiling) and the
+    unsteered rows (context); (b) line vs prompting (does steering beat just telling the model?): stats.decide on
+    score(prompting) - score(affine) at the pooled margin (VS_PROMPTING), with the prompting arm's KL status; (c) line
+    vs oracle (the headroom left): score(affine) - score(oracle), 90% interval, within_margin iff its upper bound is
+    below the margin (hits_target's rule). Descriptive of the line alone: no line-vs-curve verdict changes."""
+    if "affine" not in m:
+        return {"note": "no affine arm at this budget"}
+    per: dict[str, Any] = {}
+    for h in sorted(m["affine"]["status"]):
+        X = (margins or {}).get(h, sesoi)
+        row: dict[str, Any] = {"margin": X}
+        for arm in ("affine", "snap", "oracle", "unsteered"):
+            if arm in m:
+                row[arm] = on_target(m[arm], h, X, n_boot=n_boot, seed=seed)
+        line, snap = row["affine"]["hits"], (row.get("snap") or {}).get("hits")
+        row["answer"] = (
+            "undetermined: unreached" if line is None else MISSES if not line else
+            "undetermined: no snap check" if snap is None else SNAP_HITS if snap else HITS
+        )  # fmt: skip
+        per[f"{h:g}"] = row
+    answers = [r["answer"] for r in per.values()]
+    pooled = HITS if answers and all(a == HITS for a in answers) else MISSES if MISSES in answers else "undetermined"
+    out: dict[str, Any] = {
+        "hits_target": {"answer": pooled, "per_level": per, "rule": "TOST: the line's signed deviation from the "
+                        "target (twin or b*), 90% CI inside +-X per held-out level; pooled = every level; snap must "
+                        "miss"},
+    }  # fmt: skip
+    if "prompting" in m and not m["prompting"]["unreached"] and not m["affine"]["unreached"]:
+        c = compare_metric(m["prompting"], m["affine"], sesoi, n_boot=n_boot, seed=seed)
+        out["vs_prompting"] = {"answer": VS_PROMPTING.get(c["verdict"], "undetermined"), "prompting_kl": m["prompting"][
+            "status"], "diff": "score(prompting) - score(affine)", **{k: c.get(k) for k in (
+                "verdict", "estimate", "ci90", "ci95", "n", "n_clusters")}}  # fmt: skip
+    else:
+        out["vs_prompting"] = {"answer": "n/a: no prompting arm reached at this budget"}
+    if "oracle" in m and not m["oracle"]["unreached"] and not m["affine"]["unreached"]:
+        ci = diff_ci(m["affine"], m["oracle"], metric_of(m["affine"]), level=0.90, n_boot=n_boot, seed=seed)
+        out["vs_oracle"] = {**ci, "diff": "score(affine) - score(oracle)", "margin": sesoi,
+                            "within_margin": ci["hi"] is not None and ci["hi"] < sesoi}  # fmt: skip
+    else:
+        out["vs_oracle"] = {"within_margin": None, "note": "no oracle arm reached at this budget"}
+    out["answer"] = ("dial: the line sets every held-out level" if pooled == HITS else
+                     f"no dial: {pooled} (see the explanation block)")  # fmt: skip
+    return out
+
+
+def combine_dial(dials: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Review 8: the dial on each damage axis (primary first); its (a) answers stand only where every axis gives the
+    same one, else AXES_DISAGREE (per level and pooled), as combine_axes does for the verdicts. The primary axis's
+    dial, with "by_axis" answers."""
+    names = list(dials)
+    out = json.loads(io.dumps(dials[names[0]]))  # a copy
+    if "hits_target" not in out:
+        return out
+    blocks = [(out["hits_target"], [d.get("hits_target", {}) for d in dials.values()])]
+    blocks += [(row, [d.get("hits_target", {}).get("per_level", {}).get(h, {}) for d in dials.values()])
+               for h, row in out["hits_target"]["per_level"].items()]  # fmt: skip
+    for row, rows in blocks:
+        got = {ax: r.get("answer") for ax, r in zip(names, rows, strict=True)}
+        row["by_axis"] = got
+        if len(set(got.values())) > 1:
+            row.update(axis_answer=row["answer"], answer=AXES_DISAGREE)
+    pooled = out["hits_target"]["answer"]
+    out["answer"] = ("dial: the line sets every held-out level" if pooled == HITS else
+                     f"no dial: {pooled} (see the explanation block)")  # fmt: skip
+    return out
+
+
+WEAK_EDIT = ("edit too local", "not steerable", "unreached")
+
+
+def explanation(entry: dict[str, Any], dial_answer: str, *, patch_passed: bool, discreteness: str | None) -> dict:
+    """Review 8: the line-vs-curve verdicts (unchanged) recast as the explanation of a miss, read when the dial's (a)
+    is not a hit: curvature ("curve better", which already needs the patch test's sufficiency), a switch (no
+    in-between target: the level has no behaviour of its own; or the discreteness test reads discrete-like), or a
+    weak edit (WEAK_EDIT); else unexplained. `entry`: analyse_arms' by_budget entry at the dial's budget. A summary
+    line beside the verdicts: it changes none of them."""
+    c = entry["comparisons"].get("affine_vs_curve") or {}
+    v = c.get("verdict", "n/a")
+    disc = f" (discreteness: {discreteness})" if discreteness else ""
+    if dial_answer.startswith("dial:"):
+        reading = "not needed: the line hits every held-out target"
+    elif v in WEAK_EDIT:
+        reading = f"weak edit: {v}"
+    elif v == "curve better":
+        reading = "curvature: the curve beats the line and its off-line part is sufficient (patch test)"
+    elif v == "no in-between target":
+        reading = "switch-like: no in-between target (the level has no behaviour of its own)"
+    elif discreteness == "discrete-like":
+        reading = "switch-like: the discreteness test reads discrete-like"
+    else:
+        reading = f"unexplained: line vs curve reads {v}"
+    return {
+        "role": "why the line misses (review 8): the line-vs-curve verdicts, unchanged, read after the dial",
+        "reading": reading + disc,
+        "line_vs_curve": {"pooled": c.get("label", v),
+                          "per_level": {h: (d.get("affine_vs_curve") or {}).get("label", (d.get("affine_vs_curve") or
+                                        {}).get("verdict")) for h, d in entry.get("per_level", {}).items()}},
+        "curvature": {"verdict": v, "patch_sufficiency": patch_passed,
+                      "magnitude": (c.get("magnitude") or {}).get("note")},
+        "switch": {"in_between": c.get("in_between"), "discreteness": discreteness},
+        "weak_edit": {"precheck": (c.get("precheck") or {}).get("ok"),
+                      "oracle_closes": (c.get("oracle_closes") or {}).get("ok"),
+                      "steerable": (c.get("steerability") or {}).get("steerable")},
+    }  # fmt: skip
+
+
 def frontier(res: dict[str, Any], axis: str = "neutral", n_boot: int = 1000, seed: int = 0) -> dict[str, Any]:
     """Per arm and lambda: mean KL over targets and mean error over (target, row) pairs with a cluster CI; arms with
     PARTS appear as their parts; "random": every direction's points pooled in KL order (`direction` says whose)."""
