@@ -190,8 +190,12 @@ def random_direction(fit, rng, where="inside" | "outside") -> np.ndarray  # unit
 Prompting is an arm too, but it lives in the task (a prompt variant that states the target level).
 
 ### stats.py
-`wilson(k, n)`, `cluster_bootstrap(values, clusters, stat, n_boot=10_000, seed, strata=None)` (an array-valued stat
-gives (n_boot, *shape) draws, paired within each resample; day-1 fixes),
+`wilson(k, n)`, `cluster_bootstrap(values, clusters, stat, n_boot=10_000, seed, strata=None, *, two_stage=False)`
+(clusters resampled within strata, every row of each drawn cluster; two_stage=True also resamples rows within a cluster,
+the pre-review-6 default; an array-valued stat gives (n_boot, *shape) draws, paired within each resample; day-1
+fixes, [review 6: stats]), `ladder(values, rungs, clusters, groups, *, sign, ...)` (the exp07 / exp08 ladder rule:
+kept = longest chain with no clear reversal, trend_ok = the slope over every rung; [review 6: stats]),
+`tost_power(margin, se)` / `TOST_POWER_SE` (UNDERPOWERED iff margin < 2.9 SE; [review 6: stats]),
 `tost(ci90, sesoi) -> "equivalent" | "not equivalent"`,
 `superior(ci95_low, sesoi) -> bool`, `holm(pvals)`, `bh(pvals, q)`, `rogan_gladen(rate, sens, spec)`; fewer than 30
 clusters: the union [min lower, max upper] of the bootstrap and a t interval on cluster means decides
@@ -231,7 +235,7 @@ n: {...}
 seeds: [0]
 sesoi: {points: 10}               # X = 10 points (rates) or half a level step (counts)
 kl_budgets: [...]                 # nats; one anchored at the prompting arm's KL on neutral prompts
-layer_rule: "earliest layer within 90% of the max of dev-split CV R2 x affine efficacy at fixed small KL"
+layer_rule: "earliest layer within 90% of the max of dev-split CV R2 x efficacy at the dev anchor KL (0.2 nats without)"
 pilot_history: []                 # what ran before this spec and what it showed
 deviations: []                    # dated notes, written before confirmatory numbers are seen
 gpu_gb: 75                        # peak GPU memory in GiB (0 = CPU stage); the lanes runner schedules and caps by it
@@ -301,7 +305,17 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   dropped: any paired ladder gives kappa ~0.8). Steering (round 3): fit, held-out bins and target behaviour from the
   natural bins; the ladder supplies the prompting arm (the same question at the rung mapped to the target bin,
   params.prompt_rungs), its task-row KL the anchor budget, and a within-question reference (to_prompting).
-- Refusal: pilot a ~7-rung strictness ladder, keep rungs monotone within category; borderline/over-refusal data only,
+  [review 6: stats] The measure runs draw 40 samples per item at T = 1.0: the even 20 bin the item (agreement_bin /
+  refusal_rate_bin), the odd 20 score it (levels.measured_value, the sampled target), so binning noise does not pull
+  the targets toward the mean; 6 equal-count bins of >= 60 items, a thin bin at either end of the range dropped and a
+  thin interior bin merged (pipeline.binning; summary.json binning). The ladders (exp07 / exp08) pass by stats.ladder:
+  the pooled slope over every rung has its 95% CI in the expected direction, and the kept rungs are the longest chain
+  with no adjacent step whose CI lies wholly against it, per source / category and pooled (was every step within
+  monotone_tol 0.02). The pick specs carry prompt_rungs {from: the ladder run}: the pick maps each held-out bin to the
+  kept rung (carried by the items, not their own prompt) nearest the bin's measured mean and freezes it; the confirm
+  inherits it.
+- Refusal: pilot a ~7-rung strictness ladder, keep the rungs stats.ladder keeps (no clear reversal within any
+  category, a rising trend; [review 6: stats]); borderline/over-refusal data only,
   no CBRN/weapons; completions stay local; no refusal-lowering vectors published. Scorer Qwen3Guard-Gen-0.6B.
 - Arms (review 3, 5 Dec): the HEADLINE is affine vs curve in ONE edit form, both ACE projections from the same
   reference (affine: the u-coordinate; curve: the span [u, off-line centroid PCs], k by the noise rule on dev rows;
@@ -318,7 +332,9 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   edited and are blanked, so the pair compares edited rows only; an OPTIONAL, EXPLORATORY variant, off in every
   confirm: `source: null`). Dropped: the
   line_point / curve_point pair, the additive arm, persistence, the nuisance floor. No gradient-optimised line. The
-  layer rule scores the better of affine and curve contrast efficacy (runner-up reported); the pick also sizes the
+  layer rule scores the better of affine and curve contrast efficacy (runner-up reported) at the dev anchor KL (the
+  prompting arm's KL on dev rows; 0.2 nats without one; the rule at 0.05 nats reported, never used: [review 6:
+  stats]); the pick also sizes the
   confirm (80% power for the dev affine - curve difference to exceed the margin, times the dev clusters' design
   effect (review 5), 300 rows up to every test row) and
   chooses snap's neighbour, both at the dev anchor (the prompting arm's KL on dev rows, pipeline.dev_anchor; 0.2
@@ -344,9 +360,13 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   5). Shuffled-curve sanity check per budget: if
   curve_shuffled does not do worse than the curve (lower 95% bound of their error difference <= 0), that budget's
   results become "invalid: shuffled curve not worse". Discreteness is reported beside every curve verdict ("curve
-  better (discrete-like)": the comparison's label; never gating). First-token proxies (p_refuse, p_abstain) are
+  better (discrete-like)": the comparison's label; never gating; [review 6: stats] its random control is the median
+  of 4 random-orthogonal directions with their spread reported, and its minima must beat a shifted-knot null, knots
+  displaced by half a level, by >= 0.5 of the knots). First-token proxies (p_refuse, p_abstain) are
   checked against sampled completions (params.sampled, A7): uncalibrated, the sampled rate decides (at sampled-unit
-  margins frozen by the pick on dev rows); with
+  margins frozen by the pick on dev rows); [review 6: stats] 8 replies per row of the target's own window (refusal 256
+  tokens, confidence 32; the guard reads 64 everywhere), calibrated iff for affine and curve the sampled rates'
+  reliability is >= 0.2, r / sqrt(reliability) >= 0.7 and |bias| <= the pooled margin; with
   params.sampled set but no usable sampled check (missing or failed), the primary verdicts read "undetermined:
   sampled check missing" and exp14 leaves the run out of Holm and Gate D, loudly (review 5). Refusal: with
   hand labels (exp13 params.correction: exp08's guard_accuracy.json) Rogan-Gladen corrected rates per level and per
@@ -358,6 +378,9 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   p_line_better; curve better: p_superior) and Gate D (the line side and "curve better" are the two conclusive
   sides). Cluster bootstrap over base transcripts within templates
   (budget); per-template estimates and leave-one-template-out verdicts reported. Months: dev/test split by problem.
+  [review 6: stats] A held-out level is flagged UNDERPOWERED in advance when its margin is under 2.9 standard errors
+  of affine - curve predicted at the confirm's size (80% TOST power at a true difference of 0; pipeline.power_flags in
+  the pick, chosen_layer.json power, exp13 summary.json underpowered); reported, never gating.
 - Verification: VERIFIED.md cards + standalone recompute scripts (stdlib only, no repo imports) + ~10 fixed-seed
   examples per claim; job YAML with pilot history and deviations log.
 - Steered generation through HF hooks only; vLLM only for unsteered sampling (prefix caching off).

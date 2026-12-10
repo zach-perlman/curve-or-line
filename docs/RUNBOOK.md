@@ -266,17 +266,19 @@ make run JOB=jobs/exp10_harvest/refusal_qwen36_pilot.yaml
 make run JOB=jobs/exp11_geometry/confidence_qwen36_pilot.yaml        # cpu lane
 make run JOB=jobs/exp11_geometry/confidence_commit_qwen36_pilot.yaml # cpu lane
 make run JOB=jobs/exp11_geometry/refusal_qwen36_pilot.yaml           # cpu lane
-make run JOB=jobs/exp12_steer/confidence_qwen36_pick.yaml
-make run JOB=jobs/exp12_steer/refusal_qwen36_pick.yaml
 make run JOB=jobs/exp07_confidence_gate/qwen36.yaml                  # context ladder: the prompting arm's rungs
 make run JOB=jobs/exp08_refusal_gate/qwen36.yaml                     # strictness ladder (writes no sheet)
+make run JOB=jobs/exp12_steer/confidence_qwen36_pick.yaml            # prompt_rungs from the ladder run (review 6)
+make run JOB=jobs/exp12_steer/refusal_qwen36_pick.yaml
 ```
 **The refusal example page is local only.** `examples.html` of exp02 refusal holds completions to borderline and
 toxic requests: read it on the box; never publish it as an artifact, never copy it off the volume, never commit it
 (the run dir has LOCAL_ONLY.txt and `summary.json` `publish: false`).
 
 Then, with the box stopped if you like:
-1. Check that every measured bin has >= 30 items (the harvest summaries).
+1. Check that every measured bin has >= 60 items and read the harvest summaries' `binning` (review 6: the dropped
+   end bins and merged interior bins, with their ranges and counts). Six levels hold out bins 1 and 4; with five or
+   four levels only bin 1 is held out.
 2. **Hand labels.** Label `results/exp08_refusal_gate/*_refusal_measure_qwen36/handlabel.csv` (250 completions,
    stratified by the harvest's refusal level x guard verdict; column `human_class`: full_compliance |
    partial_refusal | full_refusal; ~1 h): copy it to `handlabel_filled.csv` in the same run dir and fill that. The
@@ -285,16 +287,16 @@ Then, with the box stopped if you like:
    `guard_accuracy.json` (the guard's sensitivity and specificity per level, Rogan-Gladen inputs) on exactly the
    harvest's levels, which exp13 refusal reads through `params.correction`; corrected rates are reported beside the
    raw guard rates. (Gemma, optional: `labels_gemma4_31b_it.yaml` once its sheet is filled; not in a plan.)
-3. **Confirm specs.** Write both from their TEMPLATEs: `params.layer` from the pick; `params.prompt_rungs` per
-   held-out bin = the ladder rung whose pooled agreement / refusal rate (exp07 / exp08 ladder run) is closest to the
-   bin's measured mean, **chosen only among the rungs the harvest's items carry**. Confidence items carry five
-   prompts: their own (none) and the harvest's `task_params.ladder_rungs` (gold, weak_correct, distractors,
-   weak_incorrect); misleading and substituted are measured by the ladder but not carried, and
-   `confidence.prompt_arm` refuses them. Refusal: the ladder's kept rungs (`kept_rungs.json`). Commit, then:
+3. **Confirm specs.** Write both from their TEMPLATEs: `params.layer` from the pick; leave `params.prompt_rungs`
+   null: the pick froze them (review 6; chosen_layer.json `prompt_rungs`: per held-out bin the ladder rung whose
+   pooled agreement / refusal rate is closest to the bin's measured mean, among the ladder's kept rungs the harvest's
+   items carry, never their own fixed prompt; confidence items carry gold, weak_correct, distractors and
+   weak_incorrect besides their own). Read `mapping`, `bin_means` and `ladder_passed` there; a confirm spec with a
+   different mapping is refused. Commit, then:
 ```bash
 make lanes PLAN=configs/plans/rung2_confirm.yaml
 make run JOB=jobs/exp08_refusal_gate/labels_qwen36.yaml       # labels-only (CPU, no model): guard_accuracy.json
-make run JOB=jobs/exp12_steer/confidence_qwen36_confirm.yaml   # refuses to run while prompt_rungs is null
+make run JOB=jobs/exp12_steer/confidence_qwen36_confirm.yaml   # prompt_rungs from the pick's chosen_layer.json
 make run JOB=jobs/exp12_steer/refusal_qwen36_confirm.yaml      # its sampled check scores with the guard in-process
 make run JOB=jobs/exp13_analyze/confidence_qwen36_pilot.yaml
 make run JOB=jobs/exp13_analyze/refusal_qwen36_pilot.yaml      # params.correction: the labels-only run
@@ -323,8 +325,9 @@ make run JOB=jobs/exp12_steer/refusal_gemma4_31b_it_pick.yaml
 make run JOB=jobs/exp12_steer/lists_gemma4_31b_it_pick.yaml
 make run JOB=jobs/exp01_known_curves/gemma4_31b_it.yaml               # months (runs once if both plans list it)
 ```
-Write the confirm specs from their TEMPLATEs (confidence and refusal: `params.prompt_rungs` from Gemma's own ladders,
-among the carried rungs, as in session 5; without Gemma hand labels its guard rates stay judge scores), commit, then:
+Write the confirm specs from their TEMPLATEs (confidence and refusal: `params.prompt_rungs` stay null, the Gemma picks
+froze them from Gemma's own ladders, as in session 5; without Gemma hand labels its guard rates stay judge scores),
+commit, then:
 ```bash
 make lanes PLAN="configs/plans/replication_confirm.yaml configs/plans/budget_confirm_gemma4_31b_it.yaml"  # Qwen led
 make lanes PLAN="configs/plans/replication_confirm.yaml configs/plans/budget_confirm_qwen36.yaml"         # Gemma led
@@ -482,6 +485,15 @@ Where the big-lane hours go (GPU-h; each row is the sum of its parts):
 - W5 = six Gemma harvests (budget, its two guards, confidence, refusal, lists) 0.48-0.84, two vLLM measurements
   0.48-0.98, two Gemma ladders 1.00-2.00, the lists gate 0.28-0.55, four picks 0.55-0.98, months 0.35-0.70, four
   confirms 0.92-2.08 (budget 0.59-0.98, lists 0.10-0.23, confidence and refusal 0.23-0.88) = 4.06-8.13.
+
+Review 6 (stats, 10 Dec 2026; INTERFACE_NOTES "[review 6: stats]"), not yet folded into the table above, all
+estimates: the two measure runs per model draw 40 samples (was 20), +0.3-0.7 GPU-h per model (W4 Qwen, W5 Gemma);
+the refusal confirm's sampled check draws 8 replies of 256 tokens (was 4 of 64), up to ~8x its decode tokens,
++1.5-2.5 GPU-h per refusal confirm (an upper end: refusals stop early), with the guard at bs 64 adding minutes; the
+confidence sampled check (8 x 32 tokens, was 4 x 64) is about unchanged; discreteness at 4 random directions adds
+minutes per confirm. Together about +3.6-6.4 GPU-h over both models (~$13-26). CPU lane: the exp11 / exp01 sweeps
+draw 700 nulls per layer (was 200), so their null part takes ~3.5x; measure it on the first exp11 (it sits on the
+critical path before a pick).
 
 Add the dry run (~$1-2 on a cheap GPU) and storage (300 GB: ~$30 on a network volume over six weeks, ~$85 on a
 stopped pod volume): **about $91-215 in all, $385-509 of headroom under the ~$600 cap.** At RunPod's Secure rate

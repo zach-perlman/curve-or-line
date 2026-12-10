@@ -1229,3 +1229,111 @@ simulation of the old and new rules on synthetic graded and flat effects. Letter
 - 9 Dec 2026, sanity (jobs/exp00_sanity/*.yaml, all 9): the known_facts prediction and numbers say at least 6 of 8
   (min_correct 6), as decision_rule (known_fact_top1.k >= 6) already did; they said 7. Test: test_exp_wire_a.py::
   test_exp00_known_facts_text_matches_the_rule.
+
+## [review 6: stats] (10 Dec 2026)
+
+Eight statistics fixes, approved by Zach 10 Dec 2026. Numbers below are CPU simulations (fixed seeds, stated), not
+run results.
+
+- 10 Dec 2026, split-half binning (tasks.base.halves; exp07 / exp08 per_item.jsonl; pipeline.binning, level_of,
+  measured_binning; exp10 summary.json binning). Binning and scoring an item on the same samples pulls every bin's
+  measured mean toward the overall mean (an item lands in a high bin partly by sampling luck, which its own samples
+  then repeat). The measure specs now draw 40 samples at T = 1.0 (was 20): the even-indexed 20 give `<key>_bin`
+  (exp07: agreement_bin, abstain_rate_bin, ...; exp08: refusal_rate_bin), which assigns the level; the odd 20 give
+  `<key>_score`, which becomes levels.measured_value (levels_from.score_key) and, for confidence, the sampled
+  check's target (meta.abstain_rate_score). The full-sample columns stay (strata, occupancy, the commit format's
+  modal answer). Bins: levels_from {quantiles: 6, min_rows: 60, edge: drop} (was 7 and 30). Pre-stated rule
+  (binning): equal-count edges on the bin half (ties collapse, so fewer bins are possible); while the thinnest kept
+  bin has < 60 items, a thin bin at either END of the kept range is DROPPED (its items get no level; the remaining
+  bins keep their ranges) and a thin interior bin merges into its smaller neighbour (as before); summary.json binning
+  lists the edges, items per level, and every dropped / merged bin with its range and count. edge "merge" (the
+  default for other callers) keeps the old behaviour. exp08's measure run bins its sheet strata with the same rule
+  on the same bin-half rates (params.levels = the harvest's levels_from), and guard_accuracy.json's per-level mean
+  rate is the score half's. The ladder gates keep 20 samples (no binning there). Caveat for Zach: with 6 bins the
+  split (every 3, offset 1) holds out bins 1 and 4; if ties or a dropped bin leave 5 levels, only bin 1 is held out
+  (4 levels: bin 1). Tests: test_pipeline.py::
+  test_binning_drops_thin_end_bins_merges_thin_interior_ones_and_reports_both;
+  test_exp_wire_b.py (exp07 / exp08 halves, harvest levels_from); test_refusal.py::
+  test_measure_levels_match_the_harvest_binning.
+- 10 Dec 2026, ladder rule (stats.ladder; exp07 ladder.json, exp08 kept_rungs.json; refusal.monotone_rungs and
+  monotone_violations removed): the old chain kept rungs whose step was within monotone_tol 0.02 of monotone and had
+  no trend test. Now, from ONE cluster bootstrap (params.n_boot) over records (confidence) / prompts (refusal) within
+  sources / categories: kept = the longest chain of rungs in nominal order with no clear reversal (no adjacent kept
+  step whose 95% interval lies wholly against the expected sign, in any checked group or pooled; cells under
+  min_items never block); trend_ok = the OLS slope of the pooled means on rung position over EVERY rung has its 95%
+  interval wholly in the expected direction (confidence agreement falls, sign -1; refusal rate rises, +1). Passed:
+  exp07 trend_ok, kept >= 5, spread >= 0.3; exp08 trend_ok, kept >= 4. The slope is not taken over the kept chain:
+  choosing the chain on the same draws raised the flat-ladder false pass from ~4% to 10% (30 sims). Simulations
+  (records x 7 rungs, item effect + binomial(20) noise, n_boot 500-1000): confidence-like (20 records x 3 sources)
+  graded 1.0 pass (30 / 30), flat 0.04 (100 sims), one noisy reversal (-0.02 true) 1.0 (mean 6.5 rungs kept), a clear
+  reversal (+0.3) drops that rung and passes; refusal-like (20 prompts x 5 categories) graded 1.0, flat 0.03. The old
+  chain kept >= 4 rungs of a flat refusal ladder 12% of the time (it had no trend test; 200 sims) and on a plateau of
+  4 equal rungs (12 prompts x 5 categories) kept 4.6 of 7 rungs vs 6.3 now. ladder.json / kept_rungs.json add
+  trend_ok, slope, slope_kept, steps, `pooled` (per-rung mean; the prompting arm's rung map reads it); violations are
+  now the clear reversals. Tests: test_stats.py::test_ladder_rule_flat_fails_graded_passes_at_realistic_n,
+  ::test_ladder_rule_noisy_reversal_stays_and_a_clear_one_drops_its_rung,
+  ::test_ladder_rule_thin_cells_and_unchecked_groups_never_block.
+- 10 Dec 2026, prompt_rungs in the pick specs (pipeline.resolve_prompt_rungs; exp12 pick / confirm; plans rung2,
+  replication): the {1: rung, 4: rung} map was a FILL IN in the confirm TEMPLATEs only, so the pick of a natural-
+  variation rung had no prompting arm and no dev anchor. The pick specs now carry params.prompt_rungs = {from: the
+  model's exp07 / exp08 ladder run} (pipeline default unchanged: None). The pick resolves it: per held-out bin, the
+  kept rung whose pooled ladder measure is closest to the bin's mean measured value (score half), ties to the earlier
+  kept rung, among rungs the items carry (the task's prompt_arm builds them) and excluding the items' own fixed
+  prompt (it rewrites nothing, so its KL, the anchor, would be 0). chosen_layer.json prompt_rungs {mapping, bin_means,
+  ladder, candidates, ladder_passed}; the confirm inherits the mapping (its spec's prompt_rungs stays null; a
+  different mapping, or a rule, is refused); explicit mappings still work. rung2.yaml runs the ladders before the
+  picks (lanes waits on the referenced run anyway). Test: test_exp_wire_b.py::
+  test_confidence_geometry_on_measured_natural_variation.
+- 10 Dec 2026, layer-pick KL (pipeline.pick_budget, PICK_FALLBACK_KL; params.pick_kl "anchor", pick_kl_secondary
+  0.05): efficacy is scored at the dev anchor (the prompting arm's mean KL on dev rows at the held-out targets), 0.2
+  nats without one (was a fixed 0.05 nats, where a confident readout moves ~0.045 and the rule ranked noise). The rule
+  re-read at 0.05 nats is reported (pick.json secondary, chosen_layer.json secondary {kl, layer, agrees}; per_layer
+  efficacy_secondary), never used. Sizing and snap keep their budget (the same anchor). exp01 uses the same pick.
+  Test: test_exp_wire_b.py::test_budget_pilot_chain_exp10_to_exp13.
+- 10 Dec 2026, sampled check (pipeline.sampled_verdict, reliability, REPLY_TOKENS, GUARD_TOKENS, GUARD_BS): 8
+  replies per row (was 4) and a noise-aware rule. With n replies a row's sampled rate carries binomial noise, so even
+  a perfect proxy correlates with it at most sqrt(reliability), reliability = 1 - mean(rate (1 - rate) / (n - 1)) /
+  var(rate) over rows (the proxy is a deterministic readout, so only the sampled side is noisy). Rule, per arm, for
+  affine and curve: reliability >= 0.2 (else the sampled rates are mostly noise and cannot vouch for the proxy),
+  r_corrected = r / sqrt(reliability) >= 0.7 (Spearman's disattenuation; the proxy shares about half its variance
+  with the true rate) and |bias| <= the pooled margin; else the sampled rate decides (unchanged). Why: with 4 replies
+  the best achievable raw r was ~0.6-0.8, so r >= 0.5 moved with n and the rows' spread. Windows: a sampled reply is
+  as long as the replies its target was measured on (refusal 256 = exp08 max_tokens, was 64; confidence 32 = exp07
+  max_tokens, was 64), and the guard reads 64 tokens everywhere (the in-process guard_scorer was 32), at bs 64.
+  Params: sampled {n: 8, max_new_tokens, min_r_corrected: 0.7, min_reliability: 0.2} (min_r removed). Tests:
+  test_pipeline.py::test_sampled_verdict_compares_r_with_its_noise_ceiling,
+  ::test_reply_and_guard_windows_match_the_measured_targets_everywhere.
+- 10 Dec 2026, discreteness (passes.discreteness_verdict, discreteness; params.discreteness.n_random 4, was 1): the
+  random-orthogonal control takes 4 directions; each gets its own sensitivity profile (discreteness.json
+  random_by_direction; `random` is the per-step median) and the criterion compares the contrast with the MEDIAN
+  direction's (random_contrast), reporting every direction's (random_contrasts, random_contrast_range). New
+  shifted-knot null: the share of minima near the knots must beat the same share at the knots displaced by half a
+  level (the midpoints, tolerance a quarter of their gap) by >= 0.5 (minima_at_shifted_knots, beats_shifted_knots),
+  so a sensitivity with minima everywhere is not "discrete-like". exp11 / exp01 n_null_sweep 700 (was 200), so the
+  sweep's 95th null percentile is stable (the full nulls at the candidates stay 1000). Test: test_pipeline.py::
+  test_discreteness_criterion_needs_dips_at_the_knots_beyond_the_random_control.
+- 10 Dec 2026, UNDERPOWERED in advance (stats.TOST_POWER_SE, tost_power; pipeline.power_flags; exp12 pick
+  chosen_layer.json power, confirm summary.json power; exp13 power_report -> summary.json underpowered, gate note):
+  a 90% TOST has 80% power at a true difference of 0 only if the margin X >= (z_0.95 + z_0.90) SE = 2.9 SE. The
+  pick predicts each frozen level's SE of affine - curve at the confirm's size (one target's per-row SD from the dev
+  sizing rows x sqrt(design effect / n_eval); pooled: the SD of a row averaged over the held-out targets) and flags
+  the level UNDERPOWERED iff X < 2.9 SE. exp13 reports the advance flag and, beside it, the observed margin / SE per
+  level (SE from the 90% interval's width / 3.29, descriptive). Never changes a verdict; analysis.py untouched (the
+  flag lives in exp13's power_report). Tests: test_stats.py::test_tost_power_flags_a_margin_under_2_9_standard_errors;
+  test_pipeline.py::test_power_flags_mark_levels_whose_margin_is_under_2_9_predicted_ses.
+- 10 Dec 2026, cluster bootstrap default (stats.cluster_bootstrap two_stage=False): resample clusters within
+  strata, every row of each drawn cluster, no second within-cluster draw (the old two-stage scheme added the
+  within-cluster variance twice, widening every interval; in the test's 30 clusters x 10 rows its SE was > 1.2x the
+  design's).
+  two_stage=True keeps the old scheme; no caller uses it. Array-valued stats stay paired within each resample.
+  Callers (analysis.mean_ci / compare / steerability / in_between / design_effect, exp03, exp05, exp06,
+  n_for_ci_width, stats.ladder) all take the new default; where every cluster has one row (exp03's per-base tables)
+  the two schemes agree. OPEN: the exp13 specs' decision_rule still says "two-stage cluster bootstrap" (left for the
+  analysis owner's edit of those specs). Test: test_stats.py::
+  test_cluster_bootstrap_resamples_whole_clusters_by_default.
+- GPU time (estimates, not measured; RUNBOOK "Time and cost"): measure runs at 40 samples +0.3-0.7 GPU-h per model
+  (decode doubles; the refusal one also doubles its guard verdicts); refusal sampled check at 8 x 256 tokens is ~8x
+  its decode tokens, +1.5-2.5 GPU-h per refusal confirm (an upper end: refusals stop early); the confidence sampled
+  check is about unchanged (8 x 32 vs 4 x 64 tokens); the guard at bs 64 scores the 2x replies in minutes;
+  discreteness at 4 random directions ~2.4x a 16-row pass (minutes); the pick's dev anchor was computed already
+  (exp01 adds it for months: seconds). CPU: the exp11 / exp01 sweep's null draws 3.5x (measure on the first exp11).
