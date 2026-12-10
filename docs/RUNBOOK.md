@@ -34,8 +34,9 @@ Off-repo pieces a newcomer needs (names only; the values never go in the repo):
 3. `bash scripts/box.sh run testmodel "make test-model"`, then `status col-testmodel-<MMDD-HHMM>` until `EXIT 0`.
 4. `bash scripts/box.sh lanes configs/plans/day1.yaml` (3.3-5.0 GPU-h). Every few minutes:
    `bash scripts/box.sh status col-lanes-day1-<MMDD-HHMM>`; the plan is done when the log ends `EXIT 0`.
-5. Qwen's Gate B lands about 2-3 h in: read it ("Reading day 1", step 3). If it misses branch 1, run Gemma's Gate B
-   once the plan has ended: `bash scripts/box.sh lanes configs/plans/day1_gemma.yaml` (+2.1-3.2 h, $7-13).
+5. Qwen's Gate B lands about 2-3 h in: read it on the box (`ssh gpu`) or after a `bash scripts/box.sh pull`
+   ("Reading day 1", step 3). If it misses branch 1, run Gemma's Gate B once the plan has ended:
+   `bash scripts/box.sh lanes configs/plans/day1_gemma.yaml` (+2.1-3.2 h, $7-13).
 6. `bash scripts/box.sh pull` (it also syncs the offline W&B runs), then `bash scripts/box.sh predestroy`; destroy
    the box only when every check says OK.
 
