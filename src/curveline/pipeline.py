@@ -1986,9 +1986,9 @@ def sampled_verdict(
     (else the sampled rates are mostly noise and cannot vouch for the proxy), r_corrected >= min_r_corrected (0.7: the
     proxy shares about half its across-row variance with the true rate) and |bias| <= sesoi. Why not raw r >= 0.5
     (the old rule): with 4 replies a perfect proxy reaches only r ~0.6-0.8, so the bar moved with n and with the rows'
-    spread. Each steered arm's per-level mean |sampled rate - target| (what exp13 compares when the proxy is not
-    calibrated) is reported too."""
-    calib, errors = {}, {}
+    spread. Each steered arm's per-level mean |sampled rate - target| and (review 7) bias mean(sampled rate) - target
+    (what exp13 compares under the "bias" metric when the proxy is not calibrated) are reported too."""
+    calib, errors, biases = {}, {}, {}
     for arm in ("unsteered", "prompting", "affine", "curve"):
         keys = [k for k in arms if k == arm or k.startswith(arm + "|")]
         if not keys:
@@ -2008,6 +2008,7 @@ def sampled_verdict(
             if target and "|" in k and float(k.split("|")[1]) in target:
                 rate = np.asarray(arms[k]["rate"], float)
                 errors[k] = float(np.nanmean(np.abs(rate - target[float(k.split("|")[1])])))
+                biases[k] = float(np.nanmean(rate) - target[float(k.split("|")[1])])
     calibrated = all(
         a in calib
         and calib[a]["reliability"] >= min_reliability
@@ -2017,4 +2018,5 @@ def sampled_verdict(
     )
     rule = (f"calibrated iff reliability >= {min_reliability:g}, r / sqrt(reliability) >= {min_r_corrected:g} and "
             f"|bias| <= the pooled margin, for affine and curve ({n} replies per row); else sampled decides")  # fmt: skip
-    return {"calibration": calib, "calibrated": bool(calibrated), "errors": errors, "rule": rule, "n_replies": n}
+    return {"calibration": calib, "calibrated": bool(calibrated), "errors": errors, "biases": biases, "rule": rule,
+            "n_replies": n}  # fmt: skip

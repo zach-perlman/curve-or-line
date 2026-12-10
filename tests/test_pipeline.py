@@ -1099,6 +1099,30 @@ def _replies(p: np.ndarray, n: int, seed: int) -> np.ndarray:
     return np.random.default_rng(seed).binomial(n, p) / n
 
 
+def test_the_sampled_check_decides_by_the_headline_metric():
+    """Review 7 (leftover of review 6): an uncalibrated proxy hands the verdict to the sampled rates under the
+    analysis's headline metric. affine's sampled rates straddle the measured rate (unbiased, 0.4 either side), the
+    curve's sit 0.2 above it: the per-row error favours the curve, the population bias (confidence, refusal) the line."""
+    grid = {0.005: 0.01, 0.01: 0.02, 0.02: 0.04}
+    raw = analysis.subset(_arms_res({"affine": 0.5, "curve": 0.5, "oracle": 0.5}, grid), [1.0])
+    n = 200
+    smp = {"rows": [f"r{i}" for i in range(n)], "clusters": list(range(n)), "target": {"1.0": 0.5},
+           "margins": {"1.0": 0.1}, "margin": 0.1, "calibrated": False,
+           "arms": {"affine|1": {"rate": (0.5 + 0.4 * np.where(np.arange(n) % 2, 1, -1)).tolist(), "proxy": [0.5] * n},
+                    "curve|1": {"rate": [0.7] * n, "proxy": [0.5] * n}}}  # fmt: skip
+    verdicts = {}
+    for metric in ("row", "bias"):
+        res = analysis.headline(raw, metric, TABLE) if metric == "bias" else raw
+        a = analysis.analyse_arms(res, budgets={"b": 0.03}, sesoi=0.10, table=TABLE, n_boot=300, axis="neutral")
+        s = analysis.sampled_override(a, smp, "b", n_boot=300, seed=0)
+        c = a["by_budget"]["b"]["per_level"]["1"]["affine_vs_curve"]
+        assert s["applied"] and s["metric"] == metric and c["decided_by"] == "sampled" and c["metric"] == metric
+        verdicts[metric] = (c["verdict"], a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"])
+    assert verdicts == {"row": ("curve better", "curve better"), "bias": ("line better", "line better")}
+    v = pipeline.sampled_verdict(smp["arms"], {1.0: 0.5}, 0.1, n=8)
+    assert v["biases"]["affine|1"] == pytest.approx(0.0) and v["biases"]["curve|1"] == pytest.approx(0.2)
+
+
 def test_sampled_verdict_compares_r_with_its_noise_ceiling():
     """Review 6: with 8 replies per row a perfect proxy (the true rate) correlates with the sampled rate well below 1,
     so the rule divides r by its ceiling sqrt(reliability) (binomial noise vs the spread over rows) and needs 0.7; a

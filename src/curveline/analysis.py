@@ -1570,10 +1570,13 @@ def sampled_override(
     a: dict[str, Any], sampled: dict | None, budget: str, *, n_boot: int, seed: int, required: bool = False
 ) -> dict:
     """A7: when the first-token proxy is not calibrated against sampled completions (pipeline.sampled_check), the
-    sampled rate decides the primary pair at the primary `budget`: per level, compare |sampled rate - the level's
-    measured rate| of affine vs curve on the same rows (clusters: the rows' clusters) at the sampled-unit margin
-    (analysis.margin on the measured field), pooled at their mean; the pair's gates (edit scope, in-between,
-    steerability, line hits target) stay those of the proxy analysis. The proxy's comparison is kept under "proxy".
+    sampled rate decides the primary pair at the primary `budget`: per level, affine vs curve on the same rows
+    (clusters: the rows' clusters) at the sampled-unit margin (analysis.margin on the measured field), pooled over the
+    levels at their mean margin, under the analysis's headline metric (review 7, was the per-row error): "bias"
+    (confidence, refusal) compares the population bias |mean(sampled rate) - the level's measured rate| by the
+    cluster bootstrap of that statistic (compare_metric); "row" (and "twin", which has no sampled twins: noted)
+    compares the per-row |sampled rate - measured rate|. The pair's gates (edit scope, in-between, steerability,
+    line hits target) stay those of the proxy analysis. The proxy's comparison is kept under "proxy".
     Calibrated or no check: unchanged. `required` (the steer run had params.sampled, review 5): a missing or failed
     check cannot leave the proxy verdicts standing: the primary pair's results at `budget` (pooled, per level, Holm)
     become SAMPLED_MISSING and the return has "missing": True (exp14 leaves such runs out of Holm). Returns
@@ -1601,15 +1604,26 @@ def sampled_override(
     target, arms = sampled.get("target") or {}, sampled["arms"]
     cl = np.asarray(sampled.get("clusters") or sampled["rows"])
     per_margin = {float(k): v for k, v in (sampled.get("margins") or {}).items()}
-    diffs, clusters = [], []
+    metric = "bias" if a.get("metric") == "bias" else "row"
+    pairs: list[tuple[dict, dict]] = []
 
-    def decide(c: dict, d_aff: np.ndarray, d_cur: np.ndarray, groups: np.ndarray, sesoi: float | None) -> None:
+    def side(rate: np.ndarray, t: float, h: float) -> dict[str, Any]:
+        """An at_budget-like entry of sampled rates against the measured rate t at level h (score / compare_metric)."""
+        d = np.asarray(rate, float) - t
+        return {"signed": d, "error": np.abs(d), "target": np.full(len(d), h), "cluster": cl, "stratum": None,
+                "metric": metric}  # fmt: skip
+
+    def cat(xs: list[dict]) -> dict[str, Any]:
+        return {k: np.concatenate([x[k] for x in xs]) if k != "stratum" and k != "metric" else xs[0][k] for k in xs[0]}
+
+    def decide(c: dict, x: dict | None, y: dict | None, sesoi: float | None) -> None:
         proxy = {k: v for k, v in c.items() if k != "proxy"}
-        if sesoi is None:
+        if sesoi is None or x is None or y is None:
             c.update(verdict="undetermined: proxy not calibrated, no sampled target", proxy=proxy, decided_by="sampled")
             return
-        s = compare(d_aff, d_cur, groups, sesoi, n_boot=n_boot, seed=seed)
+        s = compare_metric(x, y, sesoi, n_boot=n_boot, seed=seed)
         s["raw_verdict"] = s["verdict"]
+        s["metric"] = metric + (" (twin: no sampled twins, per row)" if a.get("metric") == "twin" else "")
         pre, hits = c.get("precheck", {}), c.get("hits_target", {})
         s["verdict"] = gate_verdict(s, local=pre.get("ok"), between=c.get("in_between"),
                                     steerable=(c.get("steerability") or {}).get("steerable"), hits=hits.get("ok"),
@@ -1626,26 +1640,24 @@ def sampled_override(
             continue
         t = target.get(float(h), target.get(str(float(h))))
         if t is None:
-            decide(c, np.zeros(0), np.zeros(0), cl, None)
+            decide(c, None, None, None)
             continue
-        ea = np.abs(np.asarray(arms[ka]["rate"], float) - t)
-        ec = np.abs(np.asarray(arms[kc]["rate"], float) - t)
-        decide(c, ea, ec, cl, per_margin.get(float(h)))
-        diffs.append((ea, ec))
-        clusters.append(cl)
+        x, y = side(arms[ka]["rate"], float(t), float(h)), side(arms[kc]["rate"], float(t), float(h))
+        decide(c, x, y, per_margin.get(float(h)))
+        pairs.append((x, y))
     pooled = entry["comparisons"].get("affine_vs_curve")
     if pooled is not None and pooled.get("verdict") != "unreached":
-        if diffs:
-            decide(pooled, np.concatenate([d[0] for d in diffs]), np.concatenate([d[1] for d in diffs]),
-                   np.concatenate(clusters), sampled.get("margin"))  # fmt: skip
+        if pairs:
+            decide(pooled, cat([x for x, _ in pairs]), cat([y for _, y in pairs]), sampled.get("margin"))
         else:
-            decide(pooled, np.zeros(0), np.zeros(0), cl, None)
+            decide(pooled, None, None, None)
     for x in a.get("holm", []):  # Holm keeps the proxy's p-values: a call now needs the sampled verdict too
         if x["comparison"] == "affine_vs_curve" and x["budget"] == budget and pooled is not None:
             x.update(verdict=pooled["verdict"], line_enough=x["line_enough"] and pooled["verdict"] == "line enough",
                      line_better=x["line_better"] and pooled["verdict"] == "line better",
                      curve_better=x["curve_better"] and pooled["verdict"] == "curve better")  # fmt: skip
-    return {"applied": True, "calibrated": False, "note": "proxy not calibrated: the sampled rate decides"}
+    return {"applied": True, "calibrated": False, "metric": metric,
+            "note": f"proxy not calibrated: the sampled rate decides ({metric} metric)"}  # fmt: skip
 
 
 def guard_correction(ga: dict[str, Any] | None, sampled: dict[str, Any] | None, levels: Sequence[float]) -> dict:
