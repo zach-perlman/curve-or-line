@@ -149,12 +149,13 @@ def metric_and_axes(
 
 
 def control_run(pattern: str | None, smoke: bool) -> Path | None:
-    """The exp01 run whose positive control (params.positive_control) gates the line side; None (logged, so the line
-    side cannot stand) when params.positive_control.run is unset or no finished run matches it yet."""
+    """The exp01 run of the positive control (params.positive_control), OPTIONAL (review 8; descriptive since review
+    6): None (logged) when params.positive_control.run is unset or no finished run matches it; the summary then says
+    so. Only with positive_control.gate true (the review-5 rule) does a missing run stop the line side."""
     try:
         return pipeline.resolve_run(pattern, smoke=smoke) if pattern else None
     except FileNotFoundError as e:
-        get_logger("exp13_analyze").warning(f"no positive-control run ({e}): so no 'line enough' / 'line better'")
+        get_logger("exp13_analyze").warning(f"no positive-control run ({e}): reported as missing (descriptive)")
         return None
 
 
@@ -416,7 +417,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
          f"{control.get('run')}; {control.get('role')})",
          f"{(control.get('tasks') or {}).get(pc['source'], {}).get('verdict')}, planted arc "
          f"{(control.get('tasks') or {}).get(pc['source'], {}).get('planted_arc')} -> "
-         f"{'passed' if control['passed'] else 'not passed'}"),
+         f"{'passed' if control['passed'] else 'not passed'}" if gdir_a else "no exp01 run (optional, review 8)"),
         ("sampled check of the first-token proxy (sampled; steer run's sampled.json)", sampled["note"]),
         ("held-out levels UNDERPOWERED in advance: margin < 2.9 predicted SEs, 80% TOST power (underpowered; the "
          "pick's power)", str(power["underpowered_levels"]) if power["advance"] is not None else power["rule"]),

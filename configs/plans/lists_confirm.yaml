@@ -1,5 +1,5 @@
 # W3 (session 4b): the pre-registered lists confirm, then its analysis (its positive control: the Gemma-2-9B
-# line-position run from week1.yaml; the preflight refuses without it).
+# line-position run from week1.yaml, optional and descriptive since review 8).
 #   make lanes PLAN=configs/plans/lists_confirm.yaml
 session: session1
 headroom_gb: 6
