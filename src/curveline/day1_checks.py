@@ -1,6 +1,11 @@
-"""Day-1 checks: five quick looks, run from the explore kernel before the first steering run, that say whether the
+"""Day-1 checks: five checks (a)-(e), run from an explore kernel before the first steering run, that say whether the
 headline metric and the damage axis can see what the decision needs. Each wraps the repo's own passes (prompt cache,
 hooks, readouts); none gates anything (docs/RUNBOOK.md, "Day-1 checks").
+
+run_all(model, tok, spec, harvest, layers, target=4.0, run_dir=RUN_DIR) runs (a) to (e) in order on a finished
+harvest (the e2 budget harvest: a run dir or glob, as the e4 spec names it), with the kernel's model (explore.load),
+and writes day1_checks.json into the kernel's run dir after each check. A check that raises is recorded with its
+error and the others still run. The target is a training level: day 1 never uses held-out centroids.
 
 (a) level_spread: the within-level SD of the unsteered readout at each held-out level against the margin X there. A
     per-row |achieved - mean target| error hides a line's bias when the spread is large: with SD 8X a bias of 2X
@@ -19,19 +24,30 @@ hooks, readouts); none gates anything (docs/RUNBOOK.md, "Day-1 checks").
 
 from __future__ import annotations
 
+import gc
 import math
+import time
+import traceback
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 import numpy as np
+import torch
 from scipy.stats import norm
 
-from curveline import generate, geometry, passes, steer
+from curveline import analysis, generate, geometry, io, passes, pipeline, readouts, steer
+from curveline import explore as ex
+from curveline.models import ModelSpec
 from curveline.passes import EditFn, Scope
 from curveline.prompts import Row, levels_of
 from curveline.readouts import Readout
+from curveline.run import get_logger
+from curveline.tasks.base import read_items
 
 __all__ = [
+    "CHECKS",
+    "candidate_layers",
     "centroid_shifts",
     "folded_mean",
     "kl_share",
@@ -39,8 +55,13 @@ __all__ = [
     "massive_activations",
     "mean_error_inflation",
     "patch_sweep",
+    "run_all",
     "sampled_agreement",
+    "spread_rows",
 ]
+
+CHECKS = ("level_spread", "kl_share", "patch_sweep", "sampled_agreement", "massive_activations")  # (a)-(e), in order
+OUT = "day1_checks.json"
 
 
 def folded_mean(delta: float, sd: float) -> float:
@@ -243,4 +264,162 @@ def massive_activations(
             rec.update(n_spikes=len(W.f), spike_dims=[int(np.argmax(np.abs(v))) for v in W.V],
                        spike_shrink=[float(f) for f in W.f])  # fmt: skip
         out[str(layer)] = rec
+    return out
+
+
+def candidate_layers(geometry_run: str | Path) -> list[int]:
+    """The candidate layers of an exp11 geometry run (a dir, or a glob's newest finished run: pipeline.resolve_run):
+    its candidates.json layers, where run_all reads (b), (c) and (e)."""
+    return [int(x) for x in io.read_json(pipeline.resolve_run(geometry_run) / "candidates.json")["layers"]]
+
+
+def spread_rows(levels: np.ndarray, idx: np.ndarray, n: int, seed: int = 0) -> np.ndarray:
+    """Up to n of the row indices `idx`, as even across their levels as the rows allow: each level's rows in a seeded
+    order, taken one level at a time in turn; sorted. The same seed and a smaller n give a subset."""
+    lv, idx = np.asarray(levels, float), np.asarray(idx, int)
+    rng = np.random.default_rng(seed)
+    by = [rng.permutation(idx[lv[idx] == q]) for q in np.unique(lv[idx])]
+    order = [b[k] for k in range(max((len(b) for b in by), default=0)) for b in by if k < len(b)]
+    return np.sort(np.asarray(order[:n], int))
+
+
+def run_all(
+    model: Any,
+    tok: Any,
+    spec: ModelSpec,
+    harvest: str | Path,
+    layers: int | Sequence[int],
+    target: float = 4.0,
+    *,
+    run_dir: str | Path,
+    readout: str | None = None,
+    margin_factor: float = 0.5,
+    lam: float = 0.5,
+    n_kl: int = 32,
+    reply_tokens: int = 16,
+    n_patch: int = 64,
+    positions: int = 8,
+    n_sampled: int = 48,
+    samples: int = 8,
+    max_new_tokens: int = 32,
+    seed: int = 0,
+    bs: int = 8,
+) -> dict[str, Any]:
+    """Checks (a)-(e) in order on a finished harvest, with the kernel's model, tokenizer and pinned spec
+    (explore.load); returns one dict and writes it to <run_dir>/day1_checks.json after every check, so a kernel
+    timeout keeps the finished ones. Each check runs guarded (per layer for (b), (c), (e)): an exception becomes
+    {"error", "traceback"} in its place and a line in "errors", and the next check runs. A KeyboardInterrupt (the
+    kernel's timeout) stops the run.
+
+    harvest: an exp10 run dir or glob (pipeline.resolve_run: the newest finished match), read as exp12 reads it
+    (pipeline.load_harvest at `layers`, items.jsonl, readouts through explore.readouts). layers: harvested layers
+    (candidate_layers of the e2 geometry run). target: a training level of the harvest's split (else ValueError):
+    day 1 never uses held-out centroids. readout: default the harvest's first (budget: p_call).
+
+    (a) level_spread at the held-out and extrapolation levels, margins X as the pick freezes them (analysis.margin on
+        the dev training-level rows, margin_factor x the step to the nearest training level).
+    (b) kl_share per layer: the affine arm toward `target` at `lam` (fitted on the training-level rows, plain level
+        means), on n_kl training-level rows off the target, against their unsteered greedy replies (reply_tokens,
+        cut at readouts.end_ids).
+    (c) patch_sweep per layer: centroid_shifts mu(target) - mu(q) from the training-level rows, added at one of the
+        last `positions` tokens at a time, on n_patch training-level rows off the target; goal = the mean unsteered
+        readout at the target.
+    (d) sampled_agreement: n_sampled rows over every level, `samples` replies each of up to max_new_tokens.
+    (e) massive_activations per layer: every harvested row's read against the neutral reference reads (the spike
+        whitener's own reference, pipeline.whitener_of).
+    Rows are drawn by spread_rows (even over levels, seeded); their ids are recorded under "rows"."""
+    hdir = pipeline.resolve_run(harvest)
+    info = io.read_json(hdir / "harvest.json")
+    want = [int(layers)] if isinstance(layers, int | np.integer) else [int(x) for x in layers]
+    if not want or not set(want) <= set(info["layers"]):
+        raise ValueError(f"layers {want} must be harvested layers of {hdir}: {info['layers']}")
+    made = io.read_json(hdir / "manifest.json").get("model", {}) if (hdir / "manifest.json").exists() else {}
+    if made.get("key") not in (None, spec.key):
+        raise ValueError(f"{hdir} was harvested with {made['key']}, not {spec.key}")
+    name = readout or info["readouts"][0]
+    h = pipeline.load_harvest(hdir, want)
+    if name not in h.values:
+        raise ValueError(f"readout {name!r} is not in the harvest's {sorted(h.values)}")
+    s, lv, vals, target = h.split, h.levels, np.asarray(h.values[name], float), float(target)
+    if target not in s["train_levels"]:
+        raise ValueError(f"target {target:g} is not a training level {s['train_levels']}: day 1 never uses held-out "
+                         "centroids")  # fmt: skip
+    items = read_items(hdir / "items.jsonl")
+    train = s["train"]
+    off_target = np.flatnonzero(train & (lv != target))
+    pick = {"kl_share": (off_target, n_kl), "patch_sweep": (off_target, n_patch),
+            "sampled_agreement": (np.arange(len(lv)), n_sampled)}  # fmt: skip
+    rows_of = {k: [h.rows[i] for i in spread_rows(lv, idx, n, seed)] for k, (idx, n) in pick.items()}
+    out: dict[str, Any] = {
+        "harvest": str(hdir), "model": spec.key, "readout": name, "layers": want, "target": target,
+        "train_levels": s["train_levels"], "heldout_levels": s["heldout_levels"], "extrap_level": s["extrap_level"],
+        "params": {"margin_factor": margin_factor, "lam": lam, "n_kl": n_kl, "reply_tokens": reply_tokens,
+                   "n_patch": n_patch, "positions": positions, "n_sampled": n_sampled, "samples": samples,
+                   "max_new_tokens": max_new_tokens, "seed": seed, "bs": bs},
+        "rows": {k: [r.id for r in v] for k, v in rows_of.items()},
+        "errors": [], "seconds": {},
+    }  # fmt: skip
+    path, log, kept = Path(run_dir) / OUT, get_logger("day1_checks"), {}
+
+    def guarded(check: str, layer: int | None, fn: Callable[[], dict[str, Any]]) -> None:
+        label = check if layer is None else f"{check}/{layer}"
+        t0 = time.time()
+        try:
+            got = fn()
+        except Exception as e:  # recorded, never fatal: the other checks still run
+            got = {"error": f"{type(e).__name__}: {e}", "traceback": traceback.format_exc(limit=-4)}
+            out["errors"].append(f"{label}: {got['error']}")
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()  # after an OOM, give the next check the memory back
+        if layer is None:
+            out[check] = got
+        else:
+            out.setdefault(check, {})[str(layer)] = got
+        out["seconds"][label] = round(time.time() - t0, 2)
+        io.write_json(path, out)
+        log.info(f"({'abcde'[CHECKS.index(check)]}) {label}: {'error' if 'error' in got else 'ok'} "
+                 f"in {out['seconds'][label]:.1f} s")  # fmt: skip
+
+    def spread() -> dict[str, Any]:
+        dev = s["dev"] & train
+        targets = [*s["heldout_levels"], *([s["extrap_level"]] if s["extrap_level"] is not None else [])]
+        mg = analysis.margin(vals[dev], lv[dev], s["train_levels"], margin_factor, "behaviour", targets)
+        return {"margin": mg["value"], "margin_rows": mg["n_rows"], "levels": level_spread(vals, lv, mg["per_level"])}
+
+    def kl(layer: int) -> dict[str, Any]:
+        rows = rows_of["kl_share"]
+        if "conts" not in kept:  # the unsteered replies, once for every layer
+            end = readouts.end_ids(tok, spec)
+            kept["conts"] = passes.replies(model, tok, rows, tokens=reply_tokens, end=end, bs=bs)
+        fit = steer.fit(h.acts[layer][train], lv[train], k_pca=1, curve="insample", seed=seed)
+        fn = steer.arm_fn(fit, "affine", target, lam)
+        res = kl_share(model, tok, rows, kept["conts"], lambda i: fn, layer=layer, bs=bs)
+        return {"edit": {"arm": "affine", "target": target, "lam": lam}, **res}
+
+    def patch(layer: int) -> dict[str, Any]:
+        rows = rows_of["patch_sweep"]
+        shifts = centroid_shifts(h.acts[layer][train], lv[train], target)
+        goal = float(np.nanmean(vals[train & (lv == target)]))
+        ros = ex.readouts(tok, spec, items, rows, name)
+        return {"goal": goal, **patch_sweep(model, tok, rows, ros, shifts, layer=layer, positions=positions, goal=goal,
+                                            bs=bs)}  # fmt: skip
+
+    def sampled() -> dict[str, Any]:
+        rows = rows_of["sampled_agreement"]
+        ros = ex.readouts(tok, spec, items, rows, name)
+        return sampled_agreement(model, tok, rows, ros, end=readouts.end_ids(tok, spec), n=samples,
+                                 max_new_tokens=max_new_tokens, seed=seed, bs=bs)  # fmt: skip
+
+    def massive(layer: int) -> dict[str, Any]:
+        return massive_activations({layer: h.acts[layer]}, {layer: h.ref[layer]}, seed=seed)[str(layer)]
+
+    guarded("level_spread", None, spread)
+    for layer in want:
+        guarded("kl_share", layer, lambda layer=layer: kl(layer))
+    for layer in want:
+        guarded("patch_sweep", layer, lambda layer=layer: patch(layer))
+    guarded("sampled_agreement", None, sampled)
+    for layer in want:
+        guarded("massive_activations", layer, lambda layer=layer: massive(layer))
     return out

@@ -372,40 +372,46 @@ ex.geometry(acts[30], ex.levels(rs))  # a quick look
   labels, scores; no text), which `pull` copies. `pull` and `restore` never copy `runs/explore/.kernels/`.
 
 ### Day-1 checks
-Five looks before the first steering run (`curveline.day1_checks`), run in a kernel with the model loaded. They
-inform the design, gate nothing, and their numbers go on the question's card.
-```python
-import numpy as np
-
-from curveline import analysis, passes, readouts, steer
-from curveline import day1_checks as d1
-
-lv = ex.levels(rs)
-held = [2.0, 5.0]  # the budget spec's held-out levels
-train = sorted(set(lv.tolist()) - set(held))
-mg = analysis.margin(vals, lv, train, 0.5, "behaviour", held)  # the margins X per held-out level
-d1.level_spread(vals, lv, mg["per_level"])  # (a) sd / X per held-out level
-end = readouts.end_ids(tok, spec)
-conts = passes.replies(model, tok, rs[:32], tokens=16, end=end)  # unsteered greedy replies (ids)
-fit = analysis.fit_arms(acts[np.isin(lv, train)], lv[np.isin(lv, train)], None, k_pca=3)
-fn = steer.arm_fn(fit, "affine", 4.0, 0.5)  # a training level on purpose: day 1 never uses held-out centroids
-d1.kl_share(model, tok, rs[:32], conts, lambda i: fn, layer=L)  # (b) share of KL at the readout token
-shifts = d1.centroid_shifts(acts, lv, 4.0)  # mu(4) - mu(q) per row level q
-goal = float(np.mean(vals[lv == 4.0]))
-d1.patch_sweep(model, tok, rs[:64], ros[:64], shifts, layer=L, positions=8, goal=goal)  # (c) where it is read
-d1.sampled_agreement(model, tok, rs[:48], ros[:48], end=end, n=8, max_new_tokens=32)  # (d) p_call vs 8 samples
-d1.massive_activations({L: acts}, {L: ref})  # (e) per candidate layer; ref = the harvest's acts_L*.npz "ref"
+Five checks (a)-(e) before the first steering run, in one call: `curveline.day1_checks.run_all`. They inform the
+design, gate nothing, and their numbers go on the question's card. Run them on the box once `day1.yaml` has ended (they
+read the e2 harvest and the e2 geometry's candidate layers, and the kernel's model needs the GPU the plan used), and
+before `box.sh pull` and `predestroy`: stop the kernel first (`predestroy` refuses a live one), then `pull` copies the
+kernel's run dir with its `day1_checks.json`.
+```bash
+bash scripts/box.sh kernel start day1checks --question "can the metric and the damage axis see what the decision needs?"
+bash scripts/box.sh kernel exec day1checks /tmp/day1_cell.py --timeout 3600 --prediction "<one line per check>"
+bash scripts/box.sh kernel stop day1checks                   # then box.sh pull, then box.sh predestroy
 ```
-- (a) `error_rise_over_margin`: how much a line biased by two margins raises the per-row mean |error|, in margins.
-  Below 1 at a level, a per-row metric could not see a full-step bias there (why the headline metric is the twin).
-- (b) `share_mean` near 1: the readout-position KL is mostly the readout moving; `mean_kl_per_continuation_token` is
-  the collateral damage the confirms match on.
-- (c) `best` should be -1 (decision rows) or next to it; a larger change earlier says the read position is late.
-- (d) `rate_first` vs `p_first` differ only by sampling noise; `rate_any` vs `p_first` (`r_any`,
-  `mean_abs_diff_any`, `same_side`) says whether the first-token proxy tracks the call the model actually makes.
-- (e) `massive` (a top dimension's mean |value| >= 100x the median) or spikes at the candidate layers: switch the
-  steering fit to `pc_space: spike_whitened` (exp12 pick and confirm params). Zach's call, before the first pick.
-- Each of (a)-(d) is a minute or two on 32-64 rows of a 27-31B model; (e) is CPU, seconds per layer (estimates).
+The cell, saved on the VPS as `/tmp/day1_cell.py` (`exec` sends it to the kernel, which defines `RUN_DIR`):
+```python
+from curveline import day1_checks as d1, explore as ex
+
+model, tok, spec = ex.load("qwen3.6-27b")  # the kernel's model (the same objects if it is already loaded)
+layers = d1.candidate_layers("runs/explore/exp11_geometry/*_e2_geometry_budget_qwen36")  # e2's exp11 candidates
+out = d1.run_all(model, tok, spec, "runs/explore/exp10_harvest/*_e2_harvest_budget_qwen36", layers, run_dir=RUN_DIR)
+```
+`run_all` writes `RUN_DIR/day1_checks.json` after every check, so a timeout keeps the finished ones. A check that
+raises is recorded in its place as `error` (with `traceback`) and the others still run. Defaults: target 4.0 (a training
+level: day 1 never uses held-out centroids), 32 rows for (b), 64 for (c), 48 rows x 8 replies for (d), drawn evenly
+over levels with seed 0 (`rows` lists their ids; `params` the sizes). The keys, and the reading that would worry us:
+- `errors`: one line per failed check (`<check>/<layer>: <exception>`). Worry: anything here; read its `traceback`.
+- (a) `level_spread.levels.<h>.error_rise_over_margin`: at held-out level h, how much a line biased by two margins X
+  raises the per-row mean |error|, in margins (`sd_over_margin`: the within-level SD over X; `margin`: the pooled X).
+  Worry: below 1, a per-row metric cannot see a full-step bias there (why the headline metric is the twin).
+- (b) `kl_share.<layer>.share_mean`: the share of the affine edit's KL that sits at the readout token rather than on
+  the model's own reply; `mean_kl_per_continuation_token` is the collateral damage the confirms match on. Worry: near
+  1, the readout-token KL mostly re-measures how far the readout moved, not damage.
+- (c) `patch_sweep.<layer>.best`: the position (-8 .. -1) where adding the centroid shift moves the readout most
+  toward the target (`toward` per position). Worry: earlier than -2 on decision rows: the read position is late.
+- (d) `sampled_agreement.r_any`, `same_side`, `mean_abs_diff_any`: whether p_call (`p_first`) tracks the call the
+  model makes in 8 sampled replies (`rate_any`). Worry: low `r_any` or `same_side`; `rate_first` far from `p_first`
+  beyond 8-sample noise points to a readout bug.
+- (e) `massive_activations.<layer>.massive`: a top dimension's mean |value| at the read token is >= 100x the median
+  (`ratio`, `top_dims`; `n_spikes`: spike eigenvalues of the neutral reference reads). Worry: `massive` or spikes at
+  a candidate layer: switch the steering fit to `pc_space: spike_whitened` (exp12 pick and confirm params). Zach's
+  call, before the first pick.
+- Time (estimates): (b) and (c) a minute or two per layer on a 27-31B model, (d) a few minutes, (a) and (e) seconds;
+  hence `--timeout 3600` (the default 600 s would interrupt it).
 
 ## The prompt cache check
 `make check-cache MODEL=<key>` must pass on the box before any exp12 job on that model; day 1 checks both big models
