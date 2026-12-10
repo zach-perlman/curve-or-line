@@ -139,6 +139,9 @@ box. Also in W0: read the core code yourself; you will have to debug and defend 
 ## Before renting the H200
 - **Driver for CUDA 13.** torch 2.15 (CUDA 13.2) and vLLM 0.34 (torch 2.14, CUDA 13.0) have no CUDA 12 build;
   `setup_box.sh` stops on a driver older than R580.
+- **Pins.** The vLLM venv installs exactly `configs/vllm.lock.txt` (review 6: vllm 0.34.0 and its ~200 dependencies,
+  resolved 10 Dec 2026 for Python 3.12 on x86_64 Linux; `make lock-vllm` re-resolves, and a new lock is said in the
+  next job spec like a model repin). The main env is uv.lock; model revisions are configs/revisions.json.
 - **Disk: 300 GB on a volume that survives a stop.** Session 1 downloads 175 GB (configs/prefetch.txt: Qwen3.6-27B
   55.6, Gemma-4-31B-it 62.5, Gemma-2-9B 37.0 in F32, Qwen3-8B-Base 16.4, the 0.8B and the guard 3.2); the venvs and
   uv cache add ~30 GB, results ~40 GB; `setup_box.sh` checks for 249 GB. Every later session uses the same models.

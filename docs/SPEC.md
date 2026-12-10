@@ -16,6 +16,10 @@ prose: numbers live in run files. Every random choice takes an explicit `seed` o
 ## Tooling (fixed)
 - uv only (`uv run ...`, `uv add ...`); never pip in the main env. Python >= 3.12. vLLM lives in a separate venv
   (`make install-vllm`, `.venv-vllm/`) because it pins its own torch; it talks to the main env only through JSONL files.
+  Pins (review 6): the main env is uv.lock (`uv sync --locked`); `.venv-vllm` is `uv pip sync configs/vllm.lock.txt`,
+  vllm==VLLM_VERSION and every dependency at an exact version (`make lock-vllm` re-resolves it); model revisions are
+  configs/revisions.json. Every model load passes `use_kernels=False` (models.LOAD_KWARGS: transformers >= 5.25 would
+  otherwise fetch Hub kernels at load time).
 - ruff (line 120), pyright basic, pytest. Markers: `model` (needs a Hugging Face download: run on the box with
   `make test-model`), `slow`. Default `make test` runs neither and must pass on CPU with no network.
 - Tests that need a transformer build a **tiny randomly initialised model from a config** (no download): e.g.

@@ -1,5 +1,5 @@
-.PHONY: install install-vllm fmt lint typecheck test test-model check run smoke prefetch pin vllm-smoke check-cache \
-	lanes day1 dryrun
+.PHONY: install install-vllm lock-vllm fmt lint typecheck test test-model check run smoke prefetch pin vllm-smoke \
+	check-cache lanes day1 dryrun
 
 # .env (HF_TOKEN, HF_HOME, UV_CACHE_DIR; written by infra/setup_box.sh, never committed) goes into every recipe's
 # environment, so `make prefetch` / `make test-model` see the token as scripts/run.sh does. Plain KEY=value lines.
@@ -8,15 +8,21 @@ export
 export PATH := $(HOME)/.local/bin:$(PATH)
 
 VLLM_VERSION ?= 0.34.0
+# vllm and every dependency at an exact version (make lock-vllm writes it; review 6)
+VLLM_LOCK := configs/vllm.lock.txt
 
 install:            ## env + git hooks
 	uv sync
 	uv run pre-commit install
 
-install-vllm:       ## vLLM in its own venv (.venv-vllm, its own torch); unsteered sampling only, prefix caching off
+install-vllm:       ## vLLM in its own venv (.venv-vllm, its own torch) at the lock's exact versions; prefix caching off
+	@grep -qx "vllm==$(VLLM_VERSION)" $(VLLM_LOCK) || { echo "$(VLLM_LOCK) does not pin vllm==$(VLLM_VERSION): make lock-vllm"; exit 1; }
 	uv venv --allow-existing --python 3.12 .venv-vllm  # re-runs keep the venv (no prompt, no non-TTY failure)
-	VIRTUAL_ENV=.venv-vllm uv pip install "vllm==$(VLLM_VERSION)"
-	.venv-vllm/bin/python -c "import vllm; print('vllm', vllm.__version__)"
+	VIRTUAL_ENV=.venv-vllm uv pip sync $(VLLM_LOCK)  # exactly the lock: nothing resolved on the box
+	.venv-vllm/bin/python -c "import vllm, torch, transformers; print('vllm', vllm.__version__, 'torch', torch.__version__, 'transformers', transformers.__version__)"
+
+lock-vllm:          ## re-resolve vllm==VLLM_VERSION and its dependencies into $(VLLM_LOCK) (commit it; say so in the next job spec)
+	echo "vllm==$(VLLM_VERSION)" | uv pip compile - --python-version 3.12 --python-platform x86_64-manylinux_2_28 -o $(VLLM_LOCK)
 
 fmt:
 	uv run ruff format .
