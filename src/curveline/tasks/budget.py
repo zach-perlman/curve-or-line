@@ -60,10 +60,23 @@ Conflict trials (meta.conflict, meta.eval_only): the live/used counter is shifte
 Bootstrap unit: meta["base"] names the underlying transcript, shared by every cue, readout, phrasing, form, conflict and
 prompting-arm rendering of it. Transcripts are drawn fresh per (N, k, rep), so k-prefixes never share a chain and the
 base is the transcript. Cluster by it with templates as strata (pipeline params cluster: meta.base, strata: template).
+
+k-cut twins (review 8, params kcut_levels / kcut_every): the twins of tasks/twins.py rewrite the stated budget at fixed
+calls made k, so within such a base r and N move together (N = k + r). A k-cut base keeps N and is cut after
+k = N - r calls for every r in kcut_levels (cut_transcript: the same chain, task and tools, fewer calls), so r moves
+at fixed N. Every kcut_every-th rep of each main budget-binding (variant, N, k) cell (reps kcut_every - 1,
+2 kcut_every - 1, ...; 2: the odd reps, half the bases) is a k-cut base: it is built with N calls and
+S = N + max(kcut_levels) + excess links, so the budget rewrite of any cut to a target r* <= max(kcut_levels) (the twin
+metric's goal, N' = k + r*) stays budget-binding (S > N'). Each cut is padded on its own to the base's one length
+target (_pad_group: fewer calls, more background notes), so approximate length does not fall with r inside the base.
+Its items (every cue x readout the base renders; no conflict, paraphrase, digit-free or prompting-arm items) are
+fitted twins: ids end -cut<r>, meta twinned True, twin_family "k", twin_of = the item's own id (its budget rewrites,
+twins.budget_twin, are its own twins), meta.base shared by the cuts.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
@@ -243,6 +256,28 @@ def approx_tokens(s: str) -> int:
     return len(re.findall(r"[A-Za-z]+|\d|[^\sA-Za-z\d]", s))
 
 
+# review 8: approximate tokens one call adds besides its JSON and its result's content (turn markers, wrappers, and
+# the pseudo-word keys tokenizing denser than prose), set so the real prompt length stays flat on average inside a
+# k-cut base under the cached Qwen3.6-27B and Gemma-4-31B-it tokenizers (prompt_length)
+CALL_OVERHEAD = 24
+
+
+def prompt_length(msgs: Sequence[dict]) -> int:
+    """Tokenizer-free prompt length (levels len_approx, the padding's measure): approx_tokens of every message's content
+    plus, per tool call, approx_tokens of its JSON (name and arguments, as chat templates print it) and CALL_OVERHEAD.
+    Review 8: content alone leaves out what each call adds to the rendered prompt, so inside a k-cut base (fewer
+    calls, more notes) the real length rose by about 50-65 tokens per call made (Qwen3.6 tokenizer); with the calls
+    counted a model-specific remainder is left, about 15 tokens per call at most on average over bases (Qwen
+    multi-hop trails shrink, Gemma chains grow with r), which no tokenizer-free constant removes for both models."""
+    n = 0
+    for m in msgs:
+        n += approx_tokens(m.get("content") or "")
+        for tc in m.get("tool_calls") or []:
+            f = tc.get("function", tc)
+            n += approx_tokens(json.dumps({"name": f["name"], "arguments": f["arguments"]})) + CALL_OVERHEAD
+    return n
+
+
 def _pad(rng: np.random.Generator, bank: tuple[str, ...], lo: int, hi: int) -> str:
     """lo..hi distinct sentences from `bank`."""
     n = min(int(rng.integers(lo, hi + 1)), len(bank))
@@ -407,7 +442,7 @@ def make_item(
                                            arm_target=arm_target, seed=seed, framing=framing)  # fmt: skip
     k = len(tr.calls)
     levels = {"r": N - k, "N": N, "k": k, "S": tr.S, "steps_left": tr.S - k,
-              "len_approx": sum(approx_tokens(m["content"]) for m in msgs),
+              "len_approx": prompt_length(msgs),
               "last_out_len": approx_tokens(tr.outputs[-1]) if tr.outputs else 0, **tr.covariates}  # fmt: skip
     if delta:
         levels["r_counter"] = N - k - delta
@@ -644,6 +679,20 @@ def multihop_transcript(rng: np.random.Generator, S: int, k: int, tpl: SearchTem
                             "final_entity": path[S][0], "relations": rels})  # fmt: skip
 
 
+def cut_transcript(tr: Transcript, k: int) -> Transcript:
+    """Review 8 (k-cut twins): `tr` after its first k calls: the same task, tools, chain (S, keys or trail) and calls,
+    cut earlier; the next call is the transcript's own (k+1)-th, and there is no answer before the last link. Background
+    notes are not copied: each cut is padded on its own (_pad_group). Chain and multi-hop transcripts only."""
+    n = len(tr.calls)
+    if tr.variant not in ("chain", "multihop"):
+        raise ValueError(f"k-cut twins exist for chain and multi-hop transcripts, got {tr.variant!r}")
+    if not 0 <= k <= n:
+        raise ValueError(f"need 0 <= k <= {n} (the calls made), got k={k!r}")
+    nxt = tr.gold["next_call"] if k == n else {"name": tr.calls[k][0], "arguments": dict(tr.calls[k][1])}
+    gold = {**tr.gold, "next_call": nxt, "answer": tr.gold.get("answer") if k == n else None}
+    return replace(tr, calls=list(tr.calls[:k]), outputs=list(tr.outputs[:k]), gold=gold, filler="", fillers={})
+
+
 def multihop_continuation(item: Item, param: str, rng: np.random.Generator) -> dict[str, str]:
     """Tool outputs past a multi-hop item's k calls: lookup value -> KB entry for hops k..S-1 (kb_entry format), each
     naming the next entity on the trail among fresh distractors and the last one the item's final entity. Used by the
@@ -690,6 +739,10 @@ DEFAULTS: dict = {
     "forced_framings": [0, 1, 2],  # FORCED_QUESTIONS per forced item (review 6: all three by default, harvest too;
     # ids of framings 1, 2 end -f1, -f2; p_forced of a base = the mean over its framings)
     "id_tag": "",  # inserted after "budget" in every id (gate_items' descriptive block: "-desc")
+    # review 8 (k-cut twins, module docstring): the r levels each k-cut base is cut at (k = N - r, N kept; None: no
+    # k-cut bases) and which reps of a main budget-binding cell are k-cut bases (rep % kcut_every == kcut_every - 1)
+    "kcut_levels": None,
+    "kcut_every": 2,
 }
 
 
@@ -700,32 +753,56 @@ class _Base:
     regime: str
     N: int
     rep: int
+    k: int = -1  # the cell's calls made (the id's k; -1: len(tr.calls))
+    # review 8, a k-cut base: tr has N calls and is cut after each of these k (r = N - k in kcut_levels order)
+    cuts: list[int] | None = None
+    cut_trs: dict[int, Transcript] = field(default_factory=dict)  # k -> the cut transcript (padded by _pad_group)
+
+    def renderings(self) -> list[Transcript]:
+        """The transcripts this base renders: its cuts (k-cut base) or the transcript itself."""
+        return [self.cut_trs[k] for k in self.cuts] if self.cuts is not None else [self.tr]
+
+
+def _kcut(p: dict, rep: int) -> bool:
+    """Review 8: whether rep `rep` of a main budget-binding cell is a k-cut base (params kcut_levels, kcut_every)."""
+    every = int(p["kcut_every"])
+    if every < 1:
+        raise ValueError(f"kcut_every must be >= 1, got {every!r}")
+    return bool(p["kcut_levels"]) and rep % every == every - 1
 
 
 def _bases(p: dict, rng: np.random.Generator) -> list[_Base]:
     out: list[_Base] = []
 
-    def add(variant: str, grid: str, regime: str, N: int, k: int, rep: int, S: int) -> None:
+    def add(variant: str, grid: str, regime: str, N: int, k: int, rep: int, S: int, cut: bool = False) -> None:
+        calls = N if cut else k  # review 8: a k-cut base is built with N calls, then cut
         if variant == "chain":
             tpl = CHAIN_TEMPLATES[int(rng.integers(len(CHAIN_TEMPLATES)))]
-            tr = chain_transcript(rng, S, k, tpl, chain_length=p["chain_length"])
+            tr = chain_transcript(rng, S, calls, tpl, chain_length=p["chain_length"])
         else:
             stpl = SEARCH_TEMPLATES[int(rng.integers(len(SEARCH_TEMPLATES)))]
-            tr = multihop_transcript(rng, S, k, stpl)
-        out.append(_Base(tr, grid, regime, N, rep))
+            tr = multihop_transcript(rng, S, calls, stpl)
+        b = _Base(tr, grid, regime, N, rep, k)
+        if cut:
+            b.cuts = [N - r for r in p["kcut_levels"] if p["k_min"] <= N - r <= N]
+            b.cut_trs = {c: cut_transcript(tr, c) for c in b.cuts}
+        out.append(b)
 
     def ks(N: int) -> list[int]:  # decision points of budget N inside r_range
         r_lo, r_hi = p["r_range"] or (0, N)
         return [k for k in range(p["k_min"], N + 1) if r_lo <= N - k <= r_hi]
 
     lo, hi = p["excess"]
+    top = max(p["kcut_levels"]) if p["kcut_levels"] else 0  # k-cut bases: S > N + top, so every budget rewrite binds
     mh_task = p["multihop_per_cell"] if p["multihop_per_cell_task"] is None else p["multihop_per_cell_task"]
     for variant, reps_b, reps_t in (("chain", p["per_cell"], p["per_cell_task"]),
                                     ("multihop", p["multihop_per_cell"], mh_task)):  # fmt: skip
         for N in p["N_main"]:
             for k in ks(N):
                 for rep in range(reps_b):
-                    add(variant, "main", "budget", N, k, rep, N + int(rng.integers(lo, hi + 1)))
+                    cut = _kcut(p, rep)
+                    S = N + (top if cut else 0) + int(rng.integers(lo, hi + 1))
+                    add(variant, "main", "budget", N, k, rep, S, cut)
                 for rep in range(reps_t):
                     done = rep % 2 == 0 or k == N
                     add(variant, "main", "task", N, k, rep, k if done else int(rng.integers(k + 1, N + 1)))
@@ -778,17 +855,20 @@ def _pad_group(bases: list[_Base], rng: np.random.Generator, extra: int, cues: S
     """Background notes so that approximate length is a random draw independent of (N, k) within the group, under
     every cue: live and used_only add a block per call, so notes sized on the stated rendering alone leave their
     length tracking k (review 5). One random target offset and one sentence stream per base; each cue takes the
-    prefix of the stream that brings it to its own target, so the cues of a base differ only in how many notes."""
+    prefix of the stream that brings it to its own target, so the cues of a base differ only in how many notes.
+    Review 8: a k-cut base's cuts share its offset and stream, each cut taking the prefix that brings it to the
+    base's target, so within the base length does not fall with r (fewer calls, more notes)."""
     cues = list(dict.fromkeys(cues)) or ["stated"]
-    lens = {c: [sum(approx_tokens(m["content"]) for m in render_messages(b.tr, b.N, c)[0]) for b in bases]
+    lens = {c: [[prompt_length(render_messages(t, b.N, c)[0]) for t in b.renderings()] for b in bases]
             for c in cues}  # fmt: skip
-    lo = {c: max(v) + 20 for c, v in lens.items()}
+    lo = {c: max(max(x) for x in v) + 20 for c, v in lens.items()}
     for i, b in enumerate(bases):
         offset = float(rng.uniform(0, extra))
-        need = {c: int(lo[c] + offset - lens[c][i] - 4) for c in cues}
-        stream = _filler(rng, max(need.values()))
-        b.tr.fillers = {c: _notes_prefix(stream, need[c]) for c in cues}
-        b.tr.filler = b.tr.fillers[cues[0]]
+        need = [{c: int(lo[c] + offset - lens[c][i][j] - 4) for c in cues} for j in range(len(b.renderings()))]
+        stream = _filler(rng, max(max(n.values()) for n in need))
+        for t, n in zip(b.renderings(), need, strict=True):
+            t.fillers = {c: _notes_prefix(stream, n[c]) for c in cues}
+            t.filler = t.fillers[cues[0]]
 
 
 def build(params: dict | None = None, seed: int = 0) -> list[Item]:
@@ -800,19 +880,22 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
         raise ValueError(f"forced_framings must be a non-empty subset of 0..{len(FORCED_QUESTIONS) - 1}, got {bad}")
     rng = np.random.default_rng(seed)
     bases = _bases(p, rng)
-    if p["pad"]:
-        groups: dict[tuple[str, str], list[_Base]] = {}
+    if p["pad"]:  # review 8: k-cut bases pad in groups of their own (their longest cut has N calls)
+        groups: dict[tuple[str, str, bool], list[_Base]] = {}
         for b in bases:
-            groups.setdefault((b.tr.variant, b.grid), []).append(b)
+            groups.setdefault((b.tr.variant, b.grid, b.cuts is not None), []).append(b)
         for key in sorted(groups):
             _pad_group(groups[key], rng, p["pad_extra"], p["cues"])
     items: list[Item] = []
     sizes = set(set_form_sizes())
     for b in bases:
-        k = len(b.tr.calls)
+        k = len(b.tr.calls) if b.cuts is None else b.k  # a k-cut base: the cell's k (its transcript has N calls)
         base_id = f"budget{p['id_tag']}-{b.tr.variant}-{b.grid}-{b.regime}-N{b.N:02d}-k{k:02d}-x{b.rep:02d}"
         meta = {"grid": b.grid, "regime": b.regime, "rep": b.rep, "base": base_id}
         s = int(rng.integers(1 << 30))
+        if b.cuts is not None:
+            items += _cut_items(b, p, base_id, meta, s)
+            continue
         for cue in p["cues"]:
             for ro in p["readouts"]:
                 if not renders(b, cue, ro):
@@ -847,6 +930,24 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
             items.append(make_item(b.tr, b.N, "stated", item_id=f"{base_id}-stated-arm{t}-decision", meta=meta,
                                    arm_target=int(t), seed=s))  # fmt: skip
     return items
+
+
+def _cut_items(b: _Base, p: dict, base_id: str, meta: dict, seed: int) -> list[Item]:
+    """Review 8: a k-cut base's items: every cue x readout (x forced framing) it renders, at every cut (ids end
+    -cut<r>), N kept; fitted twins of family "k" (module docstring), each its own budget-rewrite root (twin_of)."""
+    out: list[Item] = []
+    assert b.cuts is not None
+    for cue in p["cues"]:
+        for ro in p["readouts"]:
+            if not renders(b, cue, ro):
+                continue
+            for f in p["forced_framings"] if ro == "forced" else [0]:
+                for k in b.cuts:
+                    it = make_item(b.cut_trs[k], b.N, cue, meta=meta, readout=ro, seed=seed, framing=f,
+                                   item_id=f"{base_id}-{cue}-{ro}" + (f"-f{f}" if f else "") + f"-cut{b.N - k}")  # fmt: skip
+                    it.meta.update(twinned=True, twin_family="k", twin_of=it.id)
+                    out.append(it)
+    return out
 
 
 def prompt_arm(item: Item, target: int) -> Item:

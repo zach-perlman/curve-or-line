@@ -17,6 +17,11 @@ stated quantity rewritten: budget N' = k + r at fixed calls made k, lists K' = e
 Those rows are fitted (eval_only False, meta.twinned True, meta.twin_of = the base item's id; meta.base is the base
 item's); items without a twin (no-budget cue, set form, exhaustion lists) are kept as they are, un-twinned.
 pipeline.task_items(twin_levels=...) applies it after the item filter (exp10 params.twin_levels).
+
+Review 8, two twin families (meta.twin_family): these rewrite twins hold calls made k fixed, so within a base the stated
+budget moves with r (N = k + r): family "N" (lists: "K"). The budget's k-cut twins (tasks/budget.py, params
+kcut_levels) hold N fixed and cut the same transcript after k = N - r calls: family "k", built by budget.build already
+twinned; harvest_twins keeps them as they are. Pooled with base fixed effects, r is then identified apart from N.
 """
 
 from __future__ import annotations
@@ -68,7 +73,7 @@ def budget_twin(item: Item, r: int) -> Item | None:
             end = len(content) - len("</budget>")
             anchors["counter"] = {**c, "start": end - len(str(n2 - used)), "end": end}
     levels = {**item.levels, "r": float(r), "N": float(n2),
-              "len_approx": float(sum(budget.approx_tokens(m["content"]) for m in msgs))}  # fmt: skip
+              "len_approx": float(budget.prompt_length(msgs))}  # fmt: skip
     return Item(id=f"{item.id}-twin{r}", task=item.task, template=item.template, messages=msgs, text=item.text,
                 prefill=item.prefill, tools=item.tools, levels=levels, level_key=item.level_key, read=list(item.read),
                 markers=dict(item.markers), gold=dict(item.gold),
@@ -96,6 +101,7 @@ def lists_twin(item: Item, left: int) -> Item | None:
 
 
 TWINS = {"budget": budget_twin, "lists": lists_twin}  # tasks with twins: the headline metric "twin" (review 6)
+REWRITES = {"budget": "N", "lists": "K"}  # review 8: the stated quantity each task's twins rewrite (meta.twin_family)
 
 
 def twin(item: Item, target: float) -> Item | None:
@@ -108,19 +114,26 @@ def twin(item: Item, target: float) -> Item | None:
 
 def harvest_twins(items: list[Item], levels: list[float]) -> list[Item]:
     """Review 7: each item with a twin at every level in `levels` -> its twins there, fitted rows (eval_only False,
-    meta.twinned True, twin_of = the item's id); an item without a twin at some level stays as it is (un-twinned).
+    meta.twinned True, twin_of = the item's id; review 8: twin_family REWRITES[task]); an item without a twin at some
+    level stays as it is (un-twinned), and an item that is a twin already (the budget's k-cut family) too.
     Order: the items' order, each item's twins in the order of `levels`."""
     out: list[Item] = []
     for it in items:
-        tws = [twin(it, x) for x in levels]
+        tws = [None] if it.meta.get("twinned") else [twin(it, x) for x in levels]
         if any(t is None for t in tws):
             out.append(it)
             continue
         for t in tws:
             assert t is not None
-            t.meta = {**t.meta, "eval_only": False, "twinned": True}
+            t.meta = {**t.meta, "eval_only": False, "twinned": True, "twin_family": REWRITES[t.task]}
             out.append(t)
     return out
 
 
-__all__ = ["TWINS", "budget_twin", "harvest_twins", "lists_twin", "twin"]
+def family_of(item: Item) -> str | None:
+    """Review 8: an item's twin family (meta.twin_family: "N" / "K" for rewrite twins, "k" for the budget's k-cut
+    twins), None for an item that is not a fitted twin."""
+    return item.meta.get("twin_family") if item.meta.get("twinned") else None
+
+
+__all__ = ["REWRITES", "TWINS", "budget_twin", "family_of", "harvest_twins", "lists_twin", "twin"]
