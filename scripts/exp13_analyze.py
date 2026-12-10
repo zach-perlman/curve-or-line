@@ -7,10 +7,10 @@ task rows after the readout token, neutral and QA prompts; then the task rows' r
 frontier on the primary one): errors read at the spec's kl_budgets plus "anchor" (the prompting arm's mean KL on that
 axis at the held-out levels, the steer run's anchor_kl_axes; params.kl_axis only names the positive control's axis
 and the anchor of a steer run without anchor_kl_axes), each row's error interpolated between the two lambdas that
-bracket the budget; a budget below an
-arm's smallest lambda's KL is "unreached"; an arm capped at lambda 1 below the budget is compared "within budget", not
-matched. The primary pair, affine vs curve (one edit form; the curve's span contains the line's direction, so they
-differ only off the line), and its scope / source variants get a verdict PER HELD-OUT LEVEL (margin: half that
+bracket the budget; a budget below an arm's smallest lambda's KL is "unreached"; an arm capped at lambda 1 below the
+budget is compared "within budget", not matched. The primary pair, affine vs curve (one edit form; the curve's span
+contains the line's direction, so they differ only off the line), and its scope / source variants get a verdict PER
+HELD-OUT LEVEL (margin: half that
 level's behaviour step to its nearest training level, frozen by the pick) and pooled (the mean margin), each behind,
 in order (review 4): "unreached" (a budget below the lambda grid), the in-between test (else "no in-between target"),
 the edit-scope pre-check at lambda 1 (the full oracle edit must move behaviour by the margin, else "edit too local"),

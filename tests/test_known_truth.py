@@ -10,10 +10,13 @@ fit leaves the evaluated bases out. Worlds: "line" (the code is a line), "arc270
 the code runs across u), "indep" (behaviour reads a direction off the level code, so it does not follow the level),
 "nocode" (no level code in the activations; behaviour follows the label by another route).
 
-Each world must read what it is (check): line -> "line enough" and the dial's line hits every held-out target;
-arc270 -> "curve better" with the patch test passing, the line missing a target, and no "metric blind" at level 2
-(where the line cannot resolve a level step: review 8); indep -> no line / curve verdict; nocode -> "edit too local";
-and where there is a level code, snap reads worse than the oracle. The default test runs one seed per world on a
+Each world must read what it is (check): line -> "line enough", and the dial's line hits every held-out target at the
+anchor or the explanation reads "weak edit at this damage" (review 9: the matched damage leaves the far source levels
+short of level 2, the oracle's too); arc270 -> "curve better" with the patch test passing (scored on the twins), the
+line missing a target, explained by curvature, and no "metric blind" at level 2 (where the line cannot resolve a level
+step: review 8); indep -> no line / curve verdict; nocode -> "edit too local"; and where there is a level code, snap
+reads worse than the oracle. Review 9, dial (a) per source level (check_dial, line world): the line at lambda 1 hits,
+at lambda ~0.4 it does not, snap and misaimed never hit. The default test runs one seed per world on a
 small world (seconds); the slow one runs 20 seeds at the size of review 8's first, out-of-repo run of these worlds
 (d 512, 200 bases, 60 evaluated, 2000 bootstrap draws; about 15 minutes). The fit here is a single fit without the
 evaluated bases, as the confirm's was before review 8's cross-fitting: these worlds test the verdict flow."""
