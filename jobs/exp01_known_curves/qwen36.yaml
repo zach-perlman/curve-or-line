@@ -68,7 +68,7 @@ deviations: []
 params:
   layers: {n: 32}
   workers: 12
-  n_null_sweep: 200
+  n_null_sweep: 700  # review 6: >= 700 null draws, so the sweep's 95th percentile is stable
   n_null: 1000
   n_candidates: 6
   pick_kl: anchor  # review 6: the dev anchor (the prompting arm's KL on dev rows), else 0.2 nats

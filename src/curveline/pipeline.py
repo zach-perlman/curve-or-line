@@ -124,7 +124,7 @@ DEFAULTS: dict[str, Any] = {
     "cluster_by": "item",
     "nuisance": None,
     "whiten": True,
-    "n_null_sweep": 200,
+    "n_null_sweep": 700,  # review 6: >= 700 draws, so the sweep's 95th null percentile is stable
     "n_boot_sweep": 200,
     "n_null": 1000,
     "n_boot_geometry": 1000,
@@ -170,7 +170,7 @@ DEFAULTS: dict[str, Any] = {
     "k_pca": "auto",  # the curve's span dimension, u included; "auto": 1 + off-line PCs above noise on dev rows
     "k_max": 8,
     "fit_on": "all",
-    "discreteness": {"rows": 16, "per_step": 4, "n_random": 1},  # dev rows, the model's dtype
+    "discreteness": {"rows": 16, "per_step": 4, "n_random": 4},  # dev rows, the model's dtype; review 6: 4 random
     "n_examples": 8,
     "n_boot": 10_000,
     # bootstrap units (exp12-13, exp01): an Item field per row ("template", "id", "meta.base"); strata: one too, or None
@@ -1365,7 +1365,7 @@ def discreteness_dev(ctx: Ctx, h: Harvest, layer: int, fit: steer.Fit) -> dict[s
     m = h.split["dev"] & h.split["train"]
     _, rows, ros = _eval_rows(ctx, h, m, d["rows"], ctx.seed)
     return discreteness(ctx.model, ctx.tok, layer=layer, fit=fit, rows=rows, ros=ros, acts=h.acts[layer][m],
-                        levels=h.levels[m], per_step=d["per_step"], n_random=d.get("n_random", 1), seed=ctx.seed,
+                        levels=h.levels[m], per_step=d["per_step"], n_random=d.get("n_random", 4), seed=ctx.seed,
                         bs=ctx.p["bs"])  # fmt: skip
 
 

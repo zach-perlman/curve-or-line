@@ -1140,6 +1140,18 @@ def test_discreteness_criterion_needs_dips_at_the_knots_beyond_the_random_contro
     assert passes.discreteness_verdict(dips, flat, mid, knots, 0.7)["verdict"] == "continuous-like"  # rows off knots
     assert passes.discreteness_verdict(flat + 0.01 * mid, flat, mid, knots, 0.2)["verdict"] == "continuous-like"
     assert passes.hellinger(np.array([[1.0, 0.0]]), np.array([[0.0, 1.0]]))[0] == pytest.approx(1.0)
+    # review 6, the shifted-knot null: dips every half level sit at the knots AND halfway between them
+    half = np.abs(2 * mid - np.round(2 * mid))
+    hv = passes.discreteness_verdict(half, flat, mid, knots, 0.2)
+    assert hv["minima_at_knots"] == 1.0 and hv["minima_at_shifted_knots"] == 1.0 and not hv["beats_shifted_knots"]
+    assert hv["verdict"] == "continuous-like" and v["minima_at_shifted_knots"] == 0.0 and v["beats_shifted_knots"]
+    # review 6: the random control is the median of its directions' contrasts, with their spread
+    rand = np.stack([flat, flat * (1 + 0.5 * (mid > 2)), dips + 0.25, flat * (1 + mid / 4)])  # 1, 1.5, 1.67, 1.91
+    rv = passes.discreteness_verdict(dips, rand, mid, knots, 0.2)
+    each = rv["random_contrasts"]
+    assert len(each) == 4 and rv["random_contrast"] == pytest.approx(np.median(each)) == pytest.approx(19 / 12)
+    assert rv["random_contrast_range"] == [min(each), max(each)]
+    assert rv["verdict"] == "continuous-like"  # contrast 3 < 2 x the median direction's 1.58 (the first alone: 1)
 
 
 def test_steerability_gate_tracks_targets_level_by_level():

@@ -25,7 +25,7 @@ controls:
   - edit-scope variant (params.scope, B2) - affine, curve and oracle at layers L..L+4 on the last 3 tokens
   - the patch test - sufficiency (gating) on every eval row - affine + off-line swap vs affine alone, against norm-matched random steps inside and outside the top PCs; floor = half the pooled margin (PROPOSED); necessity (descriptive) on held-out-level test rows, the real target prompts
   - QA top-1 accuracy (100 held-out prompts) and KL on neutral prompts beside the task KL
-  - Spokes-style discreteness on dev rows in the model's dtype (arc-length grid, span form, Hellinger over the readout's labels + other, random-orthogonal control, occupancy; pre-registered "discrete-like" criterion with PROPOSED thresholds (a sensitivity minimum near >= 75% of the interior knots, contrast >= 2 and >= 2x the random control, occupancy RMS < 0.5 of the knot spacing); reported beside the curve verdicts, never gating)
+  - Spokes-style discreteness on dev rows in the model's dtype (arc-length grid, span form, Hellinger over the readout's labels + other, random-orthogonal control, occupancy; pre-registered "discrete-like" criterion with PROPOSED thresholds (a sensitivity minimum near >= 75% of the interior knots and that share >= 0.5 above the share at knots shifted by half a level (review 6), contrast >= 2 and >= 2x the random control (the median of 4 random-orthogonal directions, their spread reported), occupancy RMS < 0.5 of the knot spacing); reported beside the curve verdicts, never gating)
 n:
   test_rows: "from the pick (chosen_layer.json n_eval)"
   lambdas: 10
@@ -63,7 +63,7 @@ params:
   source: null  # set {harvest: results/exp10_harvest/*_harvest_budget_digit_qwen36_pilot, shift: k} to run them
   cluster: meta.base
   strata: template
-  discreteness: {rows: 16, per_step: 4, n_random: 1}
+  discreteness: {rows: 16, per_step: 4, n_random: 4}  # review 6: the random control is the median of 4 directions
   n_examples: 8
   n_boot: 10000
   bs: 8
