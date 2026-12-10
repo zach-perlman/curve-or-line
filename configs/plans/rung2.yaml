@@ -1,3 +1,4 @@
+# Phase 1 for its confidence jobs, phase 2 for its refusal jobs (docs/PIPELINE.md, "Phases"); the plan runs both.
 # W4 (docs/RUNBOOK.md, session 5a): confidence and refusal on natural variation through the layer picks, the raw
 # example pages, and the prompt ladders that give the prompting arm its rungs. Then hand-label the refusal MEASURE
 # run's handlabel.csv (copy it to handlabel_filled.csv in the run dir and fill that; the labels-only step

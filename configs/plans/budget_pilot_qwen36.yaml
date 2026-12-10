@@ -1,3 +1,4 @@
+# Phase 1 (docs/PIPELINE.md, "Phases"); phase 2 instead if Gate B makes Gemma-4-31B-it the budget lead.
 # The budget pilot on Qwen3.6-27B through the layer pick: W1 when Qwen leads (merged with week1.yaml), W5 when it is
 # the replica (merged with replication.yaml). Harvests and geometry always run; the pick only if Gate B found a
 # graded readout (when: gate_b: with Gate B "none" it is marked not_needed and budget steering stops, while the

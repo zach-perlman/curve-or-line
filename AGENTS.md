@@ -1,8 +1,11 @@
 # AGENTS.md
 
 Curve or line? Can one residual direction set a graded, safety-relevant quantity to a held-out, in-between level, and
-where it can't, does steering along a curve fix it? Solo project (Zach). Build contract: [docs/SPEC.md](docs/SPEC.md).
-What a human has recomputed: [VERIFIED.md](VERIFIED.md). Nothing else counts as established.
+where it can't, does steering along a curve fix it? Solo project (Zach). The pipeline on one page, read first:
+[docs/PIPELINE.md](docs/PIPELINE.md). Build contract and current design: [docs/SPEC.md](docs/SPEC.md). Commands and the
+cost table: [docs/RUNBOOK.md](docs/RUNBOOK.md). What a human has recomputed: [VERIFIED.md](VERIFIED.md). Nothing else
+counts as established. `docs/history/` (INTERFACE_NOTES, the research report) is frozen history: never edit it; when
+it differs from SPEC, SPEC wins.
 
 Read docs/LESSONS.md before starting work; each line is a past mistake.
 @docs/LESSONS.md
@@ -43,13 +46,15 @@ decision: date, decision, why), [docs/LESSONS.md](docs/LESSONS.md) (one line per
   `gpu_peak_gb` of an earlier run, with a few GiB to spare.
 - **Never edit an approved job spec, VERIFIED.md or verification/.** To change a plan, append a dated note to the
   spec's `deviations:` (the only edit allowed after approval), written before confirmatory numbers are seen.
-- Always run the controls Zach specified. If none was specified, stop and ask. Every steer gets a matched-norm
-  random direction; every arm runs through the same hook, layer and positions (the arms: docs/SPEC.md, steer.py).
+- Always run the controls Zach specified. If none was specified, stop and ask. Every steer gets a random
+  direction calibrated to the same KL budgets (norm-matched random steps in the patch test); every arm runs through the
+  same hook, layer and positions (the arms: docs/PIPELINE.md, docs/SPEC.md, steer.py).
 - Fit centroids, PCA, splines and step maps on training levels only; assert held-out ids are absent from every fit.
   The layer comes from the pre-registered rule on the dev split, then stays frozen. Never tune against the
   confirmatory metric.
 - Hook sanity first in every run that steers: `hooks.self_test` (identity edit bit-identical, known injection read
-  back), saved in the run dir. Collateral damage (KL on neutral prompts) before any effect.
+  back), saved in the run dir. Collateral damage (collateral KL: task rows after
+  the readout, neutral and QA prompts) before any effect.
 - Fixed-seed raw examples (about ten per claim) are chosen before results exist and rendered with
   `pages.examples_page`; the explorer (`pages.explorer`) comes after the gate passes.
 - Numbers live in run files. Never type a result number into prose: quote the file and key it came from.

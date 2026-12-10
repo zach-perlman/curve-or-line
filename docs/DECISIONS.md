@@ -1,21 +1,21 @@
 # Decisions
 
 One line per decision Zach approved: date, decision, why. Details live where the decision is implemented
-([SPEC.md](SPEC.md) "Decisions already made", [INTERFACE_NOTES.md](INTERFACE_NOTES.md) under the section named in
+([SPEC.md](SPEC.md) "Decisions already made", [history/INTERFACE_NOTES.md](history/INTERFACE_NOTES.md) under the section named in
 brackets). A later decision that replaces an earlier one says so; the earlier line stays. Seeded on 10 Dec 2026 from
-SPEC.md and INTERFACE_NOTES.md.
+SPEC.md and INTERFACE_NOTES.md (now history/INTERFACE_NOTES.md, frozen 11 Dec).
 
 | Date | Decision | Why |
 | --- | --- | --- |
-| 4 Dec 2026 | Reasoning off everywhere (`enable_thinking=False`); Gemma 4's empty thought block kept wherever its template opens a model turn | One rendering per model in every run; the block must render the same way everywhere (research_report.md, Gemma trap 2) |
-| 4 Dec 2026 | Qwen3.6-27B primary; Gemma-4-31B-it replicates every rung on one H200 | Gemma is dense and softmax-only: a curve in both models cannot come from Qwen's linear-attention recurrence (research_report.md) |
+| 4 Dec 2026 | Reasoning off everywhere (`enable_thinking=False`); Gemma 4's empty thought block kept wherever its template opens a model turn | One rendering per model in every run; the block must render the same way everywhere (history/research_report.md, Gemma trap 2) |
+| 4 Dec 2026 | Qwen3.6-27B primary; Gemma-4-31B-it replicates every rung on one H200 | Gemma is dense and softmax-only: a curve in both models cannot come from Qwen's linear-attention recurrence (history/research_report.md) |
 | 4 Dec 2026 | Controls: Gemma-2-9B base (Simplex's line position, their numbers recomputed) and Qwen3-8B-Base (months, raw text) | Known curves where they are published: the pipeline must find them before it is trusted on new quantities |
 | 4 Dec 2026 | Margin = f x the mean behaviour gap between neighbouring training levels on unsteered dev rows (`sesoi: {half_gap: f}`), frozen by the pick [decisions] | A margin in behaviour units, fixed before any confirmatory number exists |
 | 4 Dec 2026 | Confidence and refusal geometry on natural variation under one fixed prompt, items binned by measured agreement / refusal rate; the ladder only supplies the prompting arm [decisions, round 3] | A prompt ladder changes the prompt itself, and any paired ladder reads as curved (SPEC.md: kappa about 0.8) |
 | 4 Dec 2026 | Random arm = affine's edit along a seeded random unit direction, same reference and step schedule [round 4] | A control that differs from affine only in its direction |
 | 4 Dec 2026 | Confirm size pre-registered by the pick (80% power for the dev affine - curve difference to exceed the margin); snap's neighbour chosen on dev rows [round 4] | n and the snap part are fixed before the confirm, never chosen on test rows |
 | 5 Dec 2026 | Headline = affine vs curve in one ACE projection form from the same reference; the curve's span contains u [review 3, science] | The two arms then differ only off u, so a difference is the curve's off-line part |
-| 5 Dec 2026 | Budget readout and lead model chosen by Gate B (exp03) in the pre-registered order stated -> live -> forced choice -> none; later stages refuse another choice [review 4, science] | A cue the model ignores cannot be steered toward (a stated budget barely moved Qwen3.5-9B's tool use: research_report.md) |
+| 5 Dec 2026 | Budget readout and lead model chosen by Gate B (exp03) in the pre-registered order stated -> live -> forced choice -> none; later stages refuse another choice [review 4, science] | A cue the model ignores cannot be steered toward (a stated budget barely moved Qwen3.5-9B's tool use: history/research_report.md) |
 | 5 Dec 2026 | Gate order: unreached, no in-between target, edit too local, not steerable, then the line side must hit the target [review 4, science] | A verdict needs a reachable, in-between target on a rung that can be steered at all |
 | 5 Dec 2026 | Shuffled-curve sanity check per budget: curve_shuffled not worse than the curve makes that budget's results "invalid" [review 4, science] | A curve fitted on shuffled labels doing as well means the curve's fit carries no level information |
 | 6 Dec 2026 | Steerability over the targets each arm reaches; fewer than two: "undetermined: steerability undefined" [review 5] | Unreached targets' nan readouts blanked every row and a shared pull read "line enough" |
@@ -37,7 +37,7 @@ SPEC.md and INTERFACE_NOTES.md.
 | 9 Dec 2026 | Forced choice asked in three framings, every framing's slope above 0 [day-1 fixes] | One wording cannot tell a calls-left effect from an option-order artefact |
 | 9 Dec 2026 | Cache check gated against a rounding floor (whole-prompt path at batch size 1 vs 8) [day-1 fixes] | bf16 rounding alone can exceed the fixed threshold, and a false FAIL sends the picks and confirms to the slow path |
 | 10 Dec 2026 | Budget training levels r = 1, 3, 4, 6, 7; held out r = 2 and 5 (review 6) | Each held-out level then has training levels on both sides, as an in-between target needs |
-| 10 Dec 2026 | Population / twin-target metric for the steering error (review 6) | Recorded with its definition in the review 6 metric change's INTERFACE_NOTES entry (not restated here) |
+| 10 Dec 2026 | Population / twin-target metric for the steering error (review 6) | Recorded with its definition in the review 6 metric change's history/INTERFACE_NOTES entry (not restated here) |
 | 10 Dec 2026 | Damage axis = collateral KL (KL on neutral prompts) (review 6) | KL on the task rows also counts the intended change of behaviour; collateral KL measures only the damage |
 | 10 Dec 2026 | An in-rung check replaces the positive-control gate (review 6; replaces the 6 Dec positive-control line) | The positive control came from another task or model, so passing it did not show the test can see a curve on the rung's own rows |
 | 10 Dec 2026 | W&B offline on the box (WANDB_MODE=offline); box.sh pull syncs the pulled offline runs from the VPS [review 6: ops] | Runs never depend on W&B's network during a session; the record reaches W&B from the VPS after each pull |
@@ -56,3 +56,5 @@ SPEC.md and INTERFACE_NOTES.md.
 | 10 Dec 2026 | affine_norm (affine, then the row norm scaled to the target level's) runs beside the arms; equivalent to the curve beside "curve better" reads "curve's gain is magnitude", descriptive [review 7: method] | A curve that wins only by matching the row norm has not shown an off-line direction |
 | 10 Dec 2026 | The A7 sampled check decides by the headline metric (population bias for confidence and refusal) [review 7: method] | The per-row sampled error had the blindness review 6 removed from the proxy's metric |
 | 10 Dec 2026 | Defaults changed without spec edits are recorded as dated deviations on every affected exp12 pick / confirm and exp13 spec (review 6's metric, misaimed arm, collateral axis, exp13 axes and gates; review 7's fit rules, base-wise evaluation, affine_norm) [review 7: method] | An approved spec must say what its run will do; a default is not a pre-registration |
+| 11 Dec 2026 | Docs reorganised, nothing deleted: docs/PIPELINE.md is the one-page map; INTERFACE_NOTES and the research report are frozen in docs/history/; SPEC.md is the one current statement of levels, arms, gates and the verdict flow; RUNBOOK's "Time and cost" table is the one cost source; new interface problems go to LOG.md, then SPEC and this file | The docs had grown by patching: four cost totals disagreed, SPEC stated old and new held-out levels, and the pipeline was hard to follow from them |
+| 11 Dec 2026 | Phase 1 = budgets and confidence on Qwen3.6-27B, with the dry run, sanity, Gate B and the day-1 checks; phase 2 = lists, refusal, length / ABC (parked), the Gemma-4-31B-it replication, exp14 and Gate D. The RUNBOOK lists phase 1 first; each plan names its phase | One short path to the first results before the rest of the six weeks |

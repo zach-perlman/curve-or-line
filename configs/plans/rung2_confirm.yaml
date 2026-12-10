@@ -1,3 +1,4 @@
+# Phase 1 for its confidence jobs, phase 2 for its refusal jobs (docs/PIPELINE.md, "Phases"); the plan runs both.
 # W4 (session 5b): the pre-registered confidence and refusal confirms (with their sampled checks), then the analyses.
 #   make lanes PLAN=configs/plans/rung2_confirm.yaml
 session: session1

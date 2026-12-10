@@ -72,7 +72,7 @@ decision_rule: >-
   PROPOSED (Zach approves the gradedness rule, the grid and the order below before the run; rule, grid, no-budget
   comparison, pick and forced-choice framings as revised in the day-1 fixes, 9 Dec 2026; levels, the r + k
   regression, the stop-sentence and word-counter controls, multi-hop rows and (e) in review 6, 10 Dec 2026;
-  docs/INTERFACE_NOTES.md). Mechanical, from summary.json. Items: the graded grid is the steering harvest's, budgets
+  docs/history/INTERFACE_NOTES.md). Mechanical, from summary.json. Items: the graded grid is the steering harvest's, budgets
   N 9, 10, 11, 12 at calls left r = 1..8 (k = N - r), 40 budget-binding chains and 10 budget-binding multi-hop trails
   per (N, k) (the harvest's mix), so 200 base transcripts per r, each rendered under the stated, live, live_word (the
   live counter in number words), used_only, no-budget ("none") and stop-sentence ("stop_only": the stated cue's stop

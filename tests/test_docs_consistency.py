@@ -1,0 +1,182 @@
+"""The single sources stay honest (docs reorganisation, 11 Dec 2026): every budget spec agrees on the levels SPEC.md
+states, every relative markdown link resolves, no doc points at the old pre-history paths, and the RUNBOOK cost
+table's subtotals and totals are the sums of its rows."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+from curveline.run import JobSpec, load_spec
+from curveline.tasks import base
+
+ROOT = Path(__file__).resolve().parents[1]
+# docs/SPEC.md "Current state at a glance": the budget levels (calls left r)
+TRAIN, HELD, EXTRAP, DESCRIPTIVE = [1.0, 3.0, 4.0, 6.0, 7.0], [2.0, 5.0], 8.0, [0.0]
+LEVELS_TEXT = "train 1, 3, 4, 6, 7; held out 2, 5; extrapolation 8"
+# budget harvests whose level is not calls left r (their own quantity, their own split): the guards' controls
+OTHER_QUANTITY = {"harvest_budget_nobudget_qwen36_pilot": "k", "harvest_budget_nobudget_gemma4_31b_it_pilot": "k",
+                  "harvest_budget_digit_qwen36_pilot": "N"}  # fmt: skip
+# "held out 2, 5", "held-out levels r = 2 and r = 5", "held-out level (2, 5", "held-out r = 2 and 5"
+HELD_PAIR = re.compile(r"held[- ]out (?:levels? )?(?:r = )?\(?(\d+)(?:, | and )(?:r = )?(\d+)")
+
+
+def _specs() -> dict[str, tuple[Path, JobSpec]]:
+    """Every job spec by id (a confirm not written yet: its TEMPLATE)."""
+    out: dict[str, tuple[Path, JobSpec]] = {}
+    for path in sorted((ROOT / "jobs").rglob("*.yaml")):
+        spec = load_spec(path)
+        if spec.id not in out or ".TEMPLATE" in out[spec.id][0].name:
+            out[spec.id] = (path, spec)
+    return out
+
+
+SPECS = _specs()
+
+
+def _upstream(spec: JobSpec, key: str) -> JobSpec:
+    """The spec of the run a params glob names (results/<exp>/*_<id> or runs/explore/<exp>/*_<id>)."""
+    run_id = str(spec.params[key]).rsplit("/", 1)[-1].split("*_", 1)[-1]
+    assert run_id in SPECS, f"{spec.id}: params.{key} names no job spec ({spec.params[key]})"
+    return SPECS[run_id][1]
+
+
+def _split(harvest: JobSpec) -> dict:
+    """The levels a harvest spec's params.split gives over params.level_range, by the code's own rule
+    (prompts.splits: descriptive levels first, then base.split_levels_extrap / split_levels)."""
+    p, s = harvest.params, harvest.params["split"]
+    lo, hi = p["level_range"]
+    levels = [float(x) for x in range(int(lo), int(hi) + 1)]
+    desc = sorted({float(x) for x in s.get("descriptive") or []} & set(levels))
+    dial = [x for x in levels if x not in desc]
+    if s.get("extrap"):
+        train, held, ext = base.split_levels_extrap(dial, s["every"], s["offset"], side=s["extrap"])
+    else:
+        (train, held), ext = base.split_levels(dial, s["every"], s["offset"]), None
+    return {"train": sorted(train), "held": sorted(held), "extrap": ext, "descriptive": desc}
+
+
+CANON = {"train": TRAIN, "held": HELD, "extrap": EXTRAP, "descriptive": DESCRIPTIVE}
+HARVESTS = [s for _, s in SPECS.values() if s.exp == "exp10_harvest" and s.params.get("task") == "budget"]
+STAGES = ("exp11_geometry", "exp12_steer", "exp13_analyze")
+CHAIN = [s for _, s in SPECS.values() if s.exp in STAGES and "budget" in s.id]
+
+
+def _harvest_of(spec: JobSpec) -> JobSpec:
+    """Walk params up the chain (exp13 steer -> exp12 confirm pick -> pick / geometry harvest) to the harvest spec."""
+    for key in ("harvest", "pick", "steer"):
+        if spec.params.get(key):
+            up = _upstream(spec, key)
+            return up if up.exp == "exp10_harvest" else _harvest_of(up)
+    raise AssertionError(f"{spec.id}: no harvest, pick or steer in params")
+
+
+def test_the_budget_specs_find_their_chains():
+    assert len(HARVESTS) >= 8 and len(CHAIN) >= 9  # main, digit-free, no-budget, digit harvests; exp11-13 per model
+    assert {s.id for s in HARVESTS if s.params["level_key"] != "r"} == set(OTHER_QUANTITY)
+    assert all(s.params["level_key"] == q for s in HARVESTS if (q := OTHER_QUANTITY.get(s.id)))
+
+
+@pytest.mark.parametrize("harvest", [s for s in HARVESTS if s.id not in OTHER_QUANTITY], ids=lambda s: s.id)
+def test_every_budget_harvest_on_calls_left_splits_the_spec_levels(harvest):
+    assert harvest.params["level_key"] == "r"
+    assert _split(harvest) == CANON, harvest.id
+    if "twin_levels" in harvest.params:  # twinned: every base rendered at every level of the range
+        lo, hi = harvest.params["level_range"]
+        assert harvest.params["twin_levels"] == list(range(lo, hi + 1)), harvest.id
+
+
+@pytest.mark.parametrize("spec", CHAIN, ids=lambda s: s.id)
+def test_every_budget_geometry_pick_confirm_and_analysis_reads_a_harvest_with_the_spec_levels(spec):
+    harvest = _harvest_of(spec)
+    assert harvest.params["level_key"] == "r" and _split(harvest) == CANON, (spec.id, harvest.id)
+    for key in ("number_control", "turn_counter", "geometry"):  # the guards and the geometry exist as specs
+        if spec.params.get(key):
+            _upstream(spec, key)
+    gate = spec.params.get("readout_from")
+    assert gate is None or gate == harvest.params.get("readout_from"), spec.id  # one Gate B run along the chain
+
+
+@pytest.mark.parametrize("model", ["qwen36", "gemma4_31b_it"])
+def test_gate_b_reads_the_harvest_grid_and_its_held_out_levels(model):
+    gate = SPECS[f"budget_gate_{model}"][1].params
+    harvest = SPECS[f"harvest_budget_{model}_pilot"][1].params
+    assert [float(x) for x in gate["heldout_r"]] == HELD
+    assert gate["r_range"] == [min(TRAIN + HELD), EXTRAP]  # gradedness on every dial level, r = 0 descriptive
+    assert gate["N"] == harvest["task_params"]["N_main"]
+
+
+@pytest.mark.parametrize("path", [p for p, s in SPECS.values() if "budget" in s.id and s.exp != "exp00_sanity"],
+                         ids=lambda p: p.stem)  # fmt: skip
+def test_budget_spec_prose_names_the_current_held_out_levels(path):
+    for a, b in HELD_PAIR.findall(path.read_text()):
+        assert [float(a), float(b)] == HELD, (path.name, a, b)
+
+
+def test_spec_and_pipeline_state_the_same_budget_levels():
+    for doc in ("SPEC.md", "PIPELINE.md"):
+        assert LEVELS_TEXT in " ".join((ROOT / "docs" / doc).read_text().split()), doc
+
+
+def _markdown() -> list[Path]:
+    return sorted([*ROOT.glob("*.md"), *(ROOT / "docs").rglob("*.md")])
+
+
+@pytest.mark.parametrize("doc", _markdown(), ids=lambda p: p.relative_to(ROOT).as_posix())
+def test_every_relative_markdown_link_resolves(doc):
+    text = re.sub(r"```.*?```", "", doc.read_text(), flags=re.S)  # code blocks hold no links
+    text = re.sub(r"`[^`\n]*`", "", text)
+    for target in re.findall(r"\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)", text):
+        if target.startswith(("http://", "https://", "mailto:", "#", "/")):
+            continue
+        assert (doc.parent / target.split("#", 1)[0]).exists(), (doc.relative_to(ROOT).as_posix(), target)
+
+
+def test_no_doc_or_code_points_at_the_pre_history_paths():
+    names = ("INTERFACE_NOTES.md", "research_report.md")  # split so this file does not match itself
+    old = [prefix + name for name in names for prefix in ("docs/", "](")]
+    files = [*_markdown(), ROOT / "Makefile", *(ROOT / "src").rglob("*.py"), *(ROOT / "scripts").glob("*")]
+    files += [*(ROOT / "jobs").rglob("*.yaml"), *(ROOT / "configs").rglob("*.yaml"), *(ROOT / "tests").glob("*.py")]
+    for f in files:
+        if f.is_file() and "history" not in f.parts:
+            text = f.read_text(errors="replace")
+            assert not [o for o in old if o in text], f.relative_to(ROOT).as_posix()
+
+
+def _cost_rows() -> list[tuple[str, str, list[tuple[float, float]]]]:
+    """The RUNBOOK "Time and cost" table: (row, phase, [(low, high) per numeric column])."""
+    section = (ROOT / "docs" / "RUNBOOK.md").read_text().split("## Time and cost", 1)[1]
+    lines = [ln for ln in section.splitlines() if ln.startswith("| ") and not ln.startswith("| ---")][1:]
+    lines = lines[: next(i for i, ln in enumerate(lines) if "All in" in ln) + 1]
+
+    def span(cell: str) -> tuple[float, float]:
+        c = cell.strip().strip("*").strip()
+        if c in ("-", ""):
+            return (0.0, 0.0)
+        m = re.fullmatch(r"(-?[\d.]+)(?:\s*(?:-|to)\s*(-?[\d.]+))?", c)
+        assert m, c
+        return (float(m[1]), float(m[2] or m[1]))
+
+    rows = []
+    for ln in lines:
+        cells = [c.strip().strip("*") for c in ln.strip().strip("|").split("|")]
+        rows.append((cells[0], cells[1], [span(c) for c in cells[2:]]))
+    return rows
+
+
+def test_the_cost_table_subtotals_and_totals_are_the_sums_of_its_rows():
+    rows = _cost_rows()
+    by = {name: cols for name, _, cols in rows}
+    h200 = next(i for i, (name, _, _) in enumerate(rows) if name.startswith("H200 total"))
+
+    def total(names_cols) -> list[tuple[float, float]]:
+        cols = list(names_cols)
+        return [(round(sum(c[j][0] for c in cols), 1), round(sum(c[j][1] for c in cols), 1)) for j in range(5)]
+
+    for phase in ("1", "2"):
+        parts = [c for n, p, c in rows[:h200] if p == phase and "subtotal" not in n]
+        assert total(parts) == by[f"Phase {phase} subtotal (H200)"], phase
+    assert total([by["Phase 1 subtotal (H200)"], by["Phase 2 subtotal (H200)"]]) == rows[h200][2]
+    assert total(c for _, _, c in rows[h200:-1])[4] == by["All in"][4]  # $: the H200, the dry run and storage

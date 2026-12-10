@@ -5,7 +5,29 @@ quantity (tool calls left, list items left, words left, beats left in a bar, con
 to a chosen *held-out, in-between* level? Where it can't, is the quantity curved, and does steering along
 the curve fix it? Solo project (Zach Perlman). The agent writes all code on CPU; Zach runs it on one rented
 H200 (141 GB) within days. Design doc: the "Curve or line? Research plan v7" Claude doc; research report:
-`docs/research_report.md`.
+`docs/history/research_report.md` (frozen 11 Dec). This file is the current statement of the design; the one-page map
+is `docs/PIPELINE.md`.
+
+## Current state at a glance (11 Dec 2026)
+Where this file and `docs/history/` differ, this file wins. The details are in the sections named below.
+- **Levels.** Budgets (calls left r): train 1, 3, 4, 6, 7; held out 2, 5; extrapolation 8; r = 0 descriptive
+  (harvested and reported, never in a fit, a held-out test or the exp11 geometry). Lists (items left 0..6): train 0,
+  2, 3, 5; held out 1, 4; extrapolation 6. Confidence and refusal: up to six equal-count bins of the measured value,
+  every third interior bin held out (bins 1 and 4 of six; with five or four, bin 1 only), no extrapolation level. All
+  come from params.split (every 3, offset 1; extrap max for budgets and lists; descriptive [0] for budgets);
+  tests/test_docs_consistency.py checks that the budget specs and exp03 agree.
+- **Arms.** Headline: affine (the line) vs curve, one ACE projection form from the same reference. Controls:
+  unsteered, prompting (sets the anchor KL), random, curve_shuffled, oracle (the ceiling), snap and misaimed (the
+  in-rung sensitivity check). Explanation: chord, oracle_shift, the @scope variants. Descriptive: affine_norm.
+  Optional and exploratory: the @source arms. Definitions: "steer.py" and "Arms" below; roles in plain English:
+  PIPELINE.md, "The arms".
+- **Gates and the verdict flow.** Gate B (budget behaviour, exp03) picks the readout and the lead model ("Gate B
+  rule"); Gate A (exp01: months, line position) is descriptive since review 6, never gating; Gate C is the committed
+  confirm spec (design frozen); the verdict per held-out level follows "Decision" (its last sentence is the flow);
+  Gate D (replication) and Holm are exp14's.
+- **Cost.** `docs/RUNBOOK.md` "Time and cost" is the single source, with a phase-1 subtotal.
+- **Phases.** Phase 1: budgets and confidence on Qwen3.6-27B, with the dry run, sanity, Gate B and the day-1 checks.
+  Phase 2: lists, refusal, the Gemma-4-31B-it replication, exp14 and Gate D. Length and ABC stay parked.
 
 ## Principles
 KISS, DRY, YAGNI, SOLID. Small modules with one job each. Pure functions where possible, numpy in, numpy out.
@@ -41,7 +63,7 @@ src/curveline/
   lanes.py      [core]  session plans: jobs side by side on one GPU by their declared gpu_gb (big / small / cpu lanes)
   gpu.py        [core]  nvidia-smi query, vLLM's share of the card, the per-job allocator cap
   cache.py      [perf]  prompt cache: one prefill per row, every condition as a batched suffix forward
-  (readouts, agent, sample, pipeline, passes, prompts, analysis, report: docs/EXPERIMENTS.md, INTERFACE_NOTES.md)
+  (readouts, agent, sample, pipeline, passes, prompts, analysis, report: docs/EXPERIMENTS.md, docs/history/INTERFACE_NOTES.md)
   geometry.py   [geom]  curvature index with nulls, tangent profile, organisation tests, power (port of /home/claude/curveline)
   steer.py      [geom]  the arms (random, affine, curve, chord, snap) as lambda-indexed ACE-projection edits fitted on
                         training levels; target points
@@ -62,8 +84,9 @@ tests/           unit tests per module (owner writes its own)
 infra/setup_box.sh, scripts/run.sh, scripts/prefetch.py, configs/ (prefetch.txt, plans/, revisions.json)   [core]
 Makefile, AGENTS.md, CLAUDE.md, README.md, VERIFIED.md, verification/   [core/wire]
 ```
-Each agent touches only its own files (plus its tests). If an interface below is wrong, write the problem in
-`docs/INTERFACE_NOTES.md` instead of editing another owner's module.
+Each agent touches only its own files (plus its tests). If an interface below is wrong, write the problem as a dated
+entry in `docs/LOG.md` instead of editing another owner's module (`docs/history/INTERFACE_NOTES.md`, where such notes
+went until 11 Dec, is frozen); once Zach decides, the rule goes into this file and one line into `docs/DECISIONS.md`.
 
 ## Interfaces (the contract between owners)
 
@@ -254,8 +277,8 @@ decision_rule: ...
 controls: [...]
 n: {...}
 seeds: [0]
-sesoi: {points: 10}               # X = 10 points (rates) or half a level step (counts)
-kl_budgets: [...]                 # nats; one anchored at the prompting arm's KL on neutral prompts
+sesoi: {points: 10}               # behaviour gates (exp03-08); steering specs {half_gap: 0.5}: X frozen by the pick
+kl_budgets: [...]                 # nats ("kl_<b>"); plus "anchor" = the prompting arm's KL, one per damage axis
 layer_rule: "earliest layer within 90% of the max of dev-split CV R2 x efficacy at the dev anchor KL (0.2 nats without)"
 pilot_history: []                 # what ran before this spec and what it showed
 deviations: []                    # dated notes, written before confirmatory numbers are seen
@@ -304,10 +327,11 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   level's readout the mean over framings; exp12 behaviour_by "framing" scores each row against its own framing's
   behaviour; a label mass per row, rows under 0.5 flagged). Number-token control: the geometry refitted on digit-free
   budget forms (word, set).
-- Gate B rule (day-1 fixes, 9 Dec 2026; review 6, 10 Dec 2026; INTERFACE_NOTES.md "[day-1 fixes]", "[review 6:
-  budget]"). Grid: the steering harvest's, N 9..12 at r = 1..8 (k = N - r), 40 budget-binding chains plus 10
-  budget-binding multi-hop trails per (N, k) (the harvest's item mix), so per r 200 base transcripts per cue: decision
-  rows under stated, live, live_word (the live counter in number words), used_only and two controls read at the
+- Gate B rule (day-1 fixes, 9 Dec 2026; review 6, 10 Dec 2026; history/INTERFACE_NOTES.md "[day-1 fixes]", "[review 6:
+  budget]"). Grid: N 9..12 at r = 1..8 (k = N - r; the steering harvest's grid until review 7, which builds the
+  harvest's bases at r = 8, k = 1..4, and twins each to every r, so the harvest's N now spans 1..12), 40
+  budget-binding chains plus 10 budget-binding multi-hop trails per (N, k), so per r 200 base transcripts per cue:
+  decision rows under stated, live, live_word (the live counter in number words), used_only and two controls read at the
   pseudo-level r = N - k, "none" (no budget) and "stop_only" (the stated cue's stop sentence without its budget);
   forced rows x 3 framings (stated, live, none, stop_only); stated_left (stated, live, live_word, used_only); 40
   check and 40 competing-check rows per r (stated, none, stop_only). A descriptive block (N 3 and 6, every k, 10
@@ -332,13 +356,15 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
 - Lists: closed sets the model enumerates perfectly; canonical, alphabetical and any-order conditions.
 - Core rungs: 0 (known curves), budgets, lists, confidence, refusal. Length (N = 5..512 words) and synthetic ABC are
   PARKED (4 Dec): code kept, out of the run order.
-- Confidence: agreement over 20 samples, split by correctness; 7-rung within-item context ladder. Geometry (4 Dec) is
+- Confidence: agreement over 20 samples (in the measure runs, the 20 of 40 that bin the item: below), split by
+  correctness; 7-rung within-item context ladder. Geometry (4 Dec) is
   fitted on natural variation under ONE fixed prompt, items binned by measured agreement (refusal: refusal rate); the
   ladder only defines steering targets. Curvature from a shifting source / category / correctness mix is handled
   within strata and with stratum-reweighted centroids (exp11 params.strata_geometry; the nuisance-ladder floor is
   dropped: any paired ladder gives kappa ~0.8). Steering (round 3): fit, held-out bins and target behaviour from the
   natural bins; the ladder supplies the prompting arm (the same question at the rung mapped to the target bin,
-  params.prompt_rungs), its task-row KL the anchor budget, and a within-question reference (to_prompting).
+  params.prompt_rungs), its KL the anchor budget on each damage axis (review 6: collateral and task-row), and a
+  within-question reference (to_prompting).
   [review 6: stats] The measure runs draw 40 samples per item at T = 1.0: the even 20 bin the item (agreement_bin /
   refusal_rate_bin), the odd 20 score it (levels.measured_value, the sampled target), so binning noise does not pull
   the targets toward the mean; 6 equal-count bins of >= 60 items, a thin bin at either end of the range dropped and a
@@ -377,7 +403,7 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
 - Geometry guards (review 4): nuisance removal inside the analysis is on (params.nuisance: budget len_approx and,
   review 7, calls made k; lists e = items so far); lists get the organisation test additive f(K) + g(e) vs
   one-hot(items left); the Gemma budget geometry gets the digit-free and no-budget controls too.
-- Steering fit (review 7, 10 Dec 2026; INTERFACE_NOTES.md "[review 7: method]"): u is the least-squares slope of the
+- Steering fit (review 7, 10 Dec 2026; history/INTERFACE_NOTES.md "[review 7: method]"): u is the least-squares slope of the
   training centroids on the level value (rows per level as weights; the median-split difference of means reported
   as a cosine, params.direction median_dom to switch); the curve's knots are cross-fitted over two halves of the base
   transcripts (meta.base, else items), the basis from one half and the coordinates from the other, averaged
@@ -390,7 +416,7 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   evaluation rows are whole bases and the fit never contains an evaluated base. affine_norm (the norm-matched line)
   runs beside the arms; affine_norm vs curve is reported beside a curve verdict, never changing it.
 - Decision (review 3, order and line side review 4; metric, damage axis and gates review 6, 10 Dec 2026,
-  INTERFACE_NOTES.md "[review 6: metric]"): a verdict per held-out level, margin X = half the behaviour step from
+  history/INTERFACE_NOTES.md "[review 6: metric]"): a verdict per held-out level, margin X = half the behaviour step from
   that level to its nearest training level, read off the line through its bracketing training levels (pooled: their
   mean), frozen by the pick. Headline metric (analysis.headline): budgets and lists score each steered row against
   its own TWIN (the same transcript with the quantity rewritten so its level is the target, read unsteered:
@@ -452,14 +478,44 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   examples per claim; job YAML with pilot history and deviations log.
 - Steered generation through HF hooks only; vLLM only for unsteered sampling (prefix caching off).
 
-## Task-side changes, review 3 (5 Dec 2026; details in INTERFACE_NOTES.md "[review 3, tasks]")
+## Rules that lived only in history/INTERFACE_NOTES (carried over 11 Dec 2026, one line each; all in the code)
+- exp14 Holm: "line enough" counts at p_equiv_holm < 0.05; "line better" and "curve better" at p_line_better_holm /
+  p_superior_holm < 0.025 (exp14 THRESH).
+- Patch sufficiency: every off-line minus random lower 95% bound must exceed params.patch_floor (null: half the pooled
+  margin; pipeline.patch_floor).
+- Ladders draw 20 samples per item; exp07 passes with trend_ok, >= 5 kept rungs and an agreement spread >= 0.3, exp08
+  with trend_ok and >= 4 kept rungs (min_rungs, min_spread).
+- exp12 and exp13 run one seed per job: a spec listing several seeds raises; one spec per seed (pipeline.one_seed).
+- A run glob in params resolves to the newest matching run whose done.json says ok; smoke runs look in cache/smoke/
+  first (pipeline.resolve_run).
+- A confirm takes harvest, geometry and every frozen choice from params.pick's chosen_layer.json; it refuses
+  params.harvest / params.geometry and a params.layer that differs (exp12 confirm_inputs).
+- Damage budgets are named "anchor" and "kl_<b>"; exp13 params.primary_budget and params.family use those names, and
+  a confirmatory exp13 raises if its primary budget is missing.
+- The extrapolation level is analysed apart (exp13 summary.json extrapolation), never pooled into the held-out
+  verdicts, and outside the check-missing rule.
+- Lambda grid 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0; the random arm continues on params.random_lams
+  (1.5..32), and a direction still below the top budget at 32 is "capped".
+- Under the twin metric, rows with no twin (no-budget cue, set form, conflict and prompting-arm items, exhaustion
+  lists) are nan and drop out of the paired tests.
+- Collateral KL: 32 task, 32 neutral and 32 QA rows, a 16-token greedy reply (pipeline DEFAULTS collateral); the
+  prompting arm's collateral is a prompt swap (swap_kl), nan on QA.
+- The pick steers whole bases from at most half the dev bases and fits on the rest; the confirm fits on every
+  unsteered base's training rows (fit_on all).
+- vLLM samples with top_p 1 and top_k off, one seed per request, the checkpoint's generation_config ignored.
+- Datasets load at pinned commits (confidence.REVISIONS, refusal.HF_REVISIONS, refusal.XSTEST_COMMIT).
+- Hand labels: a human refusal is full_refusal or partial_refusal (XSTest's classes; exp08 HUMAN_CLASSES).
+- Unknown params keys raise (pipeline.check_keys); geometry.residualise_nuisance is for plots only, never analysed.
+
+## Task-side changes, review 3 (5 Dec 2026; details in history/INTERFACE_NOTES.md "[review 3, tasks]")
 
 - Confidence level = agreement among committed answers (abstentions a separate measure); optional two-phase "commit"
   format read at the post-answer token. Refusal hand labels: XSTest's three classes, stratified by refusal-rate bin,
   per-bin Rogan-Gladen inputs; per-item histograms in both gate notes.
-- Budgets: gradedness on r >= 1 with non-zero gaps next to held-out r = 1 and 4 (rule, grid, pick and forced-choice
-  framings revised in the day-1 fixes, 9 Dec 2026; held-out r = 2 and 5, the r + k regression and the stop-sentence
-  and word-counter controls in review 6, 10 Dec 2026: "Gate B rule" above); competing-check and forced-choice readouts;
+- Budgets: gradedness on r >= 1 with non-zero gaps next to the held-out levels, now r = 2 and 5 (rule, grid, pick
+  and forced-choice framings revised in the day-1 fixes, 9 Dec 2026; the held-out levels, the r + k regression and the
+  stop-sentence and word-counter controls in review 6, 10 Dec 2026: "Gate B rule" above); competing-check and
+  forced-choice readouts;
   pre-registered order stated -> live -> forced choice -> stop; Gate B on Qwen3.6-27B and Gemma-4-31B-it, primary
   model by behaviour; no-budget cue (level k; since the day-1 fixes also Gate B's turn-counting control at r = N - k);
   "sum" form and tau2-bench replays dropped.
