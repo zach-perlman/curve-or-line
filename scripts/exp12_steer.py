@@ -4,8 +4,10 @@
 pick (params.harvest, params.geometry: run dirs or globs): at each exp11 candidate layer, fit on dev training-level rows
 (the curve's span dimension by the noise rule, pipeline.curve_k) and steer dev rows to training levels with the affine
 and the curve arm over the lambda grid; at the one lambda where the mean KL on the params.kl_axis rows (task prompts by
-default) reaches params.pick_kl, efficacy = the better arm's analysis.contrast_efficacy (neutral between line and
-curve); layer rule "earliest layer within rule_frac of the max of dev CV R^2 x efficacy", runner-up reported. It also
+default) reaches the pick budget (review 6, pipeline.pick_budget: params.pick_kl "anchor" = the dev anchor, the
+prompting arm's KL on dev rows, else 0.2 nats), efficacy = the better arm's analysis.contrast_efficacy (neutral between
+line and curve); layer rule "earliest layer within rule_frac of the max of dev CV R^2 x efficacy", runner-up reported;
+the same rule at params.pick_kl_secondary (0.05 nats) is reported (chosen_layer.json secondary), never used. It also
 freezes the margins (analysis.margin: per held-out / extrapolation level, spec sesoi half_gap x its behaviour step
 to the nearest training level on unsteered dev rows; pooled = their mean), the in-between test per held-out level
 (analysis.in_between), the curve dimension k, and at the chosen layer, at params.size_kl (default: the dev anchor,
@@ -50,7 +52,7 @@ from curveline.run import JobSpec, get_logger, mark_local_only
 from curveline.tasks.base import read_items
 
 DEFAULTS = {"stage": "pick", "harvest": None, "geometry": None, "layer": None, "pick": None}
-SIZE_FALLBACK_KL = 0.2  # nats: the pick's sizing and snap budget when there is no dev anchor (review 4, item 8)
+SIZE_FALLBACK_KL = pipeline.PICK_FALLBACK_KL  # nats: sizing and snap budget without a dev anchor (review 4, item 8)
 STAGES = ("pick", "confirm", "explore")
 
 
@@ -113,7 +115,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
         ctx, h, {int(k): v for k, v in cand["r2"].items()}, margin_factor=spec.sesoi.get("half_gap", 0.5)
     )
     rule = out["rule"]
-    anchor = pipeline.dev_anchor(ctx, h, next(iter(ctx.items.values())).task)
+    anchor = out["pick_kl"]["dev_anchor"]  # computed once, by the pick budget
     if ctx.p["size_kl"] is not None:
         kl, how = float(ctx.p["size_kl"]), "params.size_kl"
     elif anchor is not None:
@@ -132,6 +134,8 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "runner_up": rule["runner_up"],  # the next-best layer by the same score (a sensitivity check)
             "how": rule["how"],
             "rule": spec.layer_rule,
+            "pick_kl": {k: v for k, v in out["pick_kl"].items() if k != "dev_anchor"},  # the rule's KL (review 6)
+            "secondary": out["secondary"],  # the rule at 0.05 nats: reported, never used
             "harvest": str(hdir),
             "geometry": str(gdir),
             "margin": out["margin"],  # frozen before any confirm: margins per level, pooled value, in-between test
@@ -152,7 +156,8 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
         "Which layer does the pre-registered rule pick?",
         x="layer",
         y="score / R^2 / efficacy",
-        subtitle=f"{spec.model} | {out['n_rows']} dev rows | better of affine / curve at KL {ctx.p['pick_kl']}",
+        subtitle=f"{spec.model} | {out['n_rows']} dev rows | better of affine / curve at KL "
+        f"{out['pick_kl']['value']:.3g} ({out['pick_kl']['how']})",
         note="pick.json; chosen = earliest layer within rule_frac of the max score",
     )
     for name, ys in (
@@ -173,6 +178,8 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "chosen_layer": rule["layer"],
             "runner_up": rule["runner_up"],
             "how": rule["how"],
+            "pick_kl": out["pick_kl"],
+            "secondary": out["secondary"],
             "k_pca": k,
             "per_layer": out["per_layer"],
             "n_rows": out["n_rows"],

@@ -111,6 +111,10 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert {"per_level", "in_between", "value"} <= set(chosen["margin"]) and chosen["k_pca"] >= 2
     assert set(chosen["margin"]["per_level"]) == {"1.0", "4.0"} and "runner_up" in chosen
     assert io.read_json(pk / "summary.json")["size_kl"]["how"].startswith("dev anchor")  # item 8: the dev-row anchor
+    # review 6: the layer rule's KL is the dev anchor too; the rule at 0.05 nats is reported beside it, never used
+    assert chosen["pick_kl"]["how"].startswith("dev anchor") and chosen["pick_kl"]["value"] > 0
+    assert chosen["secondary"]["kl"] == 0.05 and isinstance(chosen["secondary"]["agrees"], bool)
+    assert all("efficacy_secondary" in v for v in per.values())
     template = bjob("exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml", pick=str(pk))
     assert template.params["layer"] is None and template.params["stage"] == "confirm"
     steer_glob = load_spec(ROOT / "jobs" / "exp13_analyze" / "budget_qwen36_pilot.yaml").params["steer"]

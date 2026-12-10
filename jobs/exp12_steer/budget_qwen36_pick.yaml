@@ -16,7 +16,8 @@ decision_rule: >-
   Readout: Gate B's recommended primary (params.readout_from; the run refuses Gate B "none"); rows: the
   harvest's, made under the same choice (checked). Score = max(dev CV R^2, 0) x max(efficacy, 0) per candidate layer, efficacy = the better of the affine and curve
   arms' contrast efficacy (1 - sum (e - e_row)^2 / sum (b - b_row)^2 over dev rows steered to the training levels) at
-  the one lambda where the mean next-token KL on the task rows reaches 0.05 nats; chosen = the earliest candidate with
+  the one lambda where the mean next-token KL on the task rows reaches the dev anchor (review 6: the prompting arm's
+  KL on dev rows, pipeline.pick_budget; 0.2 nats without one; the rule at 0.05 nats is reported, never used); chosen = the earliest candidate with
   score >= 0.9 x max (runner-up reported). Frozen in chosen_layer.json before any confirm: the margins (per held-out
   and extrapolation level, half its behaviour step to the nearest training level in unsteered dev behaviour; pooled = their mean), the in-between
   test per held-out level (every harvested row's unsteered behaviour: the bracket not flat and both steps above a
@@ -36,7 +37,7 @@ sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
-  affine and curve arms' contrast efficacy at 0.05 nats of next-token KL on the task rows; runner-up reported
+  affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported
 pilot_history: []
 deviations: []
 params:
@@ -46,7 +47,8 @@ params:
   readout_from: results/exp03_budget_gate/*_budget_gate_qwen36  # Gate B's recommended primary sets the readout; refuses 'none'
   target: behaviour
   kl_axis: task
-  pick_kl: 0.05  # PROPOSED: the layer rule's KL
+  pick_kl: anchor  # review 6: the dev anchor (the prompting arm's KL on dev rows), else 0.2 nats
+  pick_kl_secondary: 0.05  # the rule re-read at 0.05 nats: reported, never used
   size_kl: null  # sizing and snap at the dev anchor (the prompting arm's KL on dev rows); PROPOSED fallback 0.2 nats
   rule_frac: 0.9  # PROPOSED: within 90% of the best score
   n_pick: 100

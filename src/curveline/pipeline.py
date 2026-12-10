@@ -154,7 +154,10 @@ DEFAULTS: dict[str, Any] = {
     "source": None,  # {harvest: run (glob) of the same items read at the source token, shift}: source_arms
     # A7, first-token proxies (p_refuse, p_abstain): {rows, n, max_new_tokens, temperature, target_field, min_r}
     "sampled": None,
-    "pick_kl": 0.05,
+    # the layer rule's KL (review 6): "anchor" = the prompting arm's KL on dev rows (dev_anchor), else PICK_FALLBACK_KL;
+    # a number = that many nats. pick_kl_secondary: the rule re-read there, reported only (None: not computed)
+    "pick_kl": "anchor",
+    "pick_kl_secondary": 0.05,
     "rule_frac": 0.9,
     "n_pick": 100,
     "n_eval": 300,
@@ -792,37 +795,64 @@ def dev_eval(ctx: Ctx, h: Harvest, layer: int, arms: Sequence[str], targets: Seq
     return res
 
 
+PICK_FALLBACK_KL = 0.2  # nats: the layer rule's KL without a dev anchor (review 6), as the sizing's fallback
+
+
+def pick_budget(ctx: Ctx, h: Harvest) -> dict[str, Any]:
+    """The layer rule's KL budget (review 6): params.pick_kl "anchor" = the prompting arm's mean KL at the held-out
+    targets on dev rows (dev_anchor), else PICK_FALLBACK_KL (0.2 nats); a number = that many nats. At the old fixed
+    0.05 nats a confident readout moves only ~0.045, so the efficacy the rule ranks layers by was mostly noise; the
+    anchor is where the confirm's primary comparison is read. {value, how, dev_anchor} (the anchor is computed either
+    way: the pick's sizing and snap choice use it)."""
+    anchor = dev_anchor(ctx, h, ctx.items[h.rows[0].item].task)
+    v = ctx.p["pick_kl"]
+    if v != "anchor":
+        return {"value": float(v), "how": "params.pick_kl", "dev_anchor": anchor}
+    if anchor is not None:
+        return {"value": anchor["mean"], "how": "dev anchor (the prompting arm's KL on dev rows)", "dev_anchor": anchor}
+    return {"value": PICK_FALLBACK_KL, "how": f"fallback {PICK_FALLBACK_KL:g} nats (no dev anchor)", "dev_anchor": None}
+
+
 def pick(
     ctx: Ctx, h: Harvest, r2: dict[int, float], layers: Sequence[int] | None = None, *, margin_factor: float = 0.5
 ) -> dict[str, Any]:
     """Layer pick on DEV items only: per layer, fit on dev training rows, steer dev rows to training levels with the
-    affine and the curve arm; efficacy = the better arm's contrast_efficacy at params.pick_kl (KL axis
-    params.kl_axis): how far readouts differ across targets as the target behaviours do, with the pull every target
-    shares removed (taking the better of the two keeps the rule neutral between line and curve); then layer_rule(R^2,
-    efficacy), with the runner-up layer reported. The plain error reduction 1 - error / error_unsteered of affine is
-    reported too. Also freezes the margins (analysis.margin on the unsteered dev training rows: per held-out and
+    affine and the curve arm; efficacy = the better arm's contrast_efficacy at the pick budget (pick_budget: the dev
+    anchor, else 0.2 nats; KL axis params.kl_axis): how far readouts differ across targets as the target behaviours
+    do, with the pull every target shares removed (taking the better of the two keeps the rule neutral between line
+    and curve); then layer_rule(R^2, efficacy), with the runner-up layer reported. The same rule at
+    params.pick_kl_secondary (0.05 nats) is reported beside it (`secondary`: its layer and whether it agrees), never
+    used. The plain error reduction 1 - error / error_unsteered of affine is reported too. Also freezes the margins (analysis.margin on the unsteered dev training rows: per held-out and
     extrapolation level `margin_factor` x its behaviour step to the nearest training level, pooled = their mean) and
     the in-between test per held-out level (analysis.in_between on every harvested row's unsteered readout). Steering never touches held-out
     levels or test items here."""
     p = ctx.p
     dev_train = h.split["dev"] & h.split["train"]
     table = table_of(ctx, h)
+    budget = pick_budget(ctx, h)
+    kl, kl2 = budget["value"], p["pick_kl_secondary"]
     per: dict[int, dict[str, Any]] = {}
     n_rows = 0
+
+    def better(res: dict[str, Any], at: float) -> tuple[dict[str, Any], float]:  # per-arm efficacy, the better one
+        eff = {a: contrast_efficacy(res, a, at, table, axis=p["kl_axis"], period=p["period"])
+               for a in ("affine", "curve")}  # fmt: skip
+        vals = [v["efficacy"] for v in eff.values() if v["efficacy"] is not None and math.isfinite(v["efficacy"])]
+        return eff, max(vals) if vals else math.nan
+
     for layer in h.layers if layers is None else layers:
         res = dev_eval(ctx, h, layer, ["affine", "curve"], h.split["train_levels"])
         n_rows = len(res["row"])
-        line, zero = at_budget(res, "affine", p["pick_kl"], p["kl_axis"]), at_budget(res, "unsteered", 0.0)
-        eff = {a: contrast_efficacy(res, a, p["pick_kl"], table, axis=p["kl_axis"], period=p["period"])
-               for a in ("affine", "curve")}  # fmt: skip
-        vals = [v["efficacy"] for v in eff.values() if v["efficacy"] is not None and math.isfinite(v["efficacy"])]
+        line, zero = at_budget(res, "affine", kl, p["kl_axis"]), at_budget(res, "unsteered", 0.0)
+        eff, best = better(res, kl)
         e_line = mean_ci(line["error"], line["cluster"], strata=line["stratum"], n_boot=p["n_boot"], seed=ctx.seed)
         e_zero = mean_ci(zero["error"], zero["cluster"], strata=zero["stratum"], n_boot=p["n_boot"], seed=ctx.seed)
         reduction = math.nan
         if e_line["mean"] is not None and e_zero["mean"]:
             reduction = 1 - e_line["mean"] / e_zero["mean"]
         per[layer] = {
-            "efficacy": max(vals) if vals else math.nan,
+            "efficacy": best,
+            "efficacy_secondary": better(res, float(kl2))[1] if kl2 is not None else None,
             "efficacy_affine": eff["affine"]["efficacy"],
             "efficacy_curve": eff["curve"]["efficacy"],
             "efficacy_lam": eff["affine"]["lam"],
@@ -836,6 +866,11 @@ def pick(
     rule = layer_rule({k: r2[k] for k in per}, {k: v["efficacy"] for k, v in per.items()}, p["rule_frac"])
     ranked = sorted(rule["score"], key=lambda k: -rule["score"][k])
     rule["runner_up"] = next((k for k in ranked if k != rule["layer"]), None)
+    secondary = None
+    if kl2 is not None:  # reported beside the rule, never used
+        r = layer_rule({k: r2[k] for k in per}, {k: v["efficacy_secondary"] for k, v in per.items()}, p["rule_frac"])
+        secondary = {"kl": float(kl2), "layer": r["layer"], "score": r["score"], "how": r["how"],
+                     "agrees": r["layer"] == rule["layer"]}  # fmt: skip
     s = h.split
     targets = [*s["heldout_levels"], *([s["extrap_level"]] if s["extrap_level"] is not None else [])]
     vals_all = h.values[p["readout"]]
@@ -851,7 +886,8 @@ def pick(
         "margin": frozen,
         "n_rows": n_rows,
         "targets": s["train_levels"],
-        "pick_kl": p["pick_kl"],
+        "pick_kl": budget,
+        "secondary": secondary,
     }
 
 
