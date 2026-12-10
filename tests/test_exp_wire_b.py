@@ -158,8 +158,21 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert {r["arm"] for r in rows} >= {"random_0", "random_1", "oracle_shift", "curve_shuffled"} and all(
         np.isfinite(r["kl_task"]) for r in rows
     )
+    # review 6: twins, collateral KL, the misaimed arm and the leave-one-level-out curve test
+    fz = np.load(c / "frontier.npz")
+    assert cs["metric"] == "twin" and "misaimed" in cs["arms"] and fz["twin"].shape == (2, cs["n_eval_rows"])
+    assert all(v > 0 for v in cs["twins"]["share_with_twin"].values()) and np.isfinite(fz["twin"]).any()
+    assert {"kl_coll_task", "kl_coll_neutral", "kl_coll_qa"} <= set(fz.files) and cs["collateral"]["tokens"] == 2
+    assert cs["collateral"]["suffix_tokens"] > 0 and set(cs["anchor_kl_axes"]) == {"task", "neutral", "collateral"}
+    assert (c / "loo_curve.json").exists() and "loo_curve" in cs
+    assert all("twin" in r and "kl_coll_task" in r for r in rows)  # per_item.jsonl: recompute the twin errors
     a = run(bjob("exp13_analyze/budget_qwen36_pilot.yaml", steer=str(c)), tmp_path / "a")
     s = io.read_json(a / "summary.json")
+    assert s["metric"] == "twin" and s["axes"] == ["collateral", "task"] and s["axis_agreement"]["axes"] == s["axes"]
+    assert set(s["heldout_axes"]) == {"task"} and s["positive_control"]["role"].startswith("descriptive")
+    assert "pooled" in s["sensitivity"] and "full_strength" in s["heldout"]["by_budget"]
+    pc_ = s["heldout"]["by_budget"]["anchor"]["comparisons"]["affine_vs_curve"]
+    assert pc_.get("verdict") == "unreached" or set(pc_["by_axis"]) == {"collateral", "task"}
     cmp = s["heldout"]["by_budget"]["anchor"]["comparisons"]
     assert s["sesoi"] == cs["margin"]["value"] and not s["positive_control"]["passed"]  # no Gate A run given
     assert all(c.get("verdict") != "line enough" for c in cmp.values())
@@ -189,7 +202,8 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
 VERDICTS = {"line enough", "curve better", "line better", "undetermined", "not steerable", "unreached", "edit too local",
             "no in-between target", "both miss the target", "undetermined: positive control not passed",
             "undetermined: no oracle bound", "invalid: shuffled curve not worse", "undetermined: check missing",
-            "undetermined: steerability undefined", "curve better (off-line part not sufficient)"}  # fmt: skip
+            "undetermined: steerability undefined", "curve better (off-line part not sufficient)",
+            "metric blind", "axes disagree"}  # fmt: skip
 
 
 def oom(*args: Any, **kw: Any) -> Any:
@@ -566,10 +580,13 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     assert (
         cs["anchor_kl"]["n"] > 0
     )  # C3: the ladder rung's KL on the task rows anchors the budget (no neutral rows needed)
+    assert cs["metric"] == "bias" and cs["twins"] is None and "anchor_kl_axes" in cs  # review 6: no twins here
     a = run(job("exp13_analyze/confidence_qwen36_pilot.yaml", steer=str(c)), tmp_path / "a")
     s = io.read_json(a / "summary.json")
     assert s["primary_budget"] == "anchor" and "anchor" in s["budgets"]
     arms = s["heldout"]["by_budget"]["anchor"]["arms"]
+    assert s["metric"] == "bias" and arms["affine"]["error"].get("method") in (None, "bootstrap (population bias)")
+    assert arms["affine"]["error_row"]["metric"].startswith("secondary")
     assert arms["affine"]["to_prompting"]["n"] > 0
     samp = io.read_json(c / "sampled.json")  # A7: completions sampled under each headline arm at the primary budget
     assert samp["budget_name"] == "anchor" and "error" not in samp, samp.get("error")

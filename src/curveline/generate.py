@@ -106,24 +106,21 @@ def _cut(text: str, stop: Sequence[str]) -> str:
 
 
 @torch.no_grad()
-def generate(
+def _new_ids(
     model: nn.Module,
     tok: Any,
     texts: Sequence[Prompt],
     *,
     max_new_tokens: int,
-    temperature: float = 0.0,
-    n: int = 1,
-    seed: int = 0,
-    edits_for: Callable[[Tensor], Sequence[Edit]] | None = None,
-    bs: int = 8,
-    stop: Sequence[str] = (),
-    bos: bool | None = None,
-) -> list[list[str]]:
-    """n continuations per prompt ([len(texts)][n] strings), edits active on prompt and generated positions. Rows are
-    the prompts repeated n times; edits_for(rows) gets each chunk's rows as indices into `texts` and returns that
-    chunk's edits (rows/start relative to the chunk). Sampling is seeded once (torch.manual_seed(seed)): repeatable
-    for a fixed seed, bs and machine."""
+    temperature: float,
+    n: int,
+    seed: int,
+    edits_for: Callable[[Tensor], Sequence[Edit]] | None,
+    bs: int,
+    stop: Sequence[str],
+    bos: bool | None,
+) -> list[list[Tensor]]:
+    """generate's engine: the new token ids per prompt ([len(texts)][n] tensors, padding after EOS included)."""
     from transformers import GenerationConfig
 
     if temperature < 0 or (temperature == 0 and n > 1):
@@ -142,7 +139,7 @@ def generate(
     )
     device = hooks.device_of(model)
     torch.manual_seed(seed)
-    outs: list[list[str]] = [[] for _ in seqs]
+    outs: list[list[Tensor]] = [[] for _ in seqs]
     own = model.generation_config
     # nothing of the checkpoint's left to fill unset fields (docstring); setattr: nn.Module's typed __setattr__ only
     # takes tensors and modules, but the model keeps its generation config as a plain attribute
@@ -162,7 +159,64 @@ def generate(
                     tokenizer=tok if stop else None,
                 )
             for i, new in zip(rows.tolist(), seq[:, ids.shape[1] :], strict=True):
-                outs[i].append(_cut(tok.decode(new, skip_special_tokens=True), stop))
+                outs[i].append(new.cpu())
     finally:
         model.generation_config = own
     return outs
+
+
+def generate(
+    model: nn.Module,
+    tok: Any,
+    texts: Sequence[Prompt],
+    *,
+    max_new_tokens: int,
+    temperature: float = 0.0,
+    n: int = 1,
+    seed: int = 0,
+    edits_for: Callable[[Tensor], Sequence[Edit]] | None = None,
+    bs: int = 8,
+    stop: Sequence[str] = (),
+    bos: bool | None = None,
+) -> list[list[str]]:
+    """n continuations per prompt ([len(texts)][n] strings), edits active on prompt and generated positions. Rows are
+    the prompts repeated n times; edits_for(rows) gets each chunk's rows as indices into `texts` and returns that
+    chunk's edits (rows/start relative to the chunk). Sampling is seeded once (torch.manual_seed(seed)): repeatable
+    for a fixed seed, bs and machine."""
+    new = _new_ids(model, tok, texts, max_new_tokens=max_new_tokens, temperature=temperature, n=n, seed=seed,
+                   edits_for=edits_for, bs=bs, stop=stop, bos=bos)  # fmt: skip
+    return [[_cut(tok.decode(x, skip_special_tokens=True), stop) for x in row] for row in new]
+
+
+def generate_ids(
+    model: nn.Module,
+    tok: Any,
+    texts: Sequence[Prompt],
+    *,
+    max_new_tokens: int,
+    end: Sequence[int] = (),
+    temperature: float = 0.0,
+    n: int = 1,
+    seed: int = 0,
+    edits_for: Callable[[Tensor], Sequence[Edit]] | None = None,
+    bs: int = 8,
+    bos: bool | None = None,
+) -> list[list[list[int]]]:
+    """generate's continuations as token ids ([len(texts)][n] lists), cut before the first id in `end` (EOS and
+    end-of-turn ids: readouts.end_ids) or the EOS ids generation stops at (HF pads after them), so special tokens (a
+    tool-call start) survive, unlike decoded text with skip_special_tokens. Teacher-forced collateral KL and the
+    day-1 sampled check read these."""
+    eos: Any = model.generation_config.eos_token_id or tok.eos_token_id  # pyright: ignore[reportAttributeAccessIssue]
+    eos_ids = [x for x in (eos if isinstance(eos, (list, tuple)) else [eos]) if x is not None]
+    stops = {int(x) for x in [*end, *eos_ids]}
+    new = _new_ids(model, tok, texts, max_new_tokens=max_new_tokens, temperature=temperature, n=n, seed=seed,
+                   edits_for=edits_for, bs=bs, stop=(), bos=bos)  # fmt: skip
+    out: list[list[list[int]]] = []
+    for row in new:
+        cut = []
+        for x in row:
+            ids = [int(t) for t in x.tolist()]
+            k = next((j for j, t in enumerate(ids) if t in stops), len(ids))
+            cut.append(ids[:k])
+        out.append(cut)
+    return out

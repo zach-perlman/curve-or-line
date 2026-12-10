@@ -37,11 +37,21 @@ Spokes-style discreteness test on DEV rows in the model's own dtype (pipeline.di
 recorded, never fatal). summary.json finite_readouts: the share of rows with a finite readout per condition (usable
 iff its min >= 0.99).
 
+Review 6 (metric): the confirm also reads each eval row's TWIN at every target when the headline metric is "twin"
+(budget, lists: frontier.npz twin [targets, rows], twin_target; summary twins: the share of rows with one), adds the
+misaimed arm (affine aimed at the snap neighbour: exp13's in-rung sensitivity check), measures collateral KL
+(params.collateral: per-token KL over teacher-forced unsteered replies on task, neutral and QA rows; frontier.npz
+kl_coll_task / kl_coll_neutral / kl_coll_qa; summary collateral: rows, tokens and the suffix tokens it cost) with
+the prompting arm's anchor on every axis (summary anchor_kl_axes), and runs the leave-one-training-level-out curve
+test on the fit rows (loo_curve.json; analysis.loo_curve, descriptive). The pick's sizing and snap choice score dev
+rows by the same headline metric (pipeline.dev_eval scored).
+
 Writes self_test.json and, for pick: chosen_layer.json, pick.json, layer_rule.html/.json, summary.json; for confirm /
 explore: frontier.npz (all conditions x rows), per_item.jsonl, neutral_kl.jsonl, table.json, patching.json,
-examples.jsonl + examples.html (fixed-seed rows, chosen before any result), summary.json, then discreteness.json.
-A refusal run with the sampled check is LOCAL_ONLY (sampled.json holds completions); its numbers go beside the run dir
-(review 6; run.numbers_dir, pulled by scripts/box.sh): sampled.json without the completions and copies of NUMBER_FILES.
+loo_curve.json, examples.jsonl + examples.html (fixed-seed rows, chosen before any result), summary.json, then
+discreteness.json. A refusal run with the sampled check is LOCAL_ONLY (sampled.json holds completions); its numbers
+go beside the run dir (review 6; run.numbers_dir, pulled by scripts/box.sh): sampled.json without the completions and
+copies of NUMBER_FILES.
 """
 
 from __future__ import annotations
@@ -239,6 +249,9 @@ def run_confirm(
     pipeline.save_eval(run_dir / "frontier.npz", res)
     io.write_json(run_dir / "table.json", out["table"])
     io.write_json(run_dir / "patching.json", out["patching"])
+    loo = loo_curve(ctx, h, layer, out["fit"])
+    io.write_json(run_dir / "loo_curve.json", loo)
+    tw = {float(t): k for k, t in enumerate(res.get("twin_target", []))}  # review 6: each row's twin per target
     io.write_jsonl(
         run_dir / "per_item.jsonl",
         (
@@ -250,8 +263,10 @@ def run_confirm(
                 "lam": float(res["lam"][c]),
                 "target": float(res["target"][c]),
                 "value": float(res["value"][c, i]),
-                "error": float(res["error"][c, i]),
+                "error": float(res["error"][c, i]),  # the old per-row metric (review 6: a secondary)
                 "kl_task": float(res["kl_task"][c, i]),
+                **({"twin": float(res["twin"][tw[float(res["target"][c])], i])} if tw else {}),
+                **({"kl_coll_task": float(res["kl_coll_task"][c, i])} if "kl_coll_task" in res else {}),
             }
             for c in range(len(res["arm"]))
             for i in range(len(rows))
@@ -319,6 +334,11 @@ def run_confirm(
         "heldout_levels": out["heldout_levels"],
         "extrap_level": out["extrap_level"],
         "anchor_kl": out["anchor_kl"],
+        "anchor_kl_axes": out["anchor_kl_axes"],  # review 6: the prompting arm's KL on every axis (exp13's anchors)
+        "metric": out["metric"],  # review 6: the headline metric exp13 scores by
+        "twins": out["twins"],
+        "collateral": out["collateral"],
+        "loo_curve": {k: loo.get(k) for k in ("relative_gain", "lo", "hi", "skipped")},
         "kl_axis": p["kl_axis"],
         "arms": sorted(set(res["arm"].tolist())),
         "lams": p["lams"],
@@ -364,6 +384,20 @@ def run_confirm(
     io.write_json(run_dir / "summary.json", summary)
     if (run_dir / "LOCAL_ONLY.txt").exists():  # refusal: the run dir stays on the box; its numbers go beside it
         export_numbers(run_dir, NUMBER_FILES)
+
+
+def loo_curve(ctx: pipeline.Ctx, h: pipeline.Harvest, layer: int, fit: Any) -> dict:
+    """Review 6: analysis.loo_curve on the confirm's fit rows (training levels, params.fit_on) at the frozen layer and
+    span dimension, clusters as the bootstrap's (params.cluster); a failure is recorded, never fatal."""
+    p, s = ctx.p, h.split
+    mask = s["train"] & (s["dev"] if p["fit_on"] == "dev" else np.ones(len(h.rows), bool))
+    try:
+        cl = pipeline.units(ctx, [h.rows[i] for i in np.flatnonzero(mask)])["cluster"]
+        return analysis.loo_curve(h.acts[layer][mask], h.levels[mask], cl, k_pca=len(fit.pca),
+                                  n_boot=min(int(p["n_boot"]), 200), seed=ctx.seed)  # fmt: skip
+    except Exception as e:  # descriptive: never lose the steering results over it
+        get_logger("exp12_steer").warning(f"loo_curve failed: {type(e).__name__}: {e}")
+        return {"error": f"{type(e).__name__}: {e}"}
 
 
 def sampled(

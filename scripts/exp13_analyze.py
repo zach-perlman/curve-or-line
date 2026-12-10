@@ -19,8 +19,8 @@ Controls (random, unsteered, prompting vs affine; chord, snap, curve_shuffled, o
 oracle; snap vs oracle) are labelled "<y> beats <x>" / "equivalent". Holm across params.family on the pooled verdicts
 (line enough: p_equiv; line better: p_line_better; curve better: p_superior). Positive control
 (params.positive_control = {source, run}: an exp01 run and its task, review 5): pipeline.controls_at re-reads that
-run's `source` comparison at THIS rung's primary budget; the line side stands only if it reads "curve better" there
-and its planted arc is curved. source "months": Gate A's months on the model's own exp01 run (confidence, refusal);
+run's `source` comparison at THIS rung's primary budget (review 6: reported, DESCRIPTIVE; with positive_control.gate
+true the review-5 rule: the line side stands only if it reads "curve better" there and its planted arc is curved). source "months": Gate A's months on the model's own exp01 run (confidence, refusal);
 "linepos": line position on the Gemma-2-9B exp01 run (a real countdown, curved from layer 15), for the countdown
 rungs (budget, lists), since damage matching penalises curve edits and months' strong circle could pass where a
 mild countdown bend would read "line enough". Patch sufficiency (review 5): "curve
@@ -36,6 +36,19 @@ budgets) at every budget; the extrapolation level apart; in confirmatory specs a
 pre-check (None) reads "undetermined: check missing" (review 5); sizing per gated pair (rows for a 90% CI of width 2 x
 margin; rows for 80% superiority power).
 
+Review 6 (metric; params.metric, axes, positive_control.gate): the headline is analysis.headline's metric (the steer
+run's summary metric: "twin" for budget / lists, each row against its own twin; "bias" for confidence / refusal,
+the population bias |mean(steered) - b*| bootstrapped as that statistic; the old per-row metric is reported as
+error_row / secondary_row_metric, never a verdict). Damage: params.axes (default collateral, then task): the
+verdicts at each budget are computed on both axes (each with its own anchor, the steer run's anchor_kl_axes) and
+stand only where they agree ("axes disagree" otherwise: analysis.combine_axes; heldout_axes keeps the co-primary
+axis's own analysis); the full-strength (lambda 1) comparison is co-primary (heldout.by_budget.full_strength). Gate
+order: unreached, no in-between target, edit too local (the lambda-1 pre-check, and the oracle must close the margin
+of the gap at the matched damage: analysis.oracle_closes), metric blind (the in-rung sensitivity check: snap vs
+oracle and misaimed vs affine must read worse by the interval: analysis.sensitivity), not steerable, the line hitting
+the target. The positive control above is DESCRIPTIVE (positive_control.gate: true restores the old gate). The steer
+run's leave-one-training-level-out curve test (loo_curve.json) is reported beside the verdicts.
+
 Writes summary.json, frontier.html/.json, explorer.html, gate_note.md.
 """
 
@@ -50,7 +63,12 @@ import numpy as np
 from curveline import analysis, io, pages, pipeline, plotting, report, stats
 from curveline.run import JobSpec, get_logger
 
-DEFAULTS: dict[str, Any] = {"steer": None, "positive_control": {"source": "months", "run": None}, "correction": None}
+DEFAULTS: dict[str, Any] = {
+    "steer": None,
+    "positive_control": {"source": "months", "run": None, "gate": False},  # review 6: descriptive unless gate
+    "correction": None,
+    "axes": list(analysis.AXES),  # review 6: the primary damage axis first (collateral), then the co-primary (task)
+}
 FAMILY_ARMS = {k: analysis.COMPARISONS[k] for k in analysis.GATED}
 
 
@@ -67,7 +85,7 @@ def sizing(res: dict[str, Any], m: dict[str, dict[str, Any]], sesoi: float, seed
         if x not in m or y not in m:
             continue
         mx, my = m[x], m[y]
-        d = mx["error"] - my["error"]
+        d = analysis.paired_values(mx, my)  # the headline difference per pair (bias: linearised)
         ok = np.isfinite(d)
         if ok.sum() < 2:
             out[name] = sup[name] = {"note": "fewer than two finite pairs at this budget (unreached?)"}
@@ -94,6 +112,30 @@ def power_report(s12: dict[str, Any], a: dict[str, Any], budget: str) -> dict[st
             "rule": adv.get("rule", "no advance flag: the pick predates review 6"), "observed": obs}  # fmt: skip
 
 
+def metric_and_axes(
+    p: dict[str, Any], s12: dict[str, Any], res: dict[str, Any], *, strict: bool
+) -> tuple[str, list[str], list[str]]:
+    """Review 6: the headline metric (params.metric, else the steer run's summary metric, else by task) and the damage
+    axes this run can read (params.axes, primary first); notes say what fell back. Confirmatory (`strict`): a twin
+    metric without the steer run's twins, or a collateral axis it did not measure, raises instead."""
+    notes: list[str] = []
+    metric = analysis.metric_for(s12.get("task", ""), p["metric"] or s12.get("metric"))
+    if metric == "twin" and "twin" not in res:
+        if strict:
+            raise ValueError("metric 'twin' but the steer run read no twins (frontier.npz twin): rerun exp12")
+        notes.append("no twin readouts in the steer run: scored by the old per-row metric ('row')")
+        metric = "row"
+    axes = [str(x) for x in p["axes"]]
+    if not axes or any(x not in ("collateral", "task", "neutral") for x in axes):
+        raise ValueError(f"params.axes must list 'collateral', 'task' or 'neutral', got {axes}")
+    if "collateral" in axes and "kl_coll_task" not in res:
+        if strict:
+            raise ValueError("axis 'collateral' but the steer run measured no collateral KL (params.collateral)")
+        notes.append("no collateral KL in the steer run: the collateral axis is left out")
+        axes = [x for x in axes if x != "collateral"] or ["task"]
+    return metric, axes, notes
+
+
 def control_run(pattern: str | None, smoke: bool) -> Path | None:
     """The exp01 run whose positive control (params.positive_control) gates the line side; None (logged, so the line
     side cannot stand) when params.positive_control.run is unset or no finished run matches it yet."""
@@ -117,9 +159,13 @@ def decision_text(a: dict[str, Any], budget: str) -> tuple[str, str]:
         + ", ".join(f"{k} line_enough={v['line_enough']} line_better={v['line_better']} curve_better={v['curve_better']}"
                     for k, v in holm.items())
     )  # fmt: skip
+    full = a["by_budget"].get("full_strength", {}).get("comparisons", {}).get("affine_vs_curve")
     verdict = (
         ", ".join(f"level {h}: {c.get('label', c.get('verdict', 'n/a'))}" for h, c in levels.items())
-        + f" | pooled: {prim.get('label', prim.get('verdict', 'n/a'))} ({prim.get('kl', 'n/a')} KL)"
+        + f" | pooled: {prim.get('label', prim.get('verdict', 'n/a'))} ({prim.get('kl', 'n/a')} KL"
+        + (f"; by axis {prim['by_axis']}" if prim.get("by_axis") else "")
+        + ")"
+        + (f" | full strength (lambda 1): {full.get('label', full.get('verdict'))}" if full else "")
     )
     return result, verdict
 
@@ -140,50 +186,67 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     if pc.get("source") not in pipeline.CONTROL_SOURCES:
         raise ValueError(f"params.positive_control.source must be one of {pipeline.CONTROL_SOURCES}, got {pc}")
     gdir_a = control_run(pc.get("run"), bool(p.get("smoke")))
-    budgets = analysis.budgets_of(spec.kl_budgets, s12["anchor_kl"])
+    metric, axes, notes = metric_and_axes(p, s12, res, strict=spec.confirmatory)
+    anchors = s12.get("anchor_kl_axes") or {p["kl_axis"]: s12["anchor_kl"]}
+    budgets_ax = {ax: analysis.budgets_of(spec.kl_budgets, anchors.get(ax)) for ax in axes}
+    budgets = budgets_ax[axes[0]]
     main_budget = analysis.primary(budgets, p["primary_budget"], strict=spec.confirmatory)  # raises if missing
-    family = [(c, b) for c, b in p["family"] if b in budgets]
+    for ax in axes[1:]:
+        analysis.primary(budgets_ax[ax], p["primary_budget"], strict=spec.confirmatory)
     kw = {
-        "budgets": budgets,
         "sesoi": sesoi,
         "margins": {float(k): v for k, v in mg.get("per_level", {}).items()},
         "in_between": {float(k): v.get("ok") for k, v in mg.get("in_between", {}).items()},
         "table": table,
         "period": p["period"],
-        "axis": p["kl_axis"],
         "n_boot": p["n_boot"],
         "seed": seed,
+        "checks": True,  # review 6: oracle closes the gap at the matched damage; the in-rung sensitivity check
     }
-    held = analysis.subset(res, s12["heldout_levels"])
-    # confirmatory: a missing in-between test or pre-check blocks a result; the extrapolation level (outside the
-    # training range, where the in-between test does not apply) is analysed without that rule
-    a = analysis.analyse_arms(held, family=family, strict=spec.confirmatory, **kw)
+    held = analysis.headline(analysis.subset(res, s12["heldout_levels"]), metric, table, period=p["period"])
+    # confirmatory: a missing in-between test, pre-check or review-6 check blocks a result; the extrapolation level
+    # (outside the training range, where the in-between test does not apply) is analysed without that rule
+    by_axis = {
+        ax: analysis.analyse_arms(held, budgets=budgets_ax[ax], axis=ax, strict=spec.confirmatory, full=i == 0,
+                                  family=[(c, b) for c, b in p["family"] if b in budgets_ax[ax]], **kw)
+        for i, ax in enumerate(axes)
+    }  # fmt: skip
+    a = by_axis[axes[0]]
     samp_path = sdir / "sampled.json"
-    sampled = analysis.sampled_override(
-        a, io.read_json(samp_path) if samp_path.exists() else None, main_budget, n_boot=p["n_boot"], seed=seed,
-        required=bool(s12.get("sampled_required")),
-    )  # fmt: skip
+    samp_json = io.read_json(samp_path) if samp_path.exists() else None
+    sampled = {}
+    for ax, an in by_axis.items():
+        sampled[ax] = analysis.sampled_override(an, samp_json, main_budget, n_boot=p["n_boot"], seed=seed,
+                                                required=bool(s12.get("sampled_required")))  # fmt: skip
+    sampled = sampled[axes[0]]
+    ctl_axis = p["kl_axis"] if p["kl_axis"] in budgets_ax else axes[-1]
+    ctl_budget = (budgets_ax.get(ctl_axis) or budgets).get(main_budget, budgets[main_budget])
     control = analysis.positive_control(
         a,
         pipeline.controls_at(
-            gdir_a, budgets[main_budget], p["kl_axis"], source=pc["source"], n_boot=min(p["n_boot"], 2000), seed=seed
+            gdir_a, ctl_budget, ctl_axis, source=pc["source"], n_boot=min(p["n_boot"], 2000), seed=seed
         ),
+        gate=bool(pc.get("gate")),
     )
-    ext = (
-        analysis.analyse_arms(analysis.subset(res, [s12["extrap_level"]]), **kw)
-        if s12["extrap_level"] is not None
-        else None
-    )
-    if ext is not None:
-        analysis.positive_control(ext, control)
+    ext = None
+    if s12["extrap_level"] is not None:
+        ext_res = analysis.headline(analysis.subset(res, [s12["extrap_level"]]), metric, table, period=p["period"])
+        ext = analysis.analyse_arms(ext_res, budgets=budgets, axis=axes[0], **kw)
+    for block in (*by_axis.values(), ext):
+        if block is not None and pc.get("gate"):
+            analysis.positive_control(block, control, gate=True)
     patch = io.read_json(sdir / "patching.json")
     sufficiency = analysis.patch_sufficiency(a, patch)  # "curve better" needs the off-line part to be sufficient
-    if ext is not None:
-        analysis.patch_sufficiency(ext, patch)
+    for block in (*list(by_axis.values())[1:], ext):
+        if block is not None:
+            analysis.patch_sufficiency(block, patch)
+    agreement = analysis.combine_axes(a, by_axis[axes[1]], (axes[0], axes[1])) if len(axes) > 1 else None
     disc = s12.get("discreteness") or {}
     for block in (a, ext):  # beside every curve verdict, never gating
         if block is not None:
             analysis.label_discreteness(block, disc.get("verdict") if disc.get("status") == "ok" else None)
+    loo_path = sdir / "loo_curve.json"
+    loo = io.read_json(loo_path) if loo_path.exists() else {"skipped": "the steer run wrote no loo_curve.json"}
     corr = None
     if p["correction"]:  # refusal: hand-label (Rogan-Gladen) correction of the guard rates, reported beside
         try:
@@ -191,19 +254,18 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         except FileNotFoundError:  # descriptive only: a missing measure run leaves the raw rates
             cdir = None
         ga = io.read_json(cdir / "guard_accuracy.json") if cdir and (cdir / "guard_accuracy.json").exists() else None
-        corr = analysis.guard_correction(ga, io.read_json(samp_path) if samp_path.exists() else None,
-                                         s12["heldout_levels"])  # fmt: skip
+        corr = analysis.guard_correction(ga, samp_json, s12["heldout_levels"])
     result, verdict = decision_text(a, main_budget)
-    m = analysis.arms_at(held, budgets[main_budget], p["kl_axis"])
+    m = analysis.arms_at(held, budgets[main_budget], axes[0])
     sized = sizing(held, m, sesoi, seed)
     power = power_report(s12, a, main_budget)
     need = sized["equivalence"]
 
-    fr = analysis.frontier(held, p["kl_axis"])
+    fr = analysis.frontier(held, axes[0])
     fig = report.frontier_figure(
         fr,
         budgets,
-        axis=p["kl_axis"],
+        axis=axes[0],
         subtitle=f"{spec.model} | layer {res['layer']} | {len(res['row'])} rows x "
         f"{len(s12['heldout_levels'])} held-out levels",
         note=f"{sdir.name}/frontier.npz; dashed: KL budgets",
@@ -248,7 +310,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "verdict": verdict,
             "links": {"job spec": f"jobs/{spec.exp}/{spec.id}.yaml", "VERIFIED cards": "VERIFIED.md"},
         },
-        axis=p["kl_axis"],
+        axis=axes[0],
         m=m,
     )
     pages.explorer(run_dir / "explorer.html", f"{spec.model}: line or curve? ({spec.id})", data)
@@ -266,9 +328,18 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "k_forced": s12.get("k_forced"),  # True: no off-line PC above noise, one forced in (degenerate comparison)
             "sampled": sampled,
             "guard_correction": corr,
+            "metric": metric,  # review 6: the headline metric
+            "axes": axes,  # review 6: the damage axes, primary first
+            "axis_agreement": agreement,
+            "notes": notes,
             "budgets": budgets,
+            "budgets_by_axis": budgets_ax,
             "primary_budget": main_budget,
-            "heldout": a,
+            "heldout": a,  # on the primary axis, verdicts combined across axes (combine_axes)
+            "heldout_axes": {ax: an for ax, an in by_axis.items() if ax != axes[0]},  # the co-primary axis's own
+            "sensitivity": a["by_budget"][main_budget].get("sensitivity"),
+            "full_strength": a["by_budget"].get("full_strength", {}).get("comparisons", {}).get("affine_vs_curve"),
+            "loo_curve": loo,
             "extrapolation": ext,
             "frontier": fr,
             "anchor_kl": s12["anchor_kl"],
@@ -284,13 +355,30 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             },
         },
     )
+    sens = a["by_budget"][main_budget].get("sensitivity") or {}
+    prim = a["by_budget"][main_budget]["comparisons"].get("affine_vs_curve", {})
+    full = a["by_budget"].get("full_strength", {}).get("comparisons", {}).get("affine_vs_curve") or {}
     numbers = [
         (f"margin (sesoi; margin from the pick: {s12.get('margin')})", f"{sesoi:.4g}"),
+        ("headline metric (metric; review 6: twin = each row vs its own twin, bias = population |mean - b*|)",
+         f"{metric}" + (f"; twins: {s12.get('twins')}" if metric == "twin" else "") + (f"; {notes}" if notes else "")),
+        ("damage axes, primary first (axes; a verdict needs both: axis_agreement)",
+         f"{axes}; agreement {agreement}"),
+        (f"in-rung sensitivity at {main_budget}: snap vs oracle and misaimed vs affine must read worse (sensitivity)",
+         "; ".join(f"{k}: {report.fmt(v)} ok={v.get('ok')}" for k, v in (sens.get("pooled") or {}).get("pairs", {}).items())
+         + f" -> {'sensitive' if (sens.get('pooled') or {}).get('ok') else 'METRIC BLIND or check missing'}"),
+        (f"oracle closes the margin of the gap at {main_budget} (comparisons.affine_vs_curve.oracle_closes)",
+         f"{report.fmt(prim.get('oracle_closes'))} ok={(prim.get('oracle_closes') or {}).get('ok')}"),
+        ("full strength, lambda 1, KL unmatched (co-primary: full_strength)",
+         f"{report.fmt(full)} -> {full.get('label', full.get('verdict'))}"),
+        ("leave-one-training-level-out: the curve's relative gain over the line predicting left-out training "
+         "centroids (loo_curve; descriptive)",
+         f"{loo.get('relative_gain')} [{loo.get('lo')}, {loo.get('hi')}]" if "relative_gain" in loo else str(loo)),
         (f"positive control, {pc['source']} re-read at this rung's primary budget (positive_control; "
-         f"{control.get('run')})",
+         f"{control.get('run')}; {control.get('role')})",
          f"{(control.get('tasks') or {}).get(pc['source'], {}).get('verdict')}, planted arc "
          f"{(control.get('tasks') or {}).get(pc['source'], {}).get('planted_arc')} -> "
-         f"{'passed' if control['passed'] else 'NOT passed: line enough cannot stand'}"),
+         f"{'passed' if control['passed'] else 'not passed'}"),
         ("sampled check of the first-token proxy (sampled; steer run's sampled.json)", sampled["note"]),
         ("held-out levels UNDERPOWERED in advance: margin < 2.9 predicted SEs, 80% TOST power (underpowered; the "
          "pick's power)", str(power["underpowered_levels"]) if power["advance"] is not None else power["rule"]),
@@ -369,7 +457,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         for k, v in sized["superiority"].items()
         if k in FAMILY_ARMS
     ]  # fmt: skip
-    numbers.append((f"anchor: prompting arm's KL on the {p['kl_axis']} rows (anchor_kl)", report.fmt(s12["anchor_kl"])))
+    numbers += [(f"anchor: prompting arm's KL on the {ax} axis (steer run anchor_kl_axes.{ax})", report.fmt(anchors.get(ax)))
+                for ax in axes]  # fmt: skip
     for kind in ("sufficiency", "necessity"):  # sufficiency gates (beyond_random); necessity is descriptive
         pat = s12["patching"].get(kind) or {}
         numbers += [(f"patching {k} (patching.{kind}.{k}; {pat.get('role', '')})", report.fmt(v))
@@ -396,6 +485,13 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                     '"Line enough" only because neither arm steers, nothing lies between the neighbours, or both miss.',
                     "pre-check (oracle moves behaviour by the margin), in-between test, contrast-efficacy gate and "
                     "affine - oracle within the margin, per level; budgets below the lambda grid give 'unreached'.",
+                ),
+                (
+                    '"Line enough" because the metric cannot see a biased line (within-level spread, or matching on a '
+                    "KL that re-measures the readout).",
+                    "review 6: twin / population-bias metric; snap vs oracle and misaimed vs affine must read worse "
+                    "(else 'metric blind'); collateral and readout KL must agree; oracle closes the margin at the "
+                    "matched damage.",
                 ),
             ],
             extra=f"Extrapolation level {s12['extrap_level']} analysed apart: summary.json extrapolation.",

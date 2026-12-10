@@ -445,6 +445,42 @@ ex.geometry(acts[30], ex.levels(rs))  # geometry.analyse, 200 draws: a quick loo
   text) writes them to `<run dir>.numbers/`, which `pull` copies. `pull` and `restore` never copy
   `runs/explore/.kernels/` (connection files).
 
+### Day-1 checks (curveline.day1_checks; review 6: metric)
+Four looks before the first steering run, each a function over the repo's passes (prompt cache, hooks, readouts), run
+in a kernel with the model loaded (cells above: `model, tok, spec`; rows `rs` at one cue, their readouts `ros`,
+harvested `acts` at a candidate layer `L`, unsteered values `vals`). They inform the design and gate nothing; quote
+their numbers on the question's card.
+```python
+import numpy as np
+
+from curveline import analysis, passes, readouts, steer
+from curveline import day1_checks as d1
+
+lv = ex.levels(rs)
+held = [1.0, 4.0, 7.0]  # the spec's held-out levels
+train = sorted(set(lv.tolist()) - set(held))
+mg = analysis.margin(vals, lv, train, 0.5, "behaviour", held)  # the margins X per held-out level
+d1.level_spread(vals, lv, mg["per_level"])  # (a) sd / X per held-out level
+end = readouts.end_ids(tok, spec)
+conts = passes.replies(model, tok, rs[:32], tokens=16, end=end)  # unsteered greedy replies (ids)
+fit = analysis.fit_arms(acts[np.isin(lv, train)], lv[np.isin(lv, train)], None, k_pca=3)
+fn = steer.arm_fn(fit, "affine", 4.0, 0.5)
+d1.kl_share(model, tok, rs[:32], conts, lambda i: fn, layer=L)  # (b) share of KL at the readout token
+shifts = d1.centroid_shifts(acts, lv, 4.0)  # mu(4) - mu(q) per row level q
+goal = float(np.mean(vals[lv == 4.0]))
+d1.patch_sweep(model, tok, rs[:64], ros[:64], shifts, layer=L, positions=8, goal=goal)  # (c) where it is read
+d1.sampled_agreement(model, tok, rs[:48], ros[:48], end=end, n=8, max_new_tokens=32)  # (d) p_call vs 8 samples
+```
+- (a) `error_rise_over_margin`: how much a line biased by two margins raises the old per-row mean |error|, in
+  margins (with sd = 8X it is ~0.2X). Below 1 at a level: the old metric cannot see a full-step bias there.
+- (b) `share_mean` near 1: the readout-position KL is mostly the readout moving; `mean_kl_per_continuation_token`
+  is the collateral damage the confirms now match on (exp12 params.collateral).
+- (c) `best` should be -1 (decision rows) or next to it; a larger change earlier says the read position is late.
+- (d) `rate_first` vs `p_first` is the same quantity (sampling noise only); `rate_any` vs `p_first` (`r_any`,
+  `mean_abs_diff_any`, `same_side`) says whether the first-token proxy tracks the call the model actually makes.
+- Cost (estimates, not measured): (a) none; (b) one 16-token greedy reply per row and one cached suffix pass; (c) 8
+  one-token conditions; (d) 8 sampled replies per row: each a minute or two on 32-64 rows of a 27-31B model.
+
 ## Starting a later session
 The volume keeps the venvs, models, pins, results and `cache/check_cache_*.json`:
 ```bash
@@ -473,6 +509,10 @@ and 15-30 min (one sweep each, cached); the perf owner's per-stage estimates (5 
 exp12 confirms cut 25-35% for gpu_gb 100 / 105 and the confidence / refusal confirms 15-20 min each for the sampled
 check at bs 32; ~5.5-7 min per cache check (the floor's batch-size-1 pass adds under a minute); Gate B ~35-45 min
 more per model for the day-1 fixes' grid (~16.9k more forwards, mostly the forced choice at 3 framings x 3 cues).
+Review 6 (10 Dec, ESTIMATE, not in the table yet): twins, collateral KL (96 rows x 17 suffix tokens per
+condition), the misaimed arm and the twin-scored pick add ~10-20 GPU-min per budget confirm, ~4-8 per budget pick,
+~3-8 per lists / confidence / refusal confirm and ~1-3 per pick: ~25-60 GPU-min per model, 1-2 GPU-h in all
+(INTERFACE_NOTES "[review 6: metric]"); the day-1 checks add a few kernel minutes per model.
 Big-lane GPU-hours set the wall clock; the small and CPU lanes run beside
 them and count only where they are on the critical path (the last exp11 before a pick, the last exp13 and exp14).
 Wall clock adds setup (first session ~1-1.5 h, later restarts ~10-20 min each), the pause while a confirm spec is

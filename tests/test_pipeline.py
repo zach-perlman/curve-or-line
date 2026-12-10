@@ -531,14 +531,19 @@ def test_margin_is_half_the_mean_gap_between_neighbouring_training_levels():
         analysis.sesoi_of(spec)
 
 
-def test_line_enough_needs_the_months_positive_control():
+def test_line_enough_needs_the_months_positive_control_only_when_it_gates():
+    """The pre-review-6 rule (gate=True) still works; review 6 made the positive control descriptive by default."""
     grid = {0.005: 0.01, 0.01: 0.02, 0.02: 0.04}
     strong = _arms_res({"affine": 0.5, "curve": 0.5, "oracle": 0.5}, grid)
 
-    def run(control: dict | None) -> tuple[dict, dict]:
+    def run(control: dict | None, gate: bool = True) -> tuple[dict, dict]:
         a = analysis.analyse_arms(strong, budgets={"b": 0.03}, sesoi=0.10, table=TABLE,
                                   family=[("affine_vs_curve", "b")], n_boot=300, axis="neutral")  # fmt: skip
-        return a, analysis.positive_control(a, control)
+        return a, analysis.positive_control(a, control, gate=gate)
+
+    a, pc = run(None, gate=False)
+    assert not pc["passed"] and pc["role"].startswith("descriptive") and a["holm"][0]["line_enough"]
+    assert a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
 
     a, pc = run(None)
     assert not pc["passed"] and not a["holm"][0]["line_enough"]
@@ -865,7 +870,8 @@ def test_pick_sizes_the_confirm_and_chooses_snap_on_dev_rows(monkeypatch):
                 "kl_neutral": np.outer([c[1] for c in conds], np.ones(3)), "template": np.arange(n),
                 "cluster": np.arange(n), "row": np.arange(n)}  # fmt: skip
 
-    def dev_eval(ctx: Any, h: Any, layer: int, arms: Any, targets: Any) -> dict:
+    def dev_eval(ctx: Any, h: Any, layer: int, arms: Any, targets: Any, scored: bool = False) -> dict:
+        # review 6: the sizing and snap ask for scored rows; this fake's "error" is already the score ("row" metric)
         parts = [x for a in arms for x in analysis.PARTS.get(a, (a,))]  # steer_eval runs snap as its parts
         return fake(ctx, h, layer, parts, list(targets))
 
@@ -890,7 +896,9 @@ def test_the_confirm_size_carries_the_dev_clusters_design_effect(monkeypatch):
     ctx = pipeline.Ctx(None, None, QWEN, {}, {**pipeline.DEFAULTS, "n_eval": 10, "kl_axis": "neutral"}, 0)
     n, rng = 80, np.random.default_rng(3)
 
-    def dev_eval(ctx: Any, h: Any, layer: int, arms: Any, targets: Any, clustered: bool = True) -> dict:
+    def dev_eval(
+        ctx: Any, h: Any, layer: int, arms: Any, targets: Any, clustered: bool = True, scored: bool = False
+    ) -> dict:
         cl = np.arange(n) // 8 if clustered else np.arange(n)
         shared = rng.normal(0, 0.3, n // 8)[np.arange(n) // 8] if clustered else rng.normal(0, 0.3, n)
         conds = [(a, lam, t) for t in targets for a in arms for lam in (0.5, 1.0)]
@@ -908,7 +916,7 @@ def test_the_confirm_size_carries_the_dev_clusters_design_effect(monkeypatch):
     assert size["rows"] == math.ceil(size["rows_iid"] * size["deff"]) and size["n_eval"] == min(
         size["cap"], max(10, size["rows"])
     )
-    monkeypatch.setattr(pipeline, "dev_eval", lambda *a: dev_eval(*a, clustered=False))
+    monkeypatch.setattr(pipeline, "dev_eval", lambda *a, **k: dev_eval(*a, clustered=False))
     iid = pipeline.size_confirm(ctx, h, 0, kl=0.75, margin_value=0.3)
     assert 1.0 <= iid["deff"] < 1.3  # independent rows: about 1
 
@@ -1385,7 +1393,7 @@ def test_line_better_is_gated_and_counted_like_line_enough():
     c = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
     assert c["verdict"] == "line better" and c["hits_target"]["ok"] and c["p_line_better"] < 0.025
     assert a["holm"][0]["line_better"] and not a["holm"][0]["line_enough"]
-    pc = analysis.positive_control(a, None)
+    pc = analysis.positive_control(a, None, gate=True)  # the pre-review-6 gate
     assert not pc["passed"] and c["verdict"] == "undetermined: positive control not passed"
     assert not a["holm"][0]["line_better"]
 
