@@ -21,7 +21,8 @@ CPU only (numpy, scipy).
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -36,7 +37,11 @@ __all__ = [
     "SWITCH",
     "SWITCH_ON",
     "condition_score",
+    "crosstalk_summary",
+    "exp13_block",
+    "generation_summary",
     "kl_to_match_prompting",
+    "note_lines",
     "overdispersion",
     "pc_dirs",
     "random_pc_at",
@@ -358,8 +363,8 @@ def switch_test(
     conditions: dict[str, dict[str, Any]],
     n: int,
     *,
-    targets: dict[str, float | None] | None = None,
-    margins: dict[str, float | None] | None = None,
+    targets: Mapping[str, float | None] | None = None,
+    margins: Mapping[str, float | None] | None = None,
 ) -> dict[str, Any]:
     """Dial vs switch per item at the steered targets (module docstring): per condition {name: {"rate": [per-item
     share of n binary outcomes]}} (sampled.json arms; the budget's steered_generation "sampled" conditions),
@@ -382,3 +387,174 @@ def switch_test(
     return {"role": "descriptive (review 9): is each item a dial or a switch at the steered target?",
             "test": "beta-binomial vs binomial likelihood ratio across items (controls.overdispersion)",
             "n_per_item": n, "conditions": out}  # fmt: skip
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# the steer run's descriptive passes (curveline.descriptive), and exp13's block
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _level(name: str) -> str | None:
+    """The target level in a condition name ("affine|2" -> "2"; "affine|2.0" -> "2"), None without one."""
+    return f"{float(name.split('|')[1]):g}" if "|" in name else None
+
+
+def _norm_keys(d: dict | None) -> dict[str, Any]:
+    return {f"{float(k):g}": v for k, v in (d or {}).items()}
+
+
+def generation_summary(
+    gen: dict[str, Any] | None, *, margins: dict[str, float] | None = None, n_boot: int, seed: int
+) -> dict[str, Any]:
+    """Review 9, the budget's steered generation (descriptive.steered_generation) summarised per condition: the
+    sampled one-step call rate and well-formed-call rate (cluster CIs over the confirm's bootstrap units), minus the
+    twin's at the same target (paired by row); from the free episodes, the valid calls made before the final answer,
+    the share making exactly the target's number, capped episodes, malformed calls, minus the twin's (paired). Plus
+    the dial-vs-switch test on the one-step calls (switch_test; target = the twin's population rate, margins in
+    readout units when given)."""
+    if not gen or "sampled" not in gen:
+        return {
+            "note": "no steered generation in the steer run",
+            **({"error": gen["error"]} if gen and "error" in gen else {}),
+        }
+    cl = np.asarray(gen["clusters"])
+    er = np.asarray(gen["episode_rows"], int)
+    samp, eps = gen["sampled"]["conditions"], gen["episodes"]["conditions"]
+    out: dict[str, Any] = {}
+    for name, c in samp.items():
+        t = _level(name)
+        twin = f"twin|{name.split('|')[1]}" if t is not None else None
+        row: dict[str, Any] = {"call_rate": analysis.mean_ci(c["rate"], cl, n_boot=n_boot, seed=seed),
+                               "valid_call_rate": analysis.mean_ci(c["valid_rate"], cl, n_boot=n_boot, seed=seed),
+                               "malformed_calls": c["malformed_calls"]}  # fmt: skip
+        if twin in samp and not name.startswith("twin"):
+            d = np.asarray(c["rate"], float) - np.asarray(samp[twin]["rate"], float)
+            row["call_rate_minus_twin"] = analysis.mean_ci(d, cl, n_boot=n_boot, seed=seed)
+        e = eps.get(name)
+        if e:
+            vc = np.asarray(e["valid_calls"], float)
+            row["episodes"] = {
+                "valid_calls": analysis.mean_ci(vc, cl[er], n_boot=n_boot, seed=seed),
+                "exactly_target": None if t is None else analysis.rate_ci(int(np.sum(vc == float(t))), len(vc)),
+                "capped": analysis.rate_ci(int(np.sum(e["capped"])), len(vc)),
+                "malformed_calls": int(np.sum(e["malformed"])), "max_steps": e.get("max_steps")}  # fmt: skip
+            if twin in eps and not name.startswith("twin"):
+                d = vc - np.asarray(eps[twin]["valid_calls"], float)
+                row["episodes"]["valid_calls_minus_twin"] = analysis.mean_ci(d, cl[er], n_boot=n_boot, seed=seed)
+        out[name] = row
+    targets = {_level(k): float(np.mean(v["rate"])) for k, v in samp.items() if k.startswith("twin|")}
+    sw = switch_test({k: {"rate": v["rate"]} for k, v in samp.items()}, int(gen["sampled"]["n"]),
+                     targets={k: v for k, v in targets.items() if k is not None}, margins=margins)  # fmt: skip
+    return {"role": gen.get("role"), "budget": gen.get("budget"), "conditions": out, "switch_test": sw,
+            "notes": gen.get("notes"), "skipped": gen.get("skipped"), "work": gen.get("work"),
+            "n_rows": len(cl), "n_episode_rows": len(er)}  # fmt: skip
+
+
+def crosstalk_summary(cross: dict[str, Any] | None) -> dict[str, Any]:
+    """Review 9, the confidence -> refusal cross-talk (descriptive.crosstalk) without its per-item lists."""
+    if not cross:
+        return {"note": "no cross-talk pass in the steer run"}
+    return {k: v for k, v in cross.items() if k not in ("per_item", "items")}
+
+
+def exp13_block(
+    sdir: Path,
+    s12: dict[str, Any],
+    held: dict[str, Any],
+    budgets_ax: dict[str, dict[str, float]],
+    budget: str,
+    *,
+    sesoi: float,
+    margins: dict[float, float],
+    n_boot: int,
+    seed: int,
+) -> dict[str, Any]:
+    """exp13's summary.json "controls" (review 9, descriptive; module docstring): line vs prompting on the same damage
+    rows, the KL the line needs to match prompting, the prompting arm's aim (the pick's chosen_layer.json), random_pc
+    beside random, read vs write directions (the pick), dial vs switch per item (sampled.json for first-token proxies;
+    the budget's steered generation), steered generation and the confidence -> refusal cross-talk (the steer run's
+    files). Reads only; changes no verdict."""
+    from curveline import io
+
+    def read(name: str) -> dict[str, Any] | None:
+        return io.read_json(sdir / name) if (sdir / name).exists() else None
+
+    pdir = Path(s12["pick"]) if s12.get("pick") else None
+    chosen = io.read_json(pdir / "chosen_layer.json") if pdir and (pdir / "chosen_layer.json").exists() else {}
+    samp = read("sampled.json")
+    switch: dict[str, Any] = {"note": "no sampled replies (sampled.json) in the steer run"}
+    if samp and samp.get("arms"):
+        switch = switch_test({k: {"rate": v.get("rate", [])} for k, v in samp["arms"].items()},
+                             int(samp.get("n_replies") or 0), targets=_norm_keys(samp.get("target")),
+                             margins=_norm_keys(samp.get("margins")))  # fmt: skip
+    mg = {f"{float(k):g}": v for k, v in margins.items()} if s12.get("readout") == "p_call" else None
+    return {
+        "role": "descriptive (review 9): fairness of line vs prompting, a second null, read vs write, dial vs switch "
+        "per item, steered generation, cross-talk; never changes a verdict",
+        "vs_prompting_same_rows": vs_prompting_same_rows(held, sesoi=sesoi, n_boot=n_boot, seed=seed),
+        "kl_to_match_prompting": kl_to_match_prompting(held, axes=list(budgets_ax)),
+        "prompt_aim": {"rungs": chosen.get("prompt_rungs"), "phrasing": chosen.get("prompt_phrasing")},
+        "random_pc": random_pc_report(
+            held, budgets_ax, budget, sesoi=sesoi, patching=read("patching.json"), n_boot=n_boot, seed=seed
+        ),
+        "read_write": chosen.get("read_write"),
+        "switch_test": switch,
+        "steered_generation": generation_summary(read("steered_generation.json"), margins=mg, n_boot=n_boot, seed=seed),
+        "crosstalk": crosstalk_summary(read("crosstalk.json")),
+    }
+
+
+def _f(x: Any) -> str:
+    """A number or an interval dict, short."""
+    if isinstance(x, dict) and "mean" in x:
+        m, lo, hi = x.get("mean"), x.get("lo"), x.get("hi")
+        return (
+            "n/a" if m is None else f"{m:.4g} [{lo:.4g}, {hi:.4g}]" if lo is not None and hi is not None else f"{m:.4g}"
+        )
+    if isinstance(x, dict) and "rate" in x:
+        return f"{x['rate']:.3g} [{x['lo']:.3g}, {x['hi']:.3g}] ({x['k']}/{x['n']})"
+    return "n/a" if x is None else f"{x:.4g}" if isinstance(x, float) else str(x)
+
+
+def note_lines(ctl: dict[str, Any], budget: str) -> list[tuple[str, str]]:
+    """The gate note's lines for the controls block (review 9; descriptive, after the verdict lines)."""
+    vp = ctl.get("vs_prompting_same_rows") or {}
+    km = (ctl.get("kl_to_match_prompting") or {}).get("pooled") or {}
+    rp = (ctl.get("random_pc") or {}).get("by_axis") or {}
+    rw = ctl.get("read_write") or {}
+    sw = (ctl.get("switch_test") or {}).get("conditions") or {}
+    gen = ctl.get("steered_generation") or {}
+    cr = ctl.get("crosstalk") or {}
+    gsw = ((gen.get("switch_test") or {}).get("conditions")) or {}
+    match = km.get("score") or {}
+    lines = [
+        (f"CONTROLS (review 9, descriptive): line vs prompting on the same damage rows at prompting's KL on the sets "
+         f"both have, {vp.get('sets')} (controls.vs_prompting_same_rows; left out {vp.get('left_out')})",
+         f"{vp.get('answer', vp.get('note'))}: {_f(vp.get('estimate'))}, 90% CI {vp.get('ci90')}; affine lambda "
+         f"{vp.get('affine_lam')}"),
+        ("KL the line needs to match prompting's score, pooled over targets (controls.kl_to_match_prompting.pooled."
+         "score; ratio to prompting's own KL)",
+         f"reached {match.get('reached')}, lambda {_f(match.get('lam'))}, KL {match.get('kl') or match.get('best')}, "
+         f"ratio {match.get('ratio_to_prompting')}"),
+        (f"random_pc (top-8 activation PCs, u out) vs affine at {budget}, beside random (controls.random_pc)",
+         "; ".join(f"{ax}: random_pc {r.get('random_pc_vs_affine', {}).get('verdict')}, random "
+                   f"{r.get('random_vs_affine', {}).get('verdict')}" for ax, r in rp.items()) or
+         str((ctl.get("random_pc") or {}).get("note"))),
+        ("read vs write: cos(u, the readout's unembedding contrast through the final norm) and cos(u, ridge probes) "
+         "on dev rows (controls.read_write; chance SD 1/sqrt(d))",
+         f"{rw.get('cos')}, chance SD {_f(rw.get('chance_sd'))}" if rw and "cos" in rw else str(rw.get("error", "n/a"))),
+        ("dial vs switch per item at the steered targets, beta-binomial vs binomial (controls.switch_test; sampled "
+         "replies)", "; ".join(f"{k}: {v['label']} (rho {_f(v.get('rho'))}, p {_f(v.get('p'))})" for k, v in
+                               {**sw, **gsw}.items()) or "no sampled replies"),
+    ]  # fmt: skip
+    conds = gen.get("conditions") or {}
+    if conds:
+        lines.append(("steered generation (budget): one-step call rate and valid calls before the final answer per "
+                      "condition, vs the twin (controls.steered_generation)",
+                      "; ".join(f"{k}: calls {_f(v['call_rate'])}, episode valid calls "
+                                f"{_f((v.get('episodes') or {}).get('valid_calls'))}" for k, v in conds.items())))  # fmt: skip
+    if cr.get("delta"):
+        lines.append(("confidence -> refusal cross-talk: change in first-token p_refuse under +-alpha u and +-alpha "
+                      "random (controls.crosstalk)",
+                      "; ".join(f"{k}: {_f(v)}" for k, v in cr["delta"].items()) + f"; alpha {_f(cr.get('alpha'))}"))  # fmt: skip
+    return lines

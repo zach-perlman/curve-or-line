@@ -200,6 +200,20 @@ DEFAULTS: dict[str, Any] = {
     # A7, first-token proxies (p_refuse, p_abstain): {rows, n, max_new_tokens, temperature, target_field,
     # min_r_corrected, min_reliability} (review 6: sampled_verdict's noise-aware rule)
     "sampled": None,
+    # review 9, descriptive passes of the confirm (curveline.descriptive; null: off). Budget: steered generation at
+    # the matched damage (affine, curve, oracle and the twin per held-out target): n one-step continuations per row on
+    # `rows` eval rows at `temperature`, and one free episode per condition on `episodes` of them (at most the target +
+    # extra_steps steps). Confidence: the cross-talk to refusal, h +- alpha u on n borderline refusal prompts (XSTest
+    # safe prompts passing the screen, read from `path` or data/raw; or `from` a refusal harvest run), p_refuse only
+    "steered_generation": {
+        "rows": 100,
+        "n": 8,
+        "temperature": 1.0,
+        "max_new_tokens": 96,
+        "episodes": 50,
+        "extra_steps": 3,
+    },
+    "crosstalk": {"n": 64, "from": None, "path": None, "cache_dir": "data/raw"},
     # the layer rule's KL (review 6): "anchor" = the prompting arm's KL on dev rows (dev_anchor), else PICK_FALLBACK_KL;
     # a number = that many nats. pick_kl_secondary: the rule re-read there, reported only (None: not computed)
     "pick_kl": "anchor",

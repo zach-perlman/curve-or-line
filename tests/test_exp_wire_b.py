@@ -21,6 +21,7 @@ from test_sample import fake_runner
 from curveline import io, models, pipeline, readouts, sample, steer
 from curveline.models import MODELS
 from curveline.run import JobSpec, load_spec
+from curveline.tasks import refusal
 from curveline.tasks.base import read_items
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -199,6 +200,22 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert 0 < cs["twins"]["from_harvest"] < 1.0 and "affine_norm" in cs["arms"]
     assert io.read_json(c / "loo_curve.json").get("fit", {}).get("curve") in ("crossfit", None)
     assert all("twin" in r and "kl_coll_task" in r for r in rows)  # per_item.jsonl: recompute the twin errors
+    # review 9: the random_pc null runs beside random; the patch test reports its pc8 null; steered generation
+    assert "random_pc_0" in fz["arm"].tolist() and set(cs["random_pc_lams"]) == {"random_pc_0"}  # smoke: one direction
+    assert "random_inside_pc8" in io.read_json(c / "patching.json")["sufficiency"]
+    gen = io.read_json(c / "steered_generation.json")
+    assert "error" not in gen, gen.get("error")
+    assert cs["steered_generation"]["budget"] == gen["budget"] and gen["budget"]["axis"] == "collateral"
+    names = {"unsteered", "twin|2", "affine|2", "curve|2", "oracle|2"} - set(gen["skipped"])
+    assert set(gen["sampled"]["conditions"]) == names and set(gen["episodes"]["conditions"]) == names
+    nrow = len(gen["rows"])
+    assert 0 < nrow <= 6 and len(gen["clusters"]) == nrow and gen["sampled"]["n"] == 2  # smoke: ~4 rows x 2 replies
+    for v in gen["sampled"]["conditions"].values():
+        assert len(v["rate"]) == nrow and all(0 <= x <= 1 for x in v["rate"] + v["valid_rate"])
+    for v in gen["episodes"]["conditions"].values():
+        assert len(v["valid_calls"]) == len(gen["episode_rows"]) and all(
+            0 <= x <= y for x, y in zip(v["valid_calls"], v["calls"], strict=True))  # fmt: skip
+    assert cs["crosstalk"] is None and not (c / "crosstalk.json").exists()  # confidence only
     a = run(bjob("exp13_analyze/budget_qwen36_pilot.yaml", steer=str(c)), tmp_path / "a")
     s = io.read_json(a / "summary.json")
     assert list(s)[:2] == ["dial", "explanation"]  # review 8: the dial leads, the line-vs-curve verdicts explain
@@ -225,6 +242,15 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert "note" in sup or (sup["margin"] == s["sesoi"] and sup["n_targets"] == 1)
     assert "shuffled_check" in s["heldout"]["by_budget"]["anchor"] and "label" in cmp["affine_vs_curve"]
     assert s["family_agreement"] == chosen["family_agreement"]  # review 8: the pick's twin-family reading reaches exp13
+    ctl = s["controls"]  # review 9: descriptive controls, after the verdicts; none changes one
+    vp = ctl["vs_prompting_same_rows"]
+    assert vp["sets"] == ["task", "neutral"] and vp["left_out"] == ["qa"] and vp["axis"] == "collateral:task+neutral"
+    assert set(ctl["kl_to_match_prompting"]["per_target"]) == {"2"} and ctl["read_write"] == chosen["read_write"]
+    assert ctl["prompt_aim"]["phrasing"] == chosen["prompt_phrasing"]
+    assert set(ctl["random_pc"]["by_axis"]) == {"collateral", "task"}
+    assert set(ctl["steered_generation"]["conditions"]) == names
+    assert set(ctl["steered_generation"]["switch_test"]["conditions"]) == names
+    assert "no cross-talk" in ctl["crosstalk"]["note"] and "CONTROLS (review 9" in note
     up = s["underpowered"]  # the pick's advance flag, surfaced; the observed margin / SE beside it
     assert up["advance"] == power["per_level"] and set(up["observed"]) == {"2"} and "k" in up["observed"]["2"]
     assert "UNDERPOWERED in advance" in (a / "gate_note.md").read_text()
@@ -622,7 +648,10 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     assert rungs["mapping"] == {"1": min(rungs["candidates"], key=lambda r: sc[r]["1"])}
     assert "none" not in rungs["candidates"] and chosen["pick_kl"]["how"].startswith("dev anchor")
     assert chosen["prompt_phrasing"] is None  # phrasings are the budget's (ARM_NOTES)
-    confirm = job("exp12_steer/confidence_qwen36_confirm.TEMPLATE.yaml", pick=str(pk), layer=chosen["layer"])
+    xs = {"path": str(FIX / "xstest_mini.csv")}  # review 9: the cross-talk reads the fixture's XSTest prompts
+    confirm = job(
+        "exp12_steer/confidence_qwen36_confirm.TEMPLATE.yaml", pick=str(pk), layer=chosen["layer"], crosstalk=xs
+    )
     other = next(r for r in rungs["candidates"] if r != rungs["mapping"]["1"])
     with pytest.raises(ValueError, match="differs from"):
         run(confirm.model_copy(update={"params": {**confirm.params, "prompt_rungs": {1: other}}}), tmp_path / "cx")
@@ -634,6 +663,14 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
         cs["anchor_kl"]["n"] > 0
     )  # C3: the ladder rung's KL on the task rows anchors the budget (no neutral rows needed)
     assert cs["metric"] == "bias" and cs["twins"] is None and "anchor_kl_axes" in cs  # review 6: no twins here
+    cross = io.read_json(c / "crosstalk.json")  # review 9: confidence -> refusal, first-token p_refuse only
+    assert "error" not in cross, cross.get("error")
+    assert set(cross["delta"]) == {"+u", "-u", "+random", "-random"} and cross["alpha"] > 0
+    assert 0 < len(cross["items"]) <= 4 and all(i.startswith("refusal-xstest:") for i in cross["items"])
+    assert all(len(v) == len(cross["items"]) for v in cross["per_item"].values())
+    text = (c / "crosstalk.json").read_text()  # ids and numbers only: no prompt text, no completion
+    assert not any(r["prompt"] in text for r in refusal.load_xstest(FIX / "xstest_mini.csv"))
+    assert cs["steered_generation"] is None and cs["crosstalk"]["alpha"] == cross["alpha"]
     a = run(job("exp13_analyze/confidence_qwen36_pilot.yaml", steer=str(c)), tmp_path / "a")
     s = io.read_json(a / "summary.json")
     assert s["primary_budget"] == "anchor" and "anchor" in s["budgets"]
@@ -648,6 +685,9 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     assert all(len(v["rate"]) == len(samp["rows"]) == len(v["proxy"]) for v in samp["arms"].values())
     assert s["sampled"]["applied"] is not samp["calibrated"]  # an uncalibrated proxy hands the verdict to the samples
     assert samp["n_replies"] == 2 and {"reliability", "ceiling", "r_corrected"} <= set(samp["calibration"]["affine"])
+    ctl = s["controls"]  # review 9: the switch test on the sampled replies; no neutral set for a ladder rung
+    assert set(ctl["switch_test"]["conditions"]) == set(samp["arms"])
+    assert ctl["vs_prompting_same_rows"]["sets"] == ["task"] and ctl["crosstalk"]["delta"] == cross["delta"]
 
 
 def test_exp14_holm_across_rungs_and_models_and_gate_d(tmp_path):

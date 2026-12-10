@@ -78,7 +78,7 @@ from typing import Any
 
 import numpy as np
 
-from curveline import analysis, controls, io, models, pages, passes, pipeline, plotting, report
+from curveline import analysis, controls, descriptive, io, models, pages, passes, pipeline, plotting, report
 from curveline.run import JobSpec, export_numbers, get_logger, mark_local_only, write_numbers
 from curveline.tasks.base import read_items
 
@@ -425,9 +425,28 @@ def run_confirm(
     io.write_json(run_dir / "discreteness.json", disc)
     if p["sampled"]:
         summary["sampled"] = sampled(ctx, h, out, budgets, inputs["margin"], run_dir, inputs.get("sampled_margin"))
+    for name, fn in (("steered_generation", descriptive.steered_generation), ("crosstalk", descriptive.crosstalk)):
+        summary[name] = descriptive_pass(name, fn, ctx, h, out, budgets, run_dir)  # review 9: budget / confidence
     io.write_json(run_dir / "summary.json", summary)
     if (run_dir / "LOCAL_ONLY.txt").exists():  # refusal: the run dir stays on the box; its numbers go beside it
         export_numbers(run_dir, NUMBER_FILES)
+
+
+def descriptive_pass(
+    name: str, fn: Any, ctx: pipeline.Ctx, h: pipeline.Harvest, out: dict, budgets: list[float], run_dir: Path
+) -> dict | None:
+    """Review 9: one descriptive pass of curveline.descriptive (steered generation for budgets, the confidence ->
+    refusal cross-talk) -> <name>.json; None when off or not this task; a failure is recorded, never fatal (the
+    steering results are on disk). The summary keeps its budget, notes and cost counts."""
+    try:
+        got = fn(ctx, h, out, budgets)
+    except Exception as e:
+        get_logger("exp12_steer").warning(f"{name} failed: {type(e).__name__}: {e}")
+        got = {"error": f"{type(e).__name__}: {e}"}
+    if got is None:
+        return None
+    io.write_json(run_dir / f"{name}.json", got)
+    return {k: got.get(k) for k in ("budget", "error", "note", "skipped", "notes", "work", "alpha") if k in got}
 
 
 def loo_curve(ctx: pipeline.Ctx, h: pipeline.Harvest, layer: int, fit: Any, mask: np.ndarray) -> dict:
