@@ -11,7 +11,7 @@ for what" table; RUNBOOK leads with the Vast path; PIPELINE has the glossary and
 the style digest moved to docs/history/.
 **Ran:** no model runs. CPU: tests/test_spec_twins.py (new), test_lanes, test_docs_consistency.
 **Open:** exp03's decision_rule still says its graded grid is "the steering harvest's" (left for the worker editing
-its PROPOSED markers; the spec's header comment corrects it); docs/history's two older frozen headers still say 11 Dec.
+its PROPOSED markers; the spec's header comment corrects it); docs/history's two older frozen headers now say 10 Dec too.
 
 ## 2026-12-10 (docs reorganisation)
 **Decided:** the docs layout and the two phases (DECISIONS.md, 10 Dec). docs/PIPELINE.md is new; INTERFACE_NOTES and

@@ -1,4 +1,4 @@
-> **History, frozen on 11 Dec 2026:** the research report the design started from (3-4 Dec, patched by date), kept as written; its line-up and costs are superseded.
+> **History, frozen on 10 Dec 2026:** the research report the design started from (3-4 Dec, patched by date), kept as written; its line-up and costs are superseded.
 > The current state lives in [SPEC.md](../SPEC.md) and [PIPELINE.md](../PIPELINE.md); costs in [RUNBOOK.md](../RUNBOOK.md) "Time and cost".
 
 # Pit lines against curves on one H200
