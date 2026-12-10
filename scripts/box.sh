@@ -25,6 +25,8 @@
 #                                              no explore kernel live, no job running; prints OK / NOT OK per check,
 #                                              exits 1 on any NOT OK
 #   bash scripts/box.sh restore                the same files back onto a fresh box (after setup)
+#   bash scripts/box.sh pins                   the box's configs/revisions.json (written by `make pin` there) into
+#                                              this checkout, then shows the diff; you commit it
 # Env: BOX (ssh host, default gpu), BOX_DIR (default /workspace/curve-or-line), LINES (status tail, default 40);
 # BOX_RUN_JOB and BOX_RUNS (default /root/run_job.sh, /workspace/runs: what ~/bin/gpu_bootstrap.sh installs);
 # CLONE_TIMEOUT (s, default 120) for the box's clone of origin; KERNEL_WAIT (s, default 300) for a kernel to start;
@@ -441,6 +443,16 @@ cmd_restore() {
   rsync -a --prune-empty-dirs --filter="merge $FILT" "$REPO/" "$BOX:$BOX_DIR/"
 }
 
+cmd_pins() {
+  local src="$BOX_DIR/configs/revisions.json" dst="$REPO/configs/revisions.json"
+  on_box test -f "$(q "$src")" || die "no $BOX:$src: run make pin on the box first (bash scripts/box.sh run pin \"make pin\")"
+  say "pins $BOX:$src -> configs/revisions.json"
+  on_box cat "$(q "$src")" > "$dst.tmp"
+  mv "$dst.tmp" "$dst"
+  git -C "$REPO" --no-pager diff --stat -- configs/revisions.json
+  say "check the diff, then: git add configs/revisions.json && git commit -m \"Pin model revisions\""
+}
+
 [ $# -ge 1 ] || usage
 what="$1"
 shift
@@ -454,5 +466,6 @@ case "$what" in
   pull) cmd_pull "$@" ;;
   predestroy) cmd_predestroy "$@" ;;
   restore) cmd_restore "$@" ;;
+  pins) cmd_pins "$@" ;;
   *) usage ;;
 esac

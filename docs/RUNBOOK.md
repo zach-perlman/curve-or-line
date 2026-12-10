@@ -20,7 +20,7 @@ Off-repo pieces a newcomer needs (names only; the values never go in the repo):
 2. `bash scripts/box.sh setup dryrun`, then `bash scripts/box.sh status col-setup-<MMDD-HHMM>` until `EXIT 0`.
 3. `bash scripts/box.sh run dryrun "make dryrun"`, then `status col-dryrun-<MMDD-HHMM>` until `EXIT 0`: make check,
    make test-model, the vLLM smoke, the model pins (`make pin`, Hub API only), the lanes runner on the 0.8B.
-4. The pins: `scp gpu:/workspace/curve-or-line/configs/revisions.json configs/`, then commit them on the VPS.
+4. The pins: `bash scripts/box.sh pins` (copies the box's `configs/revisions.json` here and shows the diff), then commit them on the VPS.
 5. Read, on the box (`ssh gpu`, in /workspace/curve-or-line): the job log's CUDA and fla kernel checks pass;
    `cache/vllm_smoke/samples.jsonl` has 2 samples; the dry-run summary (`log/<stamp>_dryrun/summary.json`) shows both
    jobs ok, the GPU one with `gpu_peak_gb` under its 6 GB; no "falling back" warning for `chunk_gated_delta_rule` (one

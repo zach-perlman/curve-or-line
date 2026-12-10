@@ -331,3 +331,13 @@ def test_predestroy_says_what_destroying_the_box_would_lose(world):
     out = box(world, "predestroy", ok=False).stdout
     assert "NOT OK  explore kernel(s) live: col-kernel-k1" in out
     assert "NOT OK  job(s) running: col-lanes-day1-1210-0100 (" in out  # finished jobs and other sessions: not listed
+
+
+def test_pins_copies_the_box_revisions_and_shows_the_diff(world):
+    box(world, "setup", "session1")
+    put(world["box"] / "configs" / "revisions.json", '{"qwen36": "abc123"}\n')
+    r = box(world, "pins")
+    assert (world["vps"] / "configs" / "revisions.json").read_text() == '{"qwen36": "abc123"}\n'
+    assert "commit" in r.stdout
+    (world["box"] / "configs" / "revisions.json").unlink()
+    assert "make pin" in box(world, "pins", ok=False).stderr
