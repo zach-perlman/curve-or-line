@@ -101,6 +101,26 @@ def test_cluster_bootstrap_two_stage_matches_cluster_means_for_constant_clusters
     assert len(np.unique(np.round(draws, 12))) > 5
 
 
+def test_cluster_bootstrap_resamples_whole_clusters_by_default() -> None:
+    """Review 6: the default draws clusters only, every row of each drawn cluster in order (no within-cluster
+    resampling); two_stage=True keeps the old scheme, whose extra within-cluster draw widens the interval. An
+    array-valued stat still shares each resample across its entries."""
+    one = stats.cluster_bootstrap(np.arange(6.0), [0, 0, 0, 1, 1, 1], lambda v: v, 200, seed=0)
+    for r in one:  # each half of a draw is one whole cluster, in order
+        assert r[:3].tolist() in ([0, 1, 2], [3, 4, 5]) and r[3:].tolist() in ([0, 1, 2], [3, 4, 5])
+    rng = np.random.default_rng(5)
+    clusters = np.repeat(np.arange(30), 10)
+    values = rng.normal(0, 0.3, 30)[clusters] + rng.normal(0, 1.0, 300)
+    cmeans = np.bincount(clusters, values) / np.bincount(clusters)
+    means = stats.cluster_bootstrap(values, clusters, n_boot=4000, seed=0)
+    two = stats.cluster_bootstrap(values, clusters, n_boot=4000, seed=0, two_stage=True)
+    exact = float(np.sqrt(np.var(cmeans) / 30))  # bootstrap SE of the mean of 30 equal-size cluster means
+    assert means.std() == pytest.approx(exact, rel=0.1) and two.std() > 1.2 * means.std()
+    a = np.column_stack([values, values + 1])
+    paired = stats.cluster_bootstrap(a, clusters, lambda v: v.mean(0), 300, seed=0, strata=clusters % 2)
+    assert paired.shape == (300, 2) and np.allclose(paired[:, 1] - paired[:, 0], 1.0)
+
+
 def test_cluster_bootstrap_custom_stat_on_rows() -> None:
     a = np.column_stack([np.arange(6.0), np.zeros(6)])
     draws = stats.cluster_bootstrap(a, [0, 0, 1, 1, 2, 2], lambda v: v[:, 0].mean() - v[:, 1].mean(), 200, seed=0)

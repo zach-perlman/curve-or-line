@@ -1,4 +1,4 @@
-"""Rates, paired cluster bootstrap (templates -> items), TOST / superiority decisions, multiplicity, and the
+"""Rates, paired cluster bootstrap (clusters within strata), TOST / superiority decisions, multiplicity, and the
 Rogan-Gladen correction of a scorer's rate.
 
 Decision convention (research report, "Statistics that can say 'a line is enough'"): diff = error_line - error_curve
@@ -64,12 +64,16 @@ def cluster_bootstrap(
     n_boot: int = 10_000,
     seed: int = 0,
     strata: ArrayLike | None = None,
+    *,
+    two_stage: bool = False,
 ) -> np.ndarray:
-    """(n_boot,) bootstrap draws of stat(values): resample clusters with replacement, then items with replacement
-    within each drawn cluster (two-stage). Rows of `values` are items; clusters=None: every item alone. With `strata`
-    (e.g. templates, with base transcripts as clusters) clusters are resampled within each stratum, so the stratum
-    mix is held fixed (strata as fixed effects). A stat returning an array gives (n_boot, *its shape) draws, every
-    entry from the same resample (paired)."""
+    """(n_boot,) bootstrap draws of stat(values): resample clusters with replacement, each drawn cluster with all its
+    rows (review 6: clusters only, the default). two_stage=True also resamples the rows within each drawn cluster
+    with replacement (the earlier default; it adds the within-cluster variance a second time, so its intervals are
+    wider than the design's). Rows of `values` are items; clusters=None: every item alone (both schemes agree). With
+    `strata` (e.g. templates, with base transcripts as clusters) clusters are resampled within each stratum, so the
+    stratum mix is held fixed (strata as fixed effects). A stat returning an array gives (n_boot, *its shape) draws,
+    every entry from the same resample (paired)."""
     v = np.asarray(values, float)
     if len(v) == 0:
         raise ValueError("cluster_bootstrap needs at least one value")
@@ -92,7 +96,12 @@ def cluster_bootstrap(
         else:
             pick = np.concatenate([g[rng.integers(0, len(g), len(g))] for g in groups])
         n_b = sizes[pick]
-        idx = np.repeat(starts[pick], n_b) + (rng.random(int(n_b.sum())) * np.repeat(n_b, n_b)).astype(int)
+        if two_stage:
+            within = (rng.random(int(n_b.sum())) * np.repeat(n_b, n_b)).astype(int)
+        else:  # every row of each drawn cluster, in order
+            ends = np.cumsum(n_b)
+            within = np.arange(int(ends[-1])) - np.repeat(ends - n_b, n_b)
+        idx = np.repeat(starts[pick], n_b) + within
         s = np.asarray(stat(vs[idx]), float)
         if out is None:
             out = np.empty((n_boot, *s.shape))
