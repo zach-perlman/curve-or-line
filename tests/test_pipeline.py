@@ -344,7 +344,20 @@ def test_cross_fitted_arms_edit_each_row_with_its_folds_fit():
            "floor": 0.0, "n_random": 1, "n_boot": 50, "bs": 3}  # fmt: skip
     same = passes.patching(model, tok, fit=[fits[0], fits[0]], fold=fold, **pkw)
     assert same["sufficiency"]["offline"] == passes.patching(model, tok, fit=fits[0], **pkw)["sufficiency"]["offline"]
-    assert passes.patching(model, tok, fit=fits, fold=fold, **pkw)["dim"] == 1
+    crossed = passes.patching(model, tok, fit=fits, fold=fold, nec_rows=rows, nec_ros=ros, nec_fold=fold, **pkw)
+    assert crossed["dim"] == 1 and crossed["necessity"]["n_rows_per_fold"] == [3, 3]
+    # review 9: each necessity row is edited by its own fold's fit (off-line basis, mean and random directions)
+    offs = [steer.offline_basis(f) for f in fits]
+    dirs = {"inside": [[], []], "outside": [[steer.random_direction(f, 1, "outside")] for f in fits]}  # tiny d
+    nec = (rows, ros, table, None, None, 3)
+    both = passes._necessity(model, tok, 1, offs, [f.mean for f in fits], dirs, *nec, fold)
+    for k in (0, 1):
+        one = passes._necessity(model, tok, 1, [offs[k]], [fits[k].mean], {w: [d[k]] for w, d in dirs.items()}, *nec,
+                                np.zeros(len(rows), int))  # fmt: skip
+        for key, v in one.items():
+            np.testing.assert_allclose(both[key][fold == k], v[fold == k], rtol=1e-4, atol=1e-6)
+        if k == 0:  # fold 0's fit everywhere (the old necessity) edits fold 1's rows differently
+            assert not np.allclose(both["offline"][fold == 1], one["offline"][fold == 1], rtol=1e-3, atol=1e-6)
     f0 = steer.arm_fn(fits[0], "affine", 1.0, 1.0)
     gen = {"layer": 1, "n": 2, "max_new_tokens": 2, "seed": 0, "bs": 4}
     assert passes.sample_completions(model, tok, rows, fn=[f0] * len(rows), **gen) == passes.sample_completions(
@@ -1692,6 +1705,30 @@ def test_the_fit_is_two_fold_cross_fitted_by_base():
     assert sum(s["n_eval_bases"]) == len(set(base[idx])) and s["n_fit_bases"][0] == len(set(base[masks[0]]))
     level_one = train & (h.levels == 1.0)  # units at one level (as confidence / refusal items): nothing to cross
     assert len(pipeline.crossfit(ctx, h, level_one, np.flatnonzero(level_one & h.split["test"]))[1]) == 1
+
+
+def test_necessity_rows_come_from_bases_outside_their_folds_fit():
+    """Review 9: the patch test's necessity rows (real prompts at the held-out levels) are edited per fold, and each
+    fold gets only held-out rows of bases outside its fit: with fit_on "all" those are the bases it scores, and a test
+    base not evaluated (in both fits) is left out; every test held-out row, as before, would have put fold 0's fit on
+    the other half's bases, whose training rows it was fitted on. With one fit over the dev bases (fit_on "dev")
+    every test base stays, in fold 0."""
+    ctx, h = _twinned_harvest(n_cell=4)
+    base = pipeline.base_units(ctx, h.rows)
+    train, held = h.split["train"], h.split["test"] & h.split["heldout"]
+    tests = sorted(set(base[h.split["test"] & train].tolist()))
+    idx = np.flatnonzero(np.isin(base, tests[: len(tests) - 2]) & h.split["test"] & train)  # two test bases unscored
+    fold, masks = pipeline.crossfit(ctx, h, train, idx)
+    nec = pipeline.necessity_rows(ctx, h, None, masks)
+    nb = pipeline.base_units(ctx, nec["nec_rows"])
+    assert set(prompts.levels_of(nec["nec_rows"]).tolist()) == set(h.levels[held].tolist())
+    for k in (0, 1):
+        mine = set(nb[nec["nec_fold"] == k].tolist())
+        assert mine == set(base[idx[fold == k]].tolist()) and not mine & set(base[masks[k]].tolist())
+    every = set(base[held].tolist())
+    assert set(nb.tolist()) == every - set(tests[-2:]) and every & set(base[masks[0]].tolist())  # the old leak
+    one = pipeline.necessity_rows(ctx, h, None, [train & h.split["dev"]])
+    assert set(pipeline.base_units(ctx, one["nec_rows"]).tolist()) == every and not one["nec_fold"].any()
 
 
 def test_twins_of_a_twinned_harvest_are_read_off_its_rows_and_the_oracle_is_adjusted():

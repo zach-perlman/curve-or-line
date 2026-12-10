@@ -1805,7 +1805,7 @@ def confirm(
         bs=p["bs"],
         clusters=u["cluster"][pidx],
         strata=u["stratum"][pidx] if "stratum" in u else None,
-        **necessity_rows(ctx, h, by),
+        **necessity_rows(ctx, h, by, masks),
     )
     return {
         "res": res,
@@ -1850,16 +1850,25 @@ def confirm(
     }
 
 
-def necessity_rows(ctx: Ctx, h: Harvest, by: np.ndarray | None) -> dict[str, Any]:
+def necessity_rows(ctx: Ctx, h: Harvest, by: np.ndarray | None, masks: Sequence[np.ndarray]) -> dict[str, Any]:
     """patching's necessity inputs: real prompts AT the held-out levels from test items (params.n_patch of them,
-    spread over levels; None: every one), with their readouts, behaviour covariate and bootstrap units."""
-    m = h.split["test"] & h.split["heldout"]
+    spread over levels; None: every one), with their readouts, behaviour covariate, bootstrap units and fold
+    (nec_fold). Review 9: a held-out row goes to the first fold whose fit (masks: the fit rows per fold) holds no row
+    of its base (base_units), so no fit edits a base it was fitted on; with two folds over twinned bases that is the
+    fold that scores the base, and a test base in both fits (with fit_on "all", one not evaluated) is left out."""
+    un = base_units(ctx, h.rows)
+    fitted = [set(un[mk].tolist()) for mk in masks]
+    free = np.array([[u not in f for f in fitted] for u in un.tolist()], bool).reshape(len(un), len(masks))
+    m = h.split["test"] & h.split["heldout"] & free.any(1)
     if not m.any():
         return {}
     idx, rows, ros = _eval_rows(ctx, h, m, ctx.p["n_patch"], ctx.seed)
+    nec_fold = free[idx].argmax(1)
+    for k, mk in enumerate(masks):  # no base in both a fold's fit and the necessity rows it edits
+        steer.leakage_check(un[mk], un[idx[nec_fold == k]])
     u = units(ctx, rows)
     return {"nec_rows": rows, "nec_ros": ros, "nec_by": None if by is None else by[idx],
-            "nec_clusters": u["cluster"], "nec_strata": u.get("stratum")}  # fmt: skip
+            "nec_clusters": u["cluster"], "nec_strata": u.get("stratum"), "nec_fold": nec_fold}  # fmt: skip
 
 
 def anchor_kl(

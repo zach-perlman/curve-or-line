@@ -952,6 +952,7 @@ def patching(
     nec_clusters: np.ndarray | None = None,
     nec_strata: np.ndarray | None = None,
     fold: np.ndarray | None = None,
+    nec_fold: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Is the off-line part the reason (Method tab, measurement 3)? Sufficiency, on every row and target: the
     one-direction edit to the target (affine, lam 1) plus a swap of the off-line coordinates (steer.offline_basis) to
@@ -966,8 +967,9 @@ def patching(
     never merely 0. CIs: bootstrap over `clusters` (default the rows'
     templates) within `strata`, small-G t check (mean_ci). "line" = unsteered error minus affine's (context).
     Review 8: `fit` may be one fit per fold with `fold` [rows] naming each row's (two-fold cross-fitting by base):
-    each row's line, off-line basis and random directions come from its fold's fit; necessity (rows outside the
-    evaluated bases) uses fold 0's."""
+    each row's line, off-line basis and random directions come from its fold's fit. Review 9: so do the necessity
+    rows', by `nec_fold` [nec_rows] (None: fold 0's fit for every one); the caller gives each fold only held-out rows
+    of bases outside that fold's fit (pipeline.necessity_rows)."""
     fits = [fit] if isinstance(fit, steer.Fit) else list(fit)
     fk = np.zeros(len(rows), int) if fold is None else np.asarray(fold, int)
     offs = [steer.offline_basis(f) for f in fits]
@@ -1016,8 +1018,9 @@ def patching(
         for where in ("inside", "outside"):
             suff[f"random_{where}"].append(e_line - randoms(where, lv))
     assert next(values, None) is None, "patching used fewer edits than it planned"
-    nec = _necessity(model, tok, layer, off, fits[0].mean, {w: d[0] for w, d in dirs.items()}, nec_rows, nec_ros,
-                     table, nec_by, period, bs)  # fmt: skip
+    nk = np.zeros(len(nec_rows), int) if nec_fold is None else np.asarray(nec_fold, int)
+    nec = _necessity(model, tok, layer, offs, [f.mean for f in fits], dirs, nec_rows, nec_ros, table, nec_by, period,
+                     bs, nk)  # fmt: skip
     T = len(targets)
     st = None if strata is None else np.asarray(strata)
     out: dict[str, Any] = {
@@ -1027,8 +1030,10 @@ def patching(
         "floor": floor,
         "control": "norm-matched random directions off the span",
         "sufficiency": {"role": "gating (beyond_random)"},
-        "necessity": {"role": "descriptive", "rows": "held-out-level test rows (real target prompts)",
-                      "n_rows": len(nec_rows)} if nec else {"role": "descriptive", "skipped": "no held-out-level rows"},
+        "necessity": {"role": "descriptive", "rows": "held-out-level test rows (real target prompts) of bases outside "
+                      "their fold's fit, each edited by that fold's fit", "n_rows": len(nec_rows),
+                      "n_rows_per_fold": np.bincount(nk, minlength=len(fits)).tolist()}
+        if nec else {"role": "descriptive", "skipped": "no held-out-level rows"},
     }  # fmt: skip
     ntmpl = np.array([r.template for r in nec_rows]) if nec_clusters is None else np.asarray(nec_clusters)
     groups = [("sufficiency", {k: np.concatenate(v) for k, v in suff.items()}, np.tile(tmpl, T),
@@ -1051,30 +1056,33 @@ def _necessity(
     model: Any,
     tok: Any,
     layer: int,
-    off: np.ndarray,
-    mean: np.ndarray,
-    dirs: dict[str, list[np.ndarray]],
+    offs: Sequence[np.ndarray],
+    means: Sequence[np.ndarray],
+    dirs: dict[str, list[list[np.ndarray]]],
     rows: Sequence[Row],
     ros: Sequence[Readout],
     table: dict,
     by: np.ndarray | None,
     period: float | None,
     bs: int,
+    fold: np.ndarray,
 ) -> dict[str, np.ndarray]:
     """patching's necessity on `rows` (real prompts at the held-out levels): per row, error at its own level after
     the off-line coordinates are set to the training mean (and after norm-matched random steps, averaged per side)
-    minus the error before; {} without rows."""
+    minus the error before; each row's off-line basis, mean and random directions from its fold's fit (fold [rows],
+    per fold offs / means / dirs[where]); {} without rows."""
     if not rows:
         return {}
     lv = levels_of(rows)
-    plan = [steer.span_fn(off, mean, 1.0)] + [steer.matched_fn(off, mean, d) for w in ("inside", "outside") for d in dirs[w]]  # fmt: skip
-    fn_ofs = [lambda i: None, *[lambda i, f=f: f for f in plan]]
+    plans = [[steer.span_fn(o, m, 1.0)] + [steer.matched_fn(o, m, d) for w in ("inside", "outside") for d in dirs[w][j]]
+             for j, (o, m) in enumerate(zip(offs, means, strict=True))]  # fmt: skip
+    fn_ofs = [lambda i: None, *[lambda i, j=j: plans[fold[i]][j] for j in range(len(plans[0]))]]
     done = measure_many(model, tok, rows, fn_ofs, ros=ros, layer=layer, bs=bs)
     e = [readouts.target_error(r["value"], lv, table, by, period=period) for r in done]
     out = {"offline": e[1] - e[0]}
     k = 2
     for where in ("inside", "outside"):
-        n = len(dirs[where])
+        n = len(dirs[where][0])
         out[f"random_{where}"] = np.mean(e[k : k + n], 0) - e[0] if n else np.full(len(rows), math.nan)
         k += n
     return out
