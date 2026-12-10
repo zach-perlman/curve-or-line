@@ -43,6 +43,8 @@ deviations:
     note: "Review 6 (metric): defaults changed without a spec edit: the headline metric (params.metric null: bias for confidence), the misaimed arm (params.misaimed true, the in-rung sensitivity check) and collateral KL over teacher-forced replies on task, neutral and QA rows (params.collateral)."
   - date: 2026-12-10
     note: "Review 7 (method): defaults changed without a spec edit: the fit's level-slope direction (params.direction slope; the median split reported as a cosine), cross-fitted curve knots (curve_fit crossfit), source fixed effects (stratum means removed before the centroids) (fit_fe / fit_nuisance task); the affine_norm arm (params.affine_norm true, descriptive)."
+  - date: 2026-12-10
+    note: "Review 9 (verdict): defaults changed without a spec edit, written before any confirmatory number: the patch test's sufficiency and its gate (beyond_random) are scored by the headline metric (twin: each patch row against its own twins; bias: the population bias), the old per-row metric reported beside it (patching.json sufficiency_row, never gating); frontier.npz carries each eval row's twin family and, for the budget's k-family, its k-cut siblings read off the harvest (exp13's dial per family); the sampled check records the damage axis and budget it read."
 params:
   stage: confirm
   pick: results/exp12_steer/*_steer_confidence_qwen36_pick

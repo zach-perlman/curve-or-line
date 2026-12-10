@@ -45,6 +45,8 @@ deviations:
     note: "Review 8 (verdict): a default changed without a spec edit: the steering fit is two-fold cross-fitted by base: each half of the steered bases is scored by arms fitted on every other training row of the pool (pick: the dev rows; confirm: params.fit_on), the other half's included, and no base is in both a fit and the rows it scores (budget, p_call rows: the pick fits on 50 bases per fold, was 40; the confirm at its cap on 130, was 60)."
   - date: 2026-12-11
     note: "Review 8 (k-cut twins), written before any budget run: the harvest pools two twin families, 100 bases with the budget rewritten at fixed calls made (N-family) and 100 cut after k = N - r calls at a fixed budget (k-family), fitted together with base fixed effects on each; calls made k is regressed out only where rows are not twinned (pipeline.fit_kw; every row of this harvest is twinned, so nowhere); a k-family row's twin at another target (the same transcript with its budget rewritten) is not in the harvest and costs one whole-prompt forward."
+  - date: 2026-12-10
+    note: "Review 9 (verdict): defaults changed without a spec edit, written before any confirmatory number: the patch test's sufficiency and its gate (beyond_random) are scored by the headline metric (twin: each patch row against its own twins; bias: the population bias), the old per-row metric reported beside it (patching.json sufficiency_row, never gating); frontier.npz carries each eval row's twin family and, for the budget's k-family, its k-cut siblings read off the harvest (exp13's dial per family); the sampled check records the damage axis and budget it read."
 params:
   stage: confirm
   pick: results/exp12_steer/*_steer_budget_qwen36_pick
