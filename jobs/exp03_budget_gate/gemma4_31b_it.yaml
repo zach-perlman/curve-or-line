@@ -69,7 +69,7 @@ hypotheses:
     numbers: {digit: 0.95, word: 0.9, set: 0.6}
     prior: 0.5
 decision_rule: >-
-  PROPOSED (Zach approves the gradedness rule, the grid and the order below before the run; rule, grid, no-budget
+  Approved by Zach as written, 10 Dec 2026 (the gradedness rule, the grid and the order below; rule, grid, no-budget
   comparison, pick and forced-choice framings as revised in the day-1 fixes, 9 Dec 2026; levels, the r + k
   regression, the stop-sentence and word-counter controls, multi-hop rows and (e) in review 6, 10 Dec 2026;
   docs/history/INTERFACE_NOTES.md). Mechanical, from summary.json. Items: the graded grid is the steering harvest's, budgets
@@ -129,7 +129,9 @@ sesoi: {points: 10}
 kl_budgets: []
 layer_rule: "n/a: behaviour only (no steering, no probes)"
 pilot_history: []
-deviations: []
+deviations:
+  - date: 2026-12-10
+    note: "2026-12-10: decision rule approved by Zach as written"
 gpu_gb: 85  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
   N: [9, 10, 11, 12]  # graded grid: the harvest's budgets (jobs/exp10_harvest/budget_gemma4_31b_it_pilot.yaml)

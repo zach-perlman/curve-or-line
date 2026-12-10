@@ -17,7 +17,7 @@ import pytest
 import tiny
 
 from curveline import io, models
-from curveline.run import load_main, load_spec
+from curveline.run import load_main, load_spec, proposed_keys
 from curveline.tasks import neutral
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,7 +52,10 @@ def test_job_specs_parse_and_name_their_scripts():
         spec = load_spec(path)
         assert path.parent.name == spec.exp and (ROOT / "scripts" / f"{spec.exp}.py").exists()
         assert spec.question and spec.why_it_matters and spec.hypotheses and spec.decision_rule and spec.controls
-        assert spec.n and spec.layer_rule and spec.deviations == []
+        assert spec.n and spec.layer_rule
+        assert all("approved by Zach" in d.note for d in spec.deviations)  # Gate B's approval note only
+        if spec.exp == "exp03_budget_gate":  # Gate B's rule approved as written, 10 Dec 2026
+            assert proposed_keys(path.read_text()) == [] and spec.deviations
         assert spec.sesoi or spec.exp == "exp00_sanity"  # a sanity check has thresholds (decision_rule), no SESOI
     keys = {load_spec(p).model for p in (ROOT / "jobs" / "exp00_sanity").glob("*.yaml")}
     assert keys == set(models.MODELS) - {models.GUARD}  # the refusal scorer is sampled through vLLM only
