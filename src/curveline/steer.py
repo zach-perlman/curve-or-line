@@ -41,6 +41,7 @@ __all__ = [
     "POINTS",
     "SPAN_ARMS",
     "Fit",
+    "Unidentified",
     "add_fn",
     "adjusted_centroids",
     "affine_coord",
@@ -103,6 +104,10 @@ class Fit:
     info: dict[str, Any] = field(default_factory=dict)  # how it was fitted (fit's docstring), for the run's summary
 
 
+class Unidentified(ValueError):
+    """adjusted_centroids: the fixed effects leave some level contrast without within-group variation."""
+
+
 def _onehot(idx: np.ndarray, k: int) -> np.ndarray:
     out = np.zeros((len(idx), k))
     out[np.arange(len(idx)), idx] = 1.0
@@ -124,7 +129,8 @@ def adjusted_centroids(
     and a covariate constant within a group, as calls made k is within a twinned base, drops out). A tiny ridge keeps
     the solve well-posed (a group seen at one level adds nothing; collinear nuisance columns). Location: centroid_l =
     m_l + mean_i(x_i - spline_i - m_(l_i)), the level-l centroid of a row with the average group effect; for balanced
-    twins (every base once at every level) the plain level means exactly."""
+    twins (every base once at every level) the plain level means exactly. Raises Unidentified when no chain of
+    groups spanning two levels connects every level (the within-group level design has rank < L - 1)."""
     X = np.asarray(acts, float)
     lv, li = np.unique(np.asarray(levels, float), return_inverse=True)
     li = li.ravel()
@@ -149,6 +155,8 @@ def adjusted_centroids(
         return A - (s / n_g[:, None])[g]
 
     Dw = within(np.hstack([_onehot(li, L), B]))
+    if np.linalg.matrix_rank(Dw[:, :L]) < L - 1:  # e.g. every group seen at one level only (tiny or smoke data)
+        raise Unidentified("the fixed-effects groups leave a level contrast unidentified (no group spans it)")
     G = Dw.T @ Dw
     G[np.diag_indices_from(G)] += 1e-9 * max(float(np.trace(G)), 1.0) / len(G) + 1e-12
     beta = np.linalg.solve(G, Dw.T @ within(X))
@@ -297,7 +305,12 @@ def fit(
     gu = None if groups is None else np.asarray(groups, object)[use]
     zu = None if nuisance is None else np.asarray(nuisance, float).reshape(len(X), -1)[use]
     cu = np.arange(len(Xu)) if clusters is None else np.asarray(clusters)[use]
-    lv, M, counts = adjusted_centroids(Xu, qu, gu, zu)
+    adjust_note = None
+    try:
+        lv, M, counts = adjusted_centroids(Xu, qu, gu, zu)
+    except Unidentified as e:  # recorded: plain means, and no adjustment in the halves either
+        adjust_note, gu, zu = f"plain means: {e}", None, None
+        lv, M, counts = adjusted_centroids(Xu, qu)
     if len(lv) < 2:
         raise ValueError(f"need at least 2 training levels, got {len(lv)}")
     mean = M.mean(0)
@@ -326,7 +339,11 @@ def fit(
         "excursion": {"knots": _rms(knots), "insample": _rms(insample)},
         "pc_space": "raw" if whitener is None else "spike_whitened",
         "whitened_spikes": 0 if whitener is None else len(whitener.f),
-        "adjusted": {"groups": groups is not None, "nuisance_columns": 0 if zu is None else zu.shape[1]},
+        "adjusted": {
+            "groups": gu is not None,
+            "nuisance_columns": 0 if zu is None else zu.shape[1],
+            **({"fallback": adjust_note} if adjust_note else {}),
+        },
         "rows_per_level": {f"{a:g}": int(c) for a, c in zip(lv, counts, strict=True)},
     }
     return Fit(

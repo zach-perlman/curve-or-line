@@ -880,7 +880,7 @@ def fit_kw(ctx: Ctx, rows: Sequence[Row], layer: int | None = None, h: Harvest |
 def fit_adjust(ctx: Ctx) -> tuple[Any, list[str] | None]:
     """Review 7: (fixed-effects field(s), nuisance covariates) of the steering fit: params.fit_fe / fit_nuisance, "task"
     resolved by the items' task (FIT_FE, FIT_NUISANCE; None for tasks without one)."""
-    task = ctx.p.get("task") or next(iter(ctx.items.values())).task
+    task = str(ctx.p.get("task") or (next(iter(ctx.items.values())).task if ctx.items else ""))
     fe = FIT_FE.get(task) if ctx.p["fit_fe"] == "task" else ctx.p["fit_fe"]
     nuis = FIT_NUISANCE.get(task) if ctx.p["fit_nuisance"] == "task" else ctx.p["fit_nuisance"]
     return fe or None, list(nuis) if nuis else None
@@ -916,7 +916,10 @@ def true_centroids(ctx: Ctx, h: Harvest, layer: int, levels: Sequence[float]) ->
     if fit_adjust(ctx) == (None, None):
         return {t: h.acts[layer][h.levels == t].mean(0) for t in want}
     kw = fit_kw(ctx, [h.rows[i] for i in np.flatnonzero(m)])
-    lv, M, _ = steer.adjusted_centroids(h.acts[layer][m], h.levels[m], kw.get("groups"), kw.get("nuisance"))
+    try:
+        lv, M, _ = steer.adjusted_centroids(h.acts[layer][m], h.levels[m], kw.get("groups"), kw.get("nuisance"))
+    except steer.Unidentified:  # as the fit: plain means when the fixed effects leave a level contrast unidentified
+        return {t: h.acts[layer][h.levels == t].mean(0) for t in want}
     return {float(a): M[i] for i, a in enumerate(lv)}
 
 
@@ -951,11 +954,10 @@ def span_k(ctx: Ctx, X: np.ndarray, q: np.ndarray, rows: Sequence[Row], whitener
     least 1 and at most params.k_max - 1 of them. At least one is deliberate (k = 1 would make the curve the line),
     so with none above noise the comparison is degenerate: "k_forced" True says so (exp13 shows it). Too few items per
     level for the noise rule: 3 in smoke runs only; a full run raises (review 5: any ValueError used to give 3).
-    Review 7: u by the run's direction rule on the fit's (adjusted) centroids; with `whitener` (pc_space
-    spike_whitened) the rule runs in the whitened space, as the fit chooses its PCs."""
+    Review 7: u by the run's direction rule (params.direction) on the plain centroids the noise rule reads; with
+    `whitener` (pc_space spike_whitened) the rule runs in the whitened space, as the fit chooses its PCs."""
     cl = units(ctx, rows)["cluster"]
-    kw = {k: v for k, v in fit_kw(ctx, rows).items() if k in ("direction", "groups", "nuisance")}
-    u = fit_arms(X, q, None, k_pca=1, seed=ctx.seed, n_act_pcs=0, **kw).direction
+    u = fit_arms(X, q, None, k_pca=1, seed=ctx.seed, n_act_pcs=0, direction=ctx.p["direction"]).direction
     if whitener is not None:
         X, u = geometry.apply_whitener(X, whitener), geometry.apply_whitener(u[None], whitener)[0]
     try:
@@ -1470,7 +1472,7 @@ def extra_arms(
     }
     if scope:
         back = int((ctx.p["scope"] or {}).get("back", 2))
-        true_at = {ly: true_centroids(ctx, h, ly, targets) for ly in scope}
+        true_at = {ly: true_centroids(ctx, h, ly, [*train, *targets]) for ly in scope}
 
         def scoped(arm: str) -> Any:
             def at(t: float, lam: float) -> Scope:
@@ -1596,7 +1598,10 @@ def confirm(
     accuracy beside the KL (params.qa_items); then the patch test on params.n_patch rows (None: every eval row) at the
     held-out levels (passes.patching: the off-line swap on top of the affine edit against norm-matched random steps;
     beyond_random above `floor`). anchor_kl: the prompting arm's mean KL on the kl_axis rows at the held-out targets
-    (None without such rows)."""
+    (None without such rows). Review 7: the fit follows fit_kw's rules; where bases span levels (twinned budgets,
+    lists) the eval rows are whole bases and the fit leaves every one of them out (fit_mask_without; "fit_mask" in
+    the output), the twins are read off the harvest, the adjusted true centroids are the oracle's and the patch test's
+    targets, and affine_norm joins the arms (params.affine_norm)."""
     p = ctx.p
     s = h.split
     idx, rows, ros = _eval_rows(ctx, h, s["test"] & s["train"], p["n_eval"], ctx.seed)
@@ -1668,7 +1673,7 @@ def confirm(
     pidx = (
         np.arange(len(rows)) if p["n_patch"] is None else per_level(levels_of(rows), p["n_patch"], ctx.seed, total=True)
     )
-    tacts = true_centroids(ctx, h, layer, held)
+    tacts = {t: c for t, c in true_centroids(ctx, h, layer, [*s["train_levels"], *targets]).items() if t in held}
     pat = patching(
         ctx.model,
         ctx.tok,

@@ -417,6 +417,12 @@ def test_base_fixed_effects_equal_the_plain_means_for_balanced_twins_and_fix_an_
     assert np.abs(plain - plain.mean(0) - true).max() > 0.5 and n.tolist() == [6, 12, 12, 6, 6]
     f = steer.fit(X, q, k_pca=1, groups=b)
     assert f.info["adjusted"]["groups"] and f.direction[0] > 0.9  # the level code, not the content drift
+    one = np.arange(len(q))  # every group at one level: nothing within a group to compare, so no fixed effects
+    with pytest.raises(steer.Unidentified):
+        steer.adjusted_centroids(X, q, groups=one)
+    g = steer.fit(X, q, k_pca=1, groups=one)
+    assert not g.info["adjusted"]["groups"] and "plain means" in g.info["adjusted"]["fallback"]
+    np.testing.assert_allclose(g.centroids, plain, atol=1e-12)
 
 
 def test_nuisance_is_regressed_out_of_the_fit_where_rows_are_not_twinned() -> None:

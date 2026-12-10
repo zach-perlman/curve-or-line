@@ -49,6 +49,13 @@ oracle and misaimed vs affine must read worse by the interval: analysis.sensitiv
 the target. The positive control above is DESCRIPTIVE (positive_control.gate: true restores the old gate). The steer
 run's leave-one-training-level-out curve test (loo_curve.json) is reported beside the verdicts.
 
+Review 7 (method): beside each "curve better" of the primary pair (pooled and per level), affine_norm vs the curve
+under the same decision (analysis.magnitude; summary magnitude, the label): equivalent -> "curve's gain is magnitude"
+(the norm-matched line does as well), descriptive, never changing a verdict. The steer run's fit record (direction
+rule and its cosine with the median split, cross-fitted knots and their excursion beside the in-sample one, PC space)
+is carried into summary fit and the gate note. The A7 sampled check decides by the headline metric (population bias
+for confidence and refusal).
+
 Writes summary.json, frontier.html/.json, explorer.html, gate_note.md.
 """
 

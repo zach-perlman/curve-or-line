@@ -257,7 +257,9 @@ COLLATERAL_SETS = ("task", "neutral", "qa")  # steer_eval's kl_coll_<set> (passe
 
 def collateral_axis(parts: Sequence[Any]) -> float:
     """The collateral KL of one condition (review 6): the mean over the sets (task, neutral, QA) of each set's mean
-    per-token KL over its finite rows, each set counted once whatever its size; nan when no set has a finite row."""
+    per-token KL over its finite rows, each set counted once whatever its size; nan when no set has a finite row.
+    The prompting arm's QA set is all nan (its prompt rewrite has no QA rows: passes.swap_kl), so its collateral KL,
+    the anchor budget on this axis, averages the task and neutral sets only (review 7: documented, not changed)."""
     means = [float(np.mean(v[np.isfinite(v)])) for v in (np.asarray(x, float) for x in parts) if np.isfinite(v).any()]
     return float(np.mean(means)) if means else math.nan
 

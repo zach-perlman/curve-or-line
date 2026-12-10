@@ -130,5 +130,6 @@ def test_harvest_twins_render_an_instructed_list_prefix_at_every_level_and_keep_
         its = [it for it in tw if it.meta["base"] == base]
         assert sorted(it.levels["items_left"] for it in its) == list(map(float, range(7)))
         assert len({it.prefill for it in its}) == 1 and len({it.levels["e"] for it in its}) == 1
-        assert {it.messages[0]["content"].split()[1] for it in its} == {str(int(it.levels["e"]) + x) for x in range(7)
-                                                                       for it in its[:1]}  # fmt: skip
+        e = int(its[0].levels["e"])
+        asked = {(it.messages or [{}])[0]["content"].split()[1] for it in its}
+        assert asked == {str(e + x) for x in range(7)}  # "List K' fruits": K' = e + left
