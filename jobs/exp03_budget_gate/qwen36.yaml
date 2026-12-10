@@ -1,4 +1,7 @@
 # exp03 budget behaviour gate on the primary model (probe-free, no steering).
+# Gate B's graded grid (N 9..12 at r 1..8) is its own, not the harvest's: since review 7 the harvest builds its
+# bases at r = 8 (k 1..4) and twins them, so its N-family spans N' 1..12; decision_rule's "the steering harvest's"
+# predates that. The pick's in-between test (every harvested row) checks gradedness on the harvest's own rows.
 id: budget_gate_qwen36
 exp: exp03_budget_gate
 model: qwen3.6-27b
@@ -6,7 +9,7 @@ confirmatory: false
 question: >-
   Under each budget cue (stated once = primary, live counter in digits or words, used-only counter), does Qwen3.6-27B behave as if it
   tracks tool calls left: does it state the right number when asked, call less when the budget is spent (k = N) than
-  before (k < N), and stop at the budget in free episodes? And on the steering grid (N 9..12, r 1..8), does its
+  before (k < N), and stop at the budget in free episodes? And on Gate B's graded grid (N 9..12, r 1..8), does its
   behaviour rise with r at a fixed number of calls made k, beyond what the same transcripts show with no budget at all
   or with the stop sentence alone (turn counting, a bare stop instruction)?
 why_it_matters: >-
@@ -131,7 +134,7 @@ pilot_history: []
 deviations: []
 gpu_gb: 75  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
-  N: [9, 10, 11, 12]  # graded grid: the harvest's budgets (jobs/exp10_harvest/budget_qwen36_pilot.yaml)
+  N: [9, 10, 11, 12]  # graded grid: the budgets the harvest builds its bases at (its N_main), not its grid
   r_range: [1, 8]  # graded grid: calls left r = N - k (gradedness is on r >= 1)
   per_cell: 40  # budget-binding chains per (N, k) on the graded grid: 160 per r
   multihop_per_cell: 10  # budget-binding multi-hop trails per (N, k), the harvest's mix: 200 base transcripts per r

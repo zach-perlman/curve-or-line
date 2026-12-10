@@ -5,10 +5,19 @@ Results Zach recomputed from the raw run files. Agents never edit this file.
 ## How to read
 
 - *Level*: the value of the graded quantity (tool calls left, list items left, ...). *Held-out level*: a level no fit
-  saw (every third interior level).
-- *Arms*: unsteered, prompting, random direction, calibrated line, affine line, curve; all at matched KL.
-- *Numbers*: 19/63 = 19 of 63 items; [20-42%] = 95% CI (cluster bootstrap over templates, then items) unless a card
-  says otherwise.
+  saw (every third interior level; budgets r = 2 and 5).
+- *Arms*: affine (the line), curve, and the controls (unsteered, prompting, random direction, oracle, snap, ...:
+  docs/PIPELINE.md, "The arms"); all compared at matched damage (the same collateral KL and readout KL).
+- *Score*: budgets and lists score each steered row against its twin (the same prompt rewritten to the target level,
+  read unsteered): error |value - twin|, signed bias beside it. Confidence and refusal score the population bias
+  |mean(steered) - b*| against the target behaviour b*. The margin X: half the behaviour step from the held-out level
+  to its nearest training level.
+- *Headline*: the dial block first: (a) does the line hit each held-out level (90% CI of its signed deviation inside
+  +-X, while the unsteered rows miss), (b) line vs prompting, (c) line vs oracle. Then line vs curve as the
+  explanation: "line enough" = the 90% CI of line minus curve error inside +-X; "curve better" = its lower 95% bound
+  above X.
+- *Numbers*: 19/63 = 19 of 63 items; [20-42%] = 95% CI (cluster bootstrap: whole clusters resampled within strata,
+  e.g. base transcripts within templates for budgets) unless a card says otherwise.
 - *Limits*: what stops the claim from generalising.
 
 ## How to add a card
@@ -20,24 +29,27 @@ Results Zach recomputed from the raw run files. Agents never edit this file.
 
 ## EXAMPLE (format only, not a result)
 
-## C0. exp03: <one-line claim>
+## C0. exp13: <one-line claim>
 
 - **Claim**: <what the run shows, in one sentence; nothing the numbers below do not support>.
 - **Setup**:
-  - *Job*: `jobs/exp03_budget_gate/<id>.yaml` @ `<commit>`; run `results/exp03_budget_gate/<stamp>_<id>/`.
+  - *Job*: `jobs/exp13_analyze/<id>.yaml` @ `<commit>`; run `results/exp13_analyze/<stamp>_<id>/`.
   - *Model*: `<key>@<revision>`, layer `<l>` (by the pre-registered rule).
   - *Items*: `<n>` items from `<k>` templates; levels `<train>` for fitting, `<held-out>` held out.
-  - *Score*: <readout, e.g. stated calls left from the digit distribution>; error = |achieved - target| in levels.
-  - *Control*: <random direction at matched KL; prompting arm>.
+  - *Score*: <readout, e.g. P(call)>; <twin error |value - twin| (budgets, lists) or population bias (confidence,
+    refusal)>, in readout units; margin X `<x>` per held-out level.
+  - *Control*: <random direction at matched KL; prompting arm; oracle; snap>.
 - **Result**:
-  - Held-out error, line minus curve: `<diff>` levels, 90% CI [`<lo>`, `<hi>`]; SESOI `<x>` -> `<equivalent / not>`.
-  - Baseline (unsteered): `<value>` [CI]. Control (random): `<value>` [CI]. Collateral KL on neutral prompts: `<value>`.
+  - Dial (a), per held-out level: the line's signed deviation `<d>`, 90% CI [`<lo>`, `<hi>`] vs +-X -> `<hits / misses>`;
+    unsteered `<d>` [CI] -> `<misses>`. (b) line vs prompting: `<verdict>`. (c) line minus oracle: `<diff>` [CI].
+  - Explanation, line minus curve error: `<diff>`, 90% CI [`<lo>`, `<hi>`] -> `<line enough / curve better / neither>`.
+  - Baseline (unsteered): `<value>` [CI]. Control (random): `<value>` [CI]. Collateral KL: `<value>`.
 - **Limits**:
   - *Model*: one model, one run.
   - *Data*: synthetic pointer chains and templated multi-hop tasks only.
   - *Levels*: interpolation only; the extrapolation level is reported separately.
   - *Measure*: likelihood readout; sampled generations checked at `<k>` lambda values only.
 - **Checked** (Zach, YYYY-MM-DD):
-  - [ ] `verification/c0_exp03.py` run, numbers match
+  - [ ] `verification/c0_exp13.py` run, numbers match
   - [ ] raw files' sha256 recorded: `<file>`: `<sha256>`
   - [ ] all `<k>` printed examples read

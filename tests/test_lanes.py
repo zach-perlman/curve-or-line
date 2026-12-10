@@ -376,13 +376,14 @@ def _plans_with_templates(monkeypatch) -> dict[str, lanes.Plan]:
 
 SESSIONS = {  # the RUNBOOK's sessions: plan files merged per run (Qwen3.6-27B leads; the Gemma-led swap below)
     "day1": ["day1"],
+    "day1_gemma": ["day1_gemma"],  # day 1 only if Qwen's Gate B misses branch 1; else merged into the replication
     "week1": ["week1", "budget_pilot_qwen36"],
     "budget_confirm": ["budget_confirm_qwen36"],
     "lists": ["lists"],
     "lists_confirm": ["lists_confirm"],
     "rung2": ["rung2"],
     "rung2_confirm": ["rung2_confirm"],
-    "replication": ["replication", "budget_pilot_gemma4_31b_it"],
+    "replication": ["day1_gemma", "replication", "budget_pilot_gemma4_31b_it"],  # --skip-done: Gate B once
     "replication_confirm": ["replication_confirm", "budget_confirm_gemma4_31b_it"],
 }
 GEMMA_LEADS = {"week1": ["week1", "budget_pilot_gemma4_31b_it"], "budget_confirm": ["budget_confirm_gemma4_31b_it"],
@@ -409,6 +410,10 @@ def test_every_repo_plan_loads_and_the_runbook_lists_its_jobs(monkeypatch):
     assert {"check_cache_qwen3_6_27b", "check_cache_gemma_4_31b_it"} <= {j.id for j in merged["day1"].jobs}
     assert "check_cache_qwen3_6_27b" in by["e4_budget_steer_qwen36"].after  # day 1: exp12 explore after the check
     assert not any(j.id.startswith("e1_") for j in merged["day1"].jobs)  # Gate B (exp03) is the day-1 behaviour job
+    day1 = {j.id for j in merged["day1"].jobs}  # slim day 1 (10 Dec): Qwen's Gate B only, no e5 refusal look
+    assert "budget_gate_qwen36" in day1 and not {"budget_gate_gemma4_31b_it", "e5_refusal_bins_qwen36"} & day1
+    assert [j.id for j in merged["day1_gemma"].jobs] == ["budget_gate_gemma4_31b_it"]
+    assert "budget_gate_gemma4_31b_it" in by["harvest_budget_gemma4_31b_it_pilot"].after  # merged: waits for Gate B
     assert {"harvest_budget_qwen36_pilot", "harvest_budget_digitfree_qwen36_pilot"} <= by["geometry_budget_qwen36_pilot"].after  # fmt: skip
     assert {"harvest_budget_digitfree_gemma4_31b_it_pilot", "harvest_budget_nobudget_gemma4_31b_it_pilot"} <= {
         j.id for j in merged["replication"].jobs}  # the Gemma guard harvests  # fmt: skip

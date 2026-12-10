@@ -23,7 +23,7 @@ decision_rule: >-
   "line" iff its verdict is "line", else "unresolved" / "no structure". The full sweep (700 draws) is exploratory;
   Benjamini-Hochberg at FDR 0.1 over its layers names the exploratory discoveries (sweep_bh). A curve the
   no-budget turn count also shows (turn_counter.flag) is reported as a possible turn counter, not as calls left.
-  Family agreement (review 8, 11 Dec; descriptive, pre-stated; summary.json and candidates.json family_agreement,
+  Family agreement (review 8, 10 Dec; descriptive, pre-stated; summary.json and candidates.json family_agreement,
   pipeline.family_agreement): at each candidate layer, u_N and u_k are the slope directions of the N-family (budget
   rewritten at fixed calls made) and the k-family (transcript cut at a fixed budget) alone, base fixed effects, on
   training-level rows of dev and test bases. Reported: the raw cosine and the noise-corrected cosine (the mean

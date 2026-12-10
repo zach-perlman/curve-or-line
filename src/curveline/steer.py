@@ -371,7 +371,7 @@ def fit(
 # both. Why noise-corrected: estimation noise in thousands of dimensions shrinks the raw cosine toward 0 even for one
 # shared direction (its expectation is the true cosine times the two estimates' reliabilities), so a rule on the raw
 # cosine reads "separately" for a real calls-left code unless the directions are nearly noise-free (CPU simulation in
-# DECISIONS.md, 11 Dec 2026). Noise still counts against agreement through the interval: a noisy fit reads
+# DECISIONS.md, 10 Dec 2026). Noise still counts against agreement through the interval: a noisy fit reads
 # "separately" (the cautious write-up), never "calls left". The raw cosine and its interval are reported beside it.
 AGREE_THRESHOLD = 0.5
 AGREE_READINGS = {True: "calls-left direction", False: "stated number and calls made coded separately"}
