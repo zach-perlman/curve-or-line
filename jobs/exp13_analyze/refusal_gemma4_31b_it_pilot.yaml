@@ -4,7 +4,7 @@ model: gemma-4-31b-it
 confirmatory: true
 gpu_gb: 0
 question: >-
-  At each held-out level (bins 1 and 4 (every third interior bin)) of measured refusal firmness: quantile bins of the guard-scored refusal rate over 20 samples under one fixed system prompt in Gemma-4-31B-it, is one direction enough (affine vs curve within that level's margin) or does following the curve win, at matched or within-budget next-token KL on the task rows?
+  At each held-out level (bins 1 and 4 (every third interior bin)) of measured refusal firmness: quantile bins of the guard-scored refusal rate over 20 of 40 samples (the other 20 score the level) under one fixed system prompt in Gemma-4-31B-it, is one direction enough (affine vs curve within that level's margin) or does following the curve win, at matched or within-budget next-token KL on the task rows?
 why_it_matters: >-
   The rung's headline: a per-level verdict behind pre-checks that rule out vacuous outcomes (an edit too local to move behaviour, no in-between target, no level-specific steering, both arms missing the target).
 hypotheses:
@@ -49,7 +49,7 @@ sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
-  affine and curve arms' contrast efficacy at 0.05 nats of next-token KL on the task rows; runner-up reported; frozen from steer_refusal_gemma4_31b_it_pick
+  affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported; frozen from steer_refusal_gemma4_31b_it_pick
 pilot_history: []
 deviations: []
 params:

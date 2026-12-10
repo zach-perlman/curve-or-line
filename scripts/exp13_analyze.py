@@ -79,6 +79,21 @@ def sizing(res: dict[str, Any], m: dict[str, dict[str, Any]], sesoi: float, seed
     return {"equivalence": out, "superiority": sup}
 
 
+def power_report(s12: dict[str, Any], a: dict[str, Any], budget: str) -> dict[str, Any]:
+    """Review 6: the held-out levels flagged UNDERPOWERED in advance (the pick's power: margin < 2.9 predicted SEs of
+    affine - curve at the confirm's size; s12 power), and beside it the observed ratio margin / SE per level at the
+    primary budget (SE from the 90% interval's width / 3.29; descriptive). Never changes a verdict."""
+    adv = s12.get("power") or {}
+    obs = {}
+    for h, d in a["by_budget"][budget].get("per_level", {}).items():
+        c = d.get("affine_vs_curve", {})
+        lo, hi = (c.get("ci90") or [None, None])[:2]
+        se = (hi - lo) / (2 * 1.645) if lo is not None and hi is not None else None
+        obs[str(h)] = stats.tost_power(c.get("sesoi"), se)
+    return {"advance": adv.get("per_level"), "underpowered_levels": adv.get("underpowered_levels"),
+            "rule": adv.get("rule", "no advance flag: the pick predates review 6"), "observed": obs}  # fmt: skip
+
+
 def control_run(pattern: str | None, smoke: bool) -> Path | None:
     """The exp01 run whose positive control (params.positive_control) gates the line side; None (logged, so the line
     side cannot stand) when params.positive_control.run is unset or no finished run matches it yet."""
@@ -181,6 +196,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     result, verdict = decision_text(a, main_budget)
     m = analysis.arms_at(held, budgets[main_budget], p["kl_axis"])
     sized = sizing(held, m, sesoi, seed)
+    power = power_report(s12, a, main_budget)
     need = sized["equivalence"]
 
     fr = analysis.frontier(held, p["kl_axis"])
@@ -257,6 +273,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "frontier": fr,
             "anchor_kl": s12["anchor_kl"],
             "rows_for_ci_width": need,
+            "underpowered": power,  # review 6: UNDERPOWERED held-out levels (in advance, from the pick) and observed
             "rows_for_superiority": sized["superiority"],
             "patching": io.read_json(sdir / "patching.json"),
             "decision": {
@@ -275,6 +292,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
          f"{(control.get('tasks') or {}).get(pc['source'], {}).get('planted_arc')} -> "
          f"{'passed' if control['passed'] else 'NOT passed: line enough cannot stand'}"),
         ("sampled check of the first-token proxy (sampled; steer run's sampled.json)", sampled["note"]),
+        ("held-out levels UNDERPOWERED in advance: margin < 2.9 predicted SEs, 80% TOST power (underpowered; the "
+         "pick's power)", str(power["underpowered_levels"]) if power["advance"] is not None else power["rule"]),
         ("curve span dimension forced (k_forced; the pick's chosen_layer.json)",
          f"{s12.get('k_forced')}" + (": NO off-line PC above noise, one forced in, so line vs curve is degenerate"
                                      if s12.get("k_forced") else "")),

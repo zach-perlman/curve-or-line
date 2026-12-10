@@ -2,7 +2,7 @@
 # prompt ladders and its months control. Run it merged with the REPLICA model's budget pilot:
 #   make lanes PLAN="configs/plans/replication.yaml configs/plans/budget_pilot_gemma4_31b_it.yaml"   (Qwen led)
 #   make lanes PLAN="configs/plans/replication.yaml configs/plans/budget_pilot_qwen36.yaml"          (Gemma led)
-# Then write the confirm specs from their TEMPLATEs (prompt_rungs from Gemma's own ladders), commit, and run
+# Then write the confirm specs from their TEMPLATEs (prompt_rungs: the picks froze them from Gemma's own ladders), commit, and run
 # replication_confirm.yaml merged with the replica's budget confirm (it ends with exp14: Holm, Gate D).
 # The cache checks ran on day 1 (cache/check_cache_*.json); the preflight refuses exp12 jobs without them.
 session: session1
@@ -19,7 +19,7 @@ jobs:
   - jobs/exp11_geometry/confidence_gemma4_31b_it_pilot.yaml   # cpu lane (all three)
   - jobs/exp11_geometry/refusal_gemma4_31b_it_pilot.yaml      # cpu lane
   - jobs/exp11_geometry/lists_gemma4_31b_it_pilot.yaml        # cpu lane
-  - jobs/exp07_confidence_gate/gemma4_31b_it.yaml             # context ladder: the Gemma confirm's prompt_rungs
+  - jobs/exp07_confidence_gate/gemma4_31b_it.yaml             # context ladder: the Gemma pick's prompt_rungs
   - {job: jobs/exp08_refusal_gate/gemma4_31b_it.yaml, needs: [qwen3guard-gen-0.6b]}   # strictness ladder (no sheet)
   - jobs/exp12_steer/confidence_gemma4_31b_it_pick.yaml
   - jobs/exp12_steer/refusal_gemma4_31b_it_pick.yaml

@@ -2,9 +2,10 @@
 
 params (curveline.pipeline.DEFAULTS): task, task_params (the task's build params), where (item filter), read,
 level_key, level_bin, level_range, max_reads, per_level, levels_from (confidence / refusal: bins of a measured per-item
-value under one fixed prompt), layers ("all" | list | {"n": k}), readouts (names from
-curveline.readouts), split (every, offset, extrap, dev_frac, dev_by), neutral_positions, bs. One hooked forward per row
-reads every layer at the row's read position and the unsteered readouts at its last token; neutral prompts
+value under one fixed prompt, pipeline.measured_binning: the bin half assigns the level, the score half is its target;
+summary.json binning reports the edges, items per level and the dropped / merged bins), layers ("all" | list |
+{"n": k}), readouts (names from curveline.readouts), split (every, offset, extrap, dev_frac, dev_by),
+neutral_positions, bs. One hooked forward per row reads every layer at the row's read position and the unsteered readouts at its last token; neutral prompts
 (tasks/neutral.py) are read the same way at several positions: the whitener reference and, at their last token, the
 ACE "off" class. Splits: held-out levels (tasks.base.split_levels[_extrap]) and dev/test items, leakage-checked.
 task_params.answers_from (confidence, format "commit"): a measurement run (exp07; dir or glob) whose per_item.jsonl
@@ -52,8 +53,10 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     seed = spec.seeds[0]
     model, tok, mspec = models.load(spec.model)
     items = pipeline.task_items(p["task"], task_params(p), p["where"], seed)
+    binned = None
     if p["levels_from"]:  # natural variation under one fixed prompt, binned by the measured behaviour
-        items = pipeline.measured_levels(items, p["levels_from"], bool(p.get("smoke")))
+        items, binned = pipeline.measured_binning(items, p["levels_from"], bool(p.get("smoke")))
+        log.info(f"levels from {binned['key']}: {binned['counts']} items per level; dropped bins {binned['dropped']}")
     log.info(f"{len(items)} {p['task']} items after the filter")
     ctx = pipeline.Ctx(model, tok, mspec, {it.id: it for it in items}, p, seed)
     h = pipeline.build_harvest(ctx, items)
@@ -130,5 +133,6 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "nan_readouts": {k: int(np.isnan(v).sum()) for k, v in h.values.items()},
             "dropped_reads": h.dropped_reads(),
             "gate_b": p.get("gate_b"),  # budget: Gate B's readout and the rows it chose (params.readout_from)
+            "binning": binned,  # levels_from: edges, items per level, dropped and merged bins (review 6)
         },
     )

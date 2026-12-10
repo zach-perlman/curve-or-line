@@ -49,7 +49,7 @@ sesoi: {half_gap: 0.5}  # margin per held-out level: half its behaviour step to 
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
   n/a here: exp11 reads this run at the Gemma budget harvest's candidate layers (the pick's rule: earliest layer within
-  90% of the max of dev-split CV R2 x the better of affine and curve efficacy at 0.05 nats on task rows)
+  90% of the max of dev-split CV R2 x the better of affine and curve efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) on task rows)
 pilot_history: []
 deviations: []
 gpu_gb: 85  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it

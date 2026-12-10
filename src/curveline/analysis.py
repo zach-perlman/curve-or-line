@@ -54,8 +54,8 @@ def mean_ci(
     seed: int = 0,
     level: float = 0.95,
 ) -> dict[str, Any]:
-    """Mean with a percentile CI from the two-stage cluster bootstrap (clusters within strata, then items); nan values
-    dropped. Fewer than stats.SMALL_G clusters: the union of that and the t interval on cluster means ("method")."""
+    """Mean with a percentile CI from the cluster bootstrap (clusters within strata, all rows of each; review 6); nan
+    values dropped. Fewer than stats.SMALL_G clusters: the union of that and the t interval on cluster means ("method")."""
     v = np.asarray(values, float)
     c = np.arange(len(v)) if clusters is None else np.asarray(clusters)
     ok = np.isfinite(v)

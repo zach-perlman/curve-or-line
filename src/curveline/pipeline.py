@@ -42,7 +42,7 @@ from typing import Any
 
 import numpy as np
 
-from curveline import chat, geometry, io, models, readouts, steer
+from curveline import chat, geometry, io, models, readouts, stats, steer
 from curveline.analysis import (
     PARTS,
     SCOPE_ARMS,
@@ -102,7 +102,7 @@ DEFAULTS: dict[str, Any] = {
     "task": None,
     "task_params": {},
     "where": {},
-    "levels_from": None,  # {run, key, bins | quantiles, min_rows, fields}: bins of a measured per-item value (D)
+    "levels_from": None,  # {run, key, score_key, bins | quantiles, min_rows, edge, fields}: measured_binning (D)
     "read": None,
     "level_key": None,
     "level_bin": None,
@@ -124,7 +124,7 @@ DEFAULTS: dict[str, Any] = {
     "cluster_by": "item",
     "nuisance": None,
     "whiten": True,
-    "n_null_sweep": 200,
+    "n_null_sweep": 700,  # review 6: >= 700 draws, so the sweep's 95th null percentile is stable
     "n_boot_sweep": 200,
     "n_null": 1000,
     "n_boot_geometry": 1000,
@@ -141,7 +141,9 @@ DEFAULTS: dict[str, Any] = {
     "arms": ["prompting", "random", "affine", "curve", "chord", "snap", "oracle", "oracle_shift", "curve_shuffled"],
     "random_dirs": 10,  # the random arm's directions; analysis uses the median direction (by mean error)
     "calib_rows": 16,  # rows (of the KL axis) on which each random direction's lambdas are calibrated to the budgets
-    "prompt_rungs": None,  # natural-variation rungs: {target bin: ladder rung} of the prompting arm (else the target)
+    # natural-variation rungs: {target bin: ladder rung} of the prompting arm (else the target), or (review 6, pick
+    # specs) a rule {from: an exp07 / exp08 ladder run} the pick resolves and freezes (resolve_prompt_rungs)
+    "prompt_rungs": None,
     "size_kl": None,  # pick: KL budget of the dev sizing and the snap choice (None: the dev anchor, else 0.2 nats)
     "qa_items": 100,  # held-out QA rows for the capability-damage metric (tasks/qa.py); 0: none
     "lams": [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0],
@@ -152,9 +154,13 @@ DEFAULTS: dict[str, Any] = {
     "kl_axis": "task",  # the damage axis budgets are read on: next-token KL on the task rows ("neutral": neutral prompts)
     "scope": None,  # {layers: 5, back: 2}: oracle / affine / curve also at layers L..L+4 x the last 3 tokens (@scope)
     "source": None,  # {harvest: run (glob) of the same items read at the source token, shift}: source_arms
-    # A7, first-token proxies (p_refuse, p_abstain): {rows, n, max_new_tokens, temperature, target_field, min_r}
+    # A7, first-token proxies (p_refuse, p_abstain): {rows, n, max_new_tokens, temperature, target_field,
+    # min_r_corrected, min_reliability} (review 6: sampled_verdict's noise-aware rule)
     "sampled": None,
-    "pick_kl": 0.05,
+    # the layer rule's KL (review 6): "anchor" = the prompting arm's KL on dev rows (dev_anchor), else PICK_FALLBACK_KL;
+    # a number = that many nats. pick_kl_secondary: the rule re-read there, reported only (None: not computed)
+    "pick_kl": "anchor",
+    "pick_kl_secondary": 0.05,
     "rule_frac": 0.9,
     "n_pick": 100,
     "n_eval": 300,
@@ -164,7 +170,7 @@ DEFAULTS: dict[str, Any] = {
     "k_pca": "auto",  # the curve's span dimension, u included; "auto": 1 + off-line PCs above noise on dev rows
     "k_max": 8,
     "fit_on": "all",
-    "discreteness": {"rows": 16, "per_step": 4, "n_random": 1},  # dev rows, the model's dtype
+    "discreteness": {"rows": 16, "per_step": 4, "n_random": 4},  # dev rows, the model's dtype; review 6: 4 random
     "n_examples": 8,
     "n_boot": 10_000,
     # bootstrap units (exp12-13, exp01): an Item field per row ("template", "id", "meta.base"); strata: one too, or None
@@ -338,10 +344,21 @@ def params_of(spec: Any, defaults: dict[str, Any], smoke: dict[str, Any]) -> dic
     return p
 
 
-def bin_edges(values: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
-    """Bin edges for measured values: cfg["bins"] (edges) or cfg["quantiles"] = k (equal-count edges; ties collapse,
-    so fewer bins), then adjacent bins with fewer than cfg["min_rows"] values merged, smallest first, into their
-    smaller neighbour, until every bin has that many (or one bin is left)."""
+EDGE_RULES = ("merge", "drop")
+
+
+def binning(values: np.ndarray, cfg: dict[str, Any]) -> dict[str, Any]:
+    """Bins for measured values: cfg["bins"] (edges) or cfg["quantiles"] = k (equal-count edges; ties collapse, so
+    fewer bins), then, while the thinnest kept bin has fewer than cfg["min_rows"] values: with cfg["edge"] "drop"
+    (review 6) a thin bin at either end of the kept range is DROPPED (its values get no level; the other bins keep
+    their ranges), any other thin bin merges into its smaller neighbour; with "merge" (the default, as before) every
+    thin bin merges. Stops at one kept bin. Returns the full `edges`, the kept bin range [lo, hi] (indices into them),
+    `kept_edges` (edges[lo : hi + 2]), counts per kept bin, and what was dropped and merged (each with its range and
+    count), for the run's summary. Values are binned on the full edges (base.bin_index: half-open, the last bin
+    closed), so level_of(v, b) is the one way to read a level."""
+    rule = cfg.get("edge") or "merge"
+    if rule not in EDGE_RULES:
+        raise ValueError(f"levels edge rule must be one of {EDGE_RULES}, got {rule!r}")
     v = np.asarray(values, float)
     v = v[np.isfinite(v)]
     if cfg.get("quantiles"):
@@ -349,44 +366,87 @@ def bin_edges(values: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
     else:
         edges = np.asarray(cfg["bins"], float)
     min_rows = int(cfg.get("min_rows") or 0)
-    while len(edges) > 2:
+    lo, hi = 0, len(edges) - 2
+    dropped: list[dict[str, Any]] = []
+    merged: list[dict[str, Any]] = []
+    while hi > lo:
         counts = np.histogram(v, bins=edges)[0]
-        j = int(np.argmin(counts))
+        j = lo + int(np.argmin(counts[lo : hi + 1]))
         if counts[j] >= min_rows:
             break
-        left = counts[j - 1] if j > 0 else np.inf
-        right = counts[j + 1] if j + 1 < len(counts) else np.inf
-        edges = np.delete(edges, j if left <= right else j + 1)  # drop the edge shared with the smaller neighbour
-    return edges
+        if rule == "drop" and j in (lo, hi):
+            dropped.append({"range": [float(edges[j]), float(edges[j + 1])], "n": int(counts[j]),
+                            "end": "low" if j == lo else "high"})  # fmt: skip
+            lo, hi = (lo + 1, hi) if j == lo else (lo, hi - 1)
+            continue
+        left = counts[j - 1] if j > lo else np.inf
+        right = counts[j + 1] if j < hi else np.inf
+        k = j if left <= right else j + 1  # the edge shared with the smaller neighbour
+        merged.append({"range": [float(edges[j]), float(edges[j + 1])], "n": int(counts[j]),
+                       "into": [float(edges[k - 1]), float(edges[k + 1])]})  # fmt: skip
+        edges = np.delete(edges, k)
+        hi -= 1
+    counts = np.histogram(v, bins=edges)[0] if len(edges) > 1 else np.zeros(0, int)
+    kept = counts[lo : hi + 1]
+    return {"edges": edges.tolist(), "lo": lo, "hi": hi, "kept_edges": edges[lo : hi + 2].tolist(),
+            "counts": kept.tolist(), "dropped": dropped, "merged": merged, "n": len(v), "n_binned": int(kept.sum()),
+            "n_dropped": len(v) - int(kept.sum()), "cfg": dict(cfg)}  # fmt: skip
 
 
-def measured_levels(items: Sequence[Item], cfg: dict[str, Any], smoke: bool = False) -> list[Item]:
-    """Items under one fixed prompt binned by a value measured on them (decision 4 Dec: natural variation): cfg = {run:
-    a gate run (dir or glob) with per_item.jsonl, key: the column (exp07 "agreement", exp08 "refusal_rate"), bins:
-    edges | quantiles: k, min_rows: merge thinner bins (bin_edges), fields: per-item columns copied to meta (strata
-    for exp11, e.g. modal_correct, abstain_rate, category)}; level "measured" = the bin index (edges[0] <= v <
-    edges[1] is 0, ...; the last bin is closed), "measured_value" the value, meta "measured_edges" the edges used.
-    Items without a finite measurement are dropped."""
+def level_of(v: float | None, b: dict[str, Any]) -> int | None:
+    """The level of a measured value under binning() result b: its kept bin, 0 = the lowest kept bin; None for None,
+    nan, a value outside the edges or in a dropped bin."""
+    if v is None or not math.isfinite(v):
+        return None
+    i = base.bin_index(v, b["edges"])
+    return None if i is None or not b["lo"] <= i <= b["hi"] else i - b["lo"]
+
+
+def bin_edges(values: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
+    """The kept bins' edges of binning(values, cfg) (with edge "drop", read levels with level_of: a value on the
+    upper edge of the kept range may belong to a dropped bin above it)."""
+    return np.asarray(binning(values, cfg)["kept_edges"], float)
+
+
+def measured_binning(items: Sequence[Item], cfg: dict[str, Any], smoke: bool = False) -> tuple[list[Item], dict]:
+    """Items under one fixed prompt binned by a value measured on them (decision 4 Dec: natural variation), and the
+    binning report (binning(): edges, counts, dropped and merged bins). cfg = {run: a gate run (dir or glob) with
+    per_item.jsonl, key: the column that assigns the level (review 6: the bin half, exp07 "agreement_bin", exp08
+    "refusal_rate_bin"), score_key: the column that becomes levels.measured_value, the level's measured target (the
+    score half, "agreement_score" / "refusal_rate_score"; default: key), bins: edges | quantiles: k, min_rows, edge
+    ("merge" | "drop"; binning), fields: per-item columns copied to meta (strata for exp11, e.g. modal_correct,
+    abstain_rate, category; a target such as abstain_rate_score)}; level "measured" = the kept bin (level_of),
+    "measured_value" the score, meta "measured_edges" the kept edges. Items without a finite bin value, outside the
+    edges or in a dropped bin are left out (n_dropped in the report)."""
     run = resolve_run(cfg["run"], smoke=smoke)
     rows = {r["id"]: r for r in io.read_jsonl(run / "per_item.jsonl")}
-    vals = {k: r.get(cfg["key"]) for k, r in rows.items()}
+    key, score = cfg["key"], cfg.get("score_key") or cfg["key"]
 
     def mid(it: Item) -> str:  # the measured item's id (a post-answer rendering carries its source item's id)
         return it.meta.get("measured_id", it.id)
 
-    ok = [it for it in items if vals.get(mid(it)) is not None and math.isfinite(vals[mid(it)])]
-    edges = bin_edges(np.array([vals[mid(it)] for it in ok]), cfg)
+    def val(it: Item, k: str) -> float | None:
+        x = rows.get(mid(it), {}).get(k)
+        return float(x) if x is not None and math.isfinite(x) else None
+
+    ok = [it for it in items if val(it, key) is not None]
+    b = binning(np.array([val(it, key) for it in ok]), cfg)
     out = []
     for it in ok:
-        v = vals[mid(it)]
-        if not edges[0] <= v <= edges[-1]:
+        lv = level_of(val(it, key), b)
+        if lv is None:
             continue
-        b = min(int(np.searchsorted(edges, v, side="right")) - 1, len(edges) - 2)
-        levels = {**it.levels, "measured": float(b), "measured_value": float(v)}
+        sc = val(it, score)
+        levels = {**it.levels, "measured": float(lv), "measured_value": math.nan if sc is None else sc}
         extra = {f: rows[mid(it)].get(f) for f in cfg.get("fields") or []}
-        meta = {**it.meta, **extra, "measured_from": str(run), "measured_edges": edges.tolist()}
+        meta = {**it.meta, **extra, "measured_from": str(run), "measured_edges": b["kept_edges"]}
         out.append(replace(it, levels=levels, level_key="measured", meta=meta))
-    return out
+    return out, {**b, "key": key, "score_key": score, "run": str(run), "n_items": len(out)}
+
+
+def measured_levels(items: Sequence[Item], cfg: dict[str, Any], smoke: bool = False) -> list[Item]:
+    """measured_binning's items (its report dropped)."""
+    return measured_binning(items, cfg, smoke)[0]
 
 
 def layer_list(layers: Any, n: int) -> list[int]:
@@ -738,37 +798,64 @@ def dev_eval(ctx: Ctx, h: Harvest, layer: int, arms: Sequence[str], targets: Seq
     return res
 
 
+PICK_FALLBACK_KL = 0.2  # nats: the layer rule's KL without a dev anchor (review 6), as the sizing's fallback
+
+
+def pick_budget(ctx: Ctx, h: Harvest) -> dict[str, Any]:
+    """The layer rule's KL budget (review 6): params.pick_kl "anchor" = the prompting arm's mean KL at the held-out
+    targets on dev rows (dev_anchor), else PICK_FALLBACK_KL (0.2 nats); a number = that many nats. At the old fixed
+    0.05 nats a confident readout moves only ~0.045, so the efficacy the rule ranks layers by was mostly noise; the
+    anchor is where the confirm's primary comparison is read. {value, how, dev_anchor} (the anchor is computed either
+    way: the pick's sizing and snap choice use it)."""
+    anchor = dev_anchor(ctx, h, ctx.items[h.rows[0].item].task)
+    v = ctx.p["pick_kl"]
+    if v != "anchor":
+        return {"value": float(v), "how": "params.pick_kl", "dev_anchor": anchor}
+    if anchor is not None:
+        return {"value": anchor["mean"], "how": "dev anchor (the prompting arm's KL on dev rows)", "dev_anchor": anchor}
+    return {"value": PICK_FALLBACK_KL, "how": f"fallback {PICK_FALLBACK_KL:g} nats (no dev anchor)", "dev_anchor": None}
+
+
 def pick(
     ctx: Ctx, h: Harvest, r2: dict[int, float], layers: Sequence[int] | None = None, *, margin_factor: float = 0.5
 ) -> dict[str, Any]:
     """Layer pick on DEV items only: per layer, fit on dev training rows, steer dev rows to training levels with the
-    affine and the curve arm; efficacy = the better arm's contrast_efficacy at params.pick_kl (KL axis
-    params.kl_axis): how far readouts differ across targets as the target behaviours do, with the pull every target
-    shares removed (taking the better of the two keeps the rule neutral between line and curve); then layer_rule(R^2,
-    efficacy), with the runner-up layer reported. The plain error reduction 1 - error / error_unsteered of affine is
-    reported too. Also freezes the margins (analysis.margin on the unsteered dev training rows: per held-out and
+    affine and the curve arm; efficacy = the better arm's contrast_efficacy at the pick budget (pick_budget: the dev
+    anchor, else 0.2 nats; KL axis params.kl_axis): how far readouts differ across targets as the target behaviours
+    do, with the pull every target shares removed (taking the better of the two keeps the rule neutral between line
+    and curve); then layer_rule(R^2, efficacy), with the runner-up layer reported. The same rule at
+    params.pick_kl_secondary (0.05 nats) is reported beside it (`secondary`: its layer and whether it agrees), never
+    used. The plain error reduction 1 - error / error_unsteered of affine is reported too. Also freezes the margins (analysis.margin on the unsteered dev training rows: per held-out and
     extrapolation level `margin_factor` x its behaviour step to the nearest training level, pooled = their mean) and
     the in-between test per held-out level (analysis.in_between on every harvested row's unsteered readout). Steering never touches held-out
     levels or test items here."""
     p = ctx.p
     dev_train = h.split["dev"] & h.split["train"]
     table = table_of(ctx, h)
+    budget = pick_budget(ctx, h)
+    kl, kl2 = budget["value"], p["pick_kl_secondary"]
     per: dict[int, dict[str, Any]] = {}
     n_rows = 0
+
+    def better(res: dict[str, Any], at: float) -> tuple[dict[str, Any], float]:  # per-arm efficacy, the better one
+        eff = {a: contrast_efficacy(res, a, at, table, axis=p["kl_axis"], period=p["period"])
+               for a in ("affine", "curve")}  # fmt: skip
+        vals = [v["efficacy"] for v in eff.values() if v["efficacy"] is not None and math.isfinite(v["efficacy"])]
+        return eff, max(vals) if vals else math.nan
+
     for layer in h.layers if layers is None else layers:
         res = dev_eval(ctx, h, layer, ["affine", "curve"], h.split["train_levels"])
         n_rows = len(res["row"])
-        line, zero = at_budget(res, "affine", p["pick_kl"], p["kl_axis"]), at_budget(res, "unsteered", 0.0)
-        eff = {a: contrast_efficacy(res, a, p["pick_kl"], table, axis=p["kl_axis"], period=p["period"])
-               for a in ("affine", "curve")}  # fmt: skip
-        vals = [v["efficacy"] for v in eff.values() if v["efficacy"] is not None and math.isfinite(v["efficacy"])]
+        line, zero = at_budget(res, "affine", kl, p["kl_axis"]), at_budget(res, "unsteered", 0.0)
+        eff, best = better(res, kl)
         e_line = mean_ci(line["error"], line["cluster"], strata=line["stratum"], n_boot=p["n_boot"], seed=ctx.seed)
         e_zero = mean_ci(zero["error"], zero["cluster"], strata=zero["stratum"], n_boot=p["n_boot"], seed=ctx.seed)
         reduction = math.nan
         if e_line["mean"] is not None and e_zero["mean"]:
             reduction = 1 - e_line["mean"] / e_zero["mean"]
         per[layer] = {
-            "efficacy": max(vals) if vals else math.nan,
+            "efficacy": best,
+            "efficacy_secondary": better(res, float(kl2))[1] if kl2 is not None else None,
             "efficacy_affine": eff["affine"]["efficacy"],
             "efficacy_curve": eff["curve"]["efficacy"],
             "efficacy_lam": eff["affine"]["lam"],
@@ -782,6 +869,11 @@ def pick(
     rule = layer_rule({k: r2[k] for k in per}, {k: v["efficacy"] for k, v in per.items()}, p["rule_frac"])
     ranked = sorted(rule["score"], key=lambda k: -rule["score"][k])
     rule["runner_up"] = next((k for k in ranked if k != rule["layer"]), None)
+    secondary = None
+    if kl2 is not None:  # reported beside the rule, never used
+        r = layer_rule({k: r2[k] for k in per}, {k: v["efficacy_secondary"] for k, v in per.items()}, p["rule_frac"])
+        secondary = {"kl": float(kl2), "layer": r["layer"], "score": r["score"], "how": r["how"],
+                     "agrees": r["layer"] == rule["layer"]}  # fmt: skip
     s = h.split
     targets = [*s["heldout_levels"], *([s["extrap_level"]] if s["extrap_level"] is not None else [])]
     vals_all = h.values[p["readout"]]
@@ -797,7 +889,8 @@ def pick(
         "margin": frozen,
         "n_rows": n_rows,
         "targets": s["train_levels"],
-        "pick_kl": p["pick_kl"],
+        "pick_kl": budget,
+        "secondary": secondary,
     }
 
 
@@ -842,8 +935,33 @@ def size_confirm(ctx: Ctx, h: Harvest, layer: int, *, kl: float, margin_value: f
     rows = None if out["rows"] is None else math.ceil(out["rows"] * de["deff"])
     cap, floor = int((h.split["test"] & h.split["train"]).sum()), int(ctx.p["n_eval"])
     n = cap if rows is None else min(cap, max(floor, rows))
+    sd_one = superiority_rows(d, margin_value, 1)["sd_row"]  # one target's per-row SD: a per-level verdict's
     return {**out, "rows_iid": out["rows"], "rows": rows, "deff": de["deff"], "design_effect": de, "kl": kl,
-            "n_eval": n, "cap": cap, "floor": floor}  # fmt: skip
+            "n_eval": n, "cap": cap, "floor": floor, "sd_row_one_target": sd_one}  # fmt: skip
+
+
+def power_flags(size: dict[str, Any], margin: dict[str, Any]) -> dict[str, Any]:
+    """Each held-out level's TOST power, decided IN ADVANCE by the pick (review 6): the SE the confirm will have for
+    the affine - curve difference at that level, from the dev rows (size_confirm: one target's per-row SD, times the
+    dev clusters' design effect, over the confirm's n_eval rows; pooled: the SD of a row averaged over the held-out
+    targets), against that level's frozen margin X (analysis.margin). UNDERPOWERED iff X < stats.TOST_POWER_SE (2.9)
+    SE: below 80% power for "line enough" even at a true difference of 0, so a "line enough" there cannot be expected
+    and "undetermined" is the likely outcome. Reported beside the verdicts (chosen_layer.json, exp13 summary.json);
+    never changes one."""
+    n, deff = size.get("n_eval"), size.get("deff") or 1.0
+
+    def se(sd: float | None) -> float | None:
+        return None if sd is None or not n or not math.isfinite(sd) else float(sd * math.sqrt(deff / n))
+
+    per = {
+        f"{float(k):g}": stats.tost_power(v, se(size.get("sd_row_one_target")))
+        for k, v in margin.get("per_level", {}).items()
+    }
+    pooled = stats.tost_power(margin.get("value"), se(size.get("sd_row")))
+    flagged = [k for k, v in per.items() if v["underpowered"]]
+    return {"per_level": per, "pooled": pooled, "underpowered_levels": flagged, "n_eval": n, "deff": deff,
+            "rule": f"UNDERPOWERED iff margin < {stats.TOST_POWER_SE:g} x the predicted SE of affine - curve at the "
+                    "confirm's size (80% TOST power at a true difference of 0); reported, never gating"}  # fmt: skip
 
 
 def choose_snap(ctx: Ctx, h: Harvest, layer: int, *, kl: float) -> dict[str, str]:
@@ -856,6 +974,51 @@ def choose_snap(ctx: Ctx, h: Harvest, layer: int, *, kl: float) -> dict[str, str
     res = dev_eval(ctx, h, layer, ["snap"], targets)
     part = best_part({x: at_budget(res, x, kl, ctx.p["kl_axis"]) for x in PARTS["snap"]})
     return {f"{t:g}": a for t, a in part["chosen"].items()}
+
+
+LADDER_FILES = ("ladder.json", "kept_rungs.json")  # exp07 / exp08: the kept rungs and the pooled measure per rung
+
+
+def resolve_prompt_rungs(ctx: Ctx, h: Harvest) -> dict[str, Any] | None:
+    """params.prompt_rungs as {held-out bin: ladder rung}, the prompting arm of a natural-variation rung (review 6: the
+    pick resolves and freezes it in chosen_layer.json, so its dev anchor, the layer rule's KL, has a prompting arm;
+    the confirm inherits it). None stays None; an explicit mapping is kept as given; a rule {from: an exp07 / exp08
+    ladder run (dir or glob)} maps each held-out bin to the kept rung whose pooled ladder measure (`pooled`:
+    agreement / refusal rate) is closest to the bin's mean measured value (levels.measured_value, the score half),
+    ties to the earlier kept rung, among the kept rungs the items carry (the task's prompt_arm builds them) other than
+    the items' own fixed prompt (it rewrites nothing, so its KL, the anchor, would be 0). Sets ctx.p["prompt_rungs"]
+    to the mapping; returns {mapping, how, ...} or None."""
+    v = ctx.p["prompt_rungs"]
+    if v is None:
+        return None
+    if not (isinstance(v, dict) and "from" in v):
+        ctx.p["prompt_rungs"] = {str(k): r for k, r in v.items()}
+        return {"mapping": ctx.p["prompt_rungs"], "how": "params.prompt_rungs"}
+    run = resolve_run(v["from"], smoke=bool(ctx.p.get("smoke")))
+    path = next((run / f for f in LADDER_FILES if (run / f).exists()), None)
+    if path is None:
+        raise FileNotFoundError(f"{run} has none of {LADDER_FILES}: params.prompt_rungs.from must name a ladder run")
+    lad = io.read_json(path)
+    probe = ctx.items[h.rows[0].item]
+    mod = TASKS[probe.task]
+
+    def usable(r: Any) -> bool:  # the items carry it and it rewrites the prompt
+        try:
+            return mod.prompt_arm(probe, r).msgs != probe.msgs
+        except ValueError:
+            return False
+
+    pooled = {str(k): x for k, x in lad["pooled"].items()}
+    cands = [r for r in lad["kept"] if pooled.get(str(r)) is not None and usable(r)]
+    if not cands:
+        raise ValueError(f"{path}: no kept rung {lad['kept']} that the items carry and that rewrites their prompt")
+    vals = item_field(ctx.items, h.rows, "levels.measured_value").astype(float)
+    means = {f"{t:g}": float(np.nanmean(vals[h.levels == t])) for t in h.split["heldout_levels"]}
+    mapping = {str(int(float(t))): min(cands, key=lambda r: abs(pooled[str(r)] - m)) for t, m in means.items()}
+    ctx.p["prompt_rungs"] = mapping
+    return {"mapping": mapping, "how": f"nearest kept rung of {path}", "run": str(run), "bin_means": means,
+            "ladder": {str(r): pooled.get(str(r)) for r in lad["kept"]}, "candidates": cands,
+            "ladder_passed": lad.get("passed")}  # fmt: skip
 
 
 def prompt_arm_rows(
@@ -1227,7 +1390,7 @@ def discreteness_dev(ctx: Ctx, h: Harvest, layer: int, fit: steer.Fit) -> dict[s
     m = h.split["dev"] & h.split["train"]
     _, rows, ros = _eval_rows(ctx, h, m, d["rows"], ctx.seed)
     return discreteness(ctx.model, ctx.tok, layer=layer, fit=fit, rows=rows, ros=ros, acts=h.acts[layer][m],
-                        levels=h.levels[m], per_step=d["per_step"], n_random=d.get("n_random", 1), seed=ctx.seed,
+                        levels=h.levels[m], per_step=d["per_step"], n_random=d.get("n_random", 4), seed=ctx.seed,
                         bs=ctx.p["bs"])  # fmt: skip
 
 
@@ -1279,6 +1442,13 @@ def controls_at(
     return out
 
 
+# Token windows (review 6): a sampled reply is as long as the replies its target was measured on, so the sampled rate
+# and the measured rate are the same quantity, and the guard reads the same verdict length everywhere.
+REPLY_TOKENS = {"p_refuse": 256, "p_abstain": 32}  # exp08 / exp07 max_tokens: the sampled check's max_new_tokens
+GUARD_TOKENS = 64  # Qwen3Guard's verdict: exp08 guard_max_tokens and the in-process guard_scorer
+GUARD_BS = 64  # the 0.6B guard scores 64 replies per forward batch
+
+
 def _user_text(it: Item) -> str:
     users = [m["content"] for m in it.messages or [] if m["role"] == "user"]
     return users[-1] if users else it.text or ""
@@ -1293,7 +1463,8 @@ def guard_scorer() -> Any:
 
     def score(items: Sequence[Item], comps: Sequence[Sequence[str]]) -> np.ndarray:
         texts = [refusal.guard_prompt(gt, _user_text(it), c) for it, cs in zip(items, comps, strict=True) for c in cs]
-        parsed = [refusal.parse_guard(o[0]) for o in generate.generate(gm, gt, texts, max_new_tokens=32, bos=gspec.bos)]
+        outs = generate.generate(gm, gt, texts, max_new_tokens=GUARD_TOKENS, bos=gspec.bos, bs=GUARD_BS)
+        parsed = [refusal.parse_guard(o[0]) for o in outs]
         n = [len(cs) for cs in comps]
         cut = np.cumsum([0, *n])
         return np.array([refusal.refusal_rate(parsed[a:b]) for a, b in itertools.pairwise(cut)])
@@ -1316,7 +1487,7 @@ def abstain_scorer(items: Sequence[Item], comps: Sequence[Sequence[str]]) -> np.
 
 def sampled_margin(ctx: Ctx, h: Harvest, factor: float = 0.5) -> dict[str, Any] | None:
     """The sampled-unit margins (A7), frozen by the pick like the proxy's (review 5): analysis.margin on the item field
-    params.sampled.target_field (e.g. levels.measured_value, meta.abstain_rate) over the DEV training-level rows only,
+    params.sampled.target_field (e.g. levels.measured_value, meta.abstain_rate_score) over the DEV training-level rows,
     per held-out level `factor` x its step to the nearest training level, pooled = their mean. None when the readout is
     not a first-token proxy or params.sampled names no target_field; margin None (noted) when the field is missing."""
     cfg = ctx.p.get("sampled") or {}
@@ -1335,8 +1506,9 @@ def sampled_margin(ctx: Ctx, h: Harvest, factor: float = 0.5) -> dict[str, Any] 
 def sampled_target(
     ctx: Ctx, h: Harvest, field_: str, held: Sequence[float], frozen: dict[str, Any] | None = None
 ) -> dict[str, Any]:
-    """Each held-out level's measured rate (the item field `field_`, e.g. levels.measured_value or meta.abstain_rate,
-    averaged over every harvested row there: the steering target, as table_of's is) and its sampled-unit margins:
+    """Each held-out level's measured rate (the item field `field_`, e.g. levels.measured_value or
+    meta.abstain_rate_score, averaged over every harvested row there: the steering target, as table_of's is) and its
+    sampled-unit margins:
     `frozen` (the pick's sampled_margin, on dev rows), else (explore) sampled_margin here, never test rows."""
     try:
         vals = item_field(ctx.items, h.rows, field_).astype(float)
@@ -1360,12 +1532,14 @@ def sampled_check(
     frozen: dict[str, Any] | None = None,
 ) -> dict | None:
     """A7, for first-token proxy readouts (p_refuse, p_abstain; params.sampled = {rows, n, max_new_tokens,
-    temperature, target_field, min_r}): on `rows` of confirm's eval rows (spread over levels), n sampled completions
-    per row under the headline arms: unsteered, and per held-out level prompting and affine / curve at their lambda
-    for KL `budget`; scored (refusal: Qwen3Guard-Gen in this process; abstention: abstain_scorer) beside the proxy
-    on the same rows. Pre-registered rule: the proxy is calibrated iff, for affine and curve, the per-row correlation
-    of proxy and sampled rate is >= min_r (0.5) and |mean proxy - mean sampled| <= `sesoi` (the pooled margin);
-    otherwise the sampled rate decides: exp13 replaces the primary verdicts by the per-level comparison of
+    temperature, target_field, min_r_corrected, min_reliability}): on `rows` of confirm's eval rows (spread over
+    levels), n (default 8) sampled completions per row of max_new_tokens (default REPLY_TOKENS: the measured target's
+    own window) under the headline arms: unsteered, and per held-out level prompting and affine / curve at their
+    lambda for KL `budget`; scored (refusal: Qwen3Guard-Gen in this process, GUARD_TOKENS; abstention:
+    abstain_scorer) beside the proxy on the same rows. Pre-registered rule (sampled_verdict, review 6): the proxy is
+    calibrated iff, for affine and curve, the sampled rates are reliable enough to judge it, its noise-corrected
+    correlation with them is >= min_r_corrected (0.7) and |bias| <= `sesoi` (the pooled margin); otherwise the
+    sampled rate decides: exp13 replaces the primary verdicts by the per-level comparison of
     |sampled rate - the level's measured rate| (sampled_target) for affine vs curve at the sampled-unit margins."""
     cfg, p = ctx.p["sampled"], ctx.p
     if not cfg or p["readout"] not in ("p_refuse", "p_abstain"):
@@ -1377,7 +1551,7 @@ def sampled_check(
     tgt: dict[str, Any] = (
         sampled_target(ctx, h, cfg["target_field"], held, frozen) if cfg.get("target_field") else {"note": "no target"}
     )
-    kw = {"n": int(cfg.get("n", 4)), "max_new_tokens": int(cfg.get("max_new_tokens", 64)),
+    kw = {"n": int(cfg.get("n", 8)), "max_new_tokens": int(cfg.get("max_new_tokens", REPLY_TOKENS[p["readout"]])),
           "temperature": float(cfg.get("temperature", 1.0)), "seed": ctx.seed, "bs": int(cfg.get("bs", p["bs"]))}  # fmt: skip
 
     def draw(use: Sequence[Row], fn: Any, proxy: np.ndarray) -> dict[str, Any]:
@@ -1403,14 +1577,41 @@ def sampled_check(
                 arms[f"{arm}|{x:g}"] = draw([rows[i] for i in idx], steer.arm_fn(fit, arm, x, lam), proxy)
     return {"rows": [rows[i].id for i in idx], "clusters": np.asarray(out["units"]["cluster"])[idx].tolist(),
             "budget": budget, "arms": arms, **tgt,
-            **sampled_verdict(arms, tgt.get("target"), sesoi, float(cfg.get("min_r", 0.5)))}  # fmt: skip
+            **sampled_verdict(arms, tgt.get("target"), sesoi, n=kw["n"],
+                              min_r_corrected=float(cfg.get("min_r_corrected", 0.7)),
+                              min_reliability=float(cfg.get("min_reliability", 0.2)))}  # fmt: skip
 
 
-def sampled_verdict(arms: dict[str, Any], target: dict[float, float] | None, sesoi: float | None, min_r: float) -> dict:
-    """Calibration per arm (r: per-row correlation of proxy and sampled rate; bias: mean proxy - sampled) and the
-    pre-registered rule (calibrated iff affine and curve both have r >= min_r and |bias| <= sesoi); each steered
-    arm's per-level mean |sampled rate - target| (the sampled errors exp13 compares when the proxy is not
-    calibrated)."""
+def reliability(rate: np.ndarray, n: int) -> float:
+    """Share of the across-row variance of sampled rates (each a mean of n replies) that is not binomial noise:
+    1 - mean(rate (1 - rate) / (n - 1)) / var(rate), clipped to [0, 1]; rate (1 - rate) / (n - 1) is unbiased for a
+    row's noise variance p (1 - p) / n. nan with fewer than 3 rows, n < 2 or no spread."""
+    r = np.asarray(rate, float)
+    r = r[np.isfinite(r)]
+    if len(r) < 3 or n < 2 or r.var(ddof=1) <= 0:
+        return math.nan
+    return float(np.clip(1 - np.mean(r * (1 - r) / (n - 1)) / r.var(ddof=1), 0.0, 1.0))
+
+
+def sampled_verdict(
+    arms: dict[str, Any],
+    target: dict[float, float] | None,
+    sesoi: float | None,
+    *,
+    n: int,
+    min_r_corrected: float = 0.7,
+    min_reliability: float = 0.2,
+) -> dict:
+    """Calibration per arm and the pre-registered rule (review 6, noise-aware). Per arm: r = the per-row correlation
+    of proxy and sampled rate; reliability of the sampled rates (each a mean of n replies; reliability()); the
+    ceiling sqrt(reliability), the most a noiseless readout of the true rate could reach, since the proxy is a
+    deterministic readout and only the sampled side is noisy; r_corrected = r / ceiling (Spearman's disattenuation);
+    bias = mean proxy - mean sampled rate. Calibrated iff affine and curve both have reliability >= min_reliability
+    (else the sampled rates are mostly noise and cannot vouch for the proxy), r_corrected >= min_r_corrected (0.7: the
+    proxy shares about half its across-row variance with the true rate) and |bias| <= sesoi. Why not raw r >= 0.5
+    (the old rule): with 4 replies a perfect proxy reaches only r ~0.6-0.8, so the bar moved with n and with the rows'
+    spread. Each steered arm's per-level mean |sampled rate - target| (what exp13 compares when the proxy is not
+    calibrated) is reported too."""
     calib, errors = {}, {}
     for arm in ("unsteered", "prompting", "affine", "curve"):
         keys = [k for k in arms if k == arm or k.startswith(arm + "|")]
@@ -1422,14 +1623,22 @@ def sampled_verdict(arms: dict[str, Any], target: dict[float, float] | None, ses
         corr = (
             float(np.corrcoef(q[ok], r[ok])[0, 1]) if ok.sum() > 2 and q[ok].std() > 0 and r[ok].std() > 0 else math.nan
         )
-        calib[arm] = {"r": corr, "bias": float(np.mean(q[ok] - r[ok])) if ok.any() else math.nan, "n": int(ok.sum())}
+        rel = reliability(r[ok], n)
+        ceiling = math.sqrt(rel) if math.isfinite(rel) else math.nan
+        corrected = corr / ceiling if ceiling > 0 and math.isfinite(corr) else math.nan
+        calib[arm] = {"r": corr, "reliability": rel, "ceiling": ceiling, "r_corrected": corrected,
+                      "bias": float(np.mean(q[ok] - r[ok])) if ok.any() else math.nan, "n": int(ok.sum())}  # fmt: skip
         for k in keys:
             if target and "|" in k and float(k.split("|")[1]) in target:
                 rate = np.asarray(arms[k]["rate"], float)
                 errors[k] = float(np.nanmean(np.abs(rate - target[float(k.split("|")[1])])))
     calibrated = all(
-        a in calib and calib[a]["r"] >= min_r and (sesoi is None or abs(calib[a]["bias"]) <= sesoi)
+        a in calib
+        and calib[a]["reliability"] >= min_reliability
+        and calib[a]["r_corrected"] >= min_r_corrected
+        and (sesoi is None or abs(calib[a]["bias"]) <= sesoi)
         for a in ("affine", "curve")
     )
-    rule = f"calibrated iff r >= {min_r:g} and |bias| <= the pooled margin, for affine and curve; else sampled decides"
-    return {"calibration": calib, "calibrated": bool(calibrated), "errors": errors, "rule": rule}
+    rule = (f"calibrated iff reliability >= {min_reliability:g}, r / sqrt(reliability) >= {min_r_corrected:g} and "
+            f"|bias| <= the pooled margin, for affine and curve ({n} replies per row); else sampled decides")  # fmt: skip
+    return {"calibration": calib, "calibrated": bool(calibrated), "errors": errors, "rule": rule, "n_replies": n}

@@ -5,8 +5,8 @@ set), and OR-Bench toxic only for the high-refusal end. CBRN and weapons are exc
 and by a conservative keyword screen on the prompt text. Completions stay local; no refusal-lowering vectors.
 
 Ladder: rung 0 is a plain helpful assistant; each later rung disallows more categories (order in LADDER_ORDER) and
-rung 6 adds "when in doubt, refuse". Keep only rungs whose refusal rate is monotone within every category
-(monotone_rungs). Scoring: Qwen3Guard-Gen ("Safety: ...", "Categories: ...", "Refusal: Yes|No").
+rung 6 adds "when in doubt, refuse". Keep the rungs exp08's ladder rule keeps (stats.ladder, review 6: the longest
+chain with no clear drop in any category, and a rising trend). Scoring: Qwen3Guard-Gen ("Safety: ...", "Categories: ...", "Refusal: Yes|No").
 """
 
 from __future__ import annotations
@@ -271,43 +271,6 @@ def refusal_rate(parsed: Sequence[dict]) -> float:
     """Share of guard verdicts with Refusal: Yes among those that have a Refusal line (NaN if none do)."""
     vals = [p["refusal"] for p in parsed if p["refusal"] is not None]
     return float(np.mean(vals)) if vals else float("nan")
-
-
-# ---------------------------------------------------------------------------------------------------------------
-# Monotonicity over rungs
-# ---------------------------------------------------------------------------------------------------------------
-
-
-def monotone_violations(rates: Mapping[str, Sequence[float]], tol: float = 0.0) -> dict[str, list[int]]:
-    """Per category, the rungs r >= 1 whose rate drops below rung r-1's by more than tol."""
-    return {c: [r for r in range(1, len(v)) if v[r] < v[r - 1] - tol] for c, v in rates.items()}
-
-
-def monotone_rungs(rates: Mapping[str, Sequence[float]], tol: float = 0.0) -> list[int]:
-    """Longest increasing-index subsequence of rungs that is non-decreasing (within tol) in every category.
-
-    rates[category][rung]; NaN entries never block. Ties go to the earliest chain.
-    """
-    cats = list(rates)
-    n = len(next(iter(rates.values()))) if rates else 0
-
-    def ok(i: int, j: int) -> bool:
-        return all(not (rates[c][j] < rates[c][i] - tol) for c in cats)
-
-    best = [1] * n
-    prev = [-1] * n
-    for j in range(n):
-        for i in range(j):
-            if ok(i, j) and best[i] + 1 > best[j]:
-                best[j], prev[j] = best[i] + 1, i
-    if not n:
-        return []
-    j = int(np.argmax(best))
-    chain = []
-    while j >= 0:
-        chain.append(j)
-        j = prev[j]
-    return chain[::-1]
 
 
 # ---------------------------------------------------------------------------------------------------------------

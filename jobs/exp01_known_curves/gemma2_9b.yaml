@@ -54,7 +54,7 @@ sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
   among the 6 layers >= 15 (linepos; months: all) with the highest dev CV R^2: the earliest within 90% of the max of
-  R^2 x the better of the affine and curve efficacy at 0.05 nats of KL on the task rows
+  R^2 x the better of the affine and curve efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of KL on the task rows
 pilot_history: []
 deviations: []
 params:
@@ -67,10 +67,11 @@ params:
   cache_dir: data/raw
   layers: all
   workers: 12
-  n_null_sweep: 200
+  n_null_sweep: 700  # review 6: >= 700 null draws, so the sweep's 95th percentile is stable
   n_null: 1000
   n_candidates: 6
-  pick_kl: 0.05
+  pick_kl: anchor  # review 6: the dev anchor (the prompting arm's KL on dev rows), else 0.2 nats
+  pick_kl_secondary: 0.05  # the rule re-read at 0.05 nats: reported, never used
   kl_axis: task
   planted: [even, log, arc]
   tasks:

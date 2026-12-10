@@ -1,10 +1,13 @@
-"""exp07: confidence gate. Is the 7-rung context ladder monotone in measured sample agreement?
+"""exp07: confidence gate. Does measured sample agreement fall along the 7-rung context ladder?
 
 20 samples per item per ladder rung (abstain format, a subset of TriviaQA / PopQA / NQ-Swap records) through vLLM
 (curveline.sample: prompts rendered by chat.render, prefix caching off). Per item: agreement, entropy, abstention and
 correctness (confidence.agreement), and the share giving the context's answer where a rung plants one. Per rung:
-where it lands (agreement x correctness), the measured order, and the longest chain of rungs that is non-increasing in
-agreement within every source (tasks.refusal.monotone_rungs on -agreement) -> ladder.json.
+where it lands (agreement x correctness), the measured order, and the ladder rule (review 6, stats.ladder: one cluster
+bootstrap over records within sources): kept = the longest chain of rungs (nominal order, filler excluded) with no
+clear rise in agreement (no adjacent kept step whose 95% interval lies wholly above 0, in any source or pooled);
+trend = the slope of pooled agreement on rung position over every rung has its 95% interval wholly below 0 ->
+ladder.json (kept, trend_ok, slope, steps, reversals, pooled means for the prompting arm's rungs).
 
 Writes items.jsonl, main_requests.jsonl, main_samples.jsonl (completions: local only), per_item.jsonl, ladder.json,
 summary.json, agreement_by_rung.html/.json, gate_note.md.
@@ -15,36 +18,40 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
-from curveline import analysis, io, pipeline, plotting, report, sample
+from curveline import analysis, io, pipeline, plotting, report, sample, stats
 from curveline.run import JobSpec, get_logger
 from curveline.tasks import confidence
-from curveline.tasks.base import bin_counts, write_items
-from curveline.tasks.refusal import monotone_rungs, monotone_violations
+from curveline.tasks.base import bin_counts, halves, write_items
 
 DEFAULTS: dict[str, Any] = {
     "task_params": {},  # confidence.gate_items params: paths, n_per_source, rungs
-    "n_samples": 20,
+    "n_samples": 20,  # the measure specs draw 40: 20 bin each item, the other 20 score it (review 6)
     "temperature": 1.0,
-    "max_tokens": 32,
+    "max_tokens": pipeline.REPLY_TOKENS["p_abstain"],  # review 6: the sampled check's reply window too (32)
     "max_model_len": 8192,
     "confident": 0.8,  # agreement at or above this counts as confident
-    "tol": 0.02,  # monotonicity tolerance in agreement
     "min_rungs": 5,  # gate: at least this many rungs kept
     "min_spread": 0.3,  # gate: agreement range over the kept rungs
     "n_boot": 10_000,
     "occupancy_bins": [i / 10 for i in range(11)],  # per-item histograms (how many items reach the middle bins)
 }
-SMOKE: dict[str, Any] = {"n_samples": 3, "n_boot": 200, "task_params": {"n_per_source": 2}}
+SMOKE: dict[str, Any] = {"n_samples": 4, "n_boot": 200, "task_params": {"n_per_source": 2}}
 CONTEXT_RUNGS = ("weak_incorrect", "misleading", "substituted")  # the context plants a wrong answer
+HALF_KEYS = ("agreement", "abstain_rate", "correct_rate", "modal_correct", "n_committed", "n_samples")
 
 
 def item_row(it: Any, samples: list[str]) -> dict[str, Any]:
     """Per-item statistics (confidence.agreement: agreement among committed answers, abstain_rate, modal_correct,
-    n_samples, modal_answer), strata source and category (= answer type), and the context-answer share where the
-    rung plants a wrong answer."""
+    n_samples, modal_answer) over every sample, the same HALF_KEYS over each half (tasks.base.halves, review 6:
+    <key>_bin from the even samples assigns the harvest's level, <key>_score from the odd ones is the level's measured
+    target, so binning noise does not pull the target toward the mean), strata source and category (= answer type),
+    and the context-answer share where the rung plants a wrong answer."""
     g, m = it.gold, it.meta
+    half: dict[str, Any] = {}
+    for name, part in zip(("bin", "score"), halves(samples), strict=True):
+        if part:
+            a = confidence.agreement(part, g["aliases"])
+            half |= {f"{k}_{name}": a[k] for k in HALF_KEYS}
     row = {
         "id": it.id,
         "template": it.template,
@@ -56,10 +63,24 @@ def item_row(it: Any, samples: list[str]) -> dict[str, Any]:
         "control": m["control"],
         "pop_bin": m.get("pop_bin"),
         **confidence.agreement(samples, g["aliases"]),
+        **half,
     }
     if m["rung_name"] in CONTEXT_RUNGS and g.get("context_answer"):
         row["context_rate"] = confidence.context_rate(samples, g["context_answer"])
     return row
+
+
+def ladder_rule(rows: list[dict], ladder: list[str], n_boot: int, seed: int) -> dict[str, Any]:
+    """stats.ladder on per-item agreement (items with >= 2 committed samples) along the nominal rungs `ladder`:
+    agreement is pre-registered to FALL along it (sign -1); records are the clusters, sources the strata and the
+    groups every step is checked in."""
+    pos = {r: i for i, r in enumerate(ladder)}
+    use = [x for x in rows if x["rung_name"] in pos and x["agreement"] is not None]
+    if not use:
+        raise ValueError("no item has an agreement (>= 2 committed samples) on a ladder rung")
+    return stats.ladder([x["agreement"] for x in use], [pos[x["rung_name"]] for x in use],
+                        [x["template"] for x in use], [x["source"] for x in use], sign=-1, n_rungs=len(ladder),
+                        n_boot=n_boot, seed=seed)  # fmt: skip
 
 
 def rung_stats(rows: list[dict], confident: float, n_boot: int, seed: int) -> dict[str, Any]:
@@ -138,22 +159,14 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     }
     ladder = [r for r in names if r != "filler"]  # filler is the control for distractors (same rung index)
     sources = sorted({x["source"] for x in rows})
-    by_source: dict[str, list[float]] = {}
-    for s in sources:
-        means = []
-        for r in ladder:
-            vals = [
-                x["agreement"] for x in rows if x["source"] == s and x["rung_name"] == r and x["agreement"] is not None
-            ]
-            means.append(-float(np.mean(vals)) if vals else float("nan"))  # monotone_rungs wants non-decreasing
-        by_source[s] = means
-    kept_idx = monotone_rungs(by_source, p["tol"])
-    kept = [ladder[i] for i in kept_idx]
+    rule = ladder_rule(rows, ladder, p["n_boot"], seed)
+    by_source = {s: [float("nan") if v is None else v for v in rule["means"][s]] for s in sources}
+    kept = [ladder[i] for i in rule["kept"]]
     pooled = {r: per_rung[r]["agreement"]["mean"] for r in ladder}
     kept_means = [pooled[r] for r in kept if pooled[r] is not None]
     spread = (max(kept_means) - min(kept_means)) if kept_means else 0.0
-    passed = len(kept) >= p["min_rungs"] and spread >= p["min_spread"]
-    violations = {s: [ladder[i] for i in v] for s, v in monotone_violations(by_source, p["tol"]).items()}
+    passed = len(kept) >= p["min_rungs"] and spread >= p["min_spread"] and rule["trend_ok"]
+    violations = {s: [ladder[i] for i in v] for s, v in rule["reversals"].items()}
 
     # Filler control: distractors vs length-matched filler, paired by record.
     pairs = {}
@@ -167,12 +180,18 @@ def main(spec: JobSpec, run_dir: Path) -> None:
 
     ladder_json = {
         "rungs": ladder,
+        "measure": "agreement",
         "measured_order": sorted(ladder, key=lambda r: -(pooled[r] if pooled[r] is not None else -1)),
         "kept": kept,
-        "agreement_by_source": {s: [-v for v in vals] for s, vals in by_source.items()},
-        "violations": violations,
+        "pooled": pooled,  # mean agreement per rung: pipeline.prompt_rungs maps held-out bins to the nearest kept rung
+        "agreement_by_source": by_source,
+        "violations": violations,  # clear reversals: rungs whose step from the previous one rises wholly above 0
+        "trend_ok": rule["trend_ok"],
+        "slope": rule["slope"],
+        "slope_kept": rule["slope_kept"],
+        "steps": rule["steps"],
         "spread_over_kept": spread,
-        "tol": p["tol"],
+        "rule": "review 6: stats.ladder (sign -1); passed = kept >= min_rungs, spread >= min_spread, trend_ok",
         "passed": passed,
     }
     io.write_json(run_dir / "ladder.json", ladder_json)
@@ -185,8 +204,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         note="per_item.jsonl; bars: 95% cluster-bootstrap CI over records",
     )
     for s in sources:
-        ys = [-v for v in by_source[s]]
-        fig.add_scatter(x=ladder, y=ys, name=s, mode="lines+markers")
+        fig.add_scatter(x=ladder, y=by_source[s], name=s, mode="lines+markers")
     fig.add_scatter(
         x=names,
         y=[per_rung[r]["agreement"]["mean"] for r in names],
@@ -232,9 +250,11 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             report.fmt(summary["filler_minus_distractors"]),
         )
     )
+    sl = rule["slope"]
     outcome = (
         f"kept rungs {kept} (need >= {p['min_rungs']}), agreement spread {spread:.3f} (need >= "
-        f"{p['min_spread']}) -> {'PASS' if passed else 'FAIL'}"
+        f"{p['min_spread']}), slope on rung {report.fmt(sl)} (need its 95% CI below 0: {rule['trend_ok']}) -> "
+        f"{'PASS' if passed else 'FAIL'}"
     )
     (run_dir / "gate_note.md").write_text(
         report.gate_note(

@@ -4,7 +4,7 @@ model: gemma-4-31b-it
 confirmatory: false
 gpu_gb: 0
 question: >-
-  At which layers of Gemma-4-31B-it is measured refusal firmness: quantile bins of the guard-scored refusal rate over 20 samples under one fixed system prompt readable, and is its level code a line or curved there, against the line-null, the linear-score null and within strata / with reweighted centroids?
+  At which layers of Gemma-4-31B-it is measured refusal firmness: quantile bins of the guard-scored refusal rate over 20 of 40 samples (the other 20 score the level) under one fixed system prompt readable, and is its level code a line or curved there, against the line-null, the linear-score null and within strata / with reweighted centroids?
 why_it_matters: >-
   The candidate layers feed the pick's layer rule (exp12), and a curved code is the precondition for the curve arm to beat the one-direction arm at held-out levels; a decodable but straight code predicts "line enough".
 hypotheses:
@@ -21,14 +21,14 @@ decision_rule: >-
   with 1000 null draws: "curved" iff geometry.analyse's verdict is "curved" (kappa beats the line-null and the
   linear-score null at alpha 0.05) AND, for every params.strata_geometry field, the verdict with
   stratum-reweighted centroids is also "curved" (summary.json curved_after_strata); within-stratum verdicts are reported;
-  "line" iff its verdict is "line", else "unresolved" / "no structure". The full sweep (200 draws) is exploratory;
+  "line" iff its verdict is "line", else "unresolved" / "no structure". The full sweep (700 draws) is exploratory;
   Benjamini-Hochberg at FDR 0.1 over its layers names the exploratory discoveries (sweep_bh).
 controls:
   - "line-null and linear-score null for kappa, 1000 draws at the candidates; spike whitener on neutral prompts only"
   - "kappa without each end level (line + hinge rival)"
   - "composition (C6): kappa within each stratum and with stratum-reweighted centroids; the nuisance-ladder floor is dropped (review 3: a paired ladder of bland prefixes sits at kappa 0.78-0.80 whatever the model does)"
 n:
-  n_null_sweep: 200
+  n_null_sweep: 700  # review 6: >= 700 null draws, so the sweep's 95th percentile is stable
   n_null: 1000
   candidates: 6
 seeds: [0]
@@ -36,7 +36,7 @@ sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
-  affine and curve arms' contrast efficacy at 0.05 nats of next-token KL on the task rows; runner-up reported
+  affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported
 pilot_history: []
 deviations: []
 params:
@@ -44,7 +44,7 @@ params:
   cluster_by: template
   whiten: true
   workers: 12
-  n_null_sweep: 200
+  n_null_sweep: 700
   n_boot_sweep: 200
   n_null: 1000
   n_boot_geometry: 1000

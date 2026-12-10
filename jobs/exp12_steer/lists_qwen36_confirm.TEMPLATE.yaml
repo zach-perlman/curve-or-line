@@ -25,7 +25,7 @@ controls:
   - edit-scope variant (params.scope, B2) - affine, curve and oracle at layers L..L+4 on the last 3 tokens
   - the patch test - sufficiency (gating) on every eval row - affine + off-line swap vs affine alone, against norm-matched random steps inside and outside the top PCs; floor = half the pooled margin (PROPOSED); necessity (descriptive) on held-out-level test rows, the real target prompts
   - QA top-1 accuracy (100 held-out prompts) and KL on neutral prompts beside the task KL
-  - Spokes-style discreteness on dev rows in the model's dtype (arc-length grid, span form, Hellinger over the readout's labels + other, random-orthogonal control, occupancy; pre-registered "discrete-like" criterion with PROPOSED thresholds (a sensitivity minimum near >= 75% of the interior knots, contrast >= 2 and >= 2x the random control, occupancy RMS < 0.5 of the knot spacing); reported beside the curve verdicts, never gating)
+  - Spokes-style discreteness on dev rows in the model's dtype (arc-length grid, span form, Hellinger over the readout's labels + other, random-orthogonal control, occupancy; pre-registered "discrete-like" criterion with PROPOSED thresholds (a sensitivity minimum near >= 75% of the interior knots and that share >= 0.5 above the share at knots shifted by half a level (review 6), contrast >= 2 and >= 2x the random control (the median of 4 random-orthogonal directions, their spread reported), occupancy RMS < 0.5 of the knot spacing); reported beside the curve verdicts, never gating)
 n:
   test_rows: "from the pick (chosen_layer.json n_eval)"
   lambdas: 10
@@ -34,7 +34,7 @@ sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
-  affine and curve arms' contrast efficacy at 0.05 nats of next-token KL on the task rows; runner-up reported; frozen from steer_lists_qwen36_pick's chosen_layer.json
+  affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported; frozen from steer_lists_qwen36_pick's chosen_layer.json
 pilot_history: []
 deviations: []
 params:
@@ -58,7 +58,7 @@ params:
   scope: {layers: 5, back: 2}
   cluster: template
   strata: meta.kind
-  discreteness: {rows: 16, per_step: 4, n_random: 1}
+  discreteness: {rows: 16, per_step: 4, n_random: 4}  # review 6: the random control is the median of 4 directions
   n_examples: 8
   n_boot: 10000
   bs: 8

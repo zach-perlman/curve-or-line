@@ -4,7 +4,8 @@ Per task in params.tasks (months: month arithmetic read at the answer token, a W
 centroids at the final token, not Engels' input-month token), a circle; linepos: characters left in hard-wrapped prose,
 the Simplex / Gurnee character-count curve, a code check), with the same library functions exp10-13 use:
   harvest the layers -> dev CV R^2 per layer -> candidates (params.min_layer: none below it) -> layer rule on dev
-  items (the better of affine / curve efficacy at params.pick_kl) with the margins, in-between test and curve dimension
+  items (the better of affine / curve efficacy at the pick budget: the dev anchor, else 0.2 nats; review 6; 0.05 nats
+  reported as a secondary) with the margins, in-between test and curve dimension
   frozen there -> arms at held-out levels (params.arms; for linepos affine, curve and oracle only) -> the patch test
   (the off-line swap on top of the affine edit against norm-matched random steps) -> planted codes in the same real
   activations (rows permuted): an even and a log line (negative controls) and a mild arc (kappa params.arc_kappa: the
@@ -303,6 +304,8 @@ def run_task(name: str, ctx: pipeline.Ctx, items: list, tdir: Path, spec: JobSpe
         "summary": {
             "layer": layer,
             "rule": chosen["rule"],
+            "pick_kl": chosen["pick_kl"],  # the rule's KL: the dev anchor, else 0.2 nats (review 6)
+            "pick_secondary": chosen["secondary"],  # the rule at 0.05 nats: reported, never used
             "candidates": cands,
             "min_layer": p["min_layer"],
             "k": out["k"],

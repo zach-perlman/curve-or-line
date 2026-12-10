@@ -4,7 +4,7 @@ exp: exp10_harvest
 model: gemma-4-31b-it
 confirmatory: false
 question: >-
-  Under one fixed prompt (the "no context" rung in the abstain format ("say I don't know if unsure")), with items binned into up to 7 equal-count levels (bins under 30 items merged) by their measured 20-sample agreement among committed answers (abstentions counted apart), what do
+  Under one fixed prompt (the "no context" rung in the abstain format ("say I don't know if unsure")), with items binned into up to 6 equal-count levels (>= 60 items each; a thin end bin dropped, a thin interior bin merged) by their agreement among committed answers (abstentions counted apart) over 20 of 40 measured samples, the other 20 scoring the level, what do
   Gemma-4-31B-it's activations at the decision point look like at every layer?
 why_it_matters: >-
   The confidence geometry (exp11) is fitted on this natural variation; the prompt ladder only defines steering targets, so
@@ -12,8 +12,8 @@ why_it_matters: >-
   nulls and within strata (meta.source, category, and for confidence modal correctness) in exp11; the nuisance-ladder
   floor was dropped (review 3: a scale-free ratio on a paired ladder sits at 0.78-0.80 whatever the model does).
 decision_rule: >-
-  Usable iff at least 4 levels remain after merging (each has >= 30 items by construction;
-  summary.json per_level) and the leakage check passed; otherwise widen the item pool in a new spec before exp11.
+  Usable iff at least 4 levels remain after merging or dropping thin bins (each has >= 60 items by construction;
+  summary.json per_level; dropped bins in summary.json binning) and the leakage check passed; otherwise widen the item pool in a new spec before exp11.
 controls:
   - the ladder rungs' prompts of the same question ride along on each item (gold.ladder) for exp12's prompting arm;
     they are never harvested
@@ -46,10 +46,12 @@ params:
   bs: 8
   levels_from:
     run: results/exp07_confidence_gate/*_confidence_measure_gemma4_31b_it
-    key: agreement
-    quantiles: 7  # equal-count edges (pipeline.bin_edges); ties collapse
-    min_rows: 30  # thinner bins merge into their smaller neighbour
-    fields: [source, category, modal_correct, abstain_rate]  # per-item columns copied to meta: exp11 strata
+    key: agreement_bin  # review 6: the even half of the 40 samples assigns the level
+    score_key: agreement_score  # the odd half is the level's measured value (levels.measured_value)
+    quantiles: 6  # equal-count edges (pipeline.binning); ties collapse
+    min_rows: 60  # review 6: every level >= 60 items
+    edge: drop  # a thin bin at either end is dropped (reported: summary.json binning), a thin interior bin merged
+    fields: [source, category, modal_correct, abstain_rate, abstain_rate_score]  # meta: exp11 strata; the sampled target
   level_key: measured
   smoke_params:
     task_params: {n_per_source: 4}

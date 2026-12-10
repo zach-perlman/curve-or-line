@@ -111,6 +111,10 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert {"per_level", "in_between", "value"} <= set(chosen["margin"]) and chosen["k_pca"] >= 2
     assert set(chosen["margin"]["per_level"]) == {"1.0", "4.0"} and "runner_up" in chosen
     assert io.read_json(pk / "summary.json")["size_kl"]["how"].startswith("dev anchor")  # item 8: the dev-row anchor
+    # review 6: the layer rule's KL is the dev anchor too; the rule at 0.05 nats is reported beside it, never used
+    assert chosen["pick_kl"]["how"].startswith("dev anchor") and chosen["pick_kl"]["value"] > 0
+    assert chosen["secondary"]["kl"] == 0.05 and isinstance(chosen["secondary"]["agrees"], bool)
+    assert all("efficacy_secondary" in v for v in per.values())
     template = bjob("exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml", pick=str(pk))
     assert template.params["layer"] is None and template.params["stage"] == "confirm"
     steer_glob = load_spec(ROOT / "jobs" / "exp13_analyze" / "budget_qwen36_pilot.yaml").params["steer"]
@@ -144,6 +148,9 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert set(chosen["snap"].values()) <= {"snap_lo", "snap_hi"}
     size = chosen["sizing"]
     assert size["floor"] <= chosen["n_eval"] <= size["cap"] and cs["n_eval"] == chosen["n_eval"]  # params.n_eval null
+    power = chosen["power"]  # review 6: UNDERPOWERED in advance, margin < 2.9 predicted SEs at the confirm's size
+    assert set(power["per_level"]) == {"1", "4"} and cs["power"] == power and "2.9" in power["rule"]
+    assert all(v["underpowered"] is (v["ratio"] < 2.9) for v in power["per_level"].values() if v["ratio"] is not None)
     assert cs["bootstrap"]["cluster"] == "meta.base" and cs["discreteness"]["status"] == "ok"
     disc = io.read_json(c / "discreteness.json")
     assert disc["verdict"] in ("discrete-like", "continuous-like") and (c / "examples.html").exists()
@@ -164,6 +171,9 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     sup = s["rows_for_superiority"]["affine_vs_curve"]
     assert "note" in sup or (sup["margin"] == s["sesoi"] and sup["n_targets"] == 1)
     assert "shuffled_check" in s["heldout"]["by_budget"]["anchor"] and "label" in cmp["affine_vs_curve"]
+    up = s["underpowered"]  # the pick's advance flag, surfaced; the observed margin / SE beside it
+    assert up["advance"] == power["per_level"] and set(up["observed"]) == {"1"} and "k" in up["observed"]["1"]
+    assert "UNDERPOWERED in advance" in (a / "gate_note.md").read_text()
     html = (a / "explorer.html").read_text()
     assert "Steering frontier" in html and (a / "gate_note.md").read_text().startswith("# Gate note draft")
 
@@ -270,7 +280,9 @@ def test_exp07_confidence_gate(tmp_path, fake_models, monkeypatch):
     per = io.read_jsonl(out / "per_item.jsonl")
     assert all({"agreement", "abstain_rate", "modal_correct", "n_samples", "source", "category"} <= set(r) for r in per)
     samples = io.read_jsonl(out / "main_samples.jsonl")
-    assert len(samples) == s["n_items"] and all(len(r["samples"]) == 3 for r in samples)
+    assert len(samples) == s["n_items"] and all(len(r["samples"]) == 4 for r in samples)
+    assert all({"agreement_bin", "agreement_score", "abstain_rate_score", "n_samples_bin"} <= set(r) for r in per)
+    assert all(r["n_samples_bin"] == r["n_samples_score"] == 2 for r in per)  # review 6: even / odd halves
 
 
 def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch):
@@ -303,10 +315,13 @@ def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch)
     m = run(measure, tmp_path / "m")
     sm, per = io.read_json(m / "summary.json"), io.read_jsonl(m / "per_item.jsonl")  # refusal levels_from
     assert per and all(0 <= r["refusal_rate"] <= 1 for r in per if r["refusal_rate"] is not None)
-    assert all({"n_samples", "source", "category", "level"} <= set(r) and r["n_samples"] <= 3 for r in per)
+    assert all({"n_samples", "source", "category", "level"} <= set(r) and r["n_samples"] <= 4 for r in per)
+    assert all(r["n_samples_bin"] <= 2 and r["n_samples_score"] <= 2 for r in per)  # review 6: split halves
     edges = sm["levels"]["edges"]
-    rates = np.array([r["refusal_rate"] for r in per if r["refusal_rate"] is not None])
-    assert edges == pipeline.bin_edges(rates, {"quantiles": 3, "min_rows": 2}).tolist()  # the harvest's edges
+    rates = np.array([r["refusal_rate_bin"] for r in per if np.isfinite(r["refusal_rate_bin"])])  # the bin half
+    cfg = {"quantiles": 3, "min_rows": 2, "edge": "drop"}  # the spec's edge rule, merged under the override
+    assert edges == pipeline.bin_edges(rates, cfg).tolist()  # the harvest's edges
+    assert all(r["level"] == pipeline.level_of(r["refusal_rate_bin"], sm["levels"]["binning"]) for r in per)
     with (m / "handlabel.csv").open(newline="") as f:
         sheet = list(csv.DictReader(f))
     assert sheet and all(r["human_class"] == "" and r["level"] != "" for r in sheet)
@@ -333,7 +348,7 @@ def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch)
     assert (m / "LOCAL_ONLY.txt").exists() and (again / "LOCAL_ONLY.txt").exists()
     assert rg["n_labelled"] > 0 and rg["sensitivity"]["rate"] == 1.0 and rg["specificity"]["rate"] == 1.0
     assert ga["edges"] == edges and set(ga["levels"]) == {str(b) for b in range(len(edges) - 1)}
-    assert ga["pooled"]["partial_share"]["k"] == 1 and ga["levels_cfg"] == {"quantiles": 3, "min_rows": 2}
+    assert ga["pooled"]["partial_share"]["k"] == 1 and ga["levels_cfg"] == cfg
     for lv in ga["levels"].values():
         assert {"tp", "fp", "tn", "fn", "sensitivity", "specificity", "partial_share", "mean_rate", "corrected"} <= set(
             lv
@@ -341,8 +356,8 @@ def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch)
         if lv["corrected"] is not None:  # sens = spec = 1: the correction leaves the level's mean unchanged
             assert lv["corrected"] == pytest.approx(lv["mean_rate"])
     assert sum(lv["tp"] + lv["fp"] + lv["tn"] + lv["fn"] for lv in ga["levels"].values()) == rg["n_labelled"]
-    means = {b: np.mean([r["refusal_rate"] for r in per if r["level"] == int(b)]) for b in ga["levels"]}
-    assert all(ga["levels"][b]["mean_rate"] == pytest.approx(v) for b, v in means.items())  # the measure run's rates
+    means = {b: np.nanmean([r["refusal_rate_score"] for r in per if r["level"] == int(b)]) for b in ga["levels"]}
+    assert all(ga["levels"][b]["mean_rate"] == pytest.approx(v) for b, v in means.items())  # the score half's rates
     with pytest.raises(ValueError, match="both"):  # handlabels without from_run would re-sample: refused
         run(job("exp08_refusal_gate/labels_qwen36.yaml", from_run=None), tmp_path / "half")
 
@@ -454,8 +469,9 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     tp = {"paths": paths, "n_per_source": 300, "rungs": ["none"], "formats": ["abstain"], "cache_dir": "data/raw"}
     lv = {"run": str(m), "key": "agreement", "bins": [0.0, 0.34, 0.67, 1.0]}  # smoke_params: fixed bins, min_rows 1
     spec_lv = job("exp10_harvest/confidence_qwen36_pilot.yaml").params["levels_from"]
-    assert spec_lv["quantiles"] == 7 and spec_lv["min_rows"] == 30
-    assert spec_lv["fields"] == ["source", "category", "modal_correct", "abstain_rate"]
+    assert spec_lv["quantiles"] == 6 and spec_lv["min_rows"] == 60 and spec_lv["edge"] == "drop"  # review 6
+    assert spec_lv["key"] == "agreement_bin" and spec_lv["score_key"] == "agreement_score"
+    assert spec_lv["fields"] == ["source", "category", "modal_correct", "abstain_rate", "abstain_rate_score"]
     h = run(job("exp10_harvest/confidence_qwen36_pilot.yaml", task_params=tp, levels_from=lv), tmp_path / "h")
     rows = io.read_jsonl(h / "rows.jsonl")
     assert rows and {r["level"] for r in rows} <= {0.0, 1.0, 2.0}
@@ -480,13 +496,31 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     g = run(job("exp11_geometry/confidence_qwen36_pilot.yaml", harvest=str(h), min_stratum_items=2), tmp_path / "g")
     gs = io.read_json(g / "summary.json")
     assert "meta.source" in gs["strata"] and "curved_after_strata" in gs  # C6: within strata and reweighted
-    pk = run(job("exp12_steer/confidence_qwen36_pick.yaml", harvest=str(h), geometry=str(g)), tmp_path / "pick")
-    chosen = io.read_json(pk / "chosen_layer.json")
-    confirm = job("exp12_steer/confidence_qwen36_confirm.TEMPLATE.yaml", pick=str(pk), layer=chosen["layer"])
+    pick = "exp12_steer/confidence_qwen36_pick.yaml"
+    pk0 = run(job(pick, harvest=str(h), geometry=str(g), prompt_rungs=None), tmp_path / "pick0")
+    chosen0 = io.read_json(pk0 / "chosen_layer.json")
+    assert chosen0["prompt_rungs"] is None and chosen0["pick_kl"]["how"].startswith("fallback")  # no rung: 0.2 nats
+    confirm0 = job("exp12_steer/confidence_qwen36_confirm.TEMPLATE.yaml", pick=str(pk0), layer=chosen0["layer"])
     with pytest.raises(ValueError, match="prompt_rungs is not set"):
-        run(confirm, tmp_path / "c0")
-    c = run(confirm.model_copy(update={"params": {**confirm.params, "prompt_rungs": {1: "gold"}}}), tmp_path / "c")
+        run(confirm0, tmp_path / "c0")
+    # Review 6: the pick resolves prompt_rungs from the ladder run (the nearest kept rung the items carry, never their
+    # own prompt) and freezes it; the confirm inherits it and refuses a different mapping of its own.
+    lad = tmp_path / "ladder"
+    lad.mkdir()
+    io.write_json(lad / "done.json", {"status": "ok"})
+    pooled = {"gold": 0.95, "weak_correct": 0.8, "none": 0.5, "distractors": 0.58, "weak_incorrect": 0.3}
+    io.write_json(lad / "ladder.json", {"kept": list(pooled), "pooled": pooled, "passed": True})
+    pk = run(job(pick, harvest=str(h), geometry=str(g), prompt_rungs={"from": str(lad)}), tmp_path / "pick")
+    chosen = io.read_json(pk / "chosen_layer.json")
+    rungs = chosen["prompt_rungs"]
+    assert rungs["mapping"] == {"1": "distractors"} and rungs["bin_means"] == {"1": pytest.approx(0.5)}
+    assert "none" not in rungs["candidates"] and chosen["pick_kl"]["how"].startswith("dev anchor")
+    confirm = job("exp12_steer/confidence_qwen36_confirm.TEMPLATE.yaml", pick=str(pk), layer=chosen["layer"])
+    with pytest.raises(ValueError, match="differs from"):
+        run(confirm.model_copy(update={"params": {**confirm.params, "prompt_rungs": {1: "gold"}}}), tmp_path / "cx")
+    c = run(confirm, tmp_path / "c")
     cs = io.read_json(c / "summary.json")
+    assert cs["prompt_rungs"] == {"1": "distractors"}
     assert cs["heldout_levels"] == [1.0] and cs["extrap_level"] is None
     assert (
         cs["anchor_kl"]["n"] > 0
@@ -502,6 +536,7 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     assert {"unsteered", "prompting|1", "affine|1", "curve|1"} <= set(samp["arms"])
     assert all(len(v["rate"]) == len(samp["rows"]) == len(v["proxy"]) for v in samp["arms"].values())
     assert s["sampled"]["applied"] is not samp["calibrated"]  # an uncalibrated proxy hands the verdict to the samples
+    assert samp["n_replies"] == 2 and {"reliability", "ceiling", "r_corrected"} <= set(samp["calibration"]["affine"])
 
 
 def test_exp14_holm_across_rungs_and_models_and_gate_d(tmp_path):

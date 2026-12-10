@@ -20,7 +20,7 @@ decision_rule: >-
   Candidate layers = the 6 layers with the highest dev-split CV R^2 (dev items, training levels). At each candidate,
   with 1000 null draws: "curved" iff geometry.analyse's verdict is "curved" (kappa beats the line-null and the
   linear-score null at alpha 0.05);
-  "line" iff its verdict is "line", else "unresolved" / "no structure". The full sweep (200 draws) is exploratory;
+  "line" iff its verdict is "line", else "unresolved" / "no structure". The full sweep (700 draws) is exploratory;
   Benjamini-Hochberg at FDR 0.1 over its layers names the exploratory discoveries (sweep_bh).
 controls:
   - "line-null and linear-score null for kappa, 1000 draws at the candidates; spike whitener on neutral prompts only"
@@ -28,7 +28,7 @@ controls:
   - "organisation test additive f(K) + g(e) vs one-hot(K - e)"
   - "nuisance removed inside the analysis (geometry.analyse nuisance = e: a spline fitted jointly with the level means, its estimation error carried into the noise)"
 n:
-  n_null_sweep: 200
+  n_null_sweep: 700  # review 6: >= 700 null draws, so the sweep's 95th percentile is stable
   n_null: 1000
   candidates: 6
 seeds: [0]
@@ -36,7 +36,7 @@ sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
-  affine and curve arms' contrast efficacy at 0.05 nats of next-token KL on the task rows; runner-up reported
+  affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported
 pilot_history: []
 deviations: []
 params:
@@ -44,7 +44,7 @@ params:
   cluster_by: template
   whiten: true
   workers: 12
-  n_null_sweep: 200
+  n_null_sweep: 700
   n_boot_sweep: 200
   n_null: 1000
   n_boot_geometry: 1000

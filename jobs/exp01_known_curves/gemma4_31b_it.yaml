@@ -62,16 +62,17 @@ sesoi: {half_gap: 0.5}  # per held-out month: half the step to its nearest train
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
   among the 6 layers with the highest dev CV R^2: the earliest within 90% of the max of R^2 x the better of the affine
-  and curve arms' contrast efficacy at 0.05 nats of KL on the task rows; the runner-up is reported
+  and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of KL on the task rows; the runner-up is reported
 pilot_history: []
 deviations: []
 params:
   layers: {n: 32}
   workers: 12
-  n_null_sweep: 200
+  n_null_sweep: 700  # review 6: >= 700 null draws, so the sweep's 95th percentile is stable
   n_null: 1000
   n_candidates: 6
-  pick_kl: 0.05  # PROPOSED: the layer rule's KL
+  pick_kl: anchor  # review 6: the dev anchor (the prompting arm's KL on dev rows), else 0.2 nats
+  pick_kl_secondary: 0.05  # the rule re-read at 0.05 nats: reported, never used
   kl_axis: task
   planted: [even, log, arc]
   arc_kappa: 0.15  # PROPOSED: the planted arc's noise-free kappa (Gate A needs it called "curved")

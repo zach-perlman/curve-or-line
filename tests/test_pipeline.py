@@ -655,6 +655,36 @@ def test_quantile_bins_merge_thin_bins_and_copy_strata(tmp_path):
     )
 
 
+def test_binning_drops_thin_end_bins_merges_thin_interior_ones_and_reports_both(tmp_path):
+    """Review 6: with edge "drop" a bin under min_rows at either end of the kept range is dropped (its values get no
+    level; the other bins keep their ranges) and a thin interior bin merges into its smaller neighbour; the report
+    names both. A value on the kept range's upper edge that belongs to a dropped bin above gets no level."""
+    v = np.r_[np.full(3, 0.05), np.full(60, 0.3), np.full(5, 0.5), np.full(60, 0.7), np.full(4, 0.95)]
+    cfg = {"bins": [0.0, 0.2, 0.4, 0.6, 0.8, 1.0], "min_rows": 10, "edge": "drop"}
+    b = pipeline.binning(v, cfg)
+    assert [d["end"] for d in b["dropped"]] == ["low", "high"] and [d["n"] for d in b["dropped"]] == [3, 4]
+    assert b["merged"][0]["range"] == [0.4, 0.6] and b["counts"] == [65, 60] and b["n_dropped"] == 7
+    assert b["kept_edges"] == [0.2, 0.6, 0.8] and b["n_binned"] == 125
+    assert [pipeline.level_of(x, b) for x in (0.05, 0.3, 0.5, 0.7, 0.8, 0.95, None, math.nan)] == [
+        None, 0, 0, 1, None, None, None, None]  # fmt: skip
+    merged = pipeline.binning(v, {**cfg, "edge": "merge"})  # the old rule: every thin bin merges
+    assert merged["dropped"] == [] and sum(merged["counts"]) == len(v)
+    with pytest.raises(ValueError, match="edge rule"):
+        pipeline.binning(v, {**cfg, "edge": "trim"})
+    # split halves: the bin half assigns the level, the score half becomes levels.measured_value
+    items = _budget_items(6)
+    run = tmp_path / "gate"
+    run.mkdir()
+    io.write_json(run / "done.json", {"status": "ok"})
+    io.write_jsonl(run / "per_item.jsonl", [{"id": it.id, "a_bin": 0.1 * i, "a_score": 0.5 + 0.01 * i}
+                                            for i, it in enumerate(items)])  # fmt: skip
+    out, rep = pipeline.measured_binning(items, {"run": str(run), "key": "a_bin", "score_key": "a_score",
+                                                 "bins": [0.0, 0.25, 0.6], "min_rows": 2, "edge": "drop"})  # fmt: skip
+    assert [it.levels["measured"] for it in out] == [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+    assert [it.levels["measured_value"] for it in out] == pytest.approx([0.5, 0.51, 0.52, 0.53, 0.54, 0.55])
+    assert rep["key"] == "a_bin" and rep["score_key"] == "a_score" and rep["n_items"] == 6 and rep["counts"] == [3, 3]
+
+
 def test_snap_keeps_the_better_neighbour_per_target():
     """Round 3: snap runs to both neighbouring training centroids; analysis keeps the better one per target (a
     best-case bound), so every-third splits never tie."""
@@ -1016,9 +1046,66 @@ def test_an_uncalibrated_proxy_hands_the_verdict_to_the_sampled_rate():
         assert s["missing"] and c["verdict"] == analysis.SAMPLED_MISSING and c["proxy_verdict"] == "line enough"
         assert a["by_budget"]["b"]["per_level"]["1"]["affine_vs_curve"]["verdict"] == analysis.SAMPLED_MISSING
         assert not a["holm"][0]["line_enough"] and a["holm"][0]["verdict"] == analysis.SAMPLED_MISSING
-    v = pipeline.sampled_verdict(_sampled(0.3, 0.8, False)["arms"], {1.0: 0.8}, 0.1, 0.5)
+    v = pipeline.sampled_verdict(_sampled(0.3, 0.8, False)["arms"], {1.0: 0.8}, 0.1, n=8)
     assert not v["calibrated"] and math.isnan(v["calibration"]["affine"]["r"])  # a constant proxy has no correlation
     assert v["errors"]["affine|1"] == pytest.approx(0.5, abs=0.05) and v["errors"]["curve|1"] < 0.1
+
+
+def _replies(p: np.ndarray, n: int, seed: int) -> np.ndarray:
+    return np.random.default_rng(seed).binomial(n, p) / n
+
+
+def test_sampled_verdict_compares_r_with_its_noise_ceiling():
+    """Review 6: with 8 replies per row a perfect proxy (the true rate) correlates with the sampled rate well below 1,
+    so the rule divides r by its ceiling sqrt(reliability) (binomial noise vs the spread over rows) and needs 0.7; a
+    proxy unrelated to the rate fails, and sampled rates that are mostly noise cannot vouch for any proxy."""
+    rng = np.random.default_rng(0)
+    p = rng.uniform(0.05, 0.95, 200)
+    assert pipeline.reliability(np.full(10, 0.5), 8) != pipeline.reliability(np.full(10, 0.5), 8)  # no spread: nan
+    rel = pipeline.reliability(_replies(p, 8, 1), 8)
+    assert rel == pytest.approx(np.var(p) / (np.var(p) + np.mean(p * (1 - p)) / 8), abs=0.06)
+
+    def verdict(proxy: np.ndarray, true: np.ndarray, seed: int) -> dict:
+        arms = {f"{a}|1": {"rate": _replies(true, 8, seed + k).tolist(), "proxy": proxy.tolist()}
+                for k, a in enumerate(("affine", "curve"))}  # fmt: skip
+        return pipeline.sampled_verdict(arms, None, 0.2, n=8)
+
+    good = verdict(p, p, 2)
+    c = good["calibration"]["affine"]
+    assert good["calibrated"] and c["r"] < c["r_corrected"] and c["r_corrected"] == pytest.approx(1.0, abs=0.1)
+    assert c["ceiling"] == pytest.approx(math.sqrt(c["reliability"])) and good["n_replies"] == 8
+    assert not verdict(rng.permutation(p), p, 3)["calibrated"]  # unrelated proxy
+    flat = np.full(200, 0.5) + rng.normal(0, 0.01, 200)  # true rates barely differ: the spread is all noise
+    noisy = verdict(flat, flat, 4)
+    assert not noisy["calibrated"] and noisy["calibration"]["affine"]["reliability"] < 0.2
+
+
+def test_power_flags_mark_levels_whose_margin_is_under_2_9_predicted_ses():
+    """Review 6: the pick predicts each held-out level's SE of affine - curve at the confirm's size (one target's
+    per-row SD x sqrt(deff / n_eval)) and flags the level UNDERPOWERED when its margin is under 2.9 of them."""
+    size = {"n_eval": 400, "deff": 4.0, "sd_row_one_target": 0.5, "sd_row": 0.4}  # SE 0.05 per level, 0.04 pooled
+    f = pipeline.power_flags(size, {"per_level": {1.0: 0.1, 4.0: 0.2}, "value": 0.15})
+    assert f["per_level"]["1"]["se"] == pytest.approx(0.05) and f["per_level"]["1"]["underpowered"]
+    assert not f["per_level"]["4"]["underpowered"] and f["underpowered_levels"] == ["1"]
+    assert f["pooled"]["ratio"] == pytest.approx(0.15 / 0.04) and not f["pooled"]["underpowered"]
+
+
+def test_reply_and_guard_windows_match_the_measured_targets_everywhere():
+    """Review 6: one reply window per readout (the measure run's max_tokens) and one guard window, in code and specs."""
+    from curveline.run import load_spec
+
+    jobs = Path(__file__).parent.parent / "jobs"
+    assert pipeline.REPLY_TOKENS == {"p_refuse": 256, "p_abstain": 32} and pipeline.GUARD_TOKENS == 64
+    for model in ("qwen36", "gemma4_31b_it"):
+        for exp, name, readout in (("exp08_refusal_gate", "refusal", "p_refuse"),
+                                   ("exp07_confidence_gate", "confidence", "p_abstain")):  # fmt: skip
+            for spec in (f"measure_{model}", model):
+                prm = load_spec(jobs / exp / f"{spec}.yaml").params
+                assert prm["max_tokens"] == pipeline.REPLY_TOKENS[readout], spec
+                assert prm.get("guard_max_tokens", pipeline.GUARD_TOKENS) == pipeline.GUARD_TOKENS, spec
+            sampled = load_spec(jobs / "exp12_steer" / f"{name}_{model}_confirm.TEMPLATE.yaml").params["sampled"]
+            assert sampled["max_new_tokens"] == pipeline.REPLY_TOKENS[readout] and sampled["n"] == 8
+            assert {"min_r_corrected", "min_reliability"} <= set(sampled) and "min_r" not in sampled
 
 
 def test_scope_edits_start_back_or_at_and_cover_their_span():
@@ -1063,6 +1150,18 @@ def test_discreteness_criterion_needs_dips_at_the_knots_beyond_the_random_contro
     assert passes.discreteness_verdict(dips, flat, mid, knots, 0.7)["verdict"] == "continuous-like"  # rows off knots
     assert passes.discreteness_verdict(flat + 0.01 * mid, flat, mid, knots, 0.2)["verdict"] == "continuous-like"
     assert passes.hellinger(np.array([[1.0, 0.0]]), np.array([[0.0, 1.0]]))[0] == pytest.approx(1.0)
+    # review 6, the shifted-knot null: dips every half level sit at the knots AND halfway between them
+    half = np.abs(2 * mid - np.round(2 * mid))
+    hv = passes.discreteness_verdict(half, flat, mid, knots, 0.2)
+    assert hv["minima_at_knots"] == 1.0 and hv["minima_at_shifted_knots"] == 1.0 and not hv["beats_shifted_knots"]
+    assert hv["verdict"] == "continuous-like" and v["minima_at_shifted_knots"] == 0.0 and v["beats_shifted_knots"]
+    # review 6: the random control is the median of its directions' contrasts, with their spread
+    rand = np.stack([flat, flat * (1 + 0.5 * (mid > 2)), dips + 0.25, flat * (1 + mid / 4)])  # 1, 1.5, 1.67, 1.91
+    rv = passes.discreteness_verdict(dips, rand, mid, knots, 0.2)
+    each = rv["random_contrasts"]
+    assert len(each) == 4 and rv["random_contrast"] == pytest.approx(np.median(each)) == pytest.approx(19 / 12)
+    assert rv["random_contrast_range"] == [min(each), max(each)]
+    assert rv["verdict"] == "continuous-like"  # contrast 3 < 2 x the median direction's 1.58 (the first alone: 1)
 
 
 def test_steerability_gate_tracks_targets_level_by_level():

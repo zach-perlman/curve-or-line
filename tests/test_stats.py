@@ -101,6 +101,26 @@ def test_cluster_bootstrap_two_stage_matches_cluster_means_for_constant_clusters
     assert len(np.unique(np.round(draws, 12))) > 5
 
 
+def test_cluster_bootstrap_resamples_whole_clusters_by_default() -> None:
+    """Review 6: the default draws clusters only, every row of each drawn cluster in order (no within-cluster
+    resampling); two_stage=True keeps the old scheme, whose extra within-cluster draw widens the interval. An
+    array-valued stat still shares each resample across its entries."""
+    one = stats.cluster_bootstrap(np.arange(6.0), [0, 0, 0, 1, 1, 1], lambda v: v, 200, seed=0)
+    for r in one:  # each half of a draw is one whole cluster, in order
+        assert r[:3].tolist() in ([0, 1, 2], [3, 4, 5]) and r[3:].tolist() in ([0, 1, 2], [3, 4, 5])
+    rng = np.random.default_rng(5)
+    clusters = np.repeat(np.arange(30), 10)
+    values = rng.normal(0, 0.3, 30)[clusters] + rng.normal(0, 1.0, 300)
+    cmeans = np.bincount(clusters, values) / np.bincount(clusters)
+    means = stats.cluster_bootstrap(values, clusters, n_boot=4000, seed=0)
+    two = stats.cluster_bootstrap(values, clusters, n_boot=4000, seed=0, two_stage=True)
+    exact = float(np.sqrt(np.var(cmeans) / 30))  # bootstrap SE of the mean of 30 equal-size cluster means
+    assert means.std() == pytest.approx(exact, rel=0.1) and two.std() > 1.2 * means.std()
+    a = np.column_stack([values, values + 1])
+    paired = stats.cluster_bootstrap(a, clusters, lambda v: v.mean(0), 300, seed=0, strata=clusters % 2)
+    assert paired.shape == (300, 2) and np.allclose(paired[:, 1] - paired[:, 0], 1.0)
+
+
 def test_cluster_bootstrap_custom_stat_on_rows() -> None:
     a = np.column_stack([np.arange(6.0), np.zeros(6)])
     draws = stats.cluster_bootstrap(a, [0, 0, 1, 1, 2, 2], lambda v: v[:, 0].mean() - v[:, 1].mean(), 200, seed=0)
@@ -189,3 +209,72 @@ def test_small_g_takes_the_union_not_the_wider_interval() -> None:
     assert out["method"].startswith("t+bootstrap union (G = 4")
     inside = stats.small_g_ci((0.0, 5.0), values, clusters, 0.90)  # t inside the bootstrap: bootstrap stands
     assert inside["ci"] == [0.0, 5.0] and inside["method"] == "bootstrap"
+
+
+def _ladder_data(mu, rng, *, records=20, groups=3, n=20, item_sd=0.15):
+    """Per-item rates of `records` records per group at every rung: record effect + binomial noise of n samples."""
+    v, r, c, g = [], [], [], []
+    for s in range(groups):
+        for k in range(records):
+            eff = rng.normal(0, item_sd)
+            for j, m in enumerate(mu):
+                v.append(rng.binomial(n, float(np.clip(m + eff, 0.02, 0.98))) / n)
+                r.append(j)
+                c.append(f"{s}-{k}")
+                g.append(f"g{s}")
+    return np.array(v), np.array(r), np.array(c), np.array(g)
+
+
+def _ladder_passes(mu, sign, trials, seed, need, **kw):
+    rng, out = np.random.default_rng(seed), []
+    for t in range(trials):
+        res = stats.ladder(*_ladder_data(mu, rng, **kw), sign=sign, n_boot=400, seed=t)
+        out.append(res["trend_ok"] and len(res["kept"]) >= need)
+    return float(np.mean(out))
+
+
+def test_ladder_rule_flat_fails_graded_passes_at_realistic_n() -> None:
+    """Review 6 (exp07 / exp08 ladder rule): at the ladder gates' n (confidence: 20 records x 3 sources, 20 samples;
+    refusal: 20 prompts x 5 categories) a graded ladder passes every time and a flat one about 2.5% of the time (the
+    one-sided slope test), where the old monotone_tol 0.02 chain kept >= 4 flat rungs ~12% of the time."""
+    assert _ladder_passes(np.linspace(0.95, 0.45, 7), -1, 8, 0, 5) == 1.0
+    assert _ladder_passes(np.linspace(0.1, 0.4, 7), 1, 8, 1, 4, groups=5, item_sd=0.2) == 1.0
+    assert _ladder_passes(np.full(7, 0.7), -1, 40, 2, 5) <= 0.1
+    assert _ladder_passes(np.full(7, 0.3), 1, 40, 3, 4, groups=5, item_sd=0.2) <= 0.1
+
+
+def test_ladder_rule_noisy_reversal_stays_and_a_clear_one_drops_its_rung() -> None:
+    """A step reversed by noise (true -0.02 against the sign) does not fail the ladder; a clear reversal (+0.3 when
+    agreement should fall) drops that rung from the kept chain, and the rest still passes."""
+    noisy = np.linspace(0.95, 0.45, 7)
+    noisy[3] = noisy[2] + 0.02
+    assert _ladder_passes(noisy, -1, 8, 4, 6) >= 0.75
+    clear = np.linspace(0.95, 0.45, 7)
+    clear[3] = clear[2] + 0.3
+    res = stats.ladder(*_ladder_data(clear, np.random.default_rng(5)), sign=-1, n_boot=400, seed=0)
+    assert 3 not in res["kept"] and len(res["kept"]) == 6 and res["trend_ok"]
+    assert 3 in res["reversals"]["all"]  # the step into rung 3 rises wholly above 0, pooled
+
+
+def test_ladder_rule_thin_cells_and_unchecked_groups_never_block() -> None:
+    """Cells under min_items items and groups outside `check` never drop a rung; the pooled means always count."""
+    v = np.array([0.1, 0.5, 0.9] * 4 + [0.9, 0.1, 0.5])  # four records rise; one record in group b reverses
+    r = np.array([0, 1, 2] * 5)
+    c = np.repeat(np.arange(5), 3)
+    g = np.array(["a"] * 12 + ["b"] * 3)
+    res = stats.ladder(v, r, c, g, sign=1, n_boot=200, seed=0, min_items=2)
+    assert res["kept"] == [0, 1, 2] and res["means"]["b"] == [None, None, None] and res["n"]["b"] == [1, 1, 1]
+    res = stats.ladder(v, r, c, g, sign=1, n_boot=200, seed=0, check=["a"])
+    assert res["kept"] == [0, 1, 2] and res["checked"] == ["a", "all"]
+
+
+def test_tost_power_flags_a_margin_under_2_9_standard_errors() -> None:
+    """Review 6: a 90% TOST has 80% power at a true difference of 0 iff the margin is >= (z_0.95 + z_0.80) SE."""
+    from statistics import NormalDist
+
+    z = NormalDist()
+    assert abs(stats.TOST_POWER_SE - (z.inv_cdf(0.95) + z.inv_cdf(0.90))) < 0.03  # the misses split over two sides
+    power = 2 * z.cdf(stats.TOST_POWER_SE - z.inv_cdf(0.95)) - 1  # P(|estimate| + 1.645 SE < X) at diff 0
+    assert power == pytest.approx(0.8, abs=0.01)
+    assert stats.tost_power(0.28, 0.1)["underpowered"] and not stats.tost_power(0.3, 0.1)["underpowered"]
+    assert stats.tost_power(None, 0.1)["underpowered"] is None and stats.tost_power(0.3, 0.0)["ratio"] is None

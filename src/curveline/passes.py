@@ -787,22 +787,42 @@ def arc_grid(fit: steer.Fit, per_step: int, fine: int = 2000) -> dict[str, np.nd
     return {"t": np.interp(grid_s, s, tt), "s": grid_s, "knots": np.interp(lv, tt, s)}
 
 
+def _minima_near(sens: np.ndarray, mid_s: np.ndarray, points: np.ndarray, tol: np.ndarray) -> float:
+    """Share of `points` with a local minimum of the sensitivity (at a step midpoint) within `tol` of it."""
+    mins = [i for i in range(1, len(sens) - 1) if sens[i] <= sens[i - 1] and sens[i] <= sens[i + 1]]
+    near = [any(abs(mid_s[i] - x) <= t for i in mins) for x, t in zip(points, tol, strict=True)]
+    return float(np.mean(near)) if near else math.nan
+
+
+def _contrast(v: np.ndarray) -> float:
+    return float(np.nanmax(v) / max(float(np.nanmin(v)), 1e-12)) if np.isfinite(v).any() else math.nan
+
+
 def discreteness_verdict(
     sens: np.ndarray, rand: np.ndarray, mid_s: np.ndarray, knots: np.ndarray, spread: float
 ) -> dict:
     """Pre-registered criterion (Spokes, not a Ring): "discrete-like" iff (1) a local minimum of the tangential
-    sensitivity lies within a quarter of the local knot spacing of >= 75% of the interior knots, (2) its max/min ratio
-    is >= 2 and >= 2x that of the random-orthogonal control, and (3) real rows sit near their knots (median within-level
-    RMS offset along the path < half the neighbour spacing); else "continuous-like"."""
-    interior = knots[1:-1]
+    sensitivity lies within a quarter of the local knot spacing of >= 75% of the interior knots, and (review 6, the
+    shifted-knot null) that share beats the same share at the knots displaced by half a level (the midpoints between
+    neighbouring knots, tolerance a quarter of their gap) by >= 0.5, so minima everywhere along the path do not count;
+    (2) its max/min ratio is >= 2 and >= 2x the random-orthogonal control's, the MEDIAN over the random directions
+    (`rand` [directions, steps], or one direction [steps]; review 6: 4 directions), their spread reported; (3) real
+    rows sit near their knots (median within-level RMS offset along the path < half the neighbour spacing); else
+    "continuous-like"."""
     gap = np.diff(knots)
-    mins = [i for i in range(1, len(sens) - 1) if sens[i] <= sens[i - 1] and sens[i] <= sens[i + 1]]
-    near = [any(abs(mid_s[i] - k) <= 0.25 * min(gap[j], gap[j + 1]) for i in mins) for j, k in enumerate(interior)]
-    share = float(np.mean(near)) if near else math.nan
-    ratio = float(np.max(sens) / max(float(np.min(sens)), 1e-12))
-    rratio = float(np.nanmax(rand) / max(float(np.nanmin(rand)), 1e-12)) if np.isfinite(rand).any() else math.nan
-    ok = (share >= 0.75) and ratio >= 2 and (not math.isfinite(rratio) or ratio >= 2 * rratio) and spread < 0.5
-    return {"minima_at_knots": share, "contrast": ratio, "random_contrast": rratio, "occupancy_rms": spread,
+    share = _minima_near(sens, mid_s, knots[1:-1], 0.25 * np.minimum(gap[:-1], gap[1:]))
+    shifted = _minima_near(sens, mid_s, (knots[1:] + knots[:-1]) / 2, 0.25 * gap)
+    ratio = _contrast(np.asarray(sens, float))
+    r = np.atleast_2d(np.asarray(rand, float))
+    each = [_contrast(row) for row in r]
+    finite = [c for c in each if math.isfinite(c)]
+    rratio = float(np.median(finite)) if finite else math.nan
+    beats_shift = share - (0.0 if math.isnan(shifted) else shifted) >= 0.5
+    ok = (share >= 0.75) and beats_shift and ratio >= 2 and (not math.isfinite(rratio) or ratio >= 2 * rratio)
+    ok = ok and spread < 0.5
+    return {"minima_at_knots": share, "minima_at_shifted_knots": shifted, "beats_shifted_knots": bool(beats_shift),
+            "contrast": ratio, "random_contrast": rratio, "random_contrasts": each,
+            "random_contrast_range": [min(finite), max(finite)] if finite else None, "occupancy_rms": spread,
             "verdict": "discrete-like" if ok else "continuous-like"}  # fmt: skip
 
 
@@ -817,7 +837,7 @@ def discreteness(
     acts: np.ndarray,
     levels: np.ndarray,
     per_step: int = 4,
-    n_random: int = 1,
+    n_random: int = 4,
     seed: int = 0,
     bs: int = 8,
 ) -> dict[str, Any]:
@@ -825,7 +845,9 @@ def discreteness(
     sampled uniformly in arc length (arc_grid); at each point every row's span coordinates are set to the path's (span
     form: the rest of the row kept, never a whole-state replacement). Sensitivity = Hellinger distance between the
     readout's concept distributions (labels + "other") at neighbouring points, per unit arc length, averaged over
-    rows; control = the same step along random unit directions orthogonal to the span. Occupancy: real rows (`acts`
+    rows; control = the same step along `n_random` random unit directions orthogonal to the span, each its own
+    sensitivity profile (`random_by_direction`; `random` is their per-step median; the verdict uses the median
+    direction's contrast and reports the spread, review 6). Occupancy: real rows (`acts`
     at `levels`) projected to the nearest path point; their RMS offset along the path from their level's knot, in
     units of the neighbour spacing. `step_over_rounding`: the path step against the dtype's rounding of the state
     (< 4 flags a step the cast to bf16/fp16 may swamp). discreteness_verdict applies the criterion."""
@@ -850,11 +872,11 @@ def discreteness(
     done = measure_many(model, tok, rows, [lambda i, f=f: f for f in plan], ros=ros, layer=layer, probe=probe, bs=bs)
     on_path = [r["probe"] for r in done[: len(pts)]]
     sens = np.array([float(hellinger(a, b).mean()) / ds for a, b in itertools.pairwise(on_path)])
-    rand = []
+    by_dir = np.full((n_random, len(pts) - 1), math.nan)  # [direction, step]
     for j in range(len(pts) - 1):
-        qs = [done[len(pts) + j * n_random + m]["probe"] for m in range(n_random)]
-        vals = [float(hellinger(on_path[j], q).mean()) / ds for q in qs]
-        rand.append(float(np.mean(vals)) if vals else math.nan)
+        for m in range(n_random):
+            by_dir[m, j] = float(hellinger(on_path[j], done[len(pts) + j * n_random + m]["probe"]).mean()) / ds
+    rand = np.median(by_dir, 0).tolist() if n_random else [math.nan] * (len(pts) - 1)
     fine = arc_grid(fit, 50)
     path = (np.stack([steer.target(fit, "curve", t) for t in fine["t"]]) - fit.mean) @ fit.pca.T
     coords = (np.asarray(acts, float) - fit.mean) @ fit.pca.T
@@ -878,6 +900,8 @@ def discreteness(
         "knots": g["knots"].tolist(),
         "sensitivity": sens.tolist(),
         "random": rand,
+        "random_by_direction": by_dir.tolist(),
+        "n_random": n_random,
         "occupancy_rms": rms,
         "occupancy_hist": np.histogram(pos, bins=g["s"])[0].tolist(),
         "step": ds,
@@ -885,7 +909,7 @@ def discreteness(
         "n_rows": len(rows),
         "n_occupancy": len(coords),
         "dtype": str(dtype),
-        **discreteness_verdict(sens, np.array(rand, float), mid, g["knots"], spread),
+        **discreteness_verdict(sens, by_dir if n_random else np.array(rand, float), mid, g["knots"], spread),
     }
 
 
