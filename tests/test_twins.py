@@ -1,5 +1,5 @@
-"""Twin items (review 6: metric): the same transcript with its budget or list length rewritten to a target level is
-exactly what the task's own builder renders at that level; items without a twin say so (None)."""
+"""Twin items: the same transcript with its budget or list length rewritten to a target level is exactly what the task's
+own builder renders at that level; items without a twin say so (None)."""
 
 from __future__ import annotations
 
@@ -95,7 +95,7 @@ def _changed(a: list[dict], b: list[dict]) -> list[str]:
 
 
 def test_harvest_twins_put_every_budget_base_at_every_level_with_only_the_budget_rewritten():
-    """Review 7 (twins for fitting): a base built at r = 8 is rendered at every level; only the budget sentence's number
+    """Twins for fitting: a base built at r = 8 is rendered at every level; only the budget sentence's number
     differs between its renderings, calls made k is constant, ids end -twin<r>, the rows are fitted (not eval-only);
     an item without a twin (no-budget cue) stays as it is."""
     items = budget.build({"N_main": [9, 10], "r_range": [8, 8], "per_cell": 2, "per_cell_task": 0,
@@ -123,7 +123,7 @@ def test_harvest_twins_put_every_budget_base_at_every_level_with_only_the_budget
 
 
 def test_harvest_twins_render_an_instructed_list_prefix_at_every_level_and_keep_exhaustion_lists():
-    """Review 7: instructed lists cut once (instructed_cut) and asked for K' = e + left at every level; the prefix and
+    """Instructed lists cut once (instructed_cut) and asked for K' = e + left at every level; the prefix and
     e are the same everywhere; exhaustion lists (no twin) keep their own cuts, un-twinned."""
     items = lists.build({"sets": ["days"], "kinds": ["exhaustion", "instructed"], "orders": ["any"], "n_any": 1,
                          "instructed_pools": ["fruits"], "instructed_K": [7, 8], "formats": ["bullets"],
@@ -156,12 +156,12 @@ def _by_base(items: list) -> dict[str, list]:
 
 
 def test_kcut_twins_keep_the_budget_and_cut_one_transcript_after_n_minus_r_calls():
-    """Review 8: a k-cut base (odd reps) is one transcript cut after k = N - r calls at every r, N kept: the system
-    message (budget sentence) is the same at every cut, the calls and tool results (the live counter's blocks too)
-    of a shorter cut are the first ones of a longer cut, its next call is the longer cut's next one, and each cut is
-    padded to its base's length target (approximate length within about a sentence, not falling with r). The items
-    are fitted twins of family k, each its own rewrite root; the even reps are left to harvest_twins, which twins
-    them (family N) and keeps the k-cut items as they are."""
+    """A k-cut base (odd reps) is one transcript cut after k = N - r calls at every r, N kept: the system message
+    (budget sentence) is the same at every cut, the calls and tool results (the live counter's blocks too) of a shorter
+    cut are the first ones of a longer cut, its next call is the longer cut's next one, and each cut is padded to its
+    base's length target (approximate length within about a sentence, not falling with r). The items are fitted twins of
+    family k, each its own rewrite root; the even reps are left to harvest_twins, which twins them (family N) and keeps
+    the k-cut items as they are."""
     items = budget.build(_KCUT, seed=0)
     cut = [it for it in items if it.meta.get("twin_family") == "k"]
     plain = [it for it in items if not it.meta.get("twinned")]
@@ -194,8 +194,8 @@ def test_kcut_twins_keep_the_budget_and_cut_one_transcript_after_n_minus_r_calls
 
 
 def test_a_kcut_items_eval_twin_rewrites_its_budget_at_its_own_calls_made():
-    """Review 8: the twin metric's goal for a k-cut row is still the same transcript with its budget rewritten
-    (twins.budget_twin: the same calls, N' = k + r*, the live blocks' remaining with it), still budget-binding."""
+    """The twin metric's goal for a k-cut row is still the same transcript with its budget rewritten (twins.budget_twin:
+    the same calls, N' = k + r*, the live blocks' remaining with it), still budget-binding."""
     p = {**_KCUT, "cues": ["live"], "readouts": ["decision"], "multihop_per_cell": 0}
     it = next(i for i in budget.build(p, seed=0) if i.meta.get("twin_family") == "k" and i.levels["r"] == 3)
     tw = twins.twin(it, 6.0)
@@ -206,9 +206,9 @@ def test_a_kcut_items_eval_twin_rewrites_its_budget_at_its_own_calls_made():
 
 
 def test_within_a_base_r_moves_with_n_in_one_family_and_at_fixed_n_in_the_other():
-    """Review 8: within N-family bases corr(r, N) = 1 (N = k + r, k fixed); within k-family bases N is constant, so
-    its within-base covariance with r is 0; pooled, the residual of r on N plus base effects is non-zero (r is
-    identified apart from the stated number), whereas on the N-family alone it is exactly 0."""
+    """Within N-family bases corr(r, N) = 1 (N = k + r, k fixed); within k-family bases N is constant, so its
+    within-base covariance with r is 0; pooled, the residual of r on N plus base effects is non-zero (r is identified
+    apart from the stated number), whereas on the N-family alone it is exactly 0."""
     items = twins.harvest_twins(budget.build({**_KCUT, "cues": ["stated"], "readouts": ["decision"]}, seed=0),
                                 [float(r) for r in range(9)])  # fmt: skip
     fam = np.array([it.meta["twin_family"] for it in items])
@@ -250,10 +250,10 @@ def test_cut_transcript_is_a_prefix_with_the_next_call():
 
 
 def test_kcut_bases_render_the_digit_free_forms_at_every_cut_and_the_set_form_only_there():
-    """Review 9: a k-cut base under form_reps renders the word form (and the set form where a set of N items exists)
-    at every cut, as k-family twins; an N-family base renders the word form (harvest_twins twins it) but no set form
-    (a set of N' = k + r items may not exist, so it would sit at one level). Every digit-free row is its digit row
-    with only the budget phrase changed."""
+    """A k-cut base under form_reps renders the word form (and the set form where a set of N items exists) at every cut,
+    as k-family twins; an N-family base renders the word form (harvest_twins twins it) but no set form (a set of
+    N' = k + r items may not exist, so it would sit at one level). Every digit-free row is its digit row with only the
+    budget phrase changed."""
     p = {**_KCUT, "N_main": [10, 11], "cues": ["stated"], "readouts": ["decision"], "form_reps": 2,
          "forms": ["word", "set"], "multihop_per_cell": 0}  # fmt: skip
     items = twins.harvest_twins(budget.build(p, seed=0), [float(r) for r in range(9)])
@@ -279,11 +279,10 @@ def test_kcut_bases_render_the_digit_free_forms_at_every_cut_and_the_set_form_on
 @pytest.mark.parametrize("model", ["qwen36", "gemma4_31b_it"])
 @pytest.mark.parametrize("gate", ["p_call", "p_forced"])
 def test_budget_guards_are_twinned_on_the_main_harvests_transcripts(model, gate, tmp_path):
-    """Review 9: the digit-free and no-budget guards are the main harvest's own build (task_params, seed; their cue
-    and the digit-free forms aside), so with Gate B's rows (pipeline.gate_b_params, a guard's smoke size) every guard
-    row is twinned, every base sits at every level, and each row has the main harvest's row of the same base and
-    level at that size: digit-free, identical but for the budget phrase; no-budget, the same calls and results of a
-    k-cut base."""
+    """The digit-free and no-budget guards are the main harvest's own build (task_params, seed; their cue and the
+    digit-free forms aside), so with Gate B's rows (pipeline.gate_b_params, a guard's smoke size) every guard row is
+    twinned, every base sits at every level, and each row has the main harvest's row of the same base and level at that
+    size: digit-free, identical but for the budget phrase; no-budget, the same calls and results of a k-cut base."""
     gb = tmp_path / "gate_b"
     gb.mkdir()
     (gb / "summary.json").write_text(json.dumps({"recommended_primary": {"cue": "stated", "readout": gate}}))

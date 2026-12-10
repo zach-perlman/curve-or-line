@@ -76,7 +76,7 @@ IDENTITY = 7  # index of the identity condition in _conds
 
 
 def _uncached(model, jobs, conds):
-    """[n_jobs, C, P, V] logits: one hooks.forward per condition over all jobs (today's path)."""
+    """[n_jobs, C, P, V] logits: one hooks.forward per condition over all jobs (the uncached path)."""
     ids, mask = hooks.pad_left([list(j.ids) for j in jobs], 0)
     pos = torch.tensor(jobs[0].logit_pos)
     out = []
@@ -173,11 +173,11 @@ LONG_PREFIX, LONG_SUFFIX = (10, 70, 35, 109), 140  # prefixes off the 64-token g
 @pytest.mark.parametrize("span", [1, None])
 @pytest.mark.parametrize("family", ["qwen3_5", "gemma4_w16"])
 def test_long_suffix_from_an_early_source_token(family, span):
-    """Review 5: the box's source-token condition recomputes ~0.8-1.7k tokens after the digit. Tiny analogue: a
-    140-token suffix after prefixes of 10..109 tokens: Qwen3.5's DeltaNet runs it in 64-token chunks from the cached
-    recurrent / conv state (chunk boundaries off the prefix's), Gemma 4 (16-token window) attends across the
-    prefix-suffix boundary and then only inside the suffix. Logits at the end and at the edited token, and reads,
-    against one uncached forward per condition."""
+    """The box's source-token condition recomputes ~0.8-1.7k tokens after the digit. Tiny analogue: a 140-token suffix
+    after prefixes of 10..109 tokens: Qwen3.5's DeltaNet runs it in 64-token chunks from the cached recurrent / conv
+    state (chunk boundaries off the prefix's), Gemma 4 (16-token window) attends across the prefix-suffix boundary and
+    then only inside the suffix. Logits at the end and at the edited token, and reads, against one uncached forward per
+    condition."""
     model = tiny.model(family)
     d = model.config.get_text_config().hidden_size
     g = torch.Generator().manual_seed(5)
@@ -293,7 +293,7 @@ def test_api_like_passes_measure(family):
     fns = _fns(d)
     level_fns = {q: _add(torch.ones(d) / math.sqrt(d), 2.0 * (q - 1.0)) for q in (0.0, 1.0, 2.0)}  # additive
     fn_ofs = [lambda i, f=f: f for f in fns[:4]] + [lambda i: level_fns[rows[i].level], lambda i: None]
-    # new path: one Job per row (suffix from its read position), one Cond per fn_of, readout + KL from each chunk
+    # cached path: one Job per row (suffix from its read position), one Cond per fn_of, readout + KL from each chunk
     jobs = [Job(r.ids, suffix=-r.read_at, logit_pos=(-1,)) for r in rows]
 
     def cond(f):
@@ -316,7 +316,7 @@ def test_api_like_passes_measure(family):
     for c, f in enumerate(fn_ofs):
         v_old, kl_old = _measure_old(model, rows, f, layer, cand, clean_lp)
         assert np.allclose(value[c], v_old, atol=1e-5)
-        assert np.allclose(kl[c], kl_old, atol=2e-6)  # the old path's KL is an fp32 sum (floor ~1e-7)
+        assert np.allclose(kl[c], kl_old, atol=2e-6)  # the uncached path's KL is an fp32 sum (floor ~1e-7)
     assert np.all(kl[-1] < 1e-9)  # the no-edit condition: the clean member, up to batch-position rounding
     assert np.all(kl[:4].max(1) > 1e-4)
 

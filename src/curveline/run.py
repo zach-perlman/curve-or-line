@@ -10,7 +10,7 @@ Run dir: <base>/<exp>/<YYYYmmdd-HHMMSS>_<id>/, created with exist_ok=False, wher
     cache/smoke/    --smoke: no git checks, spec.smoke set (scripts shrink their n)
 A confirmatory spec (`confirmatory: true`: the exp12 confirms, exp13, exp14; the field decides, not the file name) is
 refused while its file still says PROPOSED anywhere, comments included: a value Zach has not approved
-(check_proposed; review 6). Pilot, pick and explore specs (confirmatory: false) and --smoke runs are not checked.
+(check_proposed). Pilot, pick and explore specs (confirmatory: false) and --smoke runs are not checked.
 Files:
     manifest.json  written BEFORE the experiment starts: spec, spec sha256, git sha + dirty flag, model key + revision,
                    package versions, host, argv, start time, explore, gpu_gb
@@ -21,9 +21,8 @@ A LOCAL_ONLY run dir (refusal completions: mark_local_only) never leaves the box
 <run dir>.numbers/ beside it (numbers_dir, write_numbers, export_numbers), which scripts/box.sh pull copies.
 W&B: with WANDB_API_KEY set, every run but a smoke run is mirrored to project curve-or-line (run name = run dir
 name; config = the manifest's spec, seeds, git and model; done.json and summary.json's scalar leaves at the end;
-console capture off; files under <run dir>/wandb/). W&B never fails a run: any error there is a warning. On a box
-driven by scripts/box.sh, WANDB_MODE=offline (review 6): the files stay in <run dir>/wandb/ and box.sh pull syncs them
-from the VPS.
+console capture off; files under <run dir>/wandb/). W&B never fails a run: any error there is a warning. On a box driven
+by scripts/box.sh, WANDB_MODE=offline: the files stay in <run dir>/wandb/ and box.sh pull syncs them from the VPS.
 gpu_gb (GiB; 0 = CPU only) is the job's peak GPU memory. run.py exports it for sample.run_vllm (vLLM's share of the
 card) and, under the lanes runner (curveline.lanes), caps the job's torch allocator at it (curveline.gpu).
 """
@@ -406,8 +405,8 @@ def mark_local_only(run_dir: Path, task: str, *, force: bool = False) -> bool:
 
 # A LOCAL_ONLY run dir never leaves the box, so its numbers would go with the box. Its completion-free numbers (per-row
 # ids, labels, scores and readouts; summaries and tables) are written beside it, in <run dir>.numbers/, which
-# scripts/box.sh pull copies (review 6). Scripts write their per-row files with write_numbers (checked by no_text) and
-# copy their completion-free files with export_numbers; run() copies manifest.json and done.json.
+# scripts/box.sh pull copies. Scripts write their per-row files with write_numbers (checked by no_text) and copy their
+# completion-free files with export_numbers; run() copies manifest.json and done.json.
 NUMBERS_SUFFIX = ".numbers"
 LABEL_MAX = 80  # the longest string a numbers row may hold: an id, a label or a category name, never text
 

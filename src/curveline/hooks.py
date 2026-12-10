@@ -169,7 +169,7 @@ def hooked(
             handle.remove()
 
 
-_hooked = hooked  # earlier private name, kept for callers outside this module
+_hooked = hooked  # private alias for callers outside this module
 
 
 @contextmanager

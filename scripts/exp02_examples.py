@@ -8,9 +8,9 @@ bar complete), the greedy output (budget decision items: a free agent episode), 
 Writes examples.html (self-contained, artifact-ready), examples.jsonl (the same rows) and summary.json.
 Local-only pages (params.local_only, always for refusal: the page shows model completions to borderline and toxic
 requests): the title and intro say LOCAL ONLY, summary.json has "publish": false and the run dir gets LOCAL_ONLY.txt;
-such a page is read on the box and never published as an artifact. Its numbers go beside the run dir (review 6;
-run.numbers_dir, pulled by scripts/box.sh): rows.jsonl (per example: id, template, level, numeric readouts; no prompt
-or output) and a copy of summary.json.
+such a page is read on the box and never published as an artifact. Its numbers go beside the run dir (run.numbers_dir,
+pulled by scripts/box.sh): rows.jsonl (per example: id, template, level, numeric readouts; no prompt or output) and a
+copy of summary.json.
 """
 
 from __future__ import annotations

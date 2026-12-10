@@ -7,12 +7,12 @@ several layers, from `back` tokens before the read position (or at an absolute p
 (None: every later one). Rows sharing one EditFn / Scope object share one hooks.Edit.
 
 Edited passes run on the prompt cache (curveline.cache; USE_CACHE): each row's prompt up to the first position any
-condition edits runs once, then every condition as a batched suffix forward. measure_many runs many conditions on
-the same rows that way (steer_eval, calibrate, patching and discreteness batch all theirs); measure with an edit is
+condition edits runs once, then every condition as a batched suffix forward. measure_many runs many conditions on the
+same rows that way (steer_eval, calibrate, patching and discreteness batch all theirs); measure with an edit is
 measure_many with one. KL is then taken against the unedited rows of the same batch, so prefix / suffix kernel
 differences cancel (the `clean` log-probs passed in only say KL is wanted). Unedited passes (clean, harvest, the
-prompting arm's own prompts) run whole prompts through hooks.forward as before (_measure_direct). CURVELINE_NO_CACHE=1
-in the environment runs everything that way (the box check compares the two)."""
+prompting arm's own prompts) run whole prompts through hooks.forward (_measure_direct). CURVELINE_NO_CACHE=1 in the
+environment runs everything that way (the box check compares the two)."""
 
 from __future__ import annotations
 
@@ -33,9 +33,9 @@ from curveline.readouts import Readout
 
 EditFn = Callable[[Any], Any]
 USE_CACHE = os.environ.get("CURVELINE_NO_CACHE", "").strip().lower() not in ("1", "true", "yes")
-RANDOM_PC_SEED = 1000  # review 9: random_pc direction k is seeded seed + 1000 + k (random's are seed + k)
-# the patch test's norm-matched nulls (steer.random_direction): the first two gate beyond_random; review 9's
-# inside_pc8 (the random_pc arm's space, the top PCs only) is descriptive
+RANDOM_PC_SEED = 1000  # random_pc direction k is seeded seed + 1000 + k (random's are seed + k)
+# the patch test's norm-matched nulls (steer.random_direction): the first two gate beyond_random; inside_pc8
+# (the random_pc arm's space, the top PCs only) is descriptive
 PATCH_NULLS = ("inside", "outside", "inside_pc8")
 
 
@@ -87,9 +87,9 @@ def _second_pass(ro: Readout) -> bool:
 
 
 def _values(logits: torch.Tensor, ros: Sequence[Readout]) -> tuple[np.ndarray, np.ndarray]:
-    """Readout value of each row from its next-token logits (second-pass readouts are left nan for next_probs), and
-    the label mass of share readouts (the total probability on their labels, the share's denominator; nan for the
-    rest): a share read off a small mass says little (review 6)."""
+    """Readout value of each row from its next-token logits (second-pass readouts are left nan for next_probs), and the
+    label mass of share readouts (the total probability on their labels, the share's denominator; nan for the rest): a
+    share read off a small mass says little."""
     p = logits.softmax(-1)
     out, mass = np.full(len(ros), math.nan), np.full(len(ros), math.nan)
     for idx in _groups(ros):
@@ -420,12 +420,12 @@ def continuation_kl(
     layer: int = 0,
     bs: int = 8,
 ) -> list[dict[str, np.ndarray]]:
-    """Per-token KL(edited || unedited) over a teacher-forced continuation (review 6, collateral damage): each row's
-    prompt plus conts[i] (its unsteered reply: replies), every condition's edit as in measure_many (from the read
-    position on, the continuation's positions included, as in steered generation). Per condition: "first" [n] the KL
-    at the prompt's last position (the readout token), "rest" [n] the mean KL over the L continuation positions (the
-    distributions after each reply token; nan for an empty reply), "rest_sum" [n] their sum. A row a condition leaves
-    unedited has KL 0. Prompt cache: one prefill per row, each condition a suffix of (read position .. end) tokens."""
+    """Per-token KL(edited || unedited) over a teacher-forced continuation (collateral damage): each row's prompt plus
+    conts[i] (its unsteered reply: replies), every condition's edit as in measure_many (from the read position on, the
+    continuation's positions included, as in steered generation). Per condition: "first" [n] the KL at the prompt's last
+    position (the readout token), "rest" [n] the mean KL over the L continuation positions (the distributions after each
+    reply token; nan for an empty reply), "rest_sum" [n] their sum. A row a condition leaves unedited has KL 0. Prompt
+    cache: one prefill per row, each condition a suffix of (read position .. end) tokens."""
     n, C = len(rows), len(fn_ofs)
     outs = [{k: np.zeros(n) for k in ("first", "rest", "rest_sum")} for _ in range(C)]
     for o in outs:
@@ -543,9 +543,9 @@ def self_test(model: Any, tok: Any, rows: Sequence[Row], layer: int) -> dict[str
 def harvest(
     model: Any, tok: Any, rows: Sequence[Row], layers: Sequence[int], ros: dict[str, list[Readout]], bs: int = 8
 ) -> tuple[dict[int, np.ndarray], dict[str, np.ndarray]]:
-    """fp32 block outputs at each row's read position ({layer: [n, d]}) and its unsteered readout values per name,
-    plus "<name>_mass" for a share readout (p_forced, p_end, ...): its label mass per row, from the same forward
-    (review 6: flags rows whose share rests on little probability)."""
+    """fp32 block outputs at each row's read position ({layer: [n, d]}) and its unsteered readout values per name, plus
+    "<name>_mass" for a share readout (p_forced, p_end, ...): its label mass per row, from the same forward (it flags
+    rows whose share rests on little probability)."""
     names = list(ros)
     first = measure(model, tok, rows, ros=ros[names[0]] if names else None, read_layers=layers, bs=bs)
     outs = {names[0]: first} if names else {}
@@ -582,8 +582,8 @@ def _calibrate_many(
     bs: int = 8,
     per_row: Callable[[Any], Callable[[int], Any]] | None = None,
 ) -> list[list[float]]:
-    """calibrate for several edit families at once: every family x lambda in one measure_many. `per_row` (review 8:
-    cross-fitted edits): an edit -> its edit per calibration row; default the edit itself on every row."""
+    """calibrate for several edit families at once: every family x lambda in one measure_many. `per_row` (cross-fitted
+    edits): an edit -> its edit per calibration row; default the edit itself on every row."""
     fns = [fn_at(lam) for fn_at in fn_ats for lam in lams]
     of = per_row or (lambda f: lambda i: f)
     if USE_CACHE:
@@ -617,10 +617,10 @@ def calibrate(
 
 @dataclass
 class Collateral:
-    """Teacher-forced continuations for collateral KL (review 6: the damage axis): each set's rows (indices into
-    steer_eval's task rows, neutral rows and QA rows) and their unsteered greedy replies (replies). Task rows count
-    the reply's positions AFTER the readout token (the readout's own move is the readout-position KL); neutral and QA
-    prompts count every position from the edit on (their last prompt token and the reply)."""
+    """Teacher-forced continuations for collateral KL (the damage axis): each set's rows (indices into steer_eval's task
+    rows, neutral rows and QA rows) and their unsteered greedy replies (replies). Task rows count the reply's positions
+    AFTER the readout token (the readout's own move is the readout-position KL); neutral and QA prompts count every
+    position from the edit on (their last prompt token and the reply)."""
 
     task_idx: list[int]
     task_conts: list[list[int]]
@@ -731,9 +731,9 @@ def _split_edit(fn: Any, src: np.ndarray) -> tuple[Callable[[int], Any], Any]:
 
 
 def crossed(edits: Sequence[Any], fold: np.ndarray, src: np.ndarray) -> Any:
-    """Review 8, two-fold cross-fitting: one edit per fold (each an EditFn / Scope or a dict of _split_edit's forms)
-    as one per-row edit {"rows": [...], "other": ...}: task row i takes fold[i]'s edit, the neutral and QA rows (no
-    base to leave out) fold 0's. One fold: that fold's edit, unchanged."""
+    """Two-fold cross-fitting: one edit per fold (each an EditFn / Scope or a dict of _split_edit's forms) as one
+    per-row edit {"rows": [...], "other": ...}: task row i takes fold[i]'s edit, the neutral and QA rows (no base to
+    leave out) fold 0's. One fold: that fold's edit, unchanged."""
     if len(edits) == 1:
         return edits[0]
     parts = [_split_edit(e, src) for e in edits]
@@ -774,28 +774,28 @@ def steer_eval(
     random_pc_dirs: int = 0,
 ) -> dict[str, Any]:
     """Every arm x lambda x target level on the same rows through the same hook, layer and positions. Returns arrays
-    over conditions C (arm, lam, target) and rows n: value [C, n], error [C, n], kl_task [C, n], kl_neutral [C, m]
-    (m neutral rows), acc_qa [C, k] (top-1 correct on k held-out QA rows, edited at their last token like the neutral
-    rows; nan for prompting), plus the rows' own level, template and id. "unsteered" is lam 0 at each target; the
-    LAMBDA_ARMS are steer.arm_fn ("snap" runs as the neighbour `snap` names per target, chosen on dev rows by the
-    pick, else as both PARTS snap_lo and snap_hi); `extra` arms are (target, lam) -> an edit (EditFn or Scope) or a
-    dict {row level: edit, "other": edit for the neutral and QA rows} or {"rows": [edit per row], "other": edit}
-    (pipeline.extra_arms: oracle, oracle_shift, curve_shuffled, the scope and source variants). "random" runs as
-    random_0 .. random_{random_dirs - 1} (seeds seed + k; analysis takes the median direction), each direction at each
-    target only at the lambdas `calibrate` keeps for `budgets` plus the anchor (the prompting arm's mean KL on the
-    `axis` rows at `anchor_targets`) on `calib_rows` rows of the `axis` (every lambda when no budget is given); its grid
-    is `lams` plus `random_lams` (pipeline: past 1, so a direction can reach the top budget). Review 9: "random_pc" in
-    `arms` runs the same way as random_pc_0 .. random_pc_{random_pc_dirs - 1} (steer.arm_fn "random_pc": a random
-    direction in the top activation PCs, u projected out; seeds seed + RANDOM_PC_SEED + k), calibrated to the same
-    budgets and anchor, so analysis reads it at affine's KL (KL-matched).
+    over conditions C (arm, lam, target) and rows n: value [C, n], error [C, n], kl_task [C, n], kl_neutral [C, m] (m
+    neutral rows), acc_qa [C, k] (top-1 correct on k held-out QA rows, edited at their last token like the neutral rows;
+    nan for prompting), plus the rows' own level, template and id. "unsteered" is lam 0 at each target; the LAMBDA_ARMS
+    are steer.arm_fn ("snap" runs as the neighbour `snap` names per target, chosen on dev rows by the pick, else as both
+    PARTS snap_lo and snap_hi); `extra` arms are (target, lam) -> an edit (EditFn or Scope) or a dict {row level: edit,
+    "other": edit for the neutral and QA rows} or {"rows": [edit per row], "other": edit} (pipeline.extra_arms: oracle,
+    oracle_shift, curve_shuffled, the scope and source variants). "random" runs as random_0 .. random_{random_dirs - 1}
+    (seeds seed + k; analysis takes the median direction), each direction at each target only at the lambdas `calibrate`
+    keeps for `budgets` plus the anchor (the prompting arm's mean KL on the `axis` rows at `anchor_targets`) on
+    `calib_rows` rows of the `axis` (every lambda when no budget is given); its grid is `lams` plus `random_lams`
+    (pipeline: past 1, so a direction can reach the top budget). "random_pc" in `arms` runs the same way as random_pc_0
+    .. random_pc_{random_pc_dirs - 1} (steer.arm_fn "random_pc": a random direction in the top activation PCs, u
+    projected out; seeds seed + RANDOM_PC_SEED + k), calibrated to the same budgets and anchor, so analysis reads it at
+    affine's KL (KL-matched).
     Every steering condition is planned first, then the task, neutral and QA rows each run all of them in one
     measure_many (the prompt cache); the unsteered rows and the prompting arm's own prompts run whole.
-    With `collateral` (review 6: the damage axis) every condition also gets kl_coll_task [C, n] (nan off its task
-    rows), kl_coll_neutral and kl_coll_qa: per-token KL over teacher-forced unsteered replies (continuation_kl; the
-    prompting arm: swap_kl, nan on QA); analysis reads them as the "collateral" axis (collateral_axis), and the random
-    directions keep the lambdas bracketing the budgets and the prompting arm's collateral KL too. Review 8: `fit` may be
-    one fit per fold with `fold` [n] naming each task row's fold (two-fold cross-fitting by base: row i is edited by
-    the fit that left its base out; crossed), the neutral and QA rows by fold 0's; `extra` arms come crossed."""
+    With `collateral` (the damage axis) every condition also gets kl_coll_task [C, n] (nan off its task rows),
+    kl_coll_neutral and kl_coll_qa: per-token KL over teacher-forced unsteered replies (continuation_kl; the prompting
+    arm: swap_kl, nan on QA); analysis reads them as the "collateral" axis (collateral_axis), and the random directions
+    keep the lambdas bracketing the budgets and the prompting arm's collateral KL too. `fit` may be one fit per fold
+    with `fold` [n] naming each task row's fold (two-fold cross-fitting by base: row i is edited by the fit that left
+    its base out; crossed), the neutral and QA rows by fold 0's; `extra` arms come crossed."""
     n = len(rows)
     fits = [fit] if isinstance(fit, steer.Fit) else list(fit)
     if len(fits) > 1 and (fold is None or len(fold) != n):
@@ -805,7 +805,7 @@ def steer_eval(
     src = levels_of(rows)
     extra = extra or {}
 
-    def arm_edit(a: str, h: float, lam: float, rng: int) -> Any:  # one fit, or every fold's crossed (review 8)
+    def arm_edit(a: str, h: float, lam: float, rng: int) -> Any:  # one fit, or every fold's crossed
         return crossed([steer.arm_fn(f, a, h, lam, rng=rng) for f in fits], np.asarray(fold), src)
 
     def correct(top1: np.ndarray) -> np.ndarray:
@@ -853,7 +853,7 @@ def steer_eval(
                     prompt_coll[h] = collateral_axis(coll)
                 plan.append((arm, math.nan, h, p["value"], p["kl"], kn, np.full(len(qa), math.nan), coll))
     families = [(a, nd) for a, nd in (("random", random_dirs), (steer.RANDOM_PC, random_pc_dirs)) if a in arms and nd]
-    if families:  # random, and review 9's random_pc: each direction calibrated alike
+    if families:  # random and random_pc: each direction calibrated alike
         anchor = [prompt_kl[h] for h in anchor_targets if h in prompt_kl]
         goal = [*budgets, *([float(np.mean(anchor))] if anchor else [])]
         cal = np.unique(np.linspace(0, (len(neutral) if axis == "neutral" else n) - 1, calib_rows).astype(int))
@@ -970,23 +970,22 @@ def patching(
     those of the real target-level mean (target_acts), against the one-direction edit alone; effect = error(affine) -
     error(affine + swap), positive = the off-line part moves behaviour toward the target beyond what the line does.
     Control: the same affine edit plus a step of the same size per row along a random direction off the curve's and the
-    centroids' span (steer.matched_fn, n_random seeds), inside and outside the top activation PCs (review 9: and
-    inside the top PC_NULL_K only, "inside_pc8", descriptive: PATCH_NULLS). Necessity
-    (descriptive, never gating), on `nec_rows`: real prompts AT the held-out levels (test items), each scored against
-    its own level's behaviour: the off-line coordinates set to the training mean, effect = error after - before (does
-    behaviour drift away?), against the same norm-matched random steps; none given: skipped. beyond_random (the gating
-    test): both sufficiency offline-minus-random lower 95% bounds exceed `floor` (readout units; params.patch_floor),
-    never merely 0. CIs: bootstrap over `clusters` (default the rows'
-    templates) within `strata`, small-G t check (mean_ci). "line" = unsteered error minus affine's (context).
-    Review 8: `fit` may be one fit per fold with `fold` [rows] naming each row's (two-fold cross-fitting by base):
-    each row's line, off-line basis and random directions come from its fold's fit. Review 9: so do the necessity
-    rows', by `nec_fold` [nec_rows] (None: fold 0's fit for every one); the caller gives each fold only held-out rows
-    of bases outside that fold's fit (pipeline.necessity_rows). Review 9: sufficiency (and beyond_random) is scored by
-    the run's headline `metric` (analysis.headline): "twin" = per row |readout - its twin's unsteered readout at the
-    target| (`goal` [targets, rows], the confirm's twin readouts), "bias" = the population bias |mean(readout - b*)|
-    per target (_bias_sufficiency: differences of that statistic, cluster bootstrap), "row" (exp01) = the old per-row
-    |readout - mean real readout at the target|; with another metric the old one is reported beside it as
-    "sufficiency_row" (secondary, never gating). Necessity stays on the per-row metric (descriptive)."""
+    centroids' span (steer.matched_fn, n_random seeds), inside and outside the top activation PCs (and inside the top
+    PC_NULL_K only, "inside_pc8", descriptive: PATCH_NULLS). Necessity (descriptive, never gating), on `nec_rows`: real
+    prompts AT the held-out levels (test items), each scored against its own level's behaviour: the off-line coordinates
+    set to the training mean, effect = error after - before (does behaviour drift away?), against the same norm-matched
+    random steps; none given: skipped. beyond_random (the gating test): both sufficiency offline-minus-random lower 95%
+    bounds exceed `floor` (readout units; params.patch_floor), never merely 0. CIs: bootstrap over `clusters` (default
+    the rows' templates) within `strata`, small-G t check (mean_ci). "line" = unsteered error minus affine's (context).
+    `fit` may be one fit per fold with `fold` [rows] naming each row's (two-fold cross-fitting by base): each row's
+    line, off-line basis and random directions come from its fold's fit. So do the necessity rows', by `nec_fold`
+    [nec_rows] (None: fold 0's fit for every one); the caller gives each fold only held-out rows of bases outside that
+    fold's fit (pipeline.necessity_rows). Sufficiency (and beyond_random) is scored by the run's headline `metric`
+    (analysis.headline): "twin" = per row |readout - its twin's unsteered readout at the target| (`goal` [targets,
+    rows], the confirm's twin readouts), "bias" = the population bias |mean(readout - b*)| per target
+    (_bias_sufficiency: differences of that statistic, cluster bootstrap), "row" (exp01) = the per-row |readout - mean
+    real readout at the target|; with another metric the per-row one is reported beside it as "sufficiency_row"
+    (secondary, never gating). Necessity stays on the per-row metric (descriptive)."""
     if metric not in ("row", "twin", "bias"):
         raise ValueError(f"metric must be 'row', 'twin' or 'bias', got {metric!r}")
     if metric == "twin" and (goal is None or np.shape(goal) != (len(targets), len(rows))):
@@ -1060,7 +1059,7 @@ def patching(
         if nec else {"role": "descriptive", "skipped": "no held-out-level rows"},
     }  # fmt: skip
 
-    def row_error(v: np.ndarray, k: int) -> np.ndarray:  # the old per-row metric
+    def row_error(v: np.ndarray, k: int) -> np.ndarray:  # the per-row metric
         return readouts.target_error(v, lvs[k], table, by, period=period)
 
     def wrap(d: np.ndarray) -> np.ndarray:
@@ -1069,7 +1068,7 @@ def patching(
 
     twin = np.asarray(goal, float) if goal is not None else np.full((T, len(rows)), math.nan)
 
-    def twin_error(v: np.ndarray, k: int) -> np.ndarray:  # review 9: the headline twin metric
+    def twin_error(v: np.ndarray, k: int) -> np.ndarray:  # the headline twin metric
         return np.abs(wrap(v - twin[k]))
 
     groups: list[tuple[str, dict[str, np.ndarray], np.ndarray, np.ndarray | None]] = []
@@ -1080,7 +1079,7 @@ def patching(
         out["sufficiency"].update(_bias_sufficiency(dev, cl_s, st_s, n_boot=n_boot, seed=seed))
     else:
         groups.append(("sufficiency", per_row(row_error if metric == "row" else twin_error), cl_s, st_s))
-    if metric != "row":  # review 9: the old per-row metric beside the headline, never gating
+    if metric != "row":  # the per-row metric beside the headline, never gating
         out["sufficiency_row"] = {"role": "secondary: never gating", "metric": PATCH_METRIC["row"]}
         groups.append(("sufficiency_row", per_row(row_error), cl_s, st_s))
     ntmpl = np.array([r.template for r in nec_rows]) if nec_clusters is None else np.asarray(nec_clusters)
@@ -1105,11 +1104,11 @@ def patching(
         if kind == "sufficiency":
             out["beyond_random"] = passed  # the gate: the headline metric's, the gating nulls only
         else:
-            out[kind]["beyond_random"] = passed  # the old metric's, reported only
+            out[kind]["beyond_random"] = passed  # the per-row metric's, reported only
     return out
 
 
-# review 9: what the patch test's sufficiency is scored by (patching's metric)
+# what the patch test's sufficiency is scored by (patching's metric)
 PATCH_METRIC = {
     "row": "per row |readout - mean real readout at the target| (the pre-review-6 metric)",
     "twin": "per row |readout - its twin's unsteered readout at the target| (the headline twin metric)",
@@ -1245,12 +1244,12 @@ def discreteness_verdict(
     sens: np.ndarray, rand: np.ndarray, mid_s: np.ndarray, knots: np.ndarray, spread: float
 ) -> dict:
     """Pre-registered criterion (Spokes, not a Ring): "discrete-like" iff (1) a local minimum of the tangential
-    sensitivity lies within a quarter of the local knot spacing of >= 75% of the interior knots, and (review 6, the
-    shifted-knot null) that share beats the same share at the knots displaced by half a level (the midpoints between
-    neighbouring knots, tolerance a quarter of their gap) by >= 0.5, so minima everywhere along the path do not count;
-    (2) its max/min ratio is >= 2 and >= 2x the random-orthogonal control's, the MEDIAN over the random directions
-    (`rand` [directions, steps], or one direction [steps]; review 6: 4 directions), their spread reported; (3) real
-    rows sit near their knots (median within-level RMS offset along the path < half the neighbour spacing); else
+    sensitivity lies within a quarter of the local knot spacing of >= 75% of the interior knots, and (the shifted-knot
+    null) that share beats the same share at the knots displaced by half a level (the midpoints between neighbouring
+    knots, tolerance a quarter of their gap) by >= 0.5, so minima everywhere along the path do not count; (2) its
+    max/min ratio is >= 2 and >= 2x the random-orthogonal control's, the MEDIAN over the random directions (`rand`
+    [directions, steps], or one direction [steps]; 4 directions by default), their spread reported; (3) real rows sit
+    near their knots (median within-level RMS offset along the path < half the neighbour spacing); else
     "continuous-like"."""
     gap = np.diff(knots)
     share = _minima_near(sens, mid_s, knots[1:-1], 0.25 * np.minimum(gap[:-1], gap[1:]))
@@ -1287,20 +1286,20 @@ def discreteness(
     """Spokes-style discreteness test (Gupta et al.) on DEV rows, in the model's own dtype. The curve arm's path is
     sampled uniformly in arc length (arc_grid); at each point every row's span coordinates are set to the path's (span
     form: the rest of the row kept, never a whole-state replacement). Sensitivity = Hellinger distance between the
-    readout's concept distributions (labels + "other") at neighbouring points, per unit arc length, averaged over
-    rows; control = the same step along `n_random` random unit directions orthogonal to the span, each its own
-    sensitivity profile (`random_by_direction`; `random` is their per-step median; the verdict uses the median
-    direction's contrast and reports the spread, review 6). Occupancy: real rows (`acts`
-    at `levels`) projected to the nearest path point; their RMS offset along the path from their level's knot, in
-    units of the neighbour spacing. `step_over_rounding`: the path step against the dtype's rounding of the state
-    (< 4 flags a step the cast to bf16/fp16 may swamp). discreteness_verdict applies the criterion."""
+    readout's concept distributions (labels + "other") at neighbouring points, per unit arc length, averaged over rows;
+    control = the same step along `n_random` random unit directions orthogonal to the span, each its own sensitivity
+    profile (`random_by_direction`; `random` is their per-step median; the verdict uses the median direction's contrast
+    and reports the spread). Occupancy: real rows (`acts` at `levels`) projected to the nearest path point; their RMS
+    offset along the path from their level's knot, in units of the neighbour spacing. `step_over_rounding`: the path
+    step against the dtype's rounding of the state (< 4 flags a step the cast to bf16/fp16 may swamp).
+    discreteness_verdict applies the criterion."""
     g = arc_grid(fit, per_step)
     pts = np.stack([steer.target(fit, "curve", t) for t in g["t"]])
     ds = float(g["s"][1] - g["s"][0])
     rng = np.random.default_rng(seed)
     span = np.linalg.qr(fit.pca.T)[0].T
 
-    # every edit first (the random steps drawn in the same order as before), then one measure_many
+    # every edit first (the random steps drawn from the seeded rng in path order), then one measure_many
     plan = [steer.span_fn(fit.pca, p, 1.0) for p in pts]
     for p in pts[:-1]:
         for _ in range(n_random):
@@ -1370,8 +1369,8 @@ def sample_completions(
     bs: int = 8,
 ) -> list[list[str]]:
     """n sampled completions per row with edit `fn` at `layer` from each row's read position on, generated tokens
-    included (None: unsteered): the sampled check of a first-token proxy readout (A7). Review 8: `fn` may be one edit
-    per row (cross-fitted edits: rows sharing an edit object are edited in one call)."""
+    included (None: unsteered): the sampled check of a first-token proxy readout (A7). `fn` may be one edit per row
+    (cross-fitted edits: rows sharing an edit object are edited in one call)."""
     from curveline import generate
 
     def edits_for(chunk: torch.Tensor) -> list[hooks.Edit]:

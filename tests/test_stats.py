@@ -102,9 +102,9 @@ def test_cluster_bootstrap_two_stage_matches_cluster_means_for_constant_clusters
 
 
 def test_cluster_bootstrap_resamples_whole_clusters_by_default() -> None:
-    """Review 6: the default draws clusters only, every row of each drawn cluster in order (no within-cluster
-    resampling); two_stage=True keeps the old scheme, whose extra within-cluster draw widens the interval. An
-    array-valued stat still shares each resample across its entries."""
+    """The default draws clusters only, every row of each drawn cluster in order (no within-cluster resampling);
+    two_stage=True adds a within-cluster draw, which widens the interval. An array-valued stat still shares each
+    resample across its entries."""
     one = stats.cluster_bootstrap(np.arange(6.0), [0, 0, 0, 1, 1, 1], lambda v: v, 200, seed=0)
     for r in one:  # each half of a draw is one whole cluster, in order
         assert r[:3].tolist() in ([0, 1, 2], [3, 4, 5]) and r[3:].tolist() in ([0, 1, 2], [3, 4, 5])
@@ -129,9 +129,9 @@ def test_cluster_bootstrap_custom_stat_on_rows() -> None:
 
 
 def test_cluster_bootstrap_vector_stat_shares_each_resample() -> None:
-    """Day-1 fixes (Gate B): a stat returning an array gives (n_boot, *shape) draws from ONE resample per draw, so
-    differences between its entries are paired (here column 1 = column 0 + 1 on every row: their difference is 1 in
-    every draw, though each column's mean varies)."""
+    """For Gate B, a stat returning an array gives (n_boot, *shape) draws from ONE resample per draw, so differences
+    between its entries are paired (here column 1 = column 0 + 1 on every row: their difference is 1 in every draw,
+    though each column's mean varies)."""
     a = np.column_stack([np.arange(8.0), np.arange(8.0) + 1])
     draws = stats.cluster_bootstrap(a, None, lambda v: v.mean(0), 300, seed=0, strata=[0, 0, 0, 0, 1, 1, 1, 1])
     assert draws.shape == (300, 2) and draws[:, 0].std() > 0.1
@@ -234,9 +234,9 @@ def _ladder_passes(mu, sign, trials, seed, need, **kw):
 
 
 def test_ladder_rule_flat_fails_graded_passes_at_realistic_n() -> None:
-    """Review 6 (exp07 / exp08 ladder rule): at the ladder gates' n (confidence: 20 records x 3 sources, 20 samples;
+    """The exp07 / exp08 ladder rule: at the ladder gates' n (confidence: 20 records x 3 sources, 20 samples;
     refusal: 20 prompts x 5 categories) a graded ladder passes every time and a flat one about 2.5% of the time (the
-    one-sided slope test), where the old monotone_tol 0.02 chain kept >= 4 flat rungs ~12% of the time."""
+    one-sided slope test), where a monotone_tol 0.02 chain keeps >= 4 flat rungs ~12% of the time."""
     assert _ladder_passes(np.linspace(0.95, 0.45, 7), -1, 8, 0, 5) == 1.0
     assert _ladder_passes(np.linspace(0.1, 0.4, 7), 1, 8, 1, 4, groups=5, item_sd=0.2) == 1.0
     assert _ladder_passes(np.full(7, 0.7), -1, 40, 2, 5) <= 0.1
@@ -269,7 +269,7 @@ def test_ladder_rule_thin_cells_and_unchecked_groups_never_block() -> None:
 
 
 def test_tost_power_flags_a_margin_under_2_9_standard_errors() -> None:
-    """Review 6: a 90% TOST has 80% power at a true difference of 0 iff the margin is >= (z_0.95 + z_0.80) SE."""
+    """A 90% TOST has 80% power at a true difference of 0 iff the margin is >= (z_0.95 + z_0.80) SE."""
     from statistics import NormalDist
 
     z = NormalDist()

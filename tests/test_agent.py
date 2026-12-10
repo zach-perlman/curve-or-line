@@ -153,9 +153,9 @@ def test_run_episodes_on_a_tiny_model_with_identity_edits(items):
 
 
 def test_gemma4_text_before_a_call_keeps_the_next_prompt_in_the_model_turn(items, monkeypatch):
-    """Review 5: Gemma 4's template renders a tool-call message's content after the results and closes the turn, so
-    the next prompt opened no model turn (...<tool_response|>Let me look.<turn|>\\n). The text before the call is now
-    its own assistant message, which the template continues in the same turn."""
+    """Gemma 4's template renders a tool-call message's content after the results and closes the turn, so with the
+    text inside the call message the next prompt would open no model turn (...<tool_response|>Let me look.<turn|>\\n).
+    The text before the call is its own assistant message, which the template continues in the same turn."""
     tok = tiny.tokenizer("gemma4_hub")
     it = pick(items, variant="chain", regime="budget", cue="stated", N=3, k=1)
     f = it.tools[0]["function"]

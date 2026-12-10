@@ -4,88 +4,87 @@
 pick (params.harvest, params.geometry: run dirs or globs): at each exp11 candidate layer, fit on dev training-level rows
 (the curve's span dimension by the noise rule, pipeline.curve_k) and steer dev rows to training levels with the affine
 and the curve arm over the lambda grid; at the one lambda where the mean KL on the params.kl_axis rows (task prompts by
-default) reaches the pick budget (review 6, pipeline.pick_budget: params.pick_kl "anchor" = the dev anchor, the
-prompting arm's KL on dev rows, else 0.2 nats), efficacy = the better arm's analysis.contrast_efficacy (neutral between
-line and curve); layer rule "earliest layer within rule_frac of the max of dev CV R^2 x efficacy", runner-up reported;
-the same rule at params.pick_kl_secondary (0.05 nats) is reported (chosen_layer.json secondary), never used. It also
-freezes the margins (analysis.margin: per held-out / extrapolation level, spec sesoi half_gap x its behaviour step
-to the nearest training level on unsteered dev rows; pooled = their mean), the in-between test per held-out level
-(analysis.in_between), the curve dimension k, and at the chosen layer, at params.size_kl (default: the dev anchor,
-the prompting arm's KL on dev rows, pipeline.dev_anchor; without one SIZE_FALLBACK_KL = 0.2 nats), the confirm's
-size (pipeline.size_confirm) and snap's neighbour per confirm target (pipeline.choose_snap, on dev rows), and (review
-6) each held-out level's advance TOST power (pipeline.power_flags: UNDERPOWERED iff its margin < 2.9 predicted SEs)
-and the prompting arm's rungs (pipeline.resolve_prompt_rungs). -> chosen_layer.json; the human copies the layer into
-the confirm TEMPLATE (params.layer). Review 8 (budget): chosen_layer.json and summary.json carry exp11's family
-agreement (candidates.json family_agreement: cos(u_N, u_k) and its reading) at the chosen layer, summary.json per
-candidate layer too (pipeline.agreement_at; descriptive, computed by exp11, never by the pick).
+default) reaches the pick budget (pipeline.pick_budget: params.pick_kl "anchor" = the dev anchor, the prompting arm's KL
+on dev rows, else 0.2 nats), efficacy = the better arm's analysis.contrast_efficacy (neutral between line and curve);
+layer rule "earliest layer within rule_frac of the max of dev CV R^2 x efficacy", runner-up reported; the same rule at
+params.pick_kl_secondary (0.05 nats) is reported (chosen_layer.json secondary), never used. It also freezes the margins
+(analysis.margin: per held-out / extrapolation level, spec sesoi half_gap x its behaviour step to the nearest training
+level on unsteered dev rows; pooled = their mean), the in-between test per held-out level (analysis.in_between), the
+curve dimension k, and at the chosen layer, at params.size_kl (default: the dev anchor, the prompting arm's KL on dev
+rows, pipeline.dev_anchor; without one SIZE_FALLBACK_KL = 0.2 nats), the confirm's size (pipeline.size_confirm) and
+snap's neighbour per confirm target (pipeline.choose_snap, on dev rows), and each held-out level's advance TOST power
+(pipeline.power_flags: UNDERPOWERED iff its margin < 2.9 predicted SEs) and the prompting arm's rungs
+(pipeline.resolve_prompt_rungs). -> chosen_layer.json; the human copies the layer into the confirm TEMPLATE
+(params.layer). Budget: chosen_layer.json and summary.json carry exp11's family agreement (candidates.json
+family_agreement: cos(u_N, u_k) and its reading) at the chosen layer, summary.json per candidate layer too
+(pipeline.agreement_at; descriptive, computed by exp11, never by the pick).
 
 confirm (params.pick, params.layer): the harvest, geometry, margins, k, size (params.n_eval null) and snap neighbours
 come from the pick run's chosen_layer.json, never from globs of their own, and params.layer must equal its layer; all
-are checked before the model loads. Fit on training-level rows (leakage-checked), then test rows at training levels
-are steered to every held-out level (and the extrapolation level, analysed apart) by every arm in params.arms through
-one hook, layer and position rule: unsteered; prompting (the task's prompt_arm, or the ladder rung the pick's
-prompt_rungs maps to the target bin: review 6, the pick resolves params.prompt_rungs {from: a ladder run} and freezes
-it in chosen_layer.json; a confirm spec's own mapping must match it); the headline pair in one edit form, projections from the same reference: affine (the
-u-coordinate) and curve (the span [u, off-line centroid PCs], toward the spline point: curve contains line); chord,
-snap (the dev-chosen neighbour), oracle (the true held-out centroid in the curve's span: a ceiling), oracle_shift (the
-full-space centroid shift) and curve_shuffled (negative control); random (params.random_dirs directions, each
+are checked before the model loads. Fit on training-level rows (leakage-checked), then test rows at training levels are
+steered to every held-out level (and the extrapolation level, analysed apart) by every arm in params.arms through one
+hook, layer and position rule: unsteered; prompting (the task's prompt_arm, or the ladder rung the pick's prompt_rungs
+maps to the target bin: the pick resolves params.prompt_rungs {from: a ladder run} and freezes it in chosen_layer.json;
+a confirm spec's own mapping must match it); the headline pair in one edit form, projections from the same reference:
+affine (the u-coordinate) and curve (the span [u, off-line centroid PCs], toward the spline point: curve contains line);
+chord, snap (the dev-chosen neighbour), oracle (the true held-out centroid in the curve's span: a ceiling), oracle_shift
+(the full-space centroid shift) and curve_shuffled (negative control); random (params.random_dirs directions, each
 affine's edit along a random unit direction, run per target at the lambdas passes.calibrate keeps for the spec's KL
-budgets and the anchor); with params.scope the edit-scope variants (affine / curve / oracle at layers L..L+4 x the
-last 3 tokens) and with params.source the source-token variants. Readouts, error against the behaviour of real items
-at the target level, KL on the task rows and on neutral prompts, top-1 accuracy on params.qa_items held-out QA prompts
+budgets and the anchor); with params.scope the edit-scope variants (affine / curve / oracle at layers L..L+4 x the last
+3 tokens) and with params.source the source-token variants. Readouts, error against the behaviour of real items at the
+target level, KL on the task rows and on neutral prompts, top-1 accuracy on params.qa_items held-out QA prompts
 (tasks/qa.py); the patch test on every eval row (passes.patching: off-line swap on top of the affine edit against
 norm-matched random steps; beyond_random above params.patch_floor, default half the pooled margin). Then the
-Spokes-style discreteness test on DEV rows in the model's own dtype (pipeline.discreteness_dev; its failure is
-recorded, never fatal). summary.json finite_readouts: the share of rows with a finite readout per condition (usable
-iff its min >= 0.99).
+Spokes-style discreteness test on DEV rows in the model's own dtype (pipeline.discreteness_dev; its failure is recorded,
+never fatal). summary.json finite_readouts: the share of rows with a finite readout per condition (usable iff its min >=
+0.99).
 
-Review 6 (metric): the confirm also reads each eval row's TWIN at every target when the headline metric is "twin"
-(budget, lists: frontier.npz twin [targets, rows], twin_target; summary twins: the share of rows with one), adds the
-misaimed arm (affine aimed at the snap neighbour: exp13's in-rung sensitivity check), measures collateral KL
-(params.collateral: per-token KL over teacher-forced unsteered replies on task, neutral and QA rows; frontier.npz
-kl_coll_task / kl_coll_neutral / kl_coll_qa; summary collateral: rows, tokens and the suffix tokens it cost) with
-the prompting arm's anchor on every axis (summary anchor_kl_axes), and runs the leave-one-training-level-out curve
-test on the fit rows (loo_curve.json; analysis.loo_curve, descriptive). The pick's sizing and snap choice score dev
-rows by the same headline metric (pipeline.dev_eval scored).
+Metric: the confirm also reads each eval row's TWIN at every target when the headline metric is "twin" (budget, lists:
+frontier.npz twin [targets, rows], twin_target; summary twins: the share of rows with one), adds the misaimed arm
+(affine aimed at the snap neighbour: exp13's in-rung sensitivity check), measures collateral KL (params.collateral:
+per-token KL over teacher-forced unsteered replies on task, neutral and QA rows; frontier.npz kl_coll_task /
+kl_coll_neutral / kl_coll_qa; summary collateral: rows, tokens and the suffix tokens it cost) with the prompting arm's
+anchor on every axis (summary anchor_kl_axes), and runs the leave-one-training-level-out curve test on the fit rows
+(loo_curve.json; analysis.loo_curve, descriptive). The pick's sizing and snap choice score dev rows by the same headline
+metric (pipeline.dev_eval scored).
 
-Review 7 (method): every fit follows params direction (default "slope", the least-squares slope of the centroids on
-the level; "median_dom" the old split, its cosine with the slope in summary fit), curve_fit (default "crossfit": the
-curve's knots from one cluster half projected on the other half's basis; "insample"), pc_space ("raw";
-"spike_whitened": the off-line PCs chosen after the neutral-reads spike whitener), fit_fe / fit_nuisance (base or
-stratum fixed effects and nuisance covariates out of the centroids); pipeline.fit_kw. Where bases span levels
-(twinned budgets and lists) the rows steered are whole bases and the fit leaves them out (pipeline.fit_mask_without):
-the pick fits on the other half of the dev bases, the confirm on every training row of a base it does not steer.
-Review 8: both are two-fold cross-fitted by base (pipeline.crossfit): each half of the steered bases is scored by arms
-fitted on every other training row of the pool (the pick: dev rows; the confirm: params.fit_on), the other half's
-included; summary crossfit gives the sizes per fold; the reported fit (summary fit, loo_curve, discreteness) is fold
-0's. The confirm adds affine_norm (params.affine_norm: affine, then each row's norm scaled toward the target level's;
-exp13 reads "curve's gain is magnitude" off it), and a twinned harvest's twins are read off its own rows
-(twin_values).
+Fit: every fit follows params direction (default "slope", the least-squares slope of the centroids on the level;
+"median_dom" the median split, its cosine with the slope in summary fit), curve_fit (default "crossfit": the curve's
+knots from one cluster half projected on the other half's basis; "insample"), pc_space ("raw"; "spike_whitened": the
+off-line PCs chosen after the neutral-reads spike whitener), fit_fe / fit_nuisance (base or stratum fixed effects and
+nuisance covariates out of the centroids); pipeline.fit_kw. Where bases span levels (twinned budgets and lists) the rows
+steered are whole bases and the fit leaves them out (pipeline.fit_mask_without): the pick fits on the other half of the
+dev bases, the confirm on every training row of a base it does not steer. Both are two-fold cross-fitted by base
+(pipeline.crossfit): each half of the steered bases is scored by arms fitted on every other training row of the pool
+(the pick: dev rows; the confirm: params.fit_on), the other half's included; summary crossfit gives the sizes per fold;
+the reported fit (summary fit, loo_curve, discreteness) is fold 0's. The confirm adds affine_norm (params.affine_norm:
+affine, then each row's norm scaled toward the target level's; exp13 reads "curve's gain is magnitude" off it), and a
+twinned harvest's twins are read off its own rows (twin_values).
 
-Review 9: the patch test is scored by the headline metric (patching.json metric; twin: each patch row's own twins,
-bias: the population bias), the old per-row metric beside it (patching.json sufficiency_row, never gating); the
-sampled check reads affine and curve at the PRIMARY damage axis's anchor (collateral where measured:
+Patch test and sampled check: the patch test is scored by the headline metric (patching.json metric; twin: each patch
+row's own twins, bias: the population bias), the per-row metric beside it (patching.json sufficiency_row, never gating);
+the sampled check reads affine and curve at the PRIMARY damage axis's anchor (collateral where measured:
 pipeline.sampled_axis) and records the axis, budget and lambdas it read (sampled.json axis, budget_name, lams) and its
-draws (cost; the task axis would add 2H draws on 1 + 3H, over the +30% cap, so it is not drawn), since exp13 applies
-its verdict on that axis only. frontier.npz family (each eval row's twin family) and, for the budget's k-family, sibling
+draws (cost; the task axis would add 2H draws on 1 + 3H, over the +30% cap, so it is not drawn), since exp13 applies its
+verdict on that axis only. frontier.npz family (each eval row's twin family) and, for the budget's k-family, sibling
 [targets, rows] / sibling_target: each k-cut row's sibling read off the harvest (the same base, N kept, cut to the
 target; summary siblings: the share found), which exp13's dial scores the k-family against beside its rewrite twins.
 
-Review 9 (controls; descriptive except the prompting arm's aim). The pick aims the prompting arm by the readout the
-dial scores, on dev rows: the budget note's phrasing among budget.ARM_NOTES (pipeline.aim_phrasing, params
-prompt_phrasing "pick"; the confirm takes chosen_layer.json's) and a ladder rule's rung per held-out bin
-(pipeline.aim_rungs, params.prompt_aim "readout"; the ladder's own mapping kept as by_ladder); and reports read vs
-write directions at the chosen layer (pipeline.read_write: cos(u, the readout's unembedding contrast) and ridge
-probes). The confirm adds the random_pc arm (params.random_pc_dirs; steer.RANDOM_PC), the patch test's inside_pc8
-null, and the passes of curveline.descriptive: steered generation for budgets (steered_generation.json) and the
-confidence -> refusal cross-talk (crosstalk.json, first-token p_refuse only); exp13 reads them (curveline.controls).
+Controls (descriptive except the prompting arm's aim). The pick aims the prompting arm by the readout the dial scores,
+on dev rows: the budget note's phrasing among budget.ARM_NOTES (pipeline.aim_phrasing, params prompt_phrasing "pick";
+the confirm takes chosen_layer.json's) and a ladder rule's rung per held-out bin (pipeline.aim_rungs, params.prompt_aim
+"readout"; the ladder's own mapping kept as by_ladder); and reports read vs write directions at the chosen layer
+(pipeline.read_write: cos(u, the readout's unembedding contrast) and ridge probes). The confirm adds the random_pc arm
+(params.random_pc_dirs; steer.RANDOM_PC), the patch test's inside_pc8 null, and the passes of curveline.descriptive:
+steered generation for budgets (steered_generation.json) and the confidence -> refusal cross-talk (crosstalk.json,
+first-token p_refuse only); exp13 reads them (curveline.controls).
 
 Writes self_test.json and, for pick: chosen_layer.json, pick.json, layer_rule.html/.json, summary.json; for confirm /
 explore: frontier.npz (all conditions x rows), per_item.jsonl, neutral_kl.jsonl, table.json, patching.json,
 loo_curve.json, examples.jsonl + examples.html (fixed-seed rows, chosen before any result), summary.json, then
-discreteness.json. A refusal run with the sampled check is LOCAL_ONLY (sampled.json holds completions); its numbers
-go beside the run dir (review 6; run.numbers_dir, pulled by scripts/box.sh): sampled.json without the completions and
-copies of NUMBER_FILES.
+discreteness.json. A refusal run with the sampled check is LOCAL_ONLY (sampled.json holds completions); its numbers go
+beside the run dir (run.numbers_dir, pulled by scripts/box.sh): sampled.json without the completions and copies of
+NUMBER_FILES.
 """
 
 from __future__ import annotations
@@ -101,7 +100,7 @@ from curveline.run import JobSpec, export_numbers, get_logger, mark_local_only, 
 from curveline.tasks.base import read_items
 
 DEFAULTS = {"stage": "pick", "harvest": None, "geometry": None, "layer": None, "pick": None}
-SIZE_FALLBACK_KL = pipeline.PICK_FALLBACK_KL  # nats: sizing and snap budget without a dev anchor (review 4, item 8)
+SIZE_FALLBACK_KL = pipeline.PICK_FALLBACK_KL  # nats: sizing and snap budget without a dev anchor
 STAGES = ("pick", "confirm", "explore")
 NUMBER_FILES = ("summary.json", "table.json", "patching.json", "per_item.jsonl", "neutral_kl.jsonl", "frontier.npz",
                 "discreteness.json", "self_test.json")  # a LOCAL_ONLY confirm's completion-free files  # fmt: skip
@@ -112,9 +111,9 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
     confirm stage, from the pick run's chosen_layer.json (the margin, confirm size, snap neighbours, prompting rungs and
     advance TOST power it froze; prompt_rungs: the pick's mapping, else the spec's own); raises before any model loads
     if params.layer is unset or differs from the pick's, if params name a harvest or geometry, if params.n_eval is null
-    and the pick froze none, or if params.prompt_rungs is a rule or differs from the pick's mapping (review 6).
-    Review 9: prompt_phrasing, the pick's (chosen_layer.json prompt_phrasing.value; 0, the original note, from a pick
-    that froze none); a spec's own int must match it."""
+    and the pick froze none, or if params.prompt_rungs is a rule or differs from the pick's mapping. prompt_phrasing:
+    the pick's (chosen_layer.json prompt_phrasing.value; 0, the default note, from a pick that froze none); a spec's
+    own int must match it."""
     if p["layer"] is None:
         raise ValueError("params.layer is not set: copy the pick run's chosen_layer.json layer into the spec")
     if p["harvest"] or p["geometry"]:
@@ -133,7 +132,7 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
     own = None if p["prompt_rungs"] is None else {str(k): v for k, v in p["prompt_rungs"].items()}
     if rungs is not None and own is not None and own != rungs:
         raise ValueError(f"params.prompt_rungs {own} differs from {pdir}/chosen_layer.json prompt_rungs {rungs}")
-    phr = (chosen.get("prompt_phrasing") or {}).get("value")  # review 9: the pick's phrasing (None: no phrasings)
+    phr = (chosen.get("prompt_phrasing") or {}).get("value")  # the pick's phrasing (None: no phrasings)
     if p["prompt_phrasing"] != "pick" and phr is not None and int(p["prompt_phrasing"]) != int(phr):
         raise ValueError(f"params.prompt_phrasing {p['prompt_phrasing']} differs from {pdir}/chosen_layer.json "
                          f"prompt_phrasing {phr}")  # fmt: skip
@@ -151,8 +150,8 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
 
 def pick_inputs(p: dict) -> dict[str, Path]:
     """{harvest, geometry} of a pick stage: each glob resolves to its own newest finished run, so they are checked to
-    belong together (review 5): candidates.json's `harvest` (written by the exp11 run) must be the harvest used here;
-    raises before any model loads."""
+    belong together: candidates.json's `harvest` (written by the exp11 run) must be the harvest used here; raises
+    before any model loads."""
     smoke = bool(p.get("smoke"))
     hdir, gdir = pipeline.resolve_run(p["harvest"], smoke), pipeline.resolve_run(p["geometry"], smoke)
     named = io.read_json(gdir / "candidates.json").get("harvest")
@@ -178,7 +177,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
     h = pipeline.load_harvest(hdir, layers=cand["layers"])
     io.write_json(run_dir / "self_test.json", passes.self_test(ctx.model, ctx.tok, h.rows, h.layers[0]))
     rungs = pipeline.resolve_prompt_rungs(ctx, h)  # before the pick: its dev anchor needs the prompting arm
-    phrasing = pipeline.aim_phrasing(ctx, h)  # review 9: the budget note's phrasing, on dev rows, before the anchor
+    phrasing = pipeline.aim_phrasing(ctx, h)  # the budget note's phrasing, on dev rows, before the anchor
     out = pipeline.pick(
         ctx, h, {int(k): v for k, v in cand["r2"].items()}, margin_factor=spec.sesoi.get("half_gap", 0.5)
     )
@@ -192,16 +191,16 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
         kl, how = SIZE_FALLBACK_KL, f"fallback {SIZE_FALLBACK_KL:g} nats (no dev anchor)"
     size = pipeline.size_confirm(ctx, h, rule["layer"], kl=kl, margin_value=out["margin"]["value"])
     snap = pipeline.choose_snap(ctx, h, rule["layer"], kl=kl)
-    power = pipeline.power_flags(size, out["margin"])  # review 6: UNDERPOWERED held-out levels, in advance
+    power = pipeline.power_flags(size, out["margin"])  # UNDERPOWERED held-out levels, in advance
     out.update(sizing=size, snap=snap, size_kl={"value": kl, "how": how, "dev_anchor": anchor}, power=power)
     k = pipeline.curve_k(ctx, h, rule["layer"])
-    try:  # review 9, descriptive: u vs the readout's own direction and ridge probes (dev rows); never fatal
+    try:  # descriptive: u vs the readout's own direction and ridge probes (dev rows); never fatal
         rw = pipeline.read_write(ctx, h, rule["layer"])
     except Exception as e:
         get_logger("exp12_steer").warning(f"read_write failed: {type(e).__name__}: {e}")
         rw = {"error": f"{type(e).__name__}: {e}"}
     sampled_mg = pipeline.sampled_margin(ctx, h, spec.sesoi.get("half_gap", 0.5))  # A7's margins, dev rows
-    agree = cand.get("family_agreement")  # review 8 (budget): exp11's cos(u_N, u_k) and its reading
+    agree = cand.get("family_agreement")  # budget: exp11's cos(u_N, u_k) and its reading
     agree_at = pipeline.agreement_at(agree, rule["layer"])
     agree_summary = None if agree is None else {"chosen": agree_at, "per_layer": agree["layers"], "rule": agree["rule"]}
     io.write_json(
@@ -211,7 +210,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "runner_up": rule["runner_up"],  # the next-best layer by the same score (a sensitivity check)
             "how": rule["how"],
             "rule": spec.layer_rule,
-            "pick_kl": {k: v for k, v in out["pick_kl"].items() if k != "dev_anchor"},  # the rule's KL (review 6)
+            "pick_kl": {k: v for k, v in out["pick_kl"].items() if k != "dev_anchor"},  # the rule's KL
             "secondary": out["secondary"],  # the rule at 0.05 nats: reported, never used
             "harvest": str(hdir),
             "geometry": str(gdir),
@@ -220,16 +219,16 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "k_forced": bool(k.get("k_forced")),  # no off-line PC above noise: one forced in, a degenerate comparison
             "k_rule": k,
             "n_eval": size["n_eval"],  # rows for 80% power on the dev difference, in [params.n_eval, all test rows]
-            "deff": size["deff"],  # the dev clusters' design effect the size includes (review 5)
+            "deff": size["deff"],  # the dev clusters' design effect the size includes
             "sizing": size,
-            "power": power,  # review 6: per held-out level, margin < 2.9 predicted SEs = UNDERPOWERED (reported)
+            "power": power,  # per held-out level, margin < 2.9 predicted SEs = UNDERPOWERED (reported)
             "size_kl": out["size_kl"],  # the budget sizing and snap used: the dev anchor, else 0.2 nats
             "snap": snap,  # snap's neighbour per confirm target, chosen on dev rows
             "sampled_margin": sampled_mg,  # first-token proxies: the sampled-unit margins on dev rows (else None)
             "prompt_rungs": rungs,  # natural-variation rungs: the prompting arm's ladder rung per held-out bin
-            "prompt_phrasing": phrasing,  # review 9: the prompting arm's phrasing (budget), chosen on dev rows
-            "family_agreement": agree_at,  # review 8 (budget): exp11's at this layer, with its pre-stated reading
-            "read_write": rw,  # review 9: cos(u, the readout's unembedding contrast; ridge probes), descriptive
+            "prompt_phrasing": phrasing,  # the prompting arm's phrasing (budget), chosen on dev rows
+            "family_agreement": agree_at,  # budget: exp11's at this layer, with its pre-stated reading
+            "read_write": rw,  # cos(u, the readout's unembedding contrast; ridge probes), descriptive
         },
     )
     io.write_json(run_dir / "pick.json", out)
@@ -265,7 +264,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "k_pca": k,
             "per_layer": out["per_layer"],
             "n_rows": out["n_rows"],
-            "crossfit": out.get("crossfit"),  # review 8: the dev fit and evaluation sizes per fold
+            "crossfit": out.get("crossfit"),  # the dev fit and evaluation sizes per fold
             "margin": out["margin"],
             "n_eval": size["n_eval"],
             "sizing": size,
@@ -277,7 +276,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "read_write": rw,
             "harvest": str(hdir),
             "geometry": str(gdir),
-            "family_agreement": agree_summary,  # review 8 (budget): chosen and candidate layers (None: other tasks)
+            "family_agreement": agree_summary,  # budget: chosen and candidate layers (None: other tasks)
         },
     )
 
@@ -310,7 +309,7 @@ def run_confirm(
     io.write_json(run_dir / "patching.json", out["patching"])
     loo = loo_curve(ctx, h, layer, out["fit"], out["fit_mask"])
     io.write_json(run_dir / "loo_curve.json", loo)
-    tw = {float(t): k for k, t in enumerate(res.get("twin_target", []))}  # review 6: each row's twin per target
+    tw = {float(t): k for k, t in enumerate(res.get("twin_target", []))}  # each row's twin per target
     io.write_jsonl(
         run_dir / "per_item.jsonl",
         (
@@ -322,7 +321,7 @@ def run_confirm(
                 "lam": float(res["lam"][c]),
                 "target": float(res["target"][c]),
                 "value": float(res["value"][c, i]),
-                "error": float(res["error"][c, i]),  # the old per-row metric (review 6: a secondary)
+                "error": float(res["error"][c, i]),  # the per-row metric, a secondary
                 "kl_task": float(res["kl_task"][c, i]),
                 **({"twin": float(res["twin"][tw[float(res["target"][c])], i])} if tw else {}),
                 **({"kl_coll_task": float(res["kl_coll_task"][c, i])} if "kl_coll_task" in res else {}),
@@ -386,18 +385,18 @@ def run_confirm(
         "harvest": str(hdir),
         "geometry": str(gdir) if gdir else None,
         "pick": str(pdir) if pdir else None,
-        "n_fit_rows": out["n_fit"],  # fold 0's fit (review 8: crossfit has every fold's)
-        "crossfit": out["crossfit"],  # review 8: two-fold cross-fitting by base, fit and evaluation sizes per fold
+        "n_fit_rows": out["n_fit"],  # fold 0's fit (crossfit has every fold's)
+        "crossfit": out["crossfit"],  # two-fold cross-fitting by base, fit and evaluation sizes per fold
         "n_eval_rows": len(rows),
         "n_eval_templates": len(set(res["template"])),
         "targets": out["targets"],
         "heldout_levels": out["heldout_levels"],
         "extrap_level": out["extrap_level"],
         "anchor_kl": out["anchor_kl"],
-        "anchor_kl_axes": out["anchor_kl_axes"],  # review 6: the prompting arm's KL on every axis (exp13's anchors)
-        "metric": out["metric"],  # review 6: the headline metric exp13 scores by
+        "anchor_kl_axes": out["anchor_kl_axes"],  # the prompting arm's KL on every axis (exp13's anchors)
+        "metric": out["metric"],  # the headline metric exp13 scores by
         "twins": out["twins"],
-        "siblings": out.get("siblings"),  # review 9 (budget): k-cut siblings per k-family row (exp13's dial)
+        "siblings": out.get("siblings"),  # budget: k-cut siblings per k-family row (exp13's dial)
         "collateral": out["collateral"],
         "loo_curve": {k: loo.get(k) for k in ("relative_gain", "lo", "hi", "skipped")},
         "kl_axis": p["kl_axis"],
@@ -412,7 +411,7 @@ def run_confirm(
         ),
         "bootstrap": {"cluster": p["cluster"], "strata": p["strata"], "n_clusters": len(set(u["cluster"]))},
         "margin": inputs["margin"],
-        "power": inputs.get("power"),  # the pick's advance TOST power per held-out level (review 6)
+        "power": inputs.get("power"),  # the pick's advance TOST power per held-out level
         "n_eval": p["n_eval"],
         "snap": inputs["snap"],
         "k": out["k"],
@@ -423,12 +422,12 @@ def run_confirm(
         "random_lams": {d: sorted({float(x) for x in res["lam"][res["arm"] == d]}) for d in analysis.random_dirs(res)},
         "random_pc_lams": {d: sorted({float(x) for x in res["lam"][res["arm"] == d]}) for d in controls.pc_dirs(res)},
         "prompt_rungs": p["prompt_rungs"],
-        "prompt_phrasing": p["prompt_phrasing"],  # review 9: the prompting arm's phrasing (budget ARM_NOTES; else None)
+        "prompt_phrasing": p["prompt_phrasing"],  # the prompting arm's phrasing (budget ARM_NOTES; else None)
         "qa_items": len(res["qa_row"]),
         "finite_readouts": finite_readouts(res),
         "patching": out["patching"],
         "discreteness": {"status": "pending"},
-        "fit": pipeline.fit_summary(out["fit"]),  # review 7: direction rule and cosine, knots, excursions, halves
+        "fit": pipeline.fit_summary(out["fit"]),  # direction rule and cosine, knots, excursions, halves
         "leakage_check": {"passed": True},
     }
     io.write_json(run_dir / "summary.json", summary)  # before discreteness: its failure cannot lose the run
@@ -445,7 +444,7 @@ def run_confirm(
     if p["sampled"]:
         summary["sampled"] = sampled(ctx, h, out, budgets, inputs["margin"], run_dir, inputs.get("sampled_margin"))
     for name, fn in (("steered_generation", descriptive.steered_generation), ("crosstalk", descriptive.crosstalk)):
-        summary[name] = descriptive_pass(name, fn, ctx, h, out, budgets, run_dir)  # review 9: budget / confidence
+        summary[name] = descriptive_pass(name, fn, ctx, h, out, budgets, run_dir)  # budget / confidence
     io.write_json(run_dir / "summary.json", summary)
     if (run_dir / "LOCAL_ONLY.txt").exists():  # refusal: the run dir stays on the box; its numbers go beside it
         export_numbers(run_dir, NUMBER_FILES)
@@ -454,9 +453,9 @@ def run_confirm(
 def descriptive_pass(
     name: str, fn: Any, ctx: pipeline.Ctx, h: pipeline.Harvest, out: dict, budgets: list[float], run_dir: Path
 ) -> dict | None:
-    """Review 9: one descriptive pass of curveline.descriptive (steered generation for budgets, the confidence ->
-    refusal cross-talk) -> <name>.json; None when off or not this task; a failure is recorded, never fatal (the
-    steering results are on disk). The summary keeps its budget, notes and cost counts."""
+    """One descriptive pass of curveline.descriptive (steered generation for budgets, the confidence -> refusal
+    cross-talk) -> <name>.json; None when off or not this task; a failure is recorded, never fatal (the steering
+    results are on disk). The summary keeps its budget, notes and cost counts."""
     try:
         got = fn(ctx, h, out, budgets)
     except Exception as e:
@@ -469,10 +468,9 @@ def descriptive_pass(
 
 
 def loo_curve(ctx: pipeline.Ctx, h: pipeline.Harvest, layer: int, fit: Any, mask: np.ndarray) -> dict:
-    """Review 6: analysis.loo_curve on the confirm's fit rows (`mask`: training levels, params.fit_on, review 7:
-    without the evaluated bases) at the frozen layer and span dimension, clusters as the bootstrap's
-    (params.cluster), the fit's rules (review 7: direction, knots, PC space; pipeline.fit_kw); a failure is recorded,
-    never fatal."""
+    """analysis.loo_curve on the confirm's fit rows (`mask`: training levels, params.fit_on, without the evaluated
+    bases) at the frozen layer and span dimension, clusters as the bootstrap's (params.cluster), the fit's rules
+    (direction, knots, PC space; pipeline.fit_kw); a failure is recorded, never fatal."""
     p = ctx.p
     try:
         rows = [h.rows[i] for i in np.flatnonzero(mask)]
@@ -496,7 +494,7 @@ def sampled(
 ) -> dict:
     """A7: the sampled check of a first-token proxy (pipeline.sampled_check) at the primary budget, to sampled.json;
     a failure is recorded, never fatal (the steering results are on disk); exp13 then reads the primary verdicts as
-    "undetermined: sampled check missing" (summary sampled_required) and exp14 leaves the run out of Holm. Review 9:
+    "undetermined: sampled check missing" (summary sampled_required) and exp14 leaves the run out of Holm. It runs
     on the primary damage axis (pipeline.sampled_axis: collateral where measured, with its own anchor), so exp13's
     primary axis has a sampled verdict; the co-primary task axis is not drawn (sampled.json cost)."""
     axis = pipeline.sampled_axis(ctx, out)
@@ -513,7 +511,7 @@ def sampled(
         samp = {"error": f"{type(e).__name__}: {e}"}
     samp["budget_name"] = name
     io.write_json(run_dir / "sampled.json", samp)
-    if local:  # review 6: sampled.json without its completions, beside the run dir (box.sh pull copies it)
+    if local:  # sampled.json without its completions, beside the run dir (box.sh pull copies it)
         write_numbers(run_dir, "sampled.json", without_examples(samp))
     return {k: samp.get(k) for k in ("budget_name", "budget", "axis", "lams", "cost", "calibrated", "calibration",
                                      "errors", "error", "note")}  # fmt: skip
@@ -558,8 +556,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             p["n_eval"] = inputs["n_eval"]
         if p["k_pca"] == "auto" and inputs["k_pca"] is not None:  # the dimension the pick froze
             p["k_pca"] = int(inputs["k_pca"])
-        p["prompt_rungs"] = inputs["prompt_rungs"]  # the pick's (review 6), else the spec's own
-        p["prompt_phrasing"] = inputs["prompt_phrasing"]  # review 9: the pick's phrasing (0 from a pick before it)
+        p["prompt_rungs"] = inputs["prompt_rungs"]  # the pick's, else the spec's own
+        p["prompt_phrasing"] = inputs["prompt_phrasing"]  # the pick's phrasing (0 from a pick that froze none)
     elif p["stage"] == "explore":
         inputs = explore_inputs(p)
     else:

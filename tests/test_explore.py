@@ -139,7 +139,7 @@ def test_cli_exit_codes_local_only_and_list(repo: Path):
     assert r.returncode == 0 and "LOCAL ONLY" in r.stdout, r.stderr
     run_dir = Path(explore.status(repo, "probe_refusal")["run_dir"])
     assert (run_dir / "LOCAL_ONLY.txt").exists()  # a refusal name marks it even without --local-only
-    numbers = run_dir.with_name(run_dir.name + ".numbers")  # review 6: pulled, beside the local-only run dir
+    numbers = run_dir.with_name(run_dir.name + ".numbers")  # pulled, beside the local-only run dir
     assert io.read_json(numbers / "manifest.json") == io.read_json(run_dir / "manifest.json")
     r = cli(repo, "exec", "probe_refusal", stdin="print('Sure, here is how')\n'and a result'")
     assert r.returncode == 0 and "output not shown (ok, 2 output(s))" in r.stdout, r.stdout  # withheld by default

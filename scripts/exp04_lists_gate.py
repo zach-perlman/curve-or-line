@@ -5,7 +5,7 @@ open pool an instructed "List K X" per (K, format, rep). Scoring never deduplica
 enumeration is exact iff it has no omission, no extra and no duplicate. A (set, order, format) condition is KEPT iff
 its enumeration is exact and the set's count answer equals K; the forced-cut experiments use kept conditions only.
 Instructed lists are scored on the count (lists.score_instructed: exact iff K items, no duplicate).
-Roles (review 3, lists.role): any-order exhaustion and instructed lists are primary (a count is needed); canonical and
+Roles (lists.role): any-order exhaustion and instructed lists are primary (a count is needed); canonical and
 alphabetical orders are the lookup control. PASS iff either primary branch passes: >= min_kept_sets sets keep an
 any-order condition, covering >= min_kept_K distinct K in K_range (exhaustion), or >= min_kept_K instructed K in
 K_range reach an exact-count rate >= min_instructed_exact (instructed). K_range starts above the harvest's max_left.

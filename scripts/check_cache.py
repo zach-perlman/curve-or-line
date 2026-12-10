@@ -32,20 +32,19 @@ PASS iff for every condition and row set
 and on every row set, without an edit,
   max over rows KL(cached || whole) <= max(1e-3 nats, 2 x floor p95 KL)       (1e-3: 1/50 of the smallest budget) and
   max over rows |dvalue| <= max(0.02, 2 x floor p95 |dvalue|)                (Pinsker: TV <= sqrt(1e-3 / 2) = 0.022).
-The floor (day-1 fixes, 9 Dec 2026) is the rounding noise of the whole-prompt path itself, measured first on every
-row set: the same unedited rows at batch size 1 against batch size --bs (8), per-row KL and |dvalue|; bf16 forwards
-of a 27B model differ by batch shape alone, so a fixed 1e-3 could fail a correct cache. Review 6 (10 Dec 2026): the
-per-row thresholds use the floor's 95th percentile over rows (numpy's "lower" method: an observed row, never one
-interpolated toward the max; with 2 to 21 rows the second largest), not its max, so one outlier row cannot loosen a
-threshold; the per-condition mean |dvalue| gate is calibrated on the floor's mean |dvalue| like the others (batch
-shape moves the values of every condition, edited or not). The report gives the floor, the thresholds used and the
-worst row per row set.
-(The cached path's own no-edit KL is 0 by construction, so it checks nothing; the clean check replaces it.) Exit code
-0 on PASS, 1 on FAIL (then run with CURVELINE_NO_CACHE=1: every pass takes the whole-prompt path). The JSON also
-carries the measured ms per row x condition, which the time table should use instead of estimates. Time: the
-whole-prompt path runs ~400 budget-row x condition forwards (~0.17 s each on the H200 at ~1.6k tokens) and the
-cached one ~200 prefills, so ~2 min of compute after the model load (1-4 min from the volume), plus the floor's
-batch-size-1 pass over every row set (~160 rows, under a minute)."""
+The floor is the rounding noise of the whole-prompt path itself, measured first on every row set: the same unedited
+rows at batch size 1 against batch size --bs (8), per-row KL and |dvalue|; bf16 forwards of a 27B model differ by
+batch shape alone, so a fixed 1e-3 could fail a correct cache. The per-row thresholds use the floor's 95th percentile
+over rows (numpy's "lower" method: an observed row, never one interpolated toward the max; with 2 to 21 rows the
+second largest), not its max, so one outlier row cannot loosen a threshold; the per-condition mean |dvalue| gate is
+calibrated on the floor's mean |dvalue| like the others (batch shape moves the values of every condition, edited or
+not). The report gives the floor, the thresholds used and the worst row per row set. (The cached path's own no-edit
+KL is 0 by construction, so it checks nothing; the clean check compares the two paths instead.) Exit code 0 on PASS,
+1 on FAIL (then run with CURVELINE_NO_CACHE=1: every pass takes the whole-prompt path). The JSON also carries the
+measured ms per row x condition, which the time table should use instead of estimates. Time: the whole-prompt path
+runs ~400 budget-row x condition forwards (~0.17 s each on the H200 at ~1.6k tokens) and the cached one ~200
+prefills, so ~2 min of compute after the model load (1-4 min from the volume), plus the floor's batch-size-1 pass
+over every row set (~160 rows, under a minute)."""
 
 from __future__ import annotations
 

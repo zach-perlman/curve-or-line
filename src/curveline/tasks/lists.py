@@ -6,19 +6,19 @@ and "\n\n" as ending and, in comma lists, " and" as near-end). Conditions cross 
 with format {bullets, commas} (numbered is optional, meta only) and kind {exhaustion ("List all the planets..."),
 instructed ("List 5 US states...")}. Canonical order only exists for sets with a natural order (`ordered`); for sets
 whose natural order is alphabetical only "alphabetical" is built.
-Roles (meta.role, review 3): in canonical or alphabetical order items_left is fixed by which item came last in a
-memorised sequence (a lookup), so those are the "lookup_control"; any-order exhaustion (a random order prefilled)
-and instructed lists ("List K X", a random subset) need a count: "primary".
+Roles (meta.role): in canonical or alphabetical order items_left is fixed by which item came last in a memorised
+sequence (a lookup), so those are the "lookup_control"; any-order exhaustion (a random order prefilled) and instructed
+lists ("List K X", a random subset) need a count: "primary".
 Balance (params.max_left = L): only lists with K > L, cut at items_left = 0..L, so every level draws one cut from
 every list, i.e. the same mix of set sizes and sets at every level (without it only big sets reach high levels).
 params.kept ({set: ["order/format", ...]}, exp04's kept_sets.json) limits exhaustion items to the kept conditions.
 meta.base names the underlying list (set or pool subset, order, rep): every cut and both formats share it, so dev/test
 splits by it (exp10 split.dev_by: meta.base) never put prefixes of one list on both sides.
 Scoring never deduplicates: omissions, extras and duplicates are reported separately.
-Review 7 (twins for fitting): params.instructed_cut cuts each instructed list once (items_left = the cut, so e = K -
-cut); the harvest's twins (tasks/twins.harvest_twins) render that prefix at every level by asking for K' = e + left,
-so one list prefix appears at every level with only the length rewritten. Exhaustion lists have no twin (K is a
-fact of the world) and keep their cuts at every level, un-twinned.
+Twins for fitting: params.instructed_cut cuts each instructed list once (items_left = the cut, so e = K - cut); the
+harvest's twins (tasks/twins.harvest_twins) render that prefix at every level by asking for K' = e + left, so one list
+prefix appears at every level with only the length rewritten. Exhaustion lists have no twin (K is a fact of the world)
+and keep their cuts at every level, un-twinned.
 """
 
 from __future__ import annotations
@@ -188,8 +188,8 @@ DEFAULTS: dict = {
     "readouts": ["decision", "stated_left"],
     "max_left": None,  # balance: only lists with K > max_left, cut at items_left 0..max_left
     "kept": None,  # {set: ["order/format", ...]}: exhaustion conditions to build (exp04 kept_sets.json)
-    # review 7 (twins for fitting): each instructed list cut once, at items_left = instructed_cut (e = K - cut); the
-    # harvest's twins (tasks/twins.harvest_twins) then ask for K' = e + left at every level. None: every cut
+    # twins for fitting: each instructed list cut once, at items_left = instructed_cut (e = K - cut); the harvest's
+    # twins (tasks/twins.harvest_twins) then ask for K' = e + left at every level. None: every cut
     "instructed_cut": None,
 }
 

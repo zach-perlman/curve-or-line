@@ -1,6 +1,6 @@
-"""Review 6 (metric): the headline metric (twin per-row error, population bias), the collateral damage axis, the
-in-rung sensitivity and oracle-closes gates, full strength, the two-axis agreement and the leave-one-level-out curve
-test, on synthetic steer results; and collateral KL through steer_eval on a tiny model."""
+"""The headline metric (twin per-row error, population bias), the collateral damage axis, the in-rung sensitivity
+and oracle-closes gates, full strength, the two-axis agreement and the leave-one-level-out curve test, on synthetic
+steer results; and collateral KL through steer_eval on a tiny model."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ GRID = {0.5: 0.1, 1.0: 0.2}  # lambda -> KL on every axis (task, neutral, collat
 
 def _res(arms: dict[str, Any], *, n: int = 240, sd: float = 8 * X, seed: int = 0, grid: dict = GRID) -> dict:
     """A steer result: per (target, row) twin readouts spread with SD `sd` around the level's behaviour; each arm's
-    value at each lambda = arms[arm](lam, twin, rng); "error" is the old per-row metric (|value - table mean|)."""
+    value at each lambda = arms[arm](lam, twin, rng); "error" is the "row" metric (|value - table mean|)."""
     rng = np.random.default_rng(seed)
     b = {1.0: 0.0, 4.0: 0.8}
     z = rng.standard_normal(n)  # a row's own offset, shared by its twins (the same transcript at both targets)
@@ -54,8 +54,8 @@ def _analyse(res: dict, metric: str, **kw: Any) -> dict:
 
 
 def test_the_twin_metric_sees_a_biased_line_the_old_metric_misses():
-    """Within-level SD 8X, the line biased by 2X: per-row twin errors call it ("curve better"); the old per-row
-    metric's paired difference is ~0.2X (review 6's arithmetic) and reads "line enough" (its secondary)."""
+    """Within-level SD 8X, the line biased by 2X: per-row twin errors call it ("curve better"); the "row" metric's
+    paired difference is ~0.2X (folded normal) and reads "line enough" (its secondary)."""
     res = _res({"affine": on(2 * X), "curve": on(0.0), "oracle": on(0.0)})
     a = _analyse(res, "twin")
     e = a["by_budget"]["b"]
@@ -92,9 +92,9 @@ def test_population_bias_decides_for_confidence_and_refusal():
 
 def test_the_sensitivity_check_declares_a_blind_metric():
     """snap reading no worse than the oracle blinds the rung: "metric blind", per level and pooled; a working check
-    lets the verdict stand; strict + a missing snap: check missing. Review 8: the mis-aimed line reading no worse than
-    affine (a line that cannot resolve a level step, as near the end of a curved code) is reported under line_aim,
-    with what it measures, and never blinds the rung."""
+    lets the verdict stand; strict + a missing snap: check missing. The mis-aimed line reading no worse than affine
+    (a line that cannot resolve a level step, as near the end of a curved code) is reported under line_aim, with what
+    it measures, and never blinds the rung."""
     good = {"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0), "snap_lo": on(2 * X), "snap_hi": on(2 * X),
             "misaimed": on(-2 * X)}  # fmt: skip
     a = _analyse(_res(good), "twin", checks=True)
@@ -162,9 +162,9 @@ def test_the_collateral_axis_reads_its_own_kl():
 
 
 def test_subset_cuts_every_per_condition_array_including_collateral_kl():
-    """Review 9 (/tmp/bh/subset_coll.py): subset cut a fixed column list, so the extrapolation level and the per-level
-    pre-check read other conditions' collateral KL (kl_coll_*) and headline()'s signed deviations. Every array with
-    the condition count as first dimension is cut now, per-row arrays stay whole even when rows = conditions."""
+    """subset cuts every array with the condition count as first dimension; per-row arrays stay whole even when
+    rows = conditions. A fixed column list would leave the extrapolation level and the per-level pre-check reading
+    other conditions' collateral KL (kl_coll_*) and headline()'s signed deviations."""
     arms, lams, tg = [], [], []
     for h in (2.0, 8.0):
         arms += ["unsteered", "affine", "affine"]
@@ -183,7 +183,7 @@ def test_subset_cuts_every_per_condition_array_including_collateral_kl():
     ext = analysis.subset(res, [8.0])
     assert len(ext["arm"]) == 3 and all(len(ext[f"kl_coll_{s}"]) == 3 for s in analysis.COLLATERAL_SETS)
     assert [analysis._kl_axis(ext, c, "collateral") for c in range(3)] == [0.0, 1.0, 2.0]
-    m = analysis.at_budget(ext, "affine", 1.5, "collateral")  # was "capped" at lambda 1, reading target 2's KL
+    m = analysis.at_budget(ext, "affine", 1.5, "collateral")  # not "capped" at lambda 1 by target 2's KL
     assert m["status"] == {8.0: "interpolated"} and m["lam"][8.0] == pytest.approx(0.75)
     for k in ("template", "row", "level", "value0", "twin", "twin_target"):
         np.testing.assert_array_equal(ext[k], res[k])
@@ -223,10 +223,10 @@ def _patch(monkeypatch, metric: str, line_shift: float, seed: int = 0) -> dict:
 
 
 def test_the_patch_test_is_scored_by_the_headline_metric(monkeypatch):
-    """Review 9: sufficiency read the old per-row |readout - b*| against the behaviour table, the metric review 6
-    retired. Rows spread widely around b* (their own offsets): the swap closes a 0.5 miss of every row's twin that
-    the per-row distance to b* barely sees. Scored by the twin (budgets, lists) the off-line part beats random; the
-    old metric, kept as a labelled secondary, does not; the population bias (confidence, refusal) sees it too."""
+    """Sufficiency is scored by the headline metric, not the "row" metric (per-row |readout - b*| against the
+    behaviour table). Rows spread widely around b* (their own offsets): the swap closes a 0.5 miss of every row's
+    twin that the per-row distance to b* barely sees. Scored by the twin (budgets, lists) the off-line part beats
+    random; the "row" metric, a labelled secondary, does not; the population bias (confidence, refusal) sees it too."""
     twin = _patch(monkeypatch, "twin", 0.5)
     s, old = twin["sufficiency"], twin["sufficiency_row"]
     assert twin["metric"] == "twin" and s["metric"] == passes.PATCH_METRIC["twin"] and twin["beyond_random"]
@@ -239,7 +239,7 @@ def test_the_patch_test_is_scored_by_the_headline_metric(monkeypatch):
     assert sb["offline"]["mean"] == pytest.approx(0.5, abs=0.15) and "sufficiency_row" in bias
     none = _patch(monkeypatch, "twin", 0.0)  # nothing for the swap to fix: no sufficiency on either metric
     assert not none["beyond_random"] and abs(none["sufficiency"]["offline"]["mean"]) < 1e-9
-    row = _patch(monkeypatch, "row", 0.5)  # exp01's metric: the old block is the gating one, no secondary
+    row = _patch(monkeypatch, "row", 0.5)  # exp01's metric: the "row" block is the gating one, no secondary
     assert "sufficiency_row" not in row and row["sufficiency"]["metric"] == passes.PATCH_METRIC["row"]
     with pytest.raises(ValueError, match="goal"):  # the twin metric without the rows' twins
         passes.patching(None, None, layer=0, fit=[], rows=[], ros=[], targets=[2.0], target_acts={}, table={},
@@ -282,9 +282,9 @@ def _dial(res: dict, metric: str = "twin", **kw: Any) -> dict:
 
 
 def test_the_dial_asks_whether_the_line_hits_each_held_out_target():
-    """Review 8, the headline: a line on its twins hits both targets (the unsteered rows, 4X off, miss); a line
-    biased by 2X misses (the known-bad arm); unsteered rows already on target make a hit vacuous; prompting 2X off
-    loses to steering; the same test on the population bias for confidence and refusal."""
+    """The headline: a line on its twins hits both targets (the unsteered rows, 4X off, miss); a line biased by 2X
+    misses (the known-bad arm); unsteered rows already on target make a hit vacuous; prompting 2X off loses to steering;
+    the same test on the population bias for confidence and refusal."""
     good = {"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0)}
     d = _dial(_with_prompting(_res(good), 2 * X))
     hit = d["hits_target"]
@@ -315,11 +315,11 @@ def test_the_dial_asks_whether_the_line_hits_each_held_out_target():
 
 
 def test_dial_a_needs_every_source_level_on_its_own_goal():
-    """Review 9: rows steered to a target come from training levels below and above it; a line that moves them only
-    part way leaves the two halves short on opposite sides, and one pooled mean of their signed deviations is ~0
-    (the review-8 test called it a hit). Per source level: a miss. Snap and the misaimed line (aimed at the
-    neighbouring level) must not hit, else the dial is blind; a deviation on the margin itself is underpowered, never
-    a miss; a level without an in-between target reports no dial; a source level below min_rows is left out."""
+    """Rows steered to a target come from training levels below and above it; a line that moves them only part way
+    leaves the two halves short on opposite sides, and one pooled mean of their signed deviations is ~0 (a pooled test
+    calls it a hit). Per source level: a miss. Snap and the misaimed line (aimed at the neighbouring level) must not
+    hit, else the dial is blind; a deviation on the margin itself is underpowered, never a miss; a level without an
+    in-between target reports no dial; a source level below min_rows is left out."""
     n = 240
     src = np.where(np.arange(n) % 2, 3.0, 6.0)  # every other row from below / above the target
     side = np.where(src < 4.5, -1.0, 1.0)
@@ -343,7 +343,7 @@ def test_dial_a_needs_every_source_level_on_its_own_goal():
     lv1 = half["per_level"]["1"]["affine"]
     assert half["answer"] == analysis.MISSES and lv1["answer"] == analysis.MISS
     assert {r["answer"] for r in lv1["per_source"].values()} == {analysis.MISS}
-    assert lv1["pooled_over_sources"]["hits"] and abs(lv1["pooled_over_sources"]["mean"]) < 0.1 * X  # the old test
+    assert lv1["pooled_over_sources"]["hits"] and abs(lv1["pooled_over_sources"]["mean"]) < 0.1 * X  # the pooled test
     assert lv1["within_margin_share"]["mean"] == 0.0 and lv1["miss_level"] == pytest.approx(1 - 0.10 / 4)
     blind = _dial(res_of({**good, "snap_lo": on(0.0), "snap_hi": on(0.0)}), **kw)
     assert blind["hits_target"]["answer"] == analysis.DIAL_BLIND and blind["answer"].startswith("dial blind")
@@ -363,9 +363,9 @@ def test_dial_a_needs_every_source_level_on_its_own_goal():
 
 
 def test_the_budget_dial_reads_each_twin_family_and_the_k_cut_siblings():
-    """Review 9 (budget): the N-family keeps calls made and rewrites the budget, the k-family keeps N and cuts the
-    transcript. Scored against its k-cut siblings (N kept), a line that lands on the k-family's rewrite twins but 2X
-    off their siblings sets the stated number, not calls left; landing on both reads calls left."""
+    """Budget: the N-family keeps calls made and rewrites the budget, the k-family keeps N and cuts the transcript.
+    Scored against its k-cut siblings (N kept), a line that lands on the k-family's rewrite twins but 2X off their
+    siblings sets the stated number, not calls left; landing on both reads calls left."""
     n = 240
     fam = np.where(np.arange(n) % 2, "k", "N")
     good = {"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0), "snap_lo": on(-2 * X), "snap_hi": on(2 * X),
@@ -415,7 +415,7 @@ def test_the_dial_stands_only_where_the_axes_agree_and_the_explanation_reads_the
     assert reading("undetermined", disc="discrete-like").startswith("switch-like")
     assert reading("both miss the target").startswith("unexplained")
 
-    def with_dial(oracle: str, verdict: str = "curve better") -> str:  # review 9: the oracle misses where the line does
+    def with_dial(oracle: str, verdict: str = "curve better") -> str:  # the oracle misses where the line does
         lv = {"answer": analysis.MISSES, "affine": {"answer": analysis.MISS}, "oracle": {"answer": oracle}}
         entry = {"comparisons": {"affine_vs_curve": {"verdict": verdict}}, "per_level": {}}
         dial = {"hits_target": {"per_level": {"2": lv, "5": {"answer": analysis.HITS, "affine": {"answer": "hit"}}}}}
@@ -427,10 +427,10 @@ def test_the_dial_stands_only_where_the_axes_agree_and_the_explanation_reads_the
 
 
 def test_the_dial_reads_a_at_full_strength_and_b_c_at_matched_damage():
-    """Review 9 (Zach), the dial's roles by strength (dial_split): (a) at lambda 1 leads; the same line truncated at
-    the matched damage (half way: 2X short of every twin, the oracle too) is reported as (a@matched) with the matched
-    reading "weak edit at this damage"; (b) line vs prompting at matched damage on every axis, standing where the
-    axes agree; (c) at both strengths."""
+    """The dial's roles by strength (dial_split): (a) at lambda 1 leads; the same line truncated at the matched
+    damage (half way: 2X short of every twin, the oracle too) is reported as (a@matched) with the matched reading
+    "weak edit at this damage"; (b) line vs prompting at matched damage on every axis, standing where the axes
+    agree; (c) at both strengths."""
     good = {"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0)}
 
     def part(lam: float, twin: np.ndarray, rng: np.random.Generator) -> np.ndarray:  # lambda 1: on, 0.5: 2X short
@@ -478,7 +478,7 @@ def test_leave_one_level_out_rewards_a_real_curve_not_noise():
     assert line["resampled_within_levels"] is True  # one row per cluster: each cluster sits in one level
     acts, q, _ = _planted(0.5)
     spanning = analysis.loo_curve(acts, q, np.arange(len(q)) % 40, k_pca=3, n_boot=10)  # clusters span levels
-    assert spanning["resampled_within_levels"] is False  # review 7: the cross-fit halves follow the clusters
+    assert spanning["resampled_within_levels"] is False  # the cross-fit halves follow the clusters
     assert spanning["relative_gain"] == pytest.approx(arc["relative_gain"], abs=0.02)
     insample = analysis.loo_curve(*_planted(0.0), k_pca=3, n_boot=10, fit_kw={"curve": "insample"})
     assert insample["fit"]["curve"] == "insample" and line["fit"] == {"direction": "slope", "curve": "crossfit",

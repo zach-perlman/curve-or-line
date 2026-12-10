@@ -6,19 +6,20 @@ label, estimate, CIs, p_equiv, p_superior, p_line_better) and its per-level verd
 models), separately for equivalence (p_equiv), superiority (p_superior) and line superiority (p_line_better): a pooled
 "line enough" counts only with p_equiv_holm < 0.05, "curve better" only with p_superior_holm < 0.025 and "line better"
 only with p_line_better_holm < 0.025 (the one-sided 2.5%), and every gate of the run must have passed (its verdict is
-the gated one). The line side is "line enough" or "line better" (review 4: both are conclusive for the line).
+the gated one). The line side is "line enough" or "line better" (both are conclusive for the line).
 
 Gate D (params.replication = {reference: "<model>", replica: "<model>", gate_b: {"<model>": exp03 run}}; Gemma-4-31B-it
 replicates Qwen3.6-27B), per rung with both runs: the reference model is params.replication.reference, except for
-budgets, where it is the model Gate B chose (pipeline.gate_b_branch: whose recommended primary comes earliest in
-exp03's order; a tie or a missing Gate B run keeps the default). "replicated" iff both pooled verdicts (after Holm)
-are conclusive on the same side (line: line enough / line better; curve: curve better); "not replicated" iff they
-are conclusive on opposite sides, or the two estimates have opposite signs with both 95% CIs excluding 0;
-"inconclusive" otherwise (gated, undetermined or unreached). The write-up claims a rung's headline for both models
-only if "replicated". A run whose steer run set params.sampled but has no usable sampled check (exp13
-summary sampled.missing: its verdicts rest on an unchecked first-token proxy) is EXCLUDED: outside Holm, its rung
-"inconclusive" in Gate D, listed loudly in note.md and summary.json "excluded" (review 5). A model whose Gate B recommended "none" has no budget steering runs (lanes: not_needed): its
-budget rung reads "not steerable (Gate B: no readout)", outside Holm, and Gate D for budgets is then "inconclusive".
+budgets, where it is the model Gate B chose (pipeline.gate_b_branch: whose recommended primary comes earliest in exp03's
+order; a tie or a missing Gate B run keeps the default). "replicated" iff both pooled verdicts (after Holm) are
+conclusive on the same side (line: line enough / line better; curve: curve better); "not replicated" iff they are
+conclusive on opposite sides, or the two estimates have opposite signs with both 95% CIs excluding 0; "inconclusive"
+otherwise (gated, undetermined or unreached). The write-up claims a rung's headline for both models only if
+"replicated". A run whose steer run set params.sampled but has no usable sampled check (exp13 summary sampled.missing:
+its verdicts rest on an unchecked first-token proxy) is EXCLUDED: outside Holm, its rung "inconclusive" in Gate D,
+listed loudly in note.md and summary.json "excluded". A model whose Gate B recommended "none" has no budget steering
+runs (lanes: not_needed): its budget rung reads "not steerable (Gate B: no readout)", outside Holm, and Gate D for
+budgets is then "inconclusive".
 
 Writes summary.json and note.md.
 """
@@ -81,7 +82,7 @@ def headline(sdir: Path) -> dict[str, Any]:
         "positive_control": (s.get("positive_control") or {}).get("passed"),
         "sampled": s.get("sampled"),
     }
-    if (s.get("sampled") or {}).get("missing"):  # review 5: proxy verdicts without their required sampled check
+    if (s.get("sampled") or {}).get("missing"):  # proxy verdicts without their required sampled check
         row.update(excluded=f"sampled check missing: {s['sampled'].get('note')}", p_equiv=None, p_superior=None,
                    p_line_better=None)  # fmt: skip
     return row

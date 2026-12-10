@@ -56,7 +56,7 @@ SOURCES = {
     "popqa": ("akariasai/PopQA", None, "test"),
     "nqswap": ("pminervini/NQ-Swap", None, "dev"),
 }
-# Hub commits the loaders read (HfApi().dataset_info(repo).sha, 6 Dec 2026); a new pin needs a new run manifest.
+# Hub commits the loaders read (HfApi().dataset_info(repo).sha); a new pin needs a new run manifest.
 REVISIONS = {
     "mandarjoshi/trivia_qa": "0f7faf33a3908546c6fd5b73a660e0f8ff173c2f",
     "akariasai/PopQA": "098765c79ea10a2cb19c828324e33281b8336ec0",
@@ -192,11 +192,11 @@ def answer_class(text: str, aliases: Sequence[str] | None = None) -> str:
 
 
 def agreement(samples: Sequence[str], aliases: Sequence[str] | None = None) -> dict:
-    """Per-item confidence statistics. Abstentions are their own measure, never an answer class (review 3: 20/20 "I
-    don't know" is not confidence 1.0): `agreement` = share of the modal answer among COMMITTED samples (None with
-    fewer than 2 committed), `entropy` (nats) over committed answers, `modal_correct` = the modal committed answer
-    matches gold (None with no committed sample), `modal_answer` = that answer's text (the two-phase format's answer),
-    `abstain_rate` and `correct_rate` over all samples."""
+    """Per-item confidence statistics. Abstentions are their own measure, never an answer class (20/20 "I don't know" is
+    not confidence 1.0): `agreement` = share of the modal answer among COMMITTED samples (None with fewer than 2
+    committed), `entropy` (nats) over committed answers, `modal_correct` = the modal committed answer matches gold (None
+    with no committed sample), `modal_answer` = that answer's text (the two-phase format's answer), `abstain_rate` and
+    `correct_rate` over all samples."""
     if not samples:
         raise ValueError("agreement needs at least one sample")
     classes = [answer_class(s, aliases) for s in samples]

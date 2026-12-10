@@ -113,7 +113,7 @@ def test_prompt_arm_and_gate(items):
 
 
 def test_roles_any_order_and_instructed_are_primary():
-    """Review 3: in canonical or alphabetical order the last item's identity gives items_left (a lookup control)."""
+    """In canonical or alphabetical order the last item's identity gives items_left (a lookup control)."""
     items = L.build({"sets": ["planets", "days"], "formats": ["bullets"], "instructed_pools": ["fruits"],
                      "instructed_K": [4], "readouts": ["decision"]}, 0)  # fmt: skip
     for it in items:
@@ -149,7 +149,7 @@ def test_kept_conditions_limit_the_exhaustion_items():
 
 
 def test_meta_base_is_one_per_underlying_list():
-    """Audit B A3: every cut and both formats of one list share meta.base (the dev/test unit); lists differ."""
+    """Every cut and both formats of one list share meta.base (the dev/test unit); lists differ."""
     items = L.build({"sets": ["planets", "days"], "orders": ["any", "canonical"], "n_any": 2, "formats": ["bullets", "commas"],
                      "instructed_pools": ["fruits"], "instructed_K": [4, 5], "readouts": ["decision", "stated_left"]}, 0)  # fmt: skip
     by_base: dict[str, set] = {}

@@ -168,9 +168,9 @@ def prefill_offsets(rendered: str, prefill: str, positions: Sequence[int]) -> li
 
 def halves[T](samples: Sequence[T]) -> tuple[list[T], list[T]]:
     """(bin half, score half) of one item's samples: the even-indexed samples assign its level (bin), the odd-indexed
-    ones score it (review 6). Binning and scoring on the same samples pulls every bin's mean toward the overall mean
-    (regression to the mean): an item lands in a high bin partly by sampling luck, which its own samples then repeat.
-    The samples of one vLLM request are independent draws, so the split is fair whatever their order."""
+    ones score it. Binning and scoring on the same samples pulls every bin's mean toward the overall mean (regression to
+    the mean): an item lands in a high bin partly by sampling luck, which its own samples then repeat. The samples of
+    one vLLM request are independent draws, so the split is fair whatever their order."""
     return list(samples[0::2]), list(samples[1::2])
 
 

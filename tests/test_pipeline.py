@@ -84,19 +84,18 @@ def test_splits_hold_out_levels_and_split_items():
     clash = replace(few[0], level=1.0)  # the same row id at a training level (0) and a held-out level (1)
     with pytest.raises(ValueError, match="both train and held-out"):
         prompts.splits([*few, clash])
-    # review 6 (budget): r = 0 is a stop switch, set aside before the split: train 1, 3, 4, 6, 7; held out 2, 5; extrap 8
+    # budget: r = 0 is a stop switch, set aside before the split: train 1, 3, 4, 6, 7; held out 2, 5; extrap 8
     d = prompts.splits(rows, extrap="max", descriptive=[0], dev_frac=0.3, seed=0)
     assert d["train_levels"] == [1.0, 3.0, 4.0, 6.0, 7.0] and d["heldout_levels"] == [2.0, 5.0]
     assert d["extrap_level"] == 8.0 and d["descriptive_levels"] == [0.0] and d["descriptive"].sum() == 10
     assert not (d["descriptive"] & (d["train"] | d["heldout"] | d["extrap"])).any()
     assert (d["descriptive"] | d["train"] | d["heldout"] | d["extrap"]).all() and (d["dev"] ^ d["test"]).all()
-    assert not s["descriptive"].any() and s["descriptive_levels"] == []  # none asked: the old split unchanged
+    assert not s["descriptive"].any() and s["descriptive_levels"] == []  # none asked: nothing set aside
 
 
 def test_harvest_dial_rows_and_behaviour_buckets():
-    """Review 6: Harvest.dial() drops the descriptive-level rows (what exp11's geometry reads); Harvest.by gives no
-    buckets when no row has the covariate (behaviour_by "framing" on non-forced budget rows) and raises when only
-    some rows do."""
+    """Harvest.dial() drops the descriptive-level rows (what exp11's geometry reads); Harvest.by gives no buckets when
+    no row has the covariate (behaviour_by "framing" on non-forced budget rows) and raises when only some rows do."""
     rows = [prompts.Row(f"r{i}", f"i{i}", "t", "decision", float(i % 4), [1], cov={"framing": float(i % 3)})
             for i in range(12)]  # fmt: skip
     split = prompts.splits(rows, descriptive=[0], dev_frac=0.3, seed=0)
@@ -175,7 +174,7 @@ def test_paired_decisions():
     )  # fmt: skip
     assert a["by_budget"]["kl_0.2"]["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
     assert a["by_budget"]["kl_0.2"]["arms"]["affine"]["moved_wrong_way"]["k"] == 0
-    assert "holm" not in a  # review 8: no Holm over one comparison in a run; exp14 corrects across runs
+    assert "holm" not in a  # no Holm over one comparison in a run; exp14 corrects across runs
 
 
 def test_wrong_way_share_is_circular_for_months():
@@ -306,9 +305,9 @@ def test_zero_edits_change_nothing_through_the_steering_pass():
 
 
 def test_cross_fitted_arms_edit_each_row_with_its_folds_fit():
-    """Review 8: with one fit per fold and a fold per row, each row reads exactly what its fold's fit alone gives it
-    (lambda arms and an extra arm crossed per fold), the neutral rows read fold 0's; the random arm calibrates on the
-    crossed edits; the patch test and the sampled completions take per-fold / per-row edits."""
+    """With one fit per fold and a fold per row, each row reads exactly what its fold's fit alone gives it (lambda
+    arms and an extra arm crossed per fold), the neutral rows read fold 0's; the random arm calibrates on the crossed
+    edits; the patch test and the sampled completions take per-fold / per-row edits."""
     model, tok = tiny.model("llama"), tiny.tokenizer("qwen")
     items = _budget_items(6)
     rows = prompts.make_rows(tok, QWEN, items, read="decision")
@@ -346,7 +345,7 @@ def test_cross_fitted_arms_edit_each_row_with_its_folds_fit():
     assert same["sufficiency"]["offline"] == passes.patching(model, tok, fit=fits[0], **pkw)["sufficiency"]["offline"]
     crossed = passes.patching(model, tok, fit=fits, fold=fold, nec_rows=rows, nec_ros=ros, nec_fold=fold, **pkw)
     assert crossed["dim"] == 1 and crossed["necessity"]["n_rows_per_fold"] == [3, 3]
-    # review 9: each necessity row is edited by its own fold's fit (off-line basis, mean and random directions)
+    # each necessity row is edited by its own fold's fit (off-line basis, mean and random directions)
     offs = [steer.offline_basis(f) for f in fits]
     dirs = {"inside": [[], []], "outside": [[steer.random_direction(f, 1, "outside")] for f in fits]}  # tiny d
     nec = (rows, ros, table, None, None, 3)
@@ -356,7 +355,7 @@ def test_cross_fitted_arms_edit_each_row_with_its_folds_fit():
                                 np.zeros(len(rows), int))  # fmt: skip
         for key, v in one.items():
             np.testing.assert_allclose(both[key][fold == k], v[fold == k], rtol=1e-4, atol=1e-6)
-        if k == 0:  # fold 0's fit everywhere (the old necessity) edits fold 1's rows differently
+        if k == 0:  # fold 0's fit everywhere (one shared fit) edits fold 1's rows differently
             assert not np.allclose(both["offline"][fold == 1], one["offline"][fold == 1], rtol=1e-3, atol=1e-6)
     f0 = steer.arm_fn(fits[0], "affine", 1.0, 1.0)
     gen = {"layer": 1, "n": 2, "max_new_tokens": 2, "seed": 0, "bs": 4}
@@ -387,7 +386,7 @@ def test_params_merge_smoke_and_resolve_runs(tmp_path):
 
 
 def _arms_res(gains: dict[str, float], kls: dict[float, float], n: int = 300, seed: int = 0) -> dict:
-    """/tmp/review/vacuous.py's setup: 3 targets, 8 uneven templates, per-arm error reductions per unit lambda."""
+    """A three-target steer_eval result: 8 uneven templates, per-arm error reductions per unit lambda."""
     rng = np.random.default_rng(seed)
     e0 = rng.uniform(0.2, 0.6, n)
     conds = []  # (arm, lam, target, error, neutral KL)
@@ -406,8 +405,8 @@ TABLE = {"levels": [0, 8], "mean": [0, 0], "sd": [0, 0], "n": [1, 1]}
 
 
 def test_a_budget_below_the_lambda_grid_gets_no_verdict():
-    """/tmp/review/vacuous.py: the curve removes 9x more error per lambda, but the first lambda's KL (1.5 nats) is far
-    above the anchored budget (0.03). Interpolating both arms toward the unsteered point called that 'line enough'."""
+    """The curve removes 9x more error per lambda, but the first lambda's KL (1.5 nats) is far above the anchored
+    budget (0.03): interpolating both arms toward the unsteered point would call that 'line enough'."""
     res = _arms_res({"affine": 0.05, "curve": 0.45}, {0.05: 1.5, 0.1: 3.0, 0.2: 6.0})
     a = analysis.analyse_arms(res, budgets={"anchor": 0.03}, sesoi=0.10, table=TABLE, n_boot=500, axis="neutral")
     entry = a["by_budget"]["anchor"]
@@ -476,7 +475,7 @@ def _contrast_res(mode: str) -> tuple[dict, dict]:
 def test_layer_rule_efficacy_ignores_the_pull_every_target_shares():
     pull, table = _contrast_res("pull")
     line, zero = analysis.at_budget(pull, "affine", 0.1), analysis.at_budget(pull, "unsteered", 0.0)
-    assert np.mean(line["error"]) < 0.5 * np.mean(zero["error"])  # the old 1 - e_line / e_0 called this efficacy
+    assert np.mean(line["error"]) < 0.5 * np.mean(zero["error"])  # 1 - e_line / e_0 would call this efficacy
     eff = analysis.contrast_efficacy(pull, "affine", 0.1, table)
     assert eff["efficacy"] == pytest.approx(0.0, abs=1e-9) and eff["lam"] == pytest.approx(1.0)
     track, _ = _contrast_res("track")
@@ -488,7 +487,7 @@ def test_layer_rule_efficacy_ignores_the_pull_every_target_shares():
 
 
 def _qwen_like_tokenizer():
-    """/tmp/review/linepos_leak.py: Qwen's pre-tokenizer regex glues punctuation to a following newline (",\n")."""
+    """Qwen's pre-tokenizer regex glues punctuation to a following newline (",\n")."""
     from tokenizers import Regex, Tokenizer, decoders, models, pre_tokenizers, trainers
     from transformers import PreTrainedTokenizerFast
 
@@ -533,8 +532,8 @@ def test_linepos_rows_never_end_on_a_token_that_holds_the_newline():
 
 
 def test_linepos_unread_share_does_not_depend_on_r():
-    """Audit 4 Dec: the share of word ends that are not read is flat in r (it was ~30% at r <= 1, 0 at r >= 15 when
-    the token-alignment check dropped punctuation-final words before a newline only)."""
+    """The share of word ends that are not read is flat in r (a token-alignment check that drops punctuation-final
+    words before a newline only gives ~30% at r <= 1, 0 at r >= 15)."""
     tok, spec = _qwen_like_tokenizer(), MODELS["qwen3-8b-base"]
     text = " ".join(linepos.paragraphs(linepos.strip_gutenberg((FIX / "prose_mini.txt").read_text())))
     widths = list(range(20, 95, 5))
@@ -589,11 +588,11 @@ def _harvest_items(p: dict, readout: str | None = None) -> list[Item]:
 
 @pytest.mark.parametrize("name", ["budget_qwen36_pilot", "budget_gemma4_31b_it_pilot"])
 def test_budget_harvest_spec_has_two_twin_families_with_the_row_counts_it_states(name):
-    """Review 8 (replaces review 7's one-family check): every base transcript of the committed harvest spec (and its
-    smoke version) is at every r inside level_range. N-family bases (even reps) rewrite only the budget, so k is
-    constant and N = k + r moves with r; k-family bases (odd reps) keep N and cut the transcript after k = N - r
-    calls. Each family's k mix (N-family) or N mix (k-family) is identical at every r. Rows per family and level, and
-    in all, are the spec's n (p_forced: three framings; p_check rows have no k-cut twins)."""
+    """Every base transcript of the committed harvest spec (and its smoke version) is at every r inside level_range.
+    N-family bases (even reps) rewrite only the budget, so k is constant and N = k + r moves with r; k-family bases
+    (odd reps) keep N and cut the transcript after k = N - r calls. Each family's k mix (N-family) or N mix (k-family)
+    is identical at every r. Rows per family and level, and in all, are the spec's n (p_forced: three framings;
+    p_check rows have no k-cut twins)."""
     spec = load_spec(ROOT / f"jobs/exp10_harvest/{name}.yaml")
     for smoke in (False, True):
         p = pipeline.params_of(spec.model_copy(update={"smoke": smoke}), pipeline.DEFAULTS, pipeline.SMOKE)
@@ -656,7 +655,7 @@ def test_margin_is_half_the_mean_gap_between_neighbouring_training_levels():
 
 
 def test_line_enough_needs_the_months_positive_control_only_when_it_gates():
-    """The pre-review-6 rule (gate=True) still works; review 6 made the positive control descriptive by default."""
+    """The positive control is descriptive by default (gate=False) and gates line enough only with gate=True."""
     grid = {0.005: 0.01, 0.01: 0.02, 0.02: 0.04}
     strong = _arms_res({"affine": 0.5, "curve": 0.5, "oracle": 0.5}, grid)
 
@@ -681,7 +680,7 @@ def test_line_enough_needs_the_months_positive_control_only_when_it_gates():
 
 
 def test_random_arm_is_the_median_direction():
-    """Review 5: the median DIRECTION by mean error (one real edit), not the per-row median over directions."""
+    """The median DIRECTION by mean error (one real edit), not the per-row median over directions."""
     grid = {0.05: 1.0, 0.1: 2.0}
     res = _arms_res({f"random_{k}": g for k, g in enumerate((0.9, 0.0, 0.2, 0.5))} | {"affine": 0.9}, grid)
     rng = np.random.default_rng(3)
@@ -728,7 +727,7 @@ def test_qa_rows_on_a_tiny_model():
 
 
 def test_dev_test_split_keeps_every_rendering_of_a_problem_on_one_side():
-    """Decision 4 Dec (months): dev_by an Item field (meta.base) splits whole problems, stratified by level."""
+    """With dev_by an Item field (meta.base) the split takes whole problems, stratified by level."""
     rows = [prompts.Row(f"p{b}-r{k}", f"p{b}-r{k}", f"t{k}", "decision", float(b % 6), [1]) for b in range(36)
             for k in range(8)]  # fmt: skip
     units = [r.id.split("-r")[0] for r in rows]  # 8 renderings per problem, 6 problems per level
@@ -742,8 +741,8 @@ def test_dev_test_split_keeps_every_rendering_of_a_problem_on_one_side():
 
 
 def test_levels_from_a_measured_value_under_one_fixed_prompt(tmp_path):
-    """Decision 4 Dec: confidence / refusal geometry fits natural variation under one prompt, binned by the measured
-    agreement (or refusal rate) of each item."""
+    """Confidence / refusal geometry fits natural variation under one prompt, binned by the measured agreement (or
+    refusal rate) of each item."""
     items = _budget_items(6)
     run = tmp_path / "gate"
     run.mkdir()
@@ -783,9 +782,9 @@ def test_quantile_bins_merge_thin_bins_and_copy_strata(tmp_path):
 
 
 def test_binning_drops_thin_end_bins_merges_thin_interior_ones_and_reports_both(tmp_path):
-    """Review 6: with edge "drop" a bin under min_rows at either end of the kept range is dropped (its values get no
-    level; the other bins keep their ranges) and a thin interior bin merges into its smaller neighbour; the report
-    names both. A value on the kept range's upper edge that belongs to a dropped bin above gets no level."""
+    """With edge "drop" a bin under min_rows at either end of the kept range is dropped (its values get no level; the
+    other bins keep their ranges) and a thin interior bin merges into its smaller neighbour; the report names both. A
+    value on the kept range's upper edge that belongs to a dropped bin above gets no level."""
     v = np.r_[np.full(3, 0.05), np.full(60, 0.3), np.full(5, 0.5), np.full(60, 0.7), np.full(4, 0.95)]
     cfg = {"bins": [0.0, 0.2, 0.4, 0.6, 0.8, 1.0], "min_rows": 10, "edge": "drop"}
     b = pipeline.binning(v, cfg)
@@ -794,7 +793,7 @@ def test_binning_drops_thin_end_bins_merges_thin_interior_ones_and_reports_both(
     assert b["kept_edges"] == [0.2, 0.6, 0.8] and b["n_binned"] == 125
     assert [pipeline.level_of(x, b) for x in (0.05, 0.3, 0.5, 0.7, 0.8, 0.95, None, math.nan)] == [
         None, 0, 0, 1, None, None, None, None]  # fmt: skip
-    merged = pipeline.binning(v, {**cfg, "edge": "merge"})  # the old rule: every thin bin merges
+    merged = pipeline.binning(v, {**cfg, "edge": "merge"})  # the merge rule: every thin bin merges
     assert merged["dropped"] == [] and sum(merged["counts"]) == len(v)
     with pytest.raises(ValueError, match="edge rule"):
         pipeline.binning(v, {**cfg, "edge": "trim"})
@@ -813,8 +812,8 @@ def test_binning_drops_thin_end_bins_merges_thin_interior_ones_and_reports_both(
 
 
 def test_snap_keeps_the_better_neighbour_per_target():
-    """Round 3: snap runs to both neighbouring training centroids; analysis keeps the better one per target (a
-    best-case bound), so every-third splits never tie."""
+    """Snap runs to both neighbouring training centroids; analysis keeps the better one per target (a best-case
+    bound), so every-third splits never tie."""
     grid = {0.05: 1.0, 0.1: 2.0}
     res = _arms_res({"snap_lo": 0.2, "snap_hi": 0.6, "curve": 0.5}, grid)
     lo_at_1 = (res["arm"] == "snap_lo") & (res["target"] == 1.0)
@@ -832,8 +831,8 @@ def test_snap_keeps_the_better_neighbour_per_target():
 
 
 def test_random_directions_are_calibrated_to_the_budgets(monkeypatch):
-    """Round 3: each random direction runs in full only at the lambdas that bracket each budget on a few rows (plus
-    one on each side), so the random arm costs about one arm per budget."""
+    """Each random direction runs in full only at the lambdas that bracket each budget on a few rows (plus one on
+    each side), so the random arm costs about one arm per budget."""
     lams = [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
     monkeypatch.setattr(passes, "measure", lambda *a, fn_of, **k: {"kl": np.full(4, fn_of(0) ** 2)})  # KL = lam^2
     monkeypatch.setattr(passes, "measure_many", lambda m, t, rows, fn_ofs, **k: [{"kl": np.full(4, f(0) ** 2)} for f in fn_ofs])  # fmt: skip
@@ -848,8 +847,8 @@ def test_random_directions_are_calibrated_to_the_budgets(monkeypatch):
 
 
 def test_random_arm_is_calibrated_per_direction_and_target():
-    """Round 4: the random arm is affine's edit along a random direction, so it depends on the target level: each
-    direction runs at each target, only at the lambdas calibrated to the budgets there."""
+    """The random arm is affine's edit along a random direction, so it depends on the target level: each direction
+    runs at each target, only at the lambdas calibrated to the budgets there."""
     model, tok = tiny.model("llama"), tiny.tokenizer("qwen")
     rows = prompts.make_rows(tok, QWEN, _budget_items(4), read="decision")
     ros = [readouts.for_item(tok, QWEN, it, "p_call") for it in _budget_items(4)]
@@ -871,7 +870,7 @@ def test_random_arm_is_calibrated_per_direction_and_target():
 
 
 def test_random_pc_runs_beside_random_calibrated_alike_and_the_patch_test_reports_its_null():
-    """Review 9: random_pc runs as random_pc_0 .. with its own seeds, at the calibrated lambdas like random; random's
+    """The random_pc arm runs as random_pc_0 .. with its own seeds, at the calibrated lambdas like random; random's
     directions stay random_0 ..; the patch test reports the inside_pc8 null, outside beyond_random."""
     from curveline import controls
 
@@ -899,10 +898,10 @@ def test_random_pc_runs_beside_random_calibrated_alike_and_the_patch_test_report
 
 
 def test_read_directions_unembedding_contrast_norm_gain_and_a_ridge_probe_that_recovers_a_planted_direction():
-    """Review 9 (read vs write): the readout direction is the label tokens' mean unembedding row minus the others'
-    (one label: minus the vocabulary mean), times the final norm's gain; moving the final residual along it raises
-    that label's logit contrast. A ridge probe recovers a planted level direction, and removing group means keeps a
-    group offset along another direction out of it."""
+    """Read vs write: the readout direction is the label tokens' mean unembedding row minus the others' (one label:
+    minus the vocabulary mean), times the final norm's gain; moving the final residual along it raises that label's
+    logit contrast. A ridge probe recovers a planted level direction, and removing group means keeps a group offset
+    along another direction out of it."""
     import copy
 
     model = copy.deepcopy(tiny.model("llama"))  # tiny.model is cached per session: never change the shared one
@@ -942,8 +941,8 @@ def test_read_directions_unembedding_contrast_norm_gain_and_a_ridge_probe_that_r
 
 
 def test_headline_bounds_take_the_curves_projection_form():
-    """Round 3: oracle (the true held-out centroid) and curve_shuffled (a curve fitted on shuffled labels) move only
-    the coordinates of their fit's PCA span, like the headline curve."""
+    """The oracle (the true held-out centroid) and curve_shuffled (a curve fitted on shuffled labels) move only the
+    coordinates of their fit's PCA span, like the headline curve."""
     rng = np.random.default_rng(0)
     lv = np.repeat(np.arange(6.0), 20)
     X = rng.standard_normal((120, 8)) + np.outer(np.cos(lv), np.eye(8)[0]) + np.outer(np.sin(lv), np.eye(8)[1])
@@ -969,9 +968,9 @@ def test_headline_bounds_take_the_curves_projection_form():
 
 
 def test_natural_variation_prompting_arm_is_the_ladder_rung_of_the_target_bin():
-    """Round 3: confidence / refusal levels are measured bins under one fixed prompt; the prompting arm rewrites the
-    question at the ladder rung params.prompt_rungs maps to the target bin. A rewrite has no neutral rows (no anchor),
-    and its KL there is unknown, not 0."""
+    """Confidence / refusal levels are measured bins under one fixed prompt; the prompting arm rewrites the question
+    at the ladder rung params.prompt_rungs maps to the target bin. A rewrite has no neutral rows (no anchor), and its
+    KL there is unknown, not 0."""
     from curveline.tasks import confidence, refusal
 
     rec = {"id": "q:0", "source": "triviaqa", "question": "Who wrote Emma?", "answer": "Austen",
@@ -1029,8 +1028,8 @@ def test_measure_reads_p_check_with_its_second_pass():
 
 
 def test_superiority_rows_power_the_observed_difference_over_the_margin():
-    """Round 4: rows for 80% power that mean(d) exceeds the margin with the lower 95% bound; per-row SD for a row
-    averaged over the confirm's targets (variance components); None when the difference is not above the margin."""
+    """Rows for 80% power that mean(d) exceeds the margin with the lower 95% bound; per-row SD for a row averaged
+    over the confirm's targets (variance components); None when the difference is not above the margin."""
     rng = np.random.default_rng(0)
     row = rng.normal(0, 0.05, 2000)
     d = 0.10 + row[None, :] + rng.normal(0, 0.10, (6, 2000))  # between-row SD 0.05, within-row SD 0.10
@@ -1043,8 +1042,8 @@ def test_superiority_rows_power_the_observed_difference_over_the_margin():
 
 
 def test_pick_sizes_the_confirm_and_chooses_snap_on_dev_rows(monkeypatch):
-    """Round 4: n_eval in [params.n_eval, every test row at training levels], the cap when the dev difference is
-    not above the margin; snap's neighbour per confirm target from dev rows."""
+    """The pick's n_eval is in [params.n_eval, every test row at training levels], the cap when the dev difference
+    is not above the margin; snap's neighbour per confirm target from dev rows."""
     lv = np.repeat(np.arange(7.0), 10)
     rows = [prompts.Row(f"r{i}", f"r{i}", "t", "decision", float(q), [1]) for i, q in enumerate(lv)]
     split = {"train_levels": [0.0, 2.0, 3.0, 5.0, 6.0], "heldout_levels": [1.0, 4.0], "extrap_level": None,
@@ -1064,7 +1063,7 @@ def test_pick_sizes_the_confirm_and_chooses_snap_on_dev_rows(monkeypatch):
                 "cluster": np.arange(n), "row": np.arange(n)}  # fmt: skip
 
     def dev_eval(ctx: Any, h: Any, layer: int, arms: Any, targets: Any, scored: bool = False) -> dict:
-        # review 6: the sizing and snap ask for scored rows; this fake's "error" is already the score ("row" metric)
+        # the sizing and snap ask for scored rows; this fake's "error" is already the score ("row" metric)
         parts = [x for a in arms for x in analysis.PARTS.get(a, (a,))]  # steer_eval runs snap as its parts
         return fake(ctx, h, layer, parts, list(targets))
 
@@ -1079,8 +1078,8 @@ def test_pick_sizes_the_confirm_and_chooses_snap_on_dev_rows(monkeypatch):
 
 
 def test_the_confirm_size_carries_the_dev_clusters_design_effect(monkeypatch):
-    """Review 5: the size treated rows as independent while the decision bootstraps over clusters (e.g. meta.base);
-    with rows in clusters of 8 sharing their affine - curve difference, the iid size is far too small."""
+    """The size must not treat rows as independent when the decision bootstraps over clusters (e.g. meta.base): with
+    rows in clusters of 8 sharing their affine - curve difference, the iid size is far too small."""
     lv = np.repeat(np.arange(7.0), 40)
     rows = [prompts.Row(f"r{i}", f"r{i}", "t", "decision", float(q), [1]) for i, q in enumerate(lv)]
     split = {"train_levels": [0.0, 2.0, 3.0, 5.0, 6.0], "heldout_levels": [1.0, 4.0], "extrap_level": None,
@@ -1115,8 +1114,8 @@ def test_the_confirm_size_carries_the_dev_clusters_design_effect(monkeypatch):
 
 
 def test_sampled_unit_margins_are_frozen_on_dev_rows():
-    """Review 5: the sampled-unit margins (they decide when the proxy is uncalibrated) were computed at confirm time
-    from every harvested row, test rows included; the pick now freezes them on dev training-level rows."""
+    """The sampled-unit margins (they decide when the proxy is uncalibrated) are frozen by the pick on dev
+    training-level rows, not computed at confirm time from every harvested row, test rows included."""
     lv = np.repeat(np.arange(7.0), 10)
     dev = np.arange(70) % 2 == 1
     rate = np.where(dev, 0.1 * lv, 0.9 - 0.1 * lv)  # test rows: a different (reversed) behaviour step
@@ -1134,7 +1133,7 @@ def test_sampled_unit_margins_are_frozen_on_dev_rows():
     want = analysis.margin(rate[m], lv[m], split["train_levels"], 0.5, "behaviour", split["heldout_levels"])
     assert frozen is not None and frozen["margins"] == want["per_level"] and frozen["margin"] == want["value"]
     everyone = analysis.margin(rate, lv, split["train_levels"], 0.5, "behaviour", split["heldout_levels"])
-    assert everyone["value"] != pytest.approx(frozen["margin"])  # what the confirm used to compute
+    assert everyone["value"] != pytest.approx(frozen["margin"])  # the margin over every row, test rows included
     t = pipeline.sampled_target(ctx, h, "levels.measured_value", [1.0, 4.0], frozen)
     assert t["margins"] == frozen["margins"] and t["margin_from"] == "the pick (dev rows)"
     assert pipeline.sampled_target(ctx, h, "levels.measured_value", [1.0, 4.0])["margin"] == frozen["margin"]
@@ -1159,15 +1158,15 @@ def test_per_level_margins_and_the_in_between_test():
     flat = rng.normal(0, 0.01, len(lv))
     assert analysis.in_between(flat, lv, cl, train, [1.0], n_boot=300)[1.0]["ok"] is False
     assert analysis.in_between(flat, lv, cl, train, [1.0], "level", n_boot=300)[1.0]["ok"] is True
-    assert ib[1.0]["paired"] is False  # one row per cluster: the independent per-level bootstraps, as before
+    assert ib[1.0]["paired"] is False  # one row per cluster: the independent per-level bootstraps
     old = {x: stats.cluster_bootstrap(lin[lv == x], cl[lv == x], np.mean, 300, j) for j, x in ((0, 0.0), (2, 2.0))}
     assert ib[1.0]["gap_lo95"] == pytest.approx(float(np.quantile(old[2.0] - old[0.0], 0.025)))  # the same draws
 
 
 def test_the_in_between_gap_is_bootstrapped_paired_over_twinned_bases():
-    """Review 9: twinned bases (one transcript at every level) carry a base offset far larger than the level step.
-    Bootstrapping each level apart counts that offset three times and calls the bracket flat; one paired bootstrap
-    over bases cancels it, as the fit's base fixed effects do. Bases seen at one level only stay within their level."""
+    """Twinned bases (one transcript at every level) carry a base offset far larger than the level step. Bootstrapping
+    each level apart counts that offset three times and calls the bracket flat; one paired bootstrap over bases cancels
+    it, as the fit's base fixed effects do. Bases seen at one level only stay within their level."""
     rng = np.random.default_rng(0)
     bases, levels = 40, np.array([1.0, 2.0, 3.0])
     offset = rng.normal(0, 1.0, bases)  # base offset, SD 1; level step 0.1
@@ -1261,7 +1260,7 @@ def test_an_uncalibrated_proxy_hands_the_verdict_to_the_sampled_rate():
     assert s["applied"] and c["decided_by"] == "sampled" and c["verdict"] == "curve better"
     assert c["proxy"]["verdict"] == "line enough" and c["estimate"] == pytest.approx(0.5, abs=0.05)
     assert a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "curve better"
-    for missing in (None, {"error": "RuntimeError: guard OOM"}):  # review 5: params.sampled set, no usable check
+    for missing in (None, {"error": "RuntimeError: guard OOM"}):  # params.sampled set, no usable check
         a = analysis.analyse_arms(res, budgets={"b": 0.03}, sesoi=0.10, table=TABLE, n_boot=300, axis="neutral")
         s = analysis.sampled_override(a, missing, "b", n_boot=300, seed=0, required=True)
         c = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
@@ -1273,10 +1272,10 @@ def test_an_uncalibrated_proxy_hands_the_verdict_to_the_sampled_rate():
 
 
 def test_an_uncalibrated_proxy_cannot_overturn_a_gate_or_copy_its_verdict_to_another_axis():
-    """Review 9 (/tmp/bh/sampled_blind.py): the sampled decision re-ran gate_verdict without the oracle-closes and
-    sensitivity checks (default True), so "metric blind" and "edit too local" became "line enough" when the sampled
-    rates of affine and curve agreed. Gate verdicts stand now; a result verdict is re-decided behind every gate; and
-    a check read on one damage axis gives no verdict on the other ("sampled check not run")."""
+    """Re-running gate_verdict without the oracle-closes and sensitivity checks (default True) would turn "metric
+    blind" and "edit too local" into "line enough" when the sampled rates of affine and curve agree. Gate verdicts
+    stand; a result verdict is re-decided behind every gate; and a check read on one damage axis gives no verdict on
+    the other ("sampled check not run")."""
     rng = np.random.default_rng(0)
     n = 60
 
@@ -1323,7 +1322,7 @@ def test_an_uncalibrated_proxy_cannot_overturn_a_gate_or_copy_its_verdict_to_ano
     assert coll["comparisons"]["affine_vs_curve"]["proxy_verdict"] == "curve better"
     assert by_axis["task"]["by_budget"]["anchor"]["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
     analysis.combine_axes(by_axis["collateral"], by_axis["task"])
-    pooled = coll["comparisons"]["affine_vs_curve"]  # an old run: the primary axis not sampled stays undetermined
+    pooled = coll["comparisons"]["affine_vs_curve"]  # task axis sampled: the unsampled primary axis stays undetermined
     assert pooled["verdict"] == analysis.SAMPLED_NOT_RUN and pooled["by_axis"]["task"] == "line enough"
     other = analysed(*(entry("curve better", True, True) for _ in range(3)))  # same axis, another budget
     assert analysis.sampled_override(other, {**on_task, "budget_name": "kl_0.2"}, "anchor", n_boot=300, seed=0,
@@ -1331,9 +1330,9 @@ def test_an_uncalibrated_proxy_cannot_overturn_a_gate_or_copy_its_verdict_to_ano
 
 
 def test_the_primary_axis_verdict_stands_when_the_task_axis_was_not_sampled():
-    """Review 9 (Zach): the sampled check is drawn on the primary (collateral) axis only, so with an uncalibrated
-    proxy the co-primary task axis has no sampled verdict; the combined verdict is then the collateral axis's sampled
-    verdict with the note "task axis not sampled", no longer "sampled check not run" (per level and pooled)."""
+    """The sampled check is drawn on the primary (collateral) axis only, so with an uncalibrated proxy the co-primary
+    task axis has no sampled verdict; the combined verdict is then the collateral axis's sampled verdict with the note
+    "task axis not sampled", not "sampled check not run" (per level and pooled)."""
     n = 60
     same = list(0.5 + 0.01 * np.random.default_rng(0).standard_normal(n))  # affine and curve sample alike
     smp = {"calibrated": False, "rows": [f"r{i}" for i in range(n)], "clusters": [f"c{i}" for i in range(n)],
@@ -1365,9 +1364,9 @@ def _replies(p: np.ndarray, n: int, seed: int) -> np.ndarray:
 
 
 def test_the_sampled_check_decides_by_the_headline_metric():
-    """Review 7 (leftover of review 6): an uncalibrated proxy hands the verdict to the sampled rates under the
-    analysis's headline metric. affine's sampled rates straddle the measured rate (unbiased, 0.4 either side), the
-    curve's sit 0.2 above it: the per-row error favours the curve, the population bias (confidence, refusal) the line."""
+    """An uncalibrated proxy hands the verdict to the sampled rates under the analysis's headline metric. affine's
+    sampled rates straddle the measured rate (unbiased, 0.4 either side), the curve's sit 0.2 above it: the per-row
+    error favours the curve, the population bias (confidence, refusal) the line."""
     grid = {0.005: 0.01, 0.01: 0.02, 0.02: 0.04}
     raw = analysis.subset(_arms_res({"affine": 0.5, "curve": 0.5, "oracle": 0.5}, grid), [1.0])
     n = 200
@@ -1389,9 +1388,9 @@ def test_the_sampled_check_decides_by_the_headline_metric():
 
 
 def test_sampled_verdict_compares_r_with_its_noise_ceiling():
-    """Review 6: with 8 replies per row a perfect proxy (the true rate) correlates with the sampled rate well below 1,
-    so the rule divides r by its ceiling sqrt(reliability) (binomial noise vs the spread over rows) and needs 0.7; a
-    proxy unrelated to the rate fails, and sampled rates that are mostly noise cannot vouch for any proxy."""
+    """With 8 replies per row a perfect proxy (the true rate) correlates with the sampled rate well below 1, so the
+    rule divides r by its ceiling sqrt(reliability) (binomial noise vs the spread over rows) and needs 0.7; a proxy
+    unrelated to the rate fails, and sampled rates that are mostly noise cannot vouch for any proxy."""
     rng = np.random.default_rng(0)
     p = rng.uniform(0.05, 0.95, 200)
     assert pipeline.reliability(np.full(10, 0.5), 8) != pipeline.reliability(np.full(10, 0.5), 8)  # no spread: nan
@@ -1414,8 +1413,8 @@ def test_sampled_verdict_compares_r_with_its_noise_ceiling():
 
 
 def test_power_flags_mark_levels_whose_margin_is_under_2_9_predicted_ses():
-    """Review 6: the pick predicts each held-out level's SE of affine - curve at the confirm's size (one target's
-    per-row SD x sqrt(deff / n_eval)) and flags the level UNDERPOWERED when its margin is under 2.9 of them."""
+    """The pick predicts each held-out level's SE of affine - curve at the confirm's size (one target's per-row SD x
+    sqrt(deff / n_eval)) and flags the level UNDERPOWERED when its margin is under 2.9 of them."""
     size = {"n_eval": 400, "deff": 4.0, "sd_row_one_target": 0.5, "sd_row": 0.4}  # SE 0.05 per level, 0.04 pooled
     f = pipeline.power_flags(size, {"per_level": {1.0: 0.1, 4.0: 0.2}, "value": 0.15})
     assert f["per_level"]["1"]["se"] == pytest.approx(0.05) and f["per_level"]["1"]["underpowered"]
@@ -1424,7 +1423,7 @@ def test_power_flags_mark_levels_whose_margin_is_under_2_9_predicted_ses():
 
 
 def test_reply_and_guard_windows_match_the_measured_targets_everywhere():
-    """Review 6: one reply window per readout (the measure run's max_tokens) and one guard window, in code and specs."""
+    """One reply window per readout (the measure run's max_tokens) and one guard window, in code and specs."""
     from curveline.run import load_spec
 
     jobs = Path(__file__).parent.parent / "jobs"
@@ -1483,12 +1482,12 @@ def test_discreteness_criterion_needs_dips_at_the_knots_beyond_the_random_contro
     assert passes.discreteness_verdict(dips, flat, mid, knots, 0.7)["verdict"] == "continuous-like"  # rows off knots
     assert passes.discreteness_verdict(flat + 0.01 * mid, flat, mid, knots, 0.2)["verdict"] == "continuous-like"
     assert passes.hellinger(np.array([[1.0, 0.0]]), np.array([[0.0, 1.0]]))[0] == pytest.approx(1.0)
-    # review 6, the shifted-knot null: dips every half level sit at the knots AND halfway between them
+    # the shifted-knot null: dips every half level sit at the knots AND halfway between them
     half = np.abs(2 * mid - np.round(2 * mid))
     hv = passes.discreteness_verdict(half, flat, mid, knots, 0.2)
     assert hv["minima_at_knots"] == 1.0 and hv["minima_at_shifted_knots"] == 1.0 and not hv["beats_shifted_knots"]
     assert hv["verdict"] == "continuous-like" and v["minima_at_shifted_knots"] == 0.0 and v["beats_shifted_knots"]
-    # review 6: the random control is the median of its directions' contrasts, with their spread
+    # the random control is the median of its directions' contrasts, with their spread
     rand = np.stack([flat, flat * (1 + 0.5 * (mid > 2)), dips + 0.25, flat * (1 + mid / 4)])  # 1, 1.5, 1.67, 1.91
     rv = passes.discreteness_verdict(dips, rand, mid, knots, 0.2)
     each = rv["random_contrasts"]
@@ -1532,9 +1531,9 @@ def _pull_res(kl4: tuple[float, float]) -> dict:
 
 
 def test_an_unreached_target_does_not_turn_the_steerability_gate_into_the_error_drop():
-    """Review 5: level 4 unreached at the budget made every row's efficacy nan, so the gate fell back to the error drop
-    (the shared pull lowers level 1's error a lot) and level 1 read "line enough"; with both levels reached the same
-    data is "not steerable". Efficacy is over the reached targets; fewer than two of them: undetermined."""
+    """Level 4 unreached at the budget must not make every row's efficacy nan and drop the gate to the error drop
+    (the shared pull lowers level 1's error a lot, so level 1 would read "line enough"); with both levels reached the
+    same data is "not steerable". Efficacy is over the reached targets; fewer than two of them: undetermined."""
     kw = {"budgets": {"b": 0.1}, "sesoi": 0.05, "axis": "task", "n_boot": 300}
     reached = _pull_res((0.01, 0.1))
     a = analysis.analyse_arms(reached["res"], table=reached["table"], **kw)
@@ -1553,8 +1552,8 @@ def test_an_unreached_target_does_not_turn_the_steerability_gate_into_the_error_
 
 
 def test_curve_better_needs_the_patch_tests_sufficiency():
-    """Review 5: "the curve matters" = curve better AND the patch test's sufficiency (beyond_random); exp13 never read
-    it. Without it "curve better" is not conclusive, pooled and per level."""
+    """The claim "the curve matters" = curve better AND the patch test's sufficiency (beyond_random). Without it
+    "curve better" is not conclusive, pooled and per level."""
     res = _arms_res({"affine": 0.05, "curve": 0.45, "oracle": 0.45}, {0.05: 1.5, 0.1: 3.0, 0.2: 6.0})
 
     def run(patching: dict | None) -> tuple[dict, dict]:
@@ -1572,8 +1571,8 @@ def test_curve_better_needs_the_patch_tests_sufficiency():
 
 
 def test_a_missing_primary_budget_raises_in_confirmatory_runs():
-    """Review 5: primary_budget "anchor" without an anchor fell back to the first fixed budget, silently moving the
-    headline exp14 reads."""
+    """In confirmatory runs primary_budget "anchor" without an anchor raises: falling back to the first fixed budget
+    would silently move the headline exp14 reads."""
     b = analysis.budgets_of([0.05, 0.2], None)
     assert analysis.primary(b, "anchor") == "kl_0.05" and analysis.primary(b, "kl_0.2", strict=True) == "kl_0.2"
     with pytest.raises(ValueError, match="primary budget 'anchor'"):
@@ -1581,8 +1580,8 @@ def test_a_missing_primary_budget_raises_in_confirmatory_runs():
 
 
 def test_a_missing_check_blocks_a_result_in_confirmatory_runs():
-    """Review 5: an in-between test with fewer than 2 rows at a level (None) or no oracle arm (pre-check None) let
-    "curve better" through ungated; confirmatory runs (strict) read it "undetermined: check missing"."""
+    """An in-between test with fewer than 2 rows at a level (None) or no oracle arm (pre-check None) lets "curve
+    better" through ungated in loose runs; confirmatory runs (strict) read it "undetermined: check missing"."""
     res = _arms_res({"affine": 0.05, "curve": 0.45, "oracle": 0.45}, {0.05: 1.5, 0.1: 3.0, 0.2: 6.0})
     kw = {"budgets": {"b": 1.5}, "sesoi": 0.10, "table": TABLE, "n_boot": 300, "axis": "neutral",
           "in_between": {1.0: True, 4.0: None, 7.0: True}}  # fmt: skip
@@ -1613,8 +1612,8 @@ def _span_ctx(per_level: int, smoke: bool) -> tuple[Any, np.ndarray, np.ndarray,
 
 
 def test_span_k_raises_outside_smoke_and_flags_a_forced_off_line_pc():
-    """Review 5: any ValueError of the noise rule set k = 3 in full runs; and k >= 2 is forced (else curve == line),
-    which a straight code makes a degenerate comparison: k_forced says so."""
+    """A ValueError of the noise rule raises in full runs (k = 3 only in smoke runs); and k >= 2 is forced (else
+    curve == line), which a straight code makes a degenerate comparison: k_forced says so."""
     ctx, X, q, rows = _span_ctx(1, smoke=False)  # one item per level: the split-half noise rule cannot run
     with pytest.raises(ValueError, match="span dimension"):
         pipeline.span_k(ctx, X, q, rows)
@@ -1626,10 +1625,10 @@ def test_span_k_raises_outside_smoke_and_flags_a_forced_off_line_pc():
 
 
 def test_each_pick_fold_sizes_its_curve_on_its_own_fit_rows():
-    """Review 9: with k_pca auto, a pick fold's curve dimension (fit_k) comes from that fold's fit rows only: a bend
-    planted in the dev bases the fold steers and scores (outside its fit) moves curve_k's noise rule (every dev
-    training-level row: what the pick reports and freezes for the confirm) but leaves that fold's k exactly as it
-    was; _fit with own_k uses it; a fixed params.k_pca is used as is."""
+    """With k_pca auto, a pick fold's curve dimension (fit_k) comes from that fold's fit rows only: a bend planted in
+    the dev bases the fold steers and scores (outside its fit) moves curve_k's noise rule (every dev training-level
+    row: what the pick reports and freezes for the confirm) but leaves that fold's k exactly as it was; _fit with
+    own_k uses it; a fixed params.k_pca is used as is."""
     ctx, h = _twinned_harvest(n_cell=20)
     base = pipeline.base_units(ctx, h.rows)
     dev_train = h.split["dev"] & h.split["train"]
@@ -1687,7 +1686,7 @@ def test_source_arm_steers_the_stated_budget_at_the_digit(tmp_path):
         "source": {"harvest": str(tmp_path / "digit"), "shift": "k"},
         "cluster": "template",
         "k_pca": 3,
-    }  # too few items per level for the noise rule, which raises outside smoke runs (review 5)
+    }  # too few items per level for the noise rule, which raises outside smoke runs
     ctx = pipeline.Ctx(tiny.model("llama"), None, QWEN, {it.id: it for it in items}, p, 0)
     ev = [i for i in range(len(rows)) if split["test"][i] and split["train"][i]]
     eval_rows = [rows[i] for i in ev]
@@ -1738,7 +1737,7 @@ def test_line_better_is_gated_and_counted_like_line_enough():
     a = analysis.analyse_arms(res, budgets={"b": 0.03}, sesoi=0.05, table=TABLE, n_boot=300, axis="neutral")
     c = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
     assert c["verdict"] == "line better" and c["hits_target"]["ok"] and c["p_line_better"] < 0.025
-    pc = analysis.positive_control(a, None, gate=True)  # the pre-review-6 gate
+    pc = analysis.positive_control(a, None, gate=True)  # the gating rule
     assert not pc["passed"] and c["verdict"] == "undetermined: positive control not passed"
 
 
@@ -1780,8 +1779,8 @@ def test_guard_correction_reports_rogan_gladen_beside_the_raw_rates():
 
 @pytest.mark.parametrize("nested", [True, False])
 def test_planted_line_moves_whole_clusters(nested):
-    """Review 5: the plant scrambles levels by moving whole clusters, so each cluster id still holds one source
-    cluster's rows (the shared cluster effect survives) while the real level code is scrambled."""
+    """The plant scrambles levels by moving whole clusters, so each cluster id still holds one source cluster's rows
+    (the shared cluster effect survives) while the real level code is scrambled."""
     L, J = 6, 60
     if nested:  # 10 clusters per level, 5 rows each, all at the cluster's level
         cl = np.repeat(np.arange(J), 5)
@@ -1802,8 +1801,8 @@ def test_planted_line_moves_whole_clusters(nested):
 
 
 def test_random_arm_grid_extends_past_one(monkeypatch):
-    """Review 5: the random arm's lambda grid continues past 1 (params.random_lams), so a direction whose lambda-1 edit
-    is small can still reach the top KL budget; calibration sees the whole grid."""
+    """The random arm's lambda grid continues past 1 (params.random_lams), so a direction whose lambda-1 edit is
+    small can still reach the top KL budget; calibration sees the whole grid."""
     assert min(pipeline.DEFAULTS["random_lams"]) > max(pipeline.DEFAULTS["lams"]) == 1.0
     model, tok = tiny.model("llama"), tiny.tokenizer("qwen")
     rows = prompts.make_rows(tok, QWEN, _budget_items(4), read="decision")
@@ -1828,8 +1827,8 @@ def test_random_arm_grid_extends_past_one(monkeypatch):
 
 
 def _twinned_harvest(n_cell: int = 3, seed: int = 0) -> tuple[pipeline.Ctx, pipeline.Harvest]:
-    """Review 7: a twinned budget harvest without a model: bases at k = 1, 2 (built at r = 5), every r = 0..5; acts =
-    base content + an r code; values = a readout that is the r code plus base noise."""
+    """A twinned budget harvest without a model: bases at k = 1, 2 (built at r = 5), every r = 0..5; acts = base
+    content + an r code; values = a readout that is the r code plus base noise."""
     p = {"N_main": [6, 7], "r_range": [5, 5], "N_long": [], "per_cell": n_cell, "per_cell_task": 0,
          "multihop_per_cell": 0, "cues": ["stated", "none"], "readouts": ["decision"], "paraphrase_reps": 0,
          "form_reps": 0, "conflict_frac": 0.0, "pad": False}  # fmt: skip
@@ -1850,9 +1849,9 @@ def _twinned_harvest(n_cell: int = 3, seed: int = 0) -> tuple[pipeline.Ctx, pipe
 
 
 def test_twinned_harvest_splits_samples_and_fits_by_base():
-    """Review 7: bases span levels, so dev / test split by base (else refused), evaluation rows are whole bases (from
-    at most max_share of them), the fit leaves those bases out (checked), the fixed effects group twinned rows by base
-    and k is the budget fit's nuisance (review 8: on un-twinned rows only, so none here)."""
+    """Bases span levels, so dev / test split by base (else refused), evaluation rows are whole bases (from at most
+    max_share of them), the fit leaves those bases out (checked), the fixed effects group twinned rows by base and k
+    is the budget fit's nuisance (on un-twinned rows only, so none here)."""
     ctx, h = _twinned_harvest()
     base = pipeline.base_units(ctx, h.rows)
     assert pipeline.spans_levels(base, h.levels) and len(set(base.tolist())) == 6
@@ -1886,9 +1885,9 @@ def test_twinned_harvest_splits_samples_and_fits_by_base():
 
 
 def test_the_fit_is_two_fold_cross_fitted_by_base():
-    """Review 8: each half of the evaluated bases is scored by arms fitted on the pool minus that half's bases, the
-    other half's training rows included, so the fits grow; no base is in both a fit and the rows it scores; one fold
-    where there is nothing to cross (no evaluated base in the pool: fit_on dev; units at one level)."""
+    """Each half of the evaluated bases is scored by arms fitted on the pool minus that half's bases, the other
+    half's training rows included, so the fits grow; no base is in both a fit and the rows it scores; one fold where
+    there is nothing to cross (no evaluated base in the pool: fit_on dev; units at one level)."""
     ctx, h = _twinned_harvest(n_cell=4)
     base = pipeline.base_units(ctx, h.rows)
     train = h.split["train"]
@@ -1900,7 +1899,7 @@ def test_the_fit_is_two_fold_cross_fitted_by_base():
         fitted = set(base[masks[k]].tolist())
         assert not fitted & ev[k] and ev[1 - k] <= fitted  # its own half out, the other half in
         assert masks[k].sum() == train.sum() - (np.isin(base, list(ev[k])) & train).sum()
-    old = pipeline.fit_mask_without(ctx, h, train, idx)  # review 7: every evaluated base out, here the dev bases only
+    old = pipeline.fit_mask_without(ctx, h, train, idx)  # one fit: every evaluated base out, here the dev bases only
     assert set(base[old].tolist()) == set(base[train & h.split["dev"]].tolist())
     assert all(m.sum() > old.sum() for m in masks)
     again, _ = pipeline.crossfit(ctx, h, train, idx)
@@ -1915,11 +1914,11 @@ def test_the_fit_is_two_fold_cross_fitted_by_base():
 
 
 def test_necessity_rows_come_from_bases_outside_their_folds_fit():
-    """Review 9: the patch test's necessity rows (real prompts at the held-out levels) are edited per fold, and each
-    fold gets only held-out rows of bases outside its fit: with fit_on "all" those are the bases it scores, and a test
-    base not evaluated (in both fits) is left out; every test held-out row, as before, would have put fold 0's fit on
-    the other half's bases, whose training rows it was fitted on. With one fit over the dev bases (fit_on "dev")
-    every test base stays, in fold 0."""
+    """The patch test's necessity rows (real prompts at the held-out levels) are edited per fold, and each fold gets
+    only held-out rows of bases outside its fit: with fit_on "all" those are the bases it scores, and a test base not
+    evaluated (in both fits) is left out; every test held-out row would put fold 0's fit on the other half's bases,
+    whose training rows it was fitted on. With one fit over the dev bases (fit_on "dev") every test base stays, in
+    fold 0."""
     ctx, h = _twinned_harvest(n_cell=4)
     base = pipeline.base_units(ctx, h.rows)
     train, held = h.split["train"], h.split["test"] & h.split["heldout"]
@@ -1933,14 +1932,14 @@ def test_necessity_rows_come_from_bases_outside_their_folds_fit():
         mine = set(nb[nec["nec_fold"] == k].tolist())
         assert mine == set(base[idx[fold == k]].tolist()) and not mine & set(base[masks[k]].tolist())
     every = set(base[held].tolist())
-    assert set(nb.tolist()) == every - set(tests[-2:]) and every & set(base[masks[0]].tolist())  # the old leak
+    assert set(nb.tolist()) == every - set(tests[-2:]) and every & set(base[masks[0]].tolist())  # the leak avoided
     one = pipeline.necessity_rows(ctx, h, None, [train & h.split["dev"]])
     assert set(pipeline.base_units(ctx, one["nec_rows"]).tolist()) == every and not one["nec_fold"].any()
 
 
 def test_twins_of_a_twinned_harvest_are_read_off_its_rows_and_the_oracle_is_adjusted():
-    """Review 7: a twinned harvest holds every row's twin at every level, so twin_values reads them there (no model
-    call); true_centroids of balanced twins are the plain means."""
+    """A twinned harvest holds every row's twin at every level, so twin_values reads them there (no model call);
+    true_centroids of balanced twins are the plain means."""
     ctx, h = _twinned_harvest()
     rows = [h.rows[i] for i in np.flatnonzero(h.split["test"] & h.split["train"])]
     out, info = pipeline.twin_values(ctx, rows, [2.0, 5.0], h)
@@ -1955,9 +1954,9 @@ def test_twins_of_a_twinned_harvest_are_read_off_its_rows_and_the_oracle_is_adju
 
 
 def _kcut_harvest(code: str, n_cell: int = 8, seed: int = 0, twin_levels: list | None = None):
-    """Review 8: a pooled budget harvest without a model: per N = 6, 7 the even reps are N-family twins (k = N - 5, the
-    budget rewritten at every r = 0..5) and the odd reps k-cut twins (N kept, cut at k = N - r); acts = base content +
-    a code: "r" (one calls-left direction e0) or "separate" (the stated N on e0, calls made k on e1)."""
+    """A pooled budget harvest without a model: per N = 6, 7 the even reps are N-family twins (k = N - 5, the budget
+    rewritten at every r = 0..5) and the odd reps k-cut twins (N kept, cut at k = N - r); acts = base content + a
+    code: "r" (one calls-left direction e0) or "separate" (the stated N on e0, calls made k on e1)."""
     p = {"N_main": [6, 7], "r_range": [5, 5], "N_long": [], "per_cell": n_cell, "per_cell_task": 0,
          "multihop_per_cell": 0, "cues": ["stated"], "readouts": ["decision"], "paraphrase_reps": 0, "form_reps": 0,
          "conflict_frac": 0.0, "pad": False, "kcut_levels": [0, 1, 2, 3, 4, 5]}  # fmt: skip
@@ -1981,10 +1980,10 @@ def _kcut_harvest(code: str, n_cell: int = 8, seed: int = 0, twin_levels: list |
 
 
 def test_pooled_twin_families_fit_calls_left_apart_from_the_stated_number():
-    """Review 8: in the pooled harvest every row is twinned (k-cut bases built so), so the budget's nuisance k is left
-    out of the fit (fit_kw: on un-twinned rows only); with N and k on separate directions the pooled direction then
-    mixes both, whereas a spline in k on every row (review 7's fit) takes the k-family's within-base variation and
-    leaves only the stated number's direction. With one calls-left direction the fit recovers it."""
+    """In the pooled harvest every row is twinned (k-cut bases built so), so the budget's nuisance k is left out of
+    the fit (fit_kw: on un-twinned rows only); with N and k on separate directions the pooled direction then mixes
+    both, whereas a spline in k on every row takes the k-family's within-base variation and leaves only the stated
+    number's direction. With one calls-left direction the fit recovers it."""
     ctx, h = _kcut_harvest("separate")
     fam = [ctx.items[r.item].meta["twin_family"] for r in h.rows]
     assert Counter(fam) == {"N": 48, "k": 48}  # 8 + 8 bases x 6 levels
@@ -2004,8 +2003,8 @@ def test_pooled_twin_families_fit_calls_left_apart_from_the_stated_number():
 
 
 def test_the_budget_nuisance_acts_on_untwinned_rows_only():
-    """Review 8: rows of one twinned base take the base's mean covariate (absorbed by its fixed effect), un-twinned rows
-    keep their own (here: N-family bases without twin_levels, one row each)."""
+    """Rows of one twinned base take the base's mean covariate (absorbed by its fixed effect), un-twinned rows keep
+    their own (here: N-family bases without twin_levels, one row each)."""
     ctx, h = _kcut_harvest("r", n_cell=4, twin_levels=[])
     rows = h.rows
     kw = pipeline.fit_kw(ctx, rows)
@@ -2022,9 +2021,9 @@ def test_the_budget_nuisance_acts_on_untwinned_rows_only():
 @pytest.mark.parametrize(("code", "reading"), [("r", "calls-left direction"),
                                                ("separate", "stated number and calls made coded separately")])  # fmt: skip
 def test_family_agreement_per_layer_and_at_the_pick(code, reading):
-    """Review 8: pipeline.family_agreement runs steer.family_agreement on the training rows of both families at every
-    layer asked (exp11), and agreement_at hands the pick its chosen layer's entry; without k-cut twins it says n/a
-    with the cautious note, and other tasks get None."""
+    """At every layer asked (exp11), pipeline.family_agreement runs steer.family_agreement on the training rows of
+    both families, and agreement_at hands the pick its chosen layer's entry; without k-cut twins it says n/a with the
+    cautious note, and other tasks get None."""
     ctx, h = _kcut_harvest(code)
     p = {**ctx.p, "n_boot_geometry": 200}
     fa = pipeline.family_agreement(h, ctx.items, [0], p, 0)
@@ -2044,8 +2043,8 @@ def test_family_agreement_per_layer_and_at_the_pick(code, reading):
 
 
 def test_a_kcut_row_reads_its_own_level_off_the_harvest_and_forwards_its_budget_twins(monkeypatch):
-    """Review 8: a k-family row's harvested level is its own; its twin at another target is the same transcript (same
-    calls made) with the budget rewritten (twins.budget_twin), one forward each, never another cut of its base."""
+    """A k-family row's harvested level is its own; its twin at another target is the same transcript (same calls
+    made) with the budget rewritten (twins.budget_twin), one forward each, never another cut of its base."""
     ctx, h = _kcut_harvest("r", n_cell=2)
     seen: list[Any] = []
 
@@ -2064,9 +2063,9 @@ def test_a_kcut_row_reads_its_own_level_off_the_harvest_and_forwards_its_budget_
 
 
 def test_a_kcut_rows_sibling_is_the_same_base_cut_to_the_target_read_off_the_harvest():
-    """Review 9: beside its rewrite twin (calls made kept, budget rewritten), a k-family row is scored against its
-    k-cut sibling: the same base and rendering, N kept, cut after N - t calls, read off the harvest (no forward);
-    N-family rows have none."""
+    """Beside its rewrite twin (calls made kept, budget rewritten), a k-family row is scored against its k-cut
+    sibling: the same base and rendering, N kept, cut after N - t calls, read off the harvest (no forward); N-family
+    rows have none."""
     ctx, h = _kcut_harvest("r", n_cell=2)
     vals = h.values["p_call"] + 0.01 * np.arange(len(h.rows))  # every row its own readout
     h = pipeline.Harvest(h.rows, h.neutral, h.layers, h.acts, h.ref, {"p_call": vals}, h.split)
@@ -2089,8 +2088,8 @@ def test_a_kcut_rows_sibling_is_the_same_base_cut_to_the_target_read_off_the_har
 @pytest.mark.parametrize(("norm_gain", "note"), [(0.9, "curve's gain is magnitude"),
                                                  (0.05, "the curve beats the norm-matched line")])  # fmt: skip
 def test_a_curve_verdict_says_whether_the_norm_matched_line_matches_it(norm_gain, note):
-    """Review 7: affine_norm (affine, then the row norm scaled to the target's) beside "curve better": if it matches the
-    curve, the curve's gain is magnitude (label and note); if the curve beats it too, the gain is direction. The
+    """The affine_norm arm (affine, then the row norm scaled to the target's) beside "curve better": if it matches
+    the curve, the curve's gain is magnitude (label and note); if the curve beats it too, the gain is direction. The
     verdict itself never changes."""
     grid = {0.005: 0.01, 0.01: 0.02, 0.02: 0.04}
     res = analysis.subset(_arms_res({"affine": 0.05, "curve": 0.9, "affine_norm": norm_gain, "oracle": 0.95}, grid),

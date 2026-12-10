@@ -4,7 +4,7 @@ Per task in params.tasks (months: month arithmetic read at the answer token, a W
 centroids at the final token, not Engels' input-month token), a circle; linepos: characters left in hard-wrapped prose,
 the Simplex / Gurnee character-count curve, a code check), with the same library functions exp10-13 use:
   harvest the layers -> dev CV R^2 per layer -> candidates (params.min_layer: none below it) -> layer rule on dev
-  items (the better of affine / curve efficacy at the pick budget: the dev anchor, else 0.2 nats; review 6; 0.05 nats
+  items (the better of affine / curve efficacy at the pick budget: the dev anchor, else 0.2 nats; 0.05 nats
   reported as a secondary) with the margins, in-between test and curve dimension
   frozen there -> arms at held-out levels (params.arms; for linepos affine, curve and oracle only) -> the patch test
   (the off-line swap on top of the affine edit against norm-matched random steps) -> planted codes in the same real
@@ -12,12 +12,12 @@ the Simplex / Gurnee character-count curve, a code check), with the same library
   sensitivity control) -> geometry.analyse of the real code and the plants. The geometry analyses (sweep, full nulls,
   plants) run in params.workers worker processes while the GPU steers (pipeline.Pool), so the GPU never waits on them.
 Gate A, per gating task (params.tasks.<t>.gating, default true): the known curve is "curved" and not a line plus an
-end-level hinge, its patch is beyond random (lower 95% bounds above params.patch_floor, default half the pooled
-margin), every planted line is neither curved nor beyond random, and the planted arc is called curved. Gate A passes
-iff every gating task passes (gating set: months on Qwen3.6, review 3; linepos is a code check). tasks.<t>.
-positive_control: affine vs curve (pooled, with its margins and gates) at the task's primary budget; exp13 re-reads
-it at each rung's own primary budget (pipeline.controls_at) and lets "line enough" stand only if months reads "curve
-better" there and its planted arc is curved.
+end-level hinge, its patch is beyond random (lower 95% bounds above params.patch_floor, default half the pooled margin),
+every planted line is neither curved nor beyond random, and the planted arc is called curved. Gate A passes iff every
+gating task passes (gating set: months on Qwen3.6; linepos is a code check). tasks.<t>.positive_control: affine vs curve
+(pooled, with its margins and gates) at the task's primary budget; exp13 re-reads it at each rung's own primary budget
+(pipeline.controls_at), descriptive by default; with positive_control.gate true it lets "line enough" stand only if the
+control (months or linepos) reads "curve better" there and its planted arc is curved.
 
 params.tasks.<t>.simplex (Gemma-2-9B linepos, B1): a second harvest with Simplex's design (level c, params given in
 the spec, e.g. c 10..150, lines >= 3) at params.simplex.layers: per layer the c-binned centroid spectrum
@@ -56,14 +56,14 @@ DEFAULTS: dict[str, Any] = {
     "gating": True,
     "min_layer": None,  # candidate layers at or above it only (Gemma-2-9B linepos: r is formed from layer 15 on)
     "simplex": None,  # {level_key, level_range, row_where, per_level, layers, inject_layers, w_star, next_len, ...}
-    # review 6: the known curves keep their pre-review-6 steering (no collateral KL, no misaimed arm): their frontier
-    # is the descriptive positive control, read on params.kl_axis with the per-row metric. Review 7: no affine_norm
-    # arm either; their fits follow the review-7 rules (level-slope direction, cross-fitted knots), as the rungs' do
+    # the known curves steer without collateral KL, the misaimed arm or affine_norm: their frontier is the descriptive
+    # positive control, read on params.kl_axis with the per-row metric. Their fits follow the rungs' rules
+    # (level-slope direction, cross-fitted knots)
     "collateral": None,
     "misaimed": False,
     "affine_norm": False,
 }
-# Simplex (Michaud et al., 2 Dec 2026), Gemma-2-9B prose, c 10-150 (review 3, method_papers.md: computed from their
+# Simplex (Michaud et al., 2 Dec 2026), Gemma-2-9B prose, c 10-150 (method_papers.md: computed from their
 # committed JSON): corrected kappa, raw kappa, (w, c) cell variance share grouped by r and by c, and the injection.
 SIMPLEX = {
     "kappa": {10: 0.331, 11: 0.471, 12: 0.366, 13: 0.404, 14: 0.440, 15: 0.185, 20: 0.075, 30: 0.042},
@@ -310,7 +310,7 @@ def run_task(name: str, ctx: pipeline.Ctx, items: list, tdir: Path, spec: JobSpe
         "summary": {
             "layer": layer,
             "rule": chosen["rule"],
-            "pick_kl": chosen["pick_kl"],  # the rule's KL: the dev anchor, else 0.2 nats (review 6)
+            "pick_kl": chosen["pick_kl"],  # the rule's KL: the dev anchor, else 0.2 nats
             "pick_secondary": chosen["secondary"],  # the rule at 0.05 nats: reported, never used
             "candidates": cands,
             "min_layer": p["min_layer"],
@@ -491,7 +491,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             result["discreteness"][name] = {"status": "error", "error": disc["error"]}
         io.write_json(run_dir / name / "discreteness.json", disc)
         pc, d = result["tasks"][name].get("positive_control") or {}, result["discreteness"][name].get("verdict")
-        if pc:  # discreteness beside the curve verdict (review 4), never gating
+        if pc:  # discreteness beside the curve verdict, never gating
             pc["discreteness"] = d or "discreteness n/a"
             pc["label"] = (
                 f"{pc['verdict']} ({pc['discreteness']})" if pc.get("verdict") == "curve better" else pc.get("verdict")

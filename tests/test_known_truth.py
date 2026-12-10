@@ -1,4 +1,4 @@
-"""Known-truth worlds through the repo's own fit -> steering arms -> analysis -> patch test (review 8).
+"""Known-truth worlds through the repo's own fit -> steering arms -> analysis -> patch test.
 
 A toy "model": activations from validate_geometry's generators (basis, noise with strong nuisance directions,
 scale_to_snr, shape_centroids), twinned bases at levels 1..8, and a readout that is a function of the hidden state;
@@ -11,16 +11,16 @@ the code runs across u), "indep" (behaviour reads a direction off the level code
 "nocode" (no level code in the activations; behaviour follows the label by another route).
 
 Each world must read what it is (check): line -> "line enough", and the dial's (a) at lambda 1 hits every held-out
-target (review 9: the dial's roles by strength, analysis.dial_split), while at the anchor (a@matched) hits or the
-matched reading says "weak edit at this damage" (the matched damage leaves the far source levels short of level 2,
-the oracle's too); arc270 -> "curve better" with the patch test passing (scored on the twins), the
-line missing a target, explained by curvature, and no "metric blind" at level 2 (where the line cannot resolve a level
-step: review 8); indep -> no line / curve verdict; nocode -> "edit too local"; and where there is a level code, snap
-reads worse than the oracle. Review 9, dial (a) per source level (check_dial, line world): the line at lambda 1 hits,
-at lambda ~0.4 it does not, snap and misaimed never hit. The default test runs one seed per world on a
-small world (seconds); the slow one runs 20 seeds at the size of review 8's first, out-of-repo run of these worlds
-(d 512, 200 bases, 60 evaluated, 2000 bootstrap draws; about 15 minutes). The fit here is a single fit without the
-evaluated bases, as the confirm's was before review 8's cross-fitting: these worlds test the verdict flow."""
+target (the dial's roles by strength, analysis.dial_split), while at the anchor (a@matched) hits or the matched
+reading says "weak edit at this damage" (the matched damage leaves the far source levels short of level 2, the
+oracle's too); arc270 -> "curve better" with the patch test passing (scored on the twins), the line missing a target,
+explained by curvature, and no "metric blind" at level 2 (where the line cannot resolve a level step); indep -> no
+line / curve verdict; nocode -> "edit too local"; and where there is a level code, snap reads worse than the oracle.
+Dial (a) per source level (check_dial, line world): the line at lambda 1 hits, at lambda ~0.4 it does not, snap and
+misaimed never hit. The default test runs one seed per world on a small world (seconds); the slow one runs 20 seeds at
+the size of the out-of-repo run of these worlds (d 512, 200 bases, 60 evaluated, 2000 bootstrap draws; about 15
+minutes). The fit here is a single fit without the evaluated bases, not the confirm's cross-fitting: these worlds test
+the verdict flow."""
 
 from __future__ import annotations
 
@@ -193,7 +193,7 @@ def run(kind: str, seed: int, monkeypatch: pytest.MonkeyPatch, *, d: int, bases:
         "n_boot": n_boot,
         "seed": seed,
     }  # exp13's dial: behind the in-between test, strict
-    # exp13's dial (review 9, roles by strength): (a) at lambda 1, (b) and (a@matched) at the anchor
+    # exp13's dial (roles by strength): (a) at lambda 1, (b) and (a@matched) at the anchor
     dial = analysis.dial_split(analysis.dial(analysis.arms_at(held, None, lam=1.0), **dkw),
                                {"task": analysis.dial(analysis.arms_at(held, anchor, "task"), **dkw)})  # fmt: skip
     expl = analysis.explanation(entry, dial["answer"], patch_passed=bool(patch["beyond_random"]), discreteness=None,
@@ -210,7 +210,7 @@ def check(kind: str, out: dict[str, Any]) -> None:
     v = out["pooled"]["verdict"]
     if kind in ("line", "arc270"):
         assert out["sensitivity"]["pooled"]["pairs"]["snap_vs_oracle"]["ok"], "snap must read worse than the oracle"
-    if kind == "line":  # review 9: dial (a) at lambda 1 hits every held-out level; at the anchor (a@matched) the
+    if kind == "line":  # dial (a) at lambda 1 hits every held-out level; at the anchor (a@matched) the
         # budget truncates every edit form at level 2 (far source levels stay short, the oracle's too): it hits, or
         # the matched reading names the budget, never the line
         assert v == "line enough"
@@ -236,10 +236,10 @@ WORLDS = ("line", "arc270", "indep", "nocode")
 
 
 def check_dial(out: dict[str, Any]) -> None:
-    """Review 9, dial (a) in the line world: the line at lambda 1 (the full edit) hits every held-out level; the same
-    line at lambda ~0.4 (read at the budget where its KL is 0.16 of lambda 1's, per level) does not, although rows
-    from below and above the target cancel in one pooled mean; snap and the misaimed line (aimed at a neighbouring
-    training level) hit nowhere, at lambda 1 or at the anchor."""
+    """Dial (a) in the line world: the line at lambda 1 (the full edit) hits every held-out level; the same line at
+    lambda ~0.4 (read at the budget where its KL is 0.16 of lambda 1's, per level) does not, although rows from below
+    and above the target cancel in one pooled mean; snap and the misaimed line (aimed at a neighbouring training level)
+    hit nowhere, at lambda 1 or at the anchor."""
     held, kw = out["held"], out["dial_kw"]
     full = out["dial"]["hits_target"]  # dial_split's (a): lambda 1
     assert full["answer"] == analysis.HITS and full["strength"].startswith("lambda 1")

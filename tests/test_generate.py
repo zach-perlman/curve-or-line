@@ -94,8 +94,8 @@ def test_stop_strings_are_cut():
 
 
 def test_strings_follow_spec_bos_not_the_tokenizers_habit():
-    """Review 5: strings took their BOS from the tokenizer's habit (chat.wants_bos); the Hub Gemma 4 tokenizer adds
-    none, so Gemma 4 text prompts reached the model without the BOS it needs (spec.bos). Text now needs bos=."""
+    """Strings cannot take their BOS from the tokenizer's habit (chat.wants_bos): the Hub Gemma 4 tokenizer adds
+    none, so Gemma 4 text prompts would reach the model without the BOS it needs (spec.bos). Text needs bos=."""
     gem, qwen, bare = tiny.tokenizer("gemma4"), tiny.tokenizer("qwen"), tiny.tokenizer("gemma4_nobos")
     assert not chat.wants_bos(bare)  # the HEAD Gemma 4 habit
     for t in (gem, bare):
@@ -164,8 +164,8 @@ def test_kl_is_zero_without_a_change_and_only_after_the_edit_start(family):
 
 @pytest.mark.parametrize("family", ["gemma2", "gemma4", "gemma4_mm", "qwen3_5_mm"])
 def test_a_checkpoints_static_cache_setting_is_overridden(family):
-    """/tmp/review/gen_cache.py: generation_config.cache_implementation "static" / "sliding_window" crashed generate
-    under an edit; the cache is forced dynamic, so the output equals the default's."""
+    """A checkpoint's generation_config.cache_implementation "static" / "sliding_window" would crash generate under
+    an edit; the cache is forced dynamic, so the output equals the default's."""
     model, tok = tiny.model(family), tiny.tokenizer("gemma4")
     kw = {"max_new_tokens": 4, "edits_for": lambda rows: [Edit(1, identity, start=-1)]}
     clean = generate(model, tok, PROMPTS[:2], **kw, bos=True)
@@ -179,10 +179,10 @@ def test_a_checkpoints_static_cache_setting_is_overridden(family):
 
 @pytest.mark.parametrize("family", ["llama", "gemma4_mm"])
 def test_a_checkpoints_sampling_defaults_are_not_used(family):
-    """Review 5: transformers 5.26 fills every GenerationConfig field left None from model.generation_config, so a
-    checkpoint's repetition_penalty / no_repeat_ngram_size / min_p / top_k / suppress_tokens reached greedy and
-    sampled generation (measured on the tiny llama: repetition_penalty 5 and no_repeat_ngram_size 2 changed the greedy
-    output). Output with such defaults set must equal the output without them, and the checkpoint's config is kept."""
+    """transformers 5.26 fills every GenerationConfig field left None from model.generation_config, so a checkpoint's
+    repetition_penalty / no_repeat_ngram_size / min_p / top_k / suppress_tokens would reach greedy and sampled
+    generation (measured on the tiny llama: repetition_penalty 5 and no_repeat_ngram_size 2 change the greedy output).
+    Output with such defaults set must equal the output without them, and the checkpoint's config is kept."""
     model, tok = tiny.model(family), tiny.tokenizer("qwen")
 
     def greedy() -> list[list[str]]:

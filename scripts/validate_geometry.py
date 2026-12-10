@@ -510,7 +510,7 @@ def exp_fpr(cfg: dict[str, Any], log: Log) -> list[dict[str, Any]]:
 
 
 def exp_few(cfg: dict[str, Any], log: Log) -> list[dict[str, Any]]:
-    """B4: 'curved' on a planted line (FPR) and arc (power) with few items or clusters per level (review 5)."""
+    """B4: 'curved' on a planted line (FPR) and arc (power) with few items or clusters per level."""
     reps = cfg["reps_few"]
     log(f"\n## B4. Few items or clusters per level ({reps} datasets per cell, L=7, d=128, SNR=16, alpha=0.05)\n")
     log(

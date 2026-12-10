@@ -85,7 +85,7 @@ def test_run_writes_manifest_before_main_and_done_after(repo):
     assert json.loads((run_dir / "seen.json").read_text()) == {"manifest_id": "probe_qwen36", "smoke": False, "n_items": 3}  # fmt: skip
     assert manifest["git"]["dirty"] is False and len(manifest["git"]["sha"]) == 40
     assert manifest["spec"]["params"] == {"n_items": 3} and len(manifest["spec_sha256"]) == 64
-    pin = revisions().get("qwen3.6-27b")  # configs/revisions.json (committed in review 5)
+    pin = revisions().get("qwen3.6-27b")  # configs/revisions.json (committed)
     assert manifest["model"] == {"key": "qwen3.6-27b", "repo": "Qwen/Qwen3.6-27B", "revision": pin, "dtype": "bfloat16"}  # fmt: skip
     assert "torch" in manifest["packages"] and manifest["started"]
     done = json.loads((run_dir / "done.json").read_text())
@@ -116,8 +116,8 @@ def test_dirty_tree_and_uncommitted_spec_are_refused(repo):
 
 
 def test_a_confirmatory_spec_that_still_says_proposed_is_refused(repo):
-    """Review 6: a confirmatory spec runs only once no value in it is marked PROPOSED (comments count); the error
-    names the file and the keys. Pilot specs with the marker and --smoke runs go on; dropping the marker unblocks."""
+    """A confirmatory spec runs only once no value in it is marked PROPOSED (comments count); the error names the file
+    and the keys. Pilot specs with the marker and --smoke runs go on; dropping the marker unblocks."""
     marked = yaml.safe_dump({**CONFIRMATORY, "id": "conf"}, sort_keys=False).replace(
         "n_items: 3", "n_items: 3  # PROPOSED: the pilot's size"
     )
@@ -206,7 +206,7 @@ def test_cli(repo, monkeypatch):
 
 
 def test_sesoi_keys_are_checked_at_load(tmp_path):
-    """Audit 4 Dec: a misspelt SESOI used to load and fail only in exp13, after the GPU runs."""
+    """A misspelt SESOI must fail at load, not in exp13 after the GPU runs."""
     raw = yaml.safe_load(
         (Path(__file__).resolve().parents[1] / "jobs/exp13_analyze/budget_qwen36_pilot.yaml").read_text()
     )
@@ -378,8 +378,8 @@ def main(spec, run_dir):
 
 
 def test_a_local_only_run_leaves_its_numbers_beside_it(repo):
-    """Review 6: a LOCAL_ONLY run dir never leaves the box, so its completion-free numbers go to <run dir>.numbers/
-    (pulled): the script's rows and summary, and the runner's manifest and done.json."""
+    """A LOCAL_ONLY run dir never leaves the box, so its completion-free numbers go to <run dir>.numbers/ (pulled): the
+    script's rows and summary, and the runner's manifest and done.json."""
     (repo / "scripts" / "exp99_probe.py").write_text(LOCAL_SCRIPT)
     git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "local")
     run_dir = runner.run(repo / "jobs" / "exp99_probe" / "probe.yaml", root=repo)

@@ -1,6 +1,5 @@
-"""Review 9 (controls): descriptive analyses exp13 attaches under summary.json "controls", beside the dial and the
-line-vs-curve verdicts. None of them changes a verdict or a dial answer; each says what it measured and on which rows.
-CPU only (numpy, scipy).
+"""Descriptive analyses exp13 attaches under summary.json "controls", beside the dial and the line-vs-curve verdicts.
+None of them changes a verdict or a dial answer; each says what it measured and on which rows. CPU only (numpy, scipy).
 
 - vs_prompting_same_rows (line vs prompting on the same damage rows): prompting's collateral KL has no QA set (no QA
   prompt carries its words) and, for a ladder rung (confidence, refusal), no neutral set (a rung rewrites the prompt,
@@ -406,12 +405,12 @@ def _norm_keys(d: dict | None) -> dict[str, Any]:
 def generation_summary(
     gen: dict[str, Any] | None, *, margins: dict[str, float] | None = None, n_boot: int, seed: int
 ) -> dict[str, Any]:
-    """Review 9, the budget's steered generation (descriptive.steered_generation) summarised per condition: the
-    sampled one-step call rate and well-formed-call rate (cluster CIs over the confirm's bootstrap units), minus the
-    twin's at the same target (paired by row); from the free episodes, the valid calls made before the final answer,
-    the share making exactly the target's number, capped episodes, malformed calls, minus the twin's (paired). Plus
-    the dial-vs-switch test on the one-step calls (switch_test; target = the twin's population rate, margins in
-    readout units when given)."""
+    """The budget's steered generation (descriptive.steered_generation) summarised per condition: the sampled
+    one-step call rate and well-formed-call rate (cluster CIs over the confirm's bootstrap units), minus the twin's at
+    the same target (paired by row); from the free episodes, the valid calls made before the final answer, the share
+    making exactly the target's number, capped episodes, malformed calls, minus the twin's (paired). Plus the
+    dial-vs-switch test on the one-step calls (switch_test; target = the twin's population rate, margins in readout
+    units when given)."""
     if not gen or "sampled" not in gen:
         return {
             "note": "no steered generation in the steer run",
@@ -451,7 +450,7 @@ def generation_summary(
 
 
 def crosstalk_summary(cross: dict[str, Any] | None) -> dict[str, Any]:
-    """Review 9, the confidence -> refusal cross-talk (descriptive.crosstalk) without its per-item lists."""
+    """The confidence -> refusal cross-talk (descriptive.crosstalk) without its per-item lists."""
     if not cross:
         return {"note": "no cross-talk pass in the steer run"}
     return {k: v for k, v in cross.items() if k not in ("per_item", "items")}
@@ -469,10 +468,10 @@ def exp13_block(
     n_boot: int,
     seed: int,
 ) -> dict[str, Any]:
-    """exp13's summary.json "controls" (review 9, descriptive; module docstring): line vs prompting on the same damage
-    rows, the KL the line needs to match prompting, the prompting arm's aim (the pick's chosen_layer.json), random_pc
-    beside random, read vs write directions (the pick), dial vs switch per item (sampled.json for first-token proxies;
-    the budget's steered generation), steered generation and the confidence -> refusal cross-talk (the steer run's
+    """exp13's summary.json "controls" (descriptive; module docstring): line vs prompting on the same damage rows, the
+    KL the line needs to match prompting, the prompting arm's aim (the pick's chosen_layer.json), random_pc beside
+    random, read vs write directions (the pick), dial vs switch per item (sampled.json for first-token proxies; the
+    budget's steered generation), steered generation and the confidence -> refusal cross-talk (the steer run's
     files). Reads only; changes no verdict."""
     from curveline import io
 
@@ -527,7 +526,7 @@ def _f(x: Any) -> str:
 
 
 def note_lines(ctl: dict[str, Any], budget: str) -> list[tuple[str, str]]:
-    """The gate note's lines for the controls block (review 9; descriptive, after the verdict lines)."""
+    """The gate note's lines for the controls block (descriptive, after the verdict lines)."""
     vp = ctl.get("vs_prompting_same_rows") or {}
     km = (ctl.get("kl_to_match_prompting") or {}).get("pooled") or {}
     rp = (ctl.get("random_pc") or {}).get("by_axis") or {}

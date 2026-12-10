@@ -17,7 +17,7 @@ Files (runs/explore/ never makes the tree dirty, run.UNTRACKED_OUTPUTS):
                                 metadata.curveline: executed, seconds, status) and card, in order
         fig_<n>.png             each image/png output; card_<n>.md each checkpoint card
         LOCAL_ONLY.txt          --local-only (run.mark_local_only; also any NAME containing "refusal"): pull skips it
-    <stamp>_NAME.numbers/       a local-only kernel's pullable numbers (run.numbers_dir; review 6): a copy of
+    <stamp>_NAME.numbers/       a local-only kernel's pullable numbers (run.numbers_dir): a copy of
                                 manifest.json, and whatever cells save with save_numbers(RUN_DIR, name, rows)
         notebook.rerun.ipynb, rerun.json, rerun/    the last rerun (rerun/ is the fresh kernel's RUN_DIR)
 Conventions
@@ -27,11 +27,11 @@ Conventions
   (a timeout interrupts the kernel, never kills it); exec then exits non-zero.
 - rerun replays every code cell in a fresh kernel. A cell fails the guard when it errors where the original did not,
   or its stdout / result text differs after normalising memory addresses and timestamps. An original error counts as
-  reproduced when the replay raises the same exception type (the rule, approved by Zach in review 6: the message and
-  traceback are not compared); a cell that timed out is replayed with its own timeout. stderr (progress bars, timings,
-  warnings) is not compared; images by presence only.
-- A local-only kernel's exec prints no output by default (review 6): only the cell's status, how many outputs it made,
-  figure file names and an error's exception type; the outputs themselves stay in the notebook on the box. --show-output
+  reproduced when the replay raises the same exception type (the message and traceback are not compared); a cell that
+  timed out is replayed with its own timeout. stderr (progress bars, timings, warnings) is not compared; images by
+  presence only.
+- A local-only kernel's exec prints no output by default: only the cell's status, how many outputs it made, figure
+  file names and an error's exception type; the outputs themselves stay in the notebook on the box. --show-output
   (exec_code(show_output=True)) prints them, for a cell whose output is non-text: numbers, shapes, aggregates, never
   completions.
 - Explore kernels inform the design; they never gate anything and never back a claim (AGENTS.md). W&B is not used.

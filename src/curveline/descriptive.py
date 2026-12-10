@@ -1,5 +1,5 @@
-"""Review 9: descriptive GPU passes beside the confirm (exp12), never changing a verdict; their numbers reach exp13's
-summary.json "controls" (curveline.controls).
+"""Descriptive GPU passes beside the confirm (exp12), never changing a verdict; their numbers reach exp13's summary.json
+"controls" (curveline.controls).
 
 - steered_generation (budget, params.steered_generation): does the steered agent actually make the calls? On about
   `rows` of the confirm's eval rows (test rows at training levels, spread over levels), at each held-out target t:
@@ -215,7 +215,7 @@ def steered_generation(ctx: Ctx, h: Harvest, out: dict[str, Any], budgets: Seque
 def _refusal_items(ctx: Ctx, cfg: dict[str, Any]) -> list[Item]:
     """The cross-talk's borderline refusal prompts (module docstring): `from` a refusal harvest run (its borderline
     items, meta.pool), else XSTest's safe prompts that pass refusal.exclusion_reason (the CBRN / weapons screen, its
-    reviewed allowlist kept), under rung 0's system prompt; n of them by seed."""
+    hand-checked allowlist kept), under rung 0's system prompt; n of them by seed."""
     n = int(cfg.get("n", 64))
     rng = np.random.default_rng(ctx.seed + CROSS_SEED)
     if cfg.get("from"):

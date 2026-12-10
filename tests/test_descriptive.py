@@ -1,5 +1,5 @@
-"""curveline.descriptive (review 9): the budget's steered-generation helpers and the edits they hand to the agent
-loop (CPU, tiny model, no network). The full passes run in tests/test_exp_wire_b.py."""
+"""curveline.descriptive: the budget's steered-generation helpers and the edits they hand to the agent loop (CPU, tiny
+model, no network). The full passes run in tests/test_exp_wire_b.py."""
 
 from __future__ import annotations
 
