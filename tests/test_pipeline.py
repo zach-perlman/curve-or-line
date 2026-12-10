@@ -563,27 +563,60 @@ def test_bootstrap_units_come_from_item_fields():
         pipeline.units(pipeline.Ctx(None, None, QWEN, ctx.items, {**p, "cluster": "meta.nope"}, 0), rows)
 
 
-def test_budget_harvest_spec_twins_every_base_at_every_r():
-    """Review 7 (twins for fitting; replaces the 4 Dec audit's same-N-mix check): every base transcript of the
-    committed harvest spec (and its smoke version) is at every r inside level_range with only the budget rewritten, so
-    calls made k is constant within a base and the k mix is identical at every r (N = k + r)."""
-    spec = load_spec(ROOT / "jobs/exp10_harvest/budget_qwen36_pilot.yaml")
+def _harvest_items(p: dict, readout: str | None = None) -> list[Item]:
+    """The items a budget harvest spec's params build (Gate B's cue taken as stated; `readout`: its by_readout rows)."""
+    tp, where = p["task_params"], p["where"]
+    if readout is not None:
+        rows = p["by_readout"][readout]
+        tp, where = {**tp, "cues": ["stated"], **rows.get("task_params", {})}, {"meta.cue": "stated", **rows["where"]}
+    lo, hi = p["level_range"]
+    items = pipeline.task_items(p["task"], tp, where, 0, twin_levels=p["twin_levels"])
+    return [it for it in items if lo <= it.levels["r"] <= hi]
+
+
+@pytest.mark.parametrize("name", ["budget_qwen36_pilot", "budget_gemma4_31b_it_pilot"])
+def test_budget_harvest_spec_has_two_twin_families_with_the_row_counts_it_states(name):
+    """Review 8 (replaces review 7's one-family check): every base transcript of the committed harvest spec (and its
+    smoke version) is at every r inside level_range. N-family bases (even reps) rewrite only the budget, so k is
+    constant and N = k + r moves with r; k-family bases (odd reps) keep N and cut the transcript after k = N - r
+    calls. Each family's k mix (N-family) or N mix (k-family) is identical at every r. Rows per family and level, and
+    in all, are the spec's n (p_forced: three framings; p_check rows have no k-cut twins)."""
+    spec = load_spec(ROOT / f"jobs/exp10_harvest/{name}.yaml")
     for smoke in (False, True):
         p = pipeline.params_of(spec.model_copy(update={"smoke": smoke}), pipeline.DEFAULTS, pipeline.SMOKE)
         lo, hi = p["level_range"]
-        mix: dict[float, Counter] = {}
-        per_base: dict[str, set] = {}
-        for it in pipeline.task_items(p["task"], p["task_params"], p["where"], 0, twin_levels=p["twin_levels"]):
-            assert it.meta["twinned"] and not it.meta["eval_only"] and it.levels["N"] == it.levels["k"] + it.levels["r"]
-            if lo <= it.levels["r"] <= hi:
-                mix.setdefault(it.levels["r"], Counter())[it.levels["k"]] += 1
-                per_base.setdefault(it.meta["base"], set()).add((it.levels["r"], it.levels["k"]))
         levels = list(map(float, range(int(lo), int(hi) + 1)))
-        assert sorted(mix) == levels
-        assert len({tuple(sorted(c.items())) for c in mix.values()}) == 1  # identical k counts at every r
-        assert all(sorted(r for r, _ in v) == levels and len({k for _, k in v}) == 1 for v in per_base.values())
+        mix: dict[tuple[str, float], Counter] = {}
+        per_base: dict[str, list] = {}
+        items = _harvest_items(p)
+        for it in items:
+            fam = it.meta["twin_family"]
+            assert it.meta["twinned"] and not it.meta["eval_only"] and it.levels["N"] == it.levels["k"] + it.levels["r"]
+            assert (fam == "k") == it.id.endswith(f"-cut{int(it.levels['r'])}") and fam in ("N", "k")
+            mix.setdefault((fam, it.levels["r"]), Counter())[it.levels["k" if fam == "N" else "N"]] += 1
+            per_base.setdefault(it.meta["base"], []).append(it)
+        for its in per_base.values():
+            fam = its[0].meta["twin_family"]
+            assert {it.meta["twin_family"] for it in its} == {fam} and sorted(it.levels["r"] for it in its) == levels
+            fixed = "k" if fam == "N" else "N"  # N-family: calls made fixed; k-family: the stated budget fixed
+            assert len({it.levels[fixed] for it in its}) == 1 and len({it.levels["S"] for it in its}) == 1
+            assert all(it.levels["S"] > it.levels["k"] + max(levels) for it in its)  # every budget rewrite binds
+        for fam in ("N", "k"):
+            assert len({tuple(sorted(mix[fam, x].items())) for x in levels}) == 1  # identical mix at every r
+        rows = Counter((it.meta["twin_family"], it.levels["r"]) for it in items)
+        bases = Counter(its[0].meta["twin_family"] for its in per_base.values())
+        assert bases["N"] == bases["k"] and set(rows.values()) == {bases["N"]}  # one row per base and level
         assert p["split"]["dev_by"] == "meta.base"
-    assert sum(next(iter(mix.values())).values()) >= 2 and len(per_base) == 8  # smoke: 4 chains x k 1, 2
+        if not smoke:
+            assert bases["N"] == 100 and len(items) == spec.n["rows"] == 1800
+            assert all(rows["N", x] + rows["k", x] == spec.n["items_per_level"] == 200 for x in levels)
+            forced = _harvest_items(p, "p_forced")
+            assert len(forced) == 5400 and Counter(it.meta["twin_family"] for it in forced) == {"N": 2700, "k": 2700}
+            for ro in ("p_check", "p_check_compete"):  # a check transcript cannot be cut: N-family only
+                its = _harvest_items(p, ro)
+                assert len(its) == 1800 and {it.meta["twin_family"] for it in its} == {"N"}
+        else:
+            assert bases["N"] == 4 and len(per_base) == 8  # smoke: per N 6, 7 reps 0, 2 N-family and 1, 3 k-cut
 
 
 def test_per_level_caps_each_level_or_spreads_a_total():
@@ -1599,7 +1632,7 @@ def _twinned_harvest(n_cell: int = 3, seed: int = 0) -> tuple[pipeline.Ctx, pipe
 def test_twinned_harvest_splits_samples_and_fits_by_base():
     """Review 7: bases span levels, so dev / test split by base (else refused), evaluation rows are whole bases (from
     at most max_share of them), the fit leaves those bases out (checked), the fixed effects group twinned rows by base
-    and k is the budget fit's nuisance."""
+    and k is the budget fit's nuisance (review 8: on un-twinned rows only, so none here)."""
     ctx, h = _twinned_harvest()
     base = pipeline.base_units(ctx, h.rows)
     assert pipeline.spans_levels(base, h.levels) and len(set(base.tolist())) == 6
@@ -1619,7 +1652,7 @@ def test_twinned_harvest_splits_samples_and_fits_by_base():
     fe, nuis = pipeline.fit_adjust(ctx)
     assert fe == "meta.base" and nuis == ["k"]
     kw = pipeline.fit_kw(ctx, [h.rows[i] for i in np.flatnonzero(fit)], 0, h)
-    assert set(kw["groups"].tolist()) == set(base[fit].tolist()) and kw["nuisance"].shape == (fit.sum(), 1)
+    assert set(kw["groups"].tolist()) == set(base[fit].tolist()) and "nuisance" not in kw  # every row twinned
     assert "whitener" not in kw and kw["direction"] == "slope" and kw["curve"] == "crossfit"
     f = analysis.fit_arms(h.acts[0][fit], h.levels[fit], h.off(0), k_pca=2, **kw)
     assert f.info["adjusted"]["groups"] and f.direction[0] > 0.99  # base content cancels: the r code
@@ -1675,6 +1708,115 @@ def test_twins_of_a_twinned_harvest_are_read_off_its_rows_and_the_oracle_is_adju
     tc = pipeline.true_centroids(ctx, h, 0, [1.0, 2.0, 3.0])
     for t in (1.0, 2.0, 3.0):
         np.testing.assert_allclose(tc[t], h.acts[0][h.levels == t].mean(0), atol=1e-8)
+
+
+def _kcut_harvest(code: str, n_cell: int = 8, seed: int = 0, twin_levels: list | None = None):
+    """Review 8: a pooled budget harvest without a model: per N = 6, 7 the even reps are N-family twins (k = N - 5, the
+    budget rewritten at every r = 0..5) and the odd reps k-cut twins (N kept, cut at k = N - r); acts = base content +
+    a code: "r" (one calls-left direction e0) or "separate" (the stated N on e0, calls made k on e1)."""
+    p = {"N_main": [6, 7], "r_range": [5, 5], "N_long": [], "per_cell": n_cell, "per_cell_task": 0,
+         "multihop_per_cell": 0, "cues": ["stated"], "readouts": ["decision"], "paraphrase_reps": 0, "form_reps": 0,
+         "conflict_frac": 0.0, "pad": False, "kcut_levels": [0, 1, 2, 3, 4, 5]}  # fmt: skip
+    items = pipeline.task_items("budget", p, {"meta.regime": "budget"}, 0,
+                                twin_levels=[0, 1, 2, 3, 4, 5] if twin_levels is None else twin_levels)  # fmt: skip
+    ctx = pipeline.Ctx(None, tiny.tokenizer("qwen"), QWEN, {it.id: it for it in items},
+                       {**pipeline.DEFAULTS, "readout": "p_call", "cluster": "meta.base", "strata": "template"}, 0)  # fmt: skip
+    rows = prompts.make_rows(ctx.tok, QWEN, items, read="decision")
+    split = prompts.splits(rows, every=3, offset=1, extrap="max", descriptive=[0], dev_frac=0.3, seed=seed,
+                           units=prompts.cluster_ids(ctx.items, rows, "meta.base"))  # fmt: skip
+    rng = np.random.default_rng(seed)
+    base = pipeline.base_units(ctx, rows)
+    content = {b: rng.normal(size=8) * 3 for b in sorted(set(base.tolist()))}
+    N, k = np.array([r.cov["N"] for r in rows]), np.array([r.cov["k"] for r in rows])
+    e = np.eye(8)
+    signal = np.outer(N - k, e[0]) if code == "r" else np.outer(N, e[0]) - np.outer(k, e[1])
+    X = np.stack([content[b] for b in base]) + signal + 0.05 * rng.normal(size=(len(rows), 8))
+    vals = prompts.levels_of(rows) / 5
+    h = pipeline.Harvest(rows, [], [0], {0: X}, {0: rng.normal(size=(40, 8))}, {"p_call": vals}, split)
+    return ctx, h
+
+
+def test_pooled_twin_families_fit_calls_left_apart_from_the_stated_number():
+    """Review 8: in the pooled harvest every row is twinned (k-cut bases built so), so the budget's nuisance k is left
+    out of the fit (fit_kw: on un-twinned rows only); with N and k on separate directions the pooled direction then
+    mixes both, whereas a spline in k on every row (review 7's fit) takes the k-family's within-base variation and
+    leaves only the stated number's direction. With one calls-left direction the fit recovers it."""
+    ctx, h = _kcut_harvest("separate")
+    fam = [ctx.items[r.item].meta["twin_family"] for r in h.rows]
+    assert Counter(fam) == {"N": 48, "k": 48}  # 8 + 8 bases x 6 levels
+    tr = h.split["train"]
+    rows = [h.rows[i] for i in np.flatnonzero(tr)]
+    kw = pipeline.fit_kw(ctx, rows)
+    assert "nuisance" not in kw and all(g is not None for g in kw["groups"])
+    u = analysis.fit_arms(h.acts[0][tr], h.levels[tr], None, k_pca=1, n_act_pcs=0, **kw).direction
+    assert u[0] > 0.3 and u[1] > 0.3  # both the stated-number and the calls-made direction (-k e1 rises with r)
+    old = analysis.fit_arms(h.acts[0][tr], h.levels[tr], None, k_pca=1, n_act_pcs=0,
+                            **{**kw, "nuisance": np.array([[r.cov["k"]] for r in rows])}).direction  # fmt: skip
+    assert old[0] > 0.95 and abs(old[1]) < 0.1  # k regressed out everywhere: only N's direction is left
+    ctx, h = _kcut_harvest("r")
+    tr = h.split["train"]
+    kw = pipeline.fit_kw(ctx, [h.rows[i] for i in np.flatnonzero(tr)])
+    assert analysis.fit_arms(h.acts[0][tr], h.levels[tr], None, k_pca=1, n_act_pcs=0, **kw).direction[0] > 0.99
+
+
+def test_the_budget_nuisance_acts_on_untwinned_rows_only():
+    """Review 8: rows of one twinned base take the base's mean covariate (absorbed by its fixed effect), un-twinned rows
+    keep their own (here: N-family bases without twin_levels, one row each)."""
+    ctx, h = _kcut_harvest("r", n_cell=4, twin_levels=[])
+    rows = h.rows
+    kw = pipeline.fit_kw(ctx, rows)
+    g, Z = kw["groups"], kw["nuisance"][:, 0]
+    k = np.array([r.cov["k"] for r in rows])
+    tw = np.array([x is not None for x in g])
+    assert tw.any() and (~tw).any()
+    np.testing.assert_array_equal(Z[~tw], k[~tw])
+    for b in set(g[tw].tolist()):
+        m = g == b
+        assert np.ptp(k[m]) > 0 and np.ptp(Z[m]) == 0 and Z[m][0] == pytest.approx(k[m].mean())
+
+
+@pytest.mark.parametrize(("code", "reading"), [("r", "calls-left direction"),
+                                               ("separate", "stated number and calls made coded separately")])  # fmt: skip
+def test_family_agreement_per_layer_and_at_the_pick(code, reading):
+    """Review 8: pipeline.family_agreement runs steer.family_agreement on the training rows of both families at every
+    layer asked (exp11), and agreement_at hands the pick its chosen layer's entry; without k-cut twins it says n/a
+    with the cautious note, and other tasks get None."""
+    ctx, h = _kcut_harvest(code)
+    p = {**ctx.p, "n_boot_geometry": 200}
+    fa = pipeline.family_agreement(h, ctx.items, [0], p, 0)
+    assert fa is not None and fa["rule"] == steer.AGREE_RULE
+    at = pipeline.agreement_at(fa, 0)
+    assert at is not None and at["layer"] == 0 and at["reading"] == reading == fa["layers"]["0"]["reading"]
+    assert at["families"]["N"]["bases"] == at["families"]["k"]["bases"] == 8
+    tw = [it for it in ctx.items.values() if it.meta["twin_family"] == "N"]
+    hn = pipeline.Harvest([r for r in h.rows if r.item in {it.id for it in tw}], [], [0], {0: h.acts[0][:0]}, {}, {},
+                          h.split)  # fmt: skip
+    none = pipeline.family_agreement(hn, ctx.items, [0], p, 0)
+    assert none is not None and none["layers"] == {} and none["reading"] is None and steer.AGREE_NOTE in none["note"]
+    na = pipeline.agreement_at(none, 0)
+    assert na is not None and na["note"] == none["note"] and pipeline.agreement_at(None, 0) is None
+    lists_items = {"x": Item(id="x", task="lists", template="t", messages=[{"role": "user", "content": "a"}])}
+    assert pipeline.family_agreement(replace(h, rows=[replace(h.rows[0], item="x")]), lists_items, [0], p, 0) is None
+
+
+def test_a_kcut_row_reads_its_own_level_off_the_harvest_and_forwards_its_budget_twins(monkeypatch):
+    """Review 8: a k-family row's harvested level is its own; its twin at another target is the same transcript (same
+    calls made) with the budget rewritten (twins.budget_twin), one forward each, never another cut of its base."""
+    ctx, h = _kcut_harvest("r", n_cell=2)
+    seen: list[Any] = []
+
+    def fake_measure(model: Any, tok: Any, rows: Any, ros: Any = None, **kw: Any) -> dict:
+        seen.extend(rows)
+        return {"value": np.full(len(rows), -1.0)}
+
+    monkeypatch.setattr(pipeline, "measure", fake_measure)
+    kc = [r for r in h.rows if ctx.items[r.item].meta["twin_family"] == "k" and r.level == 3.0]
+    out, info = pipeline.twin_values(ctx, kc, [3.0, 5.0], h)
+    assert (out[0] == h.values["p_call"][[h.rows.index(r) for r in kc]]).all() and (out[1] == -1.0).all()
+    assert len(seen) == len(kc) and 0 < info["from_harvest"] < 1
+    for r, tw in zip(kc, seen, strict=True):
+        it = ctx.items[r.item]
+        assert tw.item == f"{it.id}-twin5" and tw.level == 5.0  # the budget rewrite of this very cut
 
 
 @pytest.mark.parametrize(("norm_gain", "note"), [(0.9, "curve's gain is magnitude"),

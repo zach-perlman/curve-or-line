@@ -400,9 +400,14 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   effect (review 5), 300 rows up to every test row) and
   chooses snap's neighbour, both at the dev anchor (the prompting arm's KL on dev rows, pipeline.dev_anchor; 0.2
   nats without one).
-- Geometry guards (review 4): nuisance removal inside the analysis is on (params.nuisance: budget len_approx and,
-  review 7, calls made k; lists e = items so far); lists get the organisation test additive f(K) + g(e) vs
-  one-hot(items left); the Gemma budget geometry gets the digit-free and no-budget controls too.
+- Geometry guards (review 4): nuisance removal inside the analysis is on (params.nuisance: budget len_approx (review
+  7 added calls made k, review 8 dropped it: k = N - r inside a k-cut base); lists e = items so far); lists get the
+  organisation test additive f(K) + g(e) vs one-hot(items left); the Gemma budget geometry gets the digit-free and
+  no-budget controls too. Budget family agreement (review 8, 11 Dec 2026; descriptive, pre-stated in the exp11
+  budget specs): per candidate layer, u_N and u_k fitted on each twin family alone with base fixed effects, the raw
+  and the noise-corrected cos(u_N, u_k) with 95% intervals over bases; corrected lower bound >= 0.5 -> "calls-left
+  direction", else "stated number and calls made coded separately" and the write-up says the direction may track the
+  stated number; the pick reports it at its chosen layer.
 - Steering fit (review 7, 10 Dec 2026; history/INTERFACE_NOTES.md "[review 7: method]"): u is the least-squares slope of the
   training centroids on the level value (rows per level as weights; the median-split difference of means reported
   as a cosine, params.direction median_dom to switch); the curve's knots are cross-fitted over two halves of the base
@@ -412,7 +417,10 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   far e (lists) regressed out where rows are not twinned; the off-line PCs may be chosen in the spike-whitened space
   (params.pc_space, switched on if day 1 finds massive activations at the read token). Twins for fitting: the budget
   and lists harvests render each base transcript (budget: built at r = 8, k = 1..4) or instructed list prefix at
-  every level with only the budget or the list length rewritten (params.twin_levels); dev / test split by base,
+  every level with only the budget or the list length rewritten (params.twin_levels); review 8 (11 Dec 2026): half
+  the budget bases (the odd reps, task_params kcut_levels) instead keep the budget N and cut the same transcript
+  after k = N - r calls, each cut padded to the base's length (100 + 100 bases, 1800 rows), and the fit pools both
+  families with base fixed effects, so r is identified apart from the stated number; dev / test split by base,
   evaluation rows are whole bases and the fit never contains an evaluated base (review 8, 11 Dec 2026: two-fold
   cross-fitted by base, pick and confirm: each half of the evaluated bases is scored by arms fitted on every other
   training row of the pool, params.fit_on for the confirm, the other half's included; pipeline.crossfit; budget at

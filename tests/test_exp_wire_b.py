@@ -18,7 +18,7 @@ import pytest
 import tiny
 from test_sample import fake_runner
 
-from curveline import io, models, pipeline, readouts, sample
+from curveline import io, models, pipeline, readouts, sample, steer
 from curveline.models import MODELS
 from curveline.run import JobSpec, load_spec
 from curveline.tasks.base import read_items
@@ -94,6 +94,9 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert hs["gate_b"]["readout"] == "p_call" and hs["gate_b"]["cue"] == "stated"
     tw = hs["twins"]  # review 7: every base transcript at every level, only the budget rewritten
     assert tw["bases"] == tw["bases_at_every_level"] == 8 and tw["untwinned_rows"] == 0
+    # review 8: half the bases keep calls made (budget rewritten), half keep the budget (transcript cut)
+    assert {f: v["bases"] for f, v in tw["families"].items()} == {"N": 4, "k": 4}
+    assert all(set(v["rows"].values()) == {4} and v["len_tokens_slope"]["units"] == 4 for v in tw["families"].values())
     hf = run(bjob("exp10_harvest/budget_digitfree_qwen36_pilot.yaml"), tmp_path / "hf")  # number-token control
     nb = run(bjob("exp10_harvest/budget_nobudget_qwen36_pilot.yaml"), tmp_path / "nb")  # C5: level = calls made
     g = run(bjob("exp11_geometry/budget_qwen36_pilot.yaml", harvest=str(h), number_control=str(hf), turn_counter=str(nb)),
@@ -107,9 +110,18 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert set(ntc["layers"]) == {str(k) for k in cands} and isinstance(ntc["curve_only_with_digits"], bool)
     forms = {it.meta["cue_form"] for it in read_items(hf / "items.jsonl")}
     assert forms <= {"word", "sum", "set"} and forms
+    fa = gs["family_agreement"]  # review 8: cos(u_N, u_k) per candidate layer, its pre-stated reading
+    assert (
+        set(fa["layers"]) == {str(k) for k in cands} and fa == io.read_json(g / "candidates.json")["family_agreement"]
+    )
+    assert all(
+        v["reading"] in steer.AGREE_READINGS.values() and len(v["ci_corrected"]) == 2 for v in fa["layers"].values()
+    )
     pk = run(bjob("exp12_steer/budget_qwen36_pick.yaml", harvest=str(h), geometry=str(g)), tmp_path / "pick")
     chosen = io.read_json(pk / "chosen_layer.json")
     assert chosen["layer"] in cands and io.read_json(pk / "self_test.json")["passed"]
+    assert chosen["family_agreement"] == {"layer": chosen["layer"], **fa["layers"][str(chosen["layer"])]}
+    assert io.read_json(pk / "summary.json")["family_agreement"]["per_layer"] == fa["layers"]
     per = io.read_json(pk / "pick.json")["per_layer"]
     assert all(
         {"efficacy", "efficacy_affine", "efficacy_curve", "error_reduction", "k"} <= set(v) for v in per.values()
@@ -173,8 +185,9 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert (c / "loo_curve.json").exists() and "loo_curve" in cs
     # review 7: the fit's rules and record; twins read off the twinned harvest's own rows; the affine_norm arm
     assert cs["fit"]["direction"] == "slope" and -1 <= cs["fit"]["cos_slope_median_dom"] <= 1
-    assert cs["fit"]["adjusted"] == {"groups": True, "nuisance_columns": 1} and "excursion" in cs["fit"]
-    assert cs["twins"]["from_harvest"] == 1.0 and "affine_norm" in cs["arms"]
+    # review 8: k acts on un-twinned rows only (none here); a k-cut row's budget rewrites are forwarded, not harvested
+    assert cs["fit"]["adjusted"] == {"groups": True, "nuisance_columns": 0} and "excursion" in cs["fit"]
+    assert 0 < cs["twins"]["from_harvest"] < 1.0 and "affine_norm" in cs["arms"]
     assert io.read_json(c / "loo_curve.json").get("fit", {}).get("curve") in ("crossfit", None)
     assert all("twin" in r and "kl_coll_task" in r for r in rows)  # per_item.jsonl: recompute the twin errors
     a = run(bjob("exp13_analyze/budget_qwen36_pilot.yaml", steer=str(c)), tmp_path / "a")

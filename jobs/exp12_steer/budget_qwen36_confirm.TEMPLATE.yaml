@@ -43,6 +43,8 @@ deviations:
     note: "Review 7 (method): defaults changed without a spec edit: the fit's level-slope direction (params.direction slope; the median split reported as a cosine), cross-fitted curve knots (curve_fit crossfit), base fixed effects on the twinned harvest and calls made k regressed out where rows are not twinned (fit_fe / fit_nuisance task); the test rows steered are whole base transcripts, never in the fit; the affine_norm arm (params.affine_norm true, descriptive)."
   - date: 2026-12-11
     note: "Review 8 (verdict): a default changed without a spec edit: the steering fit is two-fold cross-fitted by base: each half of the steered bases is scored by arms fitted on every other training row of the pool (pick: the dev rows; confirm: params.fit_on), the other half's included, and no base is in both a fit and the rows it scores (budget, p_call rows: the pick fits on 50 bases per fold, was 40; the confirm at its cap on 130, was 60)."
+  - date: 2026-12-11
+    note: "Review 8 (k-cut twins), written before any budget run: the harvest pools two twin families, 100 bases with the budget rewritten at fixed calls made (N-family) and 100 cut after k = N - r calls at a fixed budget (k-family), fitted together with base fixed effects on each; calls made k is regressed out only where rows are not twinned (pipeline.fit_kw; every row of this harvest is twinned, so nowhere); a k-family row's twin at another target (the same transcript with its budget rewritten) is not in the harvest and costs one whole-prompt forward."
 params:
   stage: confirm
   pick: results/exp12_steer/*_steer_budget_qwen36_pick

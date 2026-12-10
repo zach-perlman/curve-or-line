@@ -22,7 +22,7 @@ decision_rule: >-
   otherwise narrow level_range in a new spec. No verdict here: exp11 reads this harvest beside
   harvest_budget_qwen36_pilot at the same layers.
 controls:
-  - "review 7: the main budget harvest is now twinned (200 bases at k = 1..4, each rendered at every r), so this guard no longer shares its base transcripts; it keeps the pre-review-7 (N, k) grid (the turn count needs k to vary; set forms have no twin). OPEN for Zach: twin the word form too?"
+  - "review 7: the main budget harvest is now twinned (200 bases, each rendered at every r; review 8: 100 at k = 1..4 with the budget rewritten, 100 cut at every r with N kept), so this guard no longer shares its base transcripts; it keeps the pre-review-7 (N, k) grid (the turn count needs k to vary; set forms have no twin). OPEN for Zach: twin the word form too?"
   - "rows follow Gate B (review 4; params.readout_from, by_readout mirroring the main harvest's rows and task params, so the same base transcripts) under the no-budget cue pinned here - the guard reads the main harvest's row kind and position (decision, optional check, competing check or forced question), whatever Gate B's cue; Gate B none - the decision rows below"
   - the same base transcripts as the stated-once harvest (same params and seed; meta.base pairs each row with its stated twin, whose levels.r it keeps)
   - no budget sentence and no counter, so nothing in the prompt names N or r

@@ -212,8 +212,8 @@ DEFAULTS: dict[str, Any] = {
     # to it if day 1 finds spikes at the read token; edits stay raw), fixed effects removed before the centroids
     # (fit_fe: "meta.base" = per-base means of twinned rows, other rows pooled; or Item field(s) = stratum means:
     # confidence / refusal) and nuisance covariates regressed out (fit_nuisance: row covariates, e.g. ["k"], ["e"];
-    # constant within a twinned base, so they act on un-twinned rows only); "task": FIT_FE / FIT_NUISANCE by the
-    # items' task (none for the others), null: off
+    # with fit_fe meta.base they act on un-twinned rows only, review 8: fit_kw; k moves with r inside a k-cut base);
+    # "task": FIT_FE / FIT_NUISANCE by the items' task (none for the others), null: off
     "direction": "slope",
     "curve_fit": "crossfit",
     "pc_space": "raw",
@@ -260,7 +260,8 @@ SMOKE_COLLATERAL = 2  # smoke runs: at most 2 rows per collateral set and 2 repl
 # review 7, params.fit_fe / fit_nuisance "task": the steering fit's fixed effects and nuisance covariates by task.
 # Twinned budgets and lists: per-base means (twinned rows; the rest pooled); confidence and refusal (no twins): the
 # stratum means (source, and refusal's category); calls made k (budget) and items so far e (lists), which only act
-# where rows are not twinned (constant within a twinned base)
+# where rows are not twinned (fit_kw; review 8: inside a k-cut base k = N - r moves with the level, so regressing it
+# there would leave r only its N-family variation)
 FIT_FE: dict[str, Any] = {"budget": "meta.base", "lists": "meta.base", "confidence": ["meta.source"],
                           "refusal": ["meta.source", "meta.category"]}  # fmt: skip
 FIT_NUISANCE: dict[str, list[str]] = {"budget": ["k"], "lists": ["e"]}
@@ -894,7 +895,10 @@ def crossfit_summary(ctx: Ctx, h: Harvest, idx: np.ndarray, fold: np.ndarray, ma
 def fit_kw(ctx: Ctx, rows: Sequence[Row], layer: int | None = None, h: Harvest | None = None) -> dict[str, Any]:
     """Review 7: steer.fit's rules for `rows` (params direction, curve_fit, pc_space, fit_fe, fit_nuisance): the
     cross-fit clusters (base_units), the fixed-effects groups (fe_groups), the nuisance covariates (row covariates;
-    a missing one raises) and, for pc_space spike_whitened, the layer's whitener (whitener_of: needs h and layer)."""
+    a missing one raises) and, for pc_space spike_whitened, the layer's whitener (whitener_of: needs h and layer).
+    Review 8: with base fixed effects (fit_fe meta.base) the nuisance acts on un-twinned rows only: a twinned row takes
+    its base's mean, which the base effect absorbs (inside a k-cut base k = N - r moves with the level, so a spline in
+    k would take r's within-base variation); with no un-twinned row it is left out."""
     p = ctx.p
     if p["pc_space"] not in ("raw", "spike_whitened"):
         raise ValueError(f"params.pc_space must be 'raw' or 'spike_whitened', got {p['pc_space']!r}")
@@ -906,7 +910,13 @@ def fit_kw(ctx: Ctx, rows: Sequence[Row], layer: int | None = None, h: Harvest |
         Z = np.array([[r.cov.get(k, math.nan) for k in nuis] for r in rows], float)
         if not np.isfinite(Z).all():
             raise ValueError(f"fit_nuisance {nuis}: missing on {int((~np.isfinite(Z)).any(1).sum())} rows")
-        kw["nuisance"] = Z
+        g = kw["groups"] if ([fe] if isinstance(fe, str) else list(fe)) == ["meta.base"] else None
+        if g is not None:
+            for b in {x for x in g.tolist() if x is not None}:
+                m = g == b
+                Z[m] = Z[m].mean(0)
+        if g is None or any(x is None for x in g.tolist()):
+            kw["nuisance"] = Z
     if p["pc_space"] == "spike_whitened" and h is not None and layer is not None:
         kw["whitener"] = whitener_of(ctx, h, layer)
     return kw
@@ -1024,6 +1034,42 @@ def fit_summary(fit: steer.Fit) -> dict[str, Any]:
     with the median split, the curve's knots and their off-line excursion beside the in-sample one, the halves, the PC
     space, the adjustment)."""
     return {"levels": [float(x) for x in fit.levels], "k_pca": len(fit.pca), **fit.info}
+
+
+NO_KCUT = ("n/a: no k-cut twins in this harvest (Gate B's check readouts: a check transcript ends where the answer is "
+           "found, so it cannot be cut), so calls left is not separated from the stated number")  # fmt: skip
+
+
+def family_agreement(
+    h: Harvest, items: dict[str, Item], layers: Sequence[int], p: dict[str, Any], seed: int
+) -> dict[str, Any] | None:
+    """Review 8, the budget's agreement check (descriptive, pre-stated in the exp11 budget specs): per layer,
+    steer.family_agreement on the training-level rows of both twin families (dev and test bases: no steering here),
+    the direction rule params.direction, params.n_boot_geometry resamples of bases within each family. None for other
+    tasks; without k-cut twins the NO_KCUT note and the cautious reading's note (steer.AGREE_NOTE)."""
+    if not h.rows or items[h.rows[0].item].task != "budget":
+        return None
+    fam = np.array([twins.family_of(items[r.item]) for r in h.rows], object)
+    head = {"rule": steer.AGREE_RULE, "threshold": steer.AGREE_THRESHOLD, "rows": "training levels, dev and test bases"}
+    if not {"N", "k"} <= set(fam.tolist()):
+        return {**head, "layers": {}, "reading": None, "note": f"{NO_KCUT}; {steer.AGREE_NOTE}"}
+    m = h.split["train"] & np.isin(fam, ["N", "k"])
+    base = np.array([items[r.item].meta.get("base") for r in h.rows], object)
+    out = {str(layer): steer.family_agreement(h.acts[layer][m], h.levels[m], base[m], fam[m], seed=seed,
+                                              direction=p["direction"], n_boot=int(p["n_boot_geometry"]))
+           for layer in layers}  # fmt: skip
+    return {**head, "layers": out}
+
+
+def agreement_at(fa: dict[str, Any] | None, layer: int) -> dict[str, Any] | None:
+    """Review 8: exp11's family agreement (candidates.json family_agreement) at one layer, for the pick's outputs: the
+    layer's entry with its reading, or the harvest-wide note (no k-cut twins); None without one (other tasks)."""
+    if fa is None:
+        return None
+    at = fa["layers"].get(str(layer))
+    if at is None:
+        return {"layer": layer, "reading": fa.get("reading"), "note": fa.get("note"), "rule": fa.get("rule")}
+    return {"layer": layer, **at}
 
 
 def dev_eval(
