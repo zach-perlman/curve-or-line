@@ -71,10 +71,10 @@ params:
     p_forced:
       read: question
       where: {meta.regime: budget, meta.readout: forced, meta.grid: main, meta.cue: none}
-      task_params: {readouts: [forced], cues: [none]}
+      task_params: {readouts: [forced], cues: [none], forced_framings: [0, 1, 2]}  # as the main harvest
   level_key: k
   level_range: [1, 9]
-  per_level: 200
+  per_level: null  # the grid gives 200 base transcripts per k; p_forced 600 rows (three framings each)
   layers: all
   readouts: [p_call]
   split: {every: 3, offset: 1, extrap: max, dev_frac: 0.3, dev_by: item}
@@ -83,5 +83,5 @@ params:
   neutral_positions: 16
   bs: 8
   smoke_params:
-    task_params: {N_main: [5, 6], per_cell: 4, multihop_per_cell: 0, pad: false}
+    task_params: {N_main: [6, 7], per_cell: 4, multihop_per_cell: 0, pad: false}  # the main harvest smoke transcripts
     level_range: [1, 4]

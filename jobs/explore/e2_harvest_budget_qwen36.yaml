@@ -41,7 +41,7 @@ params:
   level_range: [0, 8]
   layers: {n: 16}
   readouts: [p_call]
-  split: {every: 3, offset: 1, extrap: max, dev_frac: 0.3, dev_by: item}
+  split: {every: 3, offset: 1, extrap: max, descriptive: [0], dev_frac: 0.3, dev_by: item}  # train 1, 3, 4, 6, 7; held out 2, 5; extrap 8; r = 0 descriptive
   cluster: meta.base
   strata: template
   neutral_positions: 4

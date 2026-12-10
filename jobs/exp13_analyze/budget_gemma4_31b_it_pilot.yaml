@@ -4,7 +4,7 @@ model: gemma-4-31b-it
 confirmatory: true
 gpu_gb: 0
 question: >-
-  At each held-out level (1, 4; 8 as extrapolation) of calls left r = N - k (0..8, under the cue and readout Gate B recommends) in Gemma-4-31B-it, is one direction enough (affine vs curve within that level's margin) or does following the curve win, at matched or within-budget next-token KL on the task rows?
+  At each held-out level (2, 5; 8 as extrapolation) of calls left r = N - k (1..8, r = 0 descriptive only; under the cue and readout Gate B recommends) in Gemma-4-31B-it, is one direction enough (affine vs curve within that level's margin) or does following the curve win, at matched or within-budget next-token KL on the task rows?
 why_it_matters: >-
   The rung's headline: a per-level verdict behind pre-checks that rule out vacuous outcomes (an edit too local to move behaviour, no in-between target, no level-specific steering, both arms missing the target).
 hypotheses:

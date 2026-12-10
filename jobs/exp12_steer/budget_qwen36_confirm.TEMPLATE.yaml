@@ -7,7 +7,7 @@ model: qwen3.6-27b
 confirmatory: true
 gpu_gb: 100  # cached steering batches fill the declared room; leaves <=30 GB + headroom for the small lane
 question: >-
-  At the frozen layer, how close does each arm bring Qwen3.6-27B's readout (Gate B's recommended primary) to the behaviour of real items at the held-out levels (1, 4; 8 as extrapolation), at what next-token KL on the task rows, and does the off-line part pass the patch test?
+  At the frozen layer, how close does each arm bring Qwen3.6-27B's readout (Gate B's recommended primary) to the behaviour of real items at the held-out levels (2, 5; 8 as extrapolation), at what next-token KL on the task rows, and does the off-line part pass the patch test?
 why_it_matters: >-
   These per-row readouts and KLs are what exp13 compares per held-out level. The headline arms share one hook, layer, position rule, lambda grid and edit form; the curve's span contains the line's direction, so the two differ only in the off-line coordinates.
 hypotheses:
@@ -43,6 +43,7 @@ params:
   layer: null  # FILL IN from the pick run's chosen_layer.json (checked against it)
   readout_from: results/exp03_budget_gate/*_budget_gate_qwen36  # Gate B's recommended primary sets the readout; refuses 'none'
   target: behaviour
+  behaviour_by: framing  # p_forced: each framing's own target behaviour (review 6); other readouts: one pooled table
   kl_axis: task
   arms: [prompting, random, affine, curve, chord, snap, oracle, oracle_shift, curve_shuffled]
   random_dirs: 10

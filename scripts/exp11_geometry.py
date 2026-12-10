@@ -1,6 +1,7 @@
 """exp11: generic geometry by layer (CPU). Is the level code curved, and at which layers is it readable?
 
-Reads an exp10 harvest (params.harvest: a run dir or a glob; the newest finished match is used and recorded).
+Reads an exp10 harvest (params.harvest: a run dir or a glob; the newest finished match is used and recorded), without
+its descriptive-level rows (split.descriptive: budget r = 0, a stop switch rather than a dial point; review 6).
 geometry.analyse at every harvested layer with reduced nulls (params n_null_sweep / n_boot_sweep), whitened with the
 neutral reference reads; dev-split CV R^2 of a linear readout of the level (training levels, dev items) per layer;
 candidate layers = the params.n_candidates best by that R^2, re-analysed with full nulls (n_null / n_boot_geometry)
@@ -53,7 +54,7 @@ def discoveries(geo: dict[int, dict[str, Any]], key: str, q: float) -> dict[str,
 def at_layers(pattern: str, layers: list[int], p: dict, seed: int, cluster_by: str) -> tuple[str, dict[int, dict]]:
     """geometry.analyse (full nulls) of another harvest at `layers`: (its run dir, results per layer)."""
     d = pipeline.resolve_run(pattern, smoke=bool(p.get("smoke")))
-    h = pipeline.load_harvest(d, layers=layers)
+    h = pipeline.load_harvest(d, layers=layers).dial()
     items = {it.id: it for it in read_items(d / "items.jsonl")}
     cl = prompts.cluster_ids(items, h.rows, cluster_by)
     geo, _ = pipeline.sweep(h, layers, p, seed, clusters=cl, n_null=p["n_null"], n_boot=p["n_boot_geometry"])
@@ -182,8 +183,10 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     hdir = pipeline.resolve_run(p["harvest"], smoke=bool(p.get("smoke")))
     p = pipeline.gate_b_params(p, steering=False)  # budget: the harvest must follow the same Gate B choice
     pipeline.check_gate_b(p, hdir, "harvest")
-    h = pipeline.load_harvest(hdir)
-    log.info(f"harvest {hdir}: {len(h.rows)} rows, layers {h.layers}")
+    full_h = pipeline.load_harvest(hdir)
+    h = full_h.dial()  # descriptive levels (budget r = 0, review 6) stay out of every geometry analysis
+    log.info(f"harvest {hdir}: {len(h.rows)} rows ({len(full_h.rows) - len(h.rows)} descriptive-level rows left out), "
+             f"layers {h.layers}")  # fmt: skip
     items = {it.id: it for it in read_items(hdir / "items.jsonl")}
     cl = prompts.cluster_ids(items, h.rows, p["cluster_by"])  # params.cluster_by: "item", "row" or an Item field
     pool = pipeline.Pool(int(p["workers"]))
@@ -241,6 +244,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         run_dir / "summary.json",
         {
             "harvest": str(hdir),
+            "descriptive_levels": full_h.split["descriptive_levels"],  # left out of the geometry (review 6)
+            "descriptive_rows_left_out": len(full_h.rows) - len(h.rows),
             "candidates": cands,
             "dev_r2_rows": int((h.split["dev"] & h.split["train"]).sum()),
             "sweep": {str(k): short(geo[k], r2[k], p["n_null_sweep"]) for k in h.layers},

@@ -116,7 +116,7 @@ DEFAULTS: dict[str, Any] = {
     "by_readout": None,
     "layers": "all",
     "readouts": [],
-    "split": {"every": 3, "offset": 1, "extrap": None, "dev_frac": 0.3, "dev_by": "item"},
+    "split": {"every": 3, "offset": 1, "extrap": None, "descriptive": [], "dev_frac": 0.3, "dev_by": "item"},
     "neutral_positions": 16,
     "n_neutral": None,
     "bs": 8,
@@ -450,7 +450,26 @@ class Harvest:
         return np.array([r.cov.get(key, math.nan) for r in self.rows])
 
     def by(self, key: str | None) -> np.ndarray | None:
-        return None if key is None else self.cov(key)
+        """The rows' covariate `key` as behaviour buckets; None when no row has it (budget behaviour_by "framing":
+        only forced-choice rows do, so other Gate B readouts keep one pooled table); raises if only some rows do."""
+        if key is None:
+            return None
+        v = self.cov(key)
+        if np.isnan(v).all():
+            return None
+        if np.isnan(v).any():
+            raise ValueError(f"behaviour_by {key!r}: {int(np.isnan(v).sum())} of {len(v)} rows lack it")
+        return v
+
+    def dial(self) -> Harvest:
+        """The harvest without its descriptive-level rows (split.descriptive, budget r = 0): what geometry analyses."""
+        keep = ~self.split.get("descriptive", np.zeros(len(self.rows), bool))
+        if keep.all():
+            return self
+        idx = np.flatnonzero(keep)
+        return replace(self, rows=[self.rows[i] for i in idx], acts={k: v[idx] for k, v in self.acts.items()},
+                       values={k: v[idx] for k, v in self.values.items()},
+                       split={k: v[idx] if isinstance(v, np.ndarray) else v for k, v in self.split.items()})  # fmt: skip
 
     def decision(self) -> list[int]:
         """Neutral rows read at their last token (KL rows and the ACE "off" class)."""
@@ -541,7 +560,10 @@ def load_harvest(run_dir: Path, layers: Sequence[int] | None = None) -> Harvest:
     use = list(info["layers"]) if layers is None else [int(x) for x in layers]
     files = {layer: io.load_npz(run_dir / f"acts_L{layer:03d}.npz") for layer in use}
     split = {k: meta[k].astype(bool) for k in ("train", "heldout", "extrap", "dev", "test")}
+    desc = meta.get("descriptive")  # harvests before review 6 have none
+    split["descriptive"] = np.zeros(len(meta["levels"]), bool) if desc is None else desc.astype(bool)
     split.update({k: v for k, v in info.items() if k in ("train_levels", "heldout_levels", "extrap_level")})
+    split["descriptive_levels"] = info.get("descriptive_levels", [])
     return Harvest(
         rows=load_rows(run_dir / "rows.jsonl"),
         neutral=load_rows(run_dir / "neutral_rows.jsonl"),
