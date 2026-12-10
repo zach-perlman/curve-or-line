@@ -3,12 +3,12 @@ kernels at load time, code no pin covers), and vLLM's venv is installed from a l
 
 from __future__ import annotations
 
+import importlib
 import re
 from pathlib import Path
 from typing import Any
 
 import tiny
-import transformers
 
 from curveline import models
 
@@ -24,7 +24,8 @@ def test_every_model_load_disables_hub_kernels(monkeypatch):
             seen.append(kw)
             return tiny.model("llama")
 
-    monkeypatch.setattr(transformers, "AutoModelForCausalLM", Fake)
+    # the module models._from_pretrained imports now (transformers may have swapped its sys.modules entry since)
+    monkeypatch.setattr(importlib.import_module("transformers"), "AutoModelForCausalLM", Fake)
     monkeypatch.setattr(models, "tokenizer", lambda spec: "tok")
     _, tok, spec = models.load("qwen3.5-0.8b", device="cpu")
     assert tok == "tok" and spec.revision and seen[-1]["use_kernels"] is False and seen[-1]["revision"] == spec.revision
