@@ -1442,6 +1442,30 @@ def test_span_k_raises_outside_smoke_and_flags_a_forced_off_line_pc():
     assert k["n_above"] == 0 and k["k"] == 2 and k["k_forced"] is True
 
 
+def test_each_pick_fold_sizes_its_curve_on_its_own_fit_rows():
+    """Review 9: with k_pca auto, a pick fold's curve dimension (fit_k) comes from that fold's fit rows only: a bend
+    planted in the dev bases the fold steers and scores (outside its fit) moves curve_k's noise rule (every dev
+    training-level row: what the pick reports and freezes for the confirm) but leaves that fold's k exactly as it
+    was; _fit with own_k uses it; a fixed params.k_pca is used as is."""
+    ctx, h = _twinned_harvest(n_cell=20)
+    base = pipeline.base_units(ctx, h.rows)
+    dev_train = h.split["dev"] & h.split["train"]
+    idx, _, _ = pipeline._eval_rows(ctx, h, dev_train, None, 0, max_share=0.5)
+    fold, masks = pipeline.crossfit(ctx, h, dev_train, idx)
+    scored = np.isin(base, base[idx[fold == 0]])  # the bases fold 0 steers and scores
+    assert not (scored & masks[0]).any()
+    X = h.acts[0].copy()
+    X[scored, 1] += 40.0 * (h.levels[scored] - 2.5) ** 2  # a bend in those bases alone
+    bent = pipeline.Harvest(h.rows, [], [0], {0: X}, h.ref, h.values, h.split)
+    before = pipeline.Ctx(None, ctx.tok, QWEN, ctx.items, ctx.p, 0)
+    own, own_before = pipeline.fit_k(ctx, bent, 0, masks[0]), pipeline.fit_k(before, h, 0, masks[0])
+    assert own == own_before  # blind to the bases it scores
+    assert pipeline.curve_k(ctx, bent, 0)["signal"] != pipeline.curve_k(before, h, 0)["signal"]  # curve_k is not
+    assert len(pipeline._fit(ctx, bent, 0, masks[0], own_k=True).pca) == own["k"]
+    fixed = pipeline.Ctx(None, ctx.tok, QWEN, ctx.items, {**ctx.p, "k_pca": 4}, 0)
+    assert pipeline.fit_k(fixed, bent, 0, masks[0])["k"] == 4
+
+
 def test_source_arm_steers_the_stated_budget_at_the_digit(tmp_path):
     """Budget source arm: the digit precedes the transcript, so its state codes N only. Planted: an N-curve at the
     digit (cos / sin in N), r = N - k at the decision row. The arm fits N on the digit rows of the main fit's items and
