@@ -144,7 +144,7 @@ def steered_generation(ctx: Ctx, h: Harvest, out: dict[str, Any], budgets: Seque
         for arm in GEN_ARMS:
             lam = lams[arm].get(t)
             if lam is None:
-                skipped[f"{arm}|{t:g}"] = "unreached at the matched damage"
+                skipped[f"{arm}|{t:g}"] = "no lambda at the matched damage (unreached, or the arm did not run)"
                 continue
             per_fold = [edit(arm, t, lam, k) for k in range(len(fits))]
             conds[f"{arm}|{t:g}"] = ([dec[i] for i in use], [per_fold[fold[i]] for i in use], int(t) + extra)  # type: ignore[misc]

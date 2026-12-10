@@ -21,7 +21,7 @@ CPU only (numpy, scipy).
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -482,26 +482,36 @@ def exp13_block(
     pdir = Path(s12["pick"]) if s12.get("pick") else None
     chosen = io.read_json(pdir / "chosen_layer.json") if pdir and (pdir / "chosen_layer.json").exists() else {}
     samp = read("sampled.json")
-    switch: dict[str, Any] = {"note": "no sampled replies (sampled.json) in the steer run"}
-    if samp and samp.get("arms"):
-        switch = switch_test({k: {"rate": v.get("rate", [])} for k, v in samp["arms"].items()},
-                             int(samp.get("n_replies") or 0), targets=_norm_keys(samp.get("target")),
-                             margins=_norm_keys(samp.get("margins")))  # fmt: skip
     mg = {f"{float(k):g}": v for k, v in margins.items()} if s12.get("readout") == "p_call" else None
-    return {
-        "role": "descriptive (review 9): fairness of line vs prompting, a second null, read vs write, dial vs switch "
-        "per item, steered generation, cross-talk; never changes a verdict",
-        "vs_prompting_same_rows": vs_prompting_same_rows(held, sesoi=sesoi, n_boot=n_boot, seed=seed),
-        "kl_to_match_prompting": kl_to_match_prompting(held, axes=list(budgets_ax)),
-        "prompt_aim": {"rungs": chosen.get("prompt_rungs"), "phrasing": chosen.get("prompt_phrasing")},
-        "random_pc": random_pc_report(
-            held, budgets_ax, budget, sesoi=sesoi, patching=read("patching.json"), n_boot=n_boot, seed=seed
-        ),
-        "read_write": chosen.get("read_write"),
+
+    def switch() -> dict[str, Any]:
+        if not (samp and samp.get("arms")):
+            return {"note": "no sampled replies (sampled.json) in the steer run"}
+        return switch_test({k: {"rate": v.get("rate", [])} for k, v in samp["arms"].items()},
+                           int(samp.get("n_replies") or 0), targets=_norm_keys(samp.get("target")),
+                           margins=_norm_keys(samp.get("margins")))  # fmt: skip
+
+    parts: dict[str, Callable[[], Any]] = {
+        "vs_prompting_same_rows": lambda: vs_prompting_same_rows(held, sesoi=sesoi, n_boot=n_boot, seed=seed),
+        "kl_to_match_prompting": lambda: kl_to_match_prompting(held, axes=list(budgets_ax)),
+        "prompt_aim": lambda: {"rungs": chosen.get("prompt_rungs"), "phrasing": chosen.get("prompt_phrasing")},
+        "random_pc": lambda: random_pc_report(held, budgets_ax, budget, sesoi=sesoi, patching=read("patching.json"),
+                                              n_boot=n_boot, seed=seed),
+        "read_write": lambda: chosen.get("read_write"),
         "switch_test": switch,
-        "steered_generation": generation_summary(read("steered_generation.json"), margins=mg, n_boot=n_boot, seed=seed),
-        "crosstalk": crosstalk_summary(read("crosstalk.json")),
-    }
+        "steered_generation": lambda: generation_summary(read("steered_generation.json"), margins=mg, n_boot=n_boot,
+                                                         seed=seed),
+        "crosstalk": lambda: crosstalk_summary(read("crosstalk.json")),
+    }  # fmt: skip
+    out: dict[str, Any] = {"role": "descriptive (review 9): fairness of line vs prompting, a second null, read vs "
+                                   "write, dial vs switch per item, steered generation, cross-talk; never changes a "
+                                   "verdict"}  # fmt: skip
+    for name, fn in parts.items():
+        try:  # descriptive: a failing part is recorded, never stops the analysis
+            out[name] = fn()
+        except Exception as e:
+            out[name] = {"error": f"{type(e).__name__}: {e}"}
+    return out
 
 
 def _f(x: Any) -> str:
