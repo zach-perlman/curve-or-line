@@ -55,7 +55,8 @@ def test_job_specs_parse_and_name_their_scripts():
         assert spec.n and spec.layer_rule
         if spec.exp == "exp03_budget_gate":  # Gate B's rule approved as written, 10 Dec 2026 (review 9)
             assert proposed_keys(path.read_text()) == []
-            assert "approved by Zach as written" in spec.deviations[0].note
+            (dev,) = spec.deviations
+            assert (str(dev.date), dev.note) == ("2026-12-10", "decision rule approved by Zach as written")
         else:
             assert spec.deviations == []
         assert spec.sesoi or spec.exp == "exp00_sanity"  # a sanity check has thresholds (decision_rule), no SESOI
