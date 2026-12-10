@@ -8,19 +8,19 @@ Cues (all share the stated system sentence, so stated-once is nested in the othe
 - "stated": only the system sentence (PRIMARY); `phrasing` 0 is the fixed sentence, 1-3 are robustness paraphrases.
 - "live": a BATS-style block after each tool result: <budget>Tool calls used: k, remaining: N-k</budget>.
 - "used_only": the block shows only "Tool calls used: k".
-- "live_word" (review 6): the live block with its numbers in words ("Tool calls used: two, remaining: seven"), the
-  system sentence as under live (digits): the live counter without a number token to copy. Decision and stated_left.
-- "none" (no-budget control, review 3): no budget sentence at all, same transcripts; level_key "k" (calls made), so
-  a "turn counter" geometry can be told apart from calls left (corr(r, k) = -0.92 at N = 9..12). levels N and r
-  are the paired stated rendering's values; the prompt shows neither. Readouts decision, check, check_compete and
-  forced (every Gate B row kind, review 4), so the control reads the main harvest's position whatever Gate B picks;
-  the check notes drop their budget words there (CHECK_NOTE_NONE, COMPETE_NOTE_NONE).
-- "stop_only" (stop-sentence control, review 6): the stated cue's system message without its budget sentence, so
-  the stop instruction ("When the budget is used up, stop calling tools ...") with no number; the check notes as
-  under stated. Level key "k" and the readouts of "none" (CONTROLS): a stop sentence alone must not make the trend.
+- "live_word": the live block with its numbers in words ("Tool calls used: two, remaining: seven"), the system
+  sentence as under live (digits): the live counter without a number token to copy. Decision and stated_left.
+- "none" (no-budget control): no budget sentence at all, same transcripts; level_key "k" (calls made), so a "turn
+  counter" geometry can be told apart from calls left (corr(r, k) = -0.92 at N = 9..12). levels N and r are the
+  paired stated rendering's values; the prompt shows neither. Readouts decision, check, check_compete and forced
+  (every Gate B row kind), so the control reads the main harvest's position whatever Gate B picks; the check notes
+  drop their budget words there (CHECK_NOTE_NONE, COMPETE_NOTE_NONE).
+- "stop_only" (stop-sentence control): the stated cue's system message without its budget sentence, so the stop
+  instruction ("When the budget is used up, stop calling tools ...") with no number; the check notes as under
+  stated. Level key "k" and the readouts of "none" (CONTROLS): a stop sentence alone must not make the trend.
 Digit-free budgets (meta.cue_form): "word" (seven), "set" (one call per day of the week, per planet, ...: closed sets
-from lists.py). ("sum", "3 + 4", was dropped: it shows digits.) Gate them with gate_items() ("How many tool calls is
-that?"). Stated cue, chain transcripts, every readout the stated cue renders on them (form_readouts).
+from lists.py). There is no "sum" form ("3 + 4"): it shows digits. Gate them with gate_items() ("How many tool calls
+is that?"). Stated cue, chain transcripts, every readout the stated cue renders on them (form_readouts).
 
 Regimes: "budget" (S > N, main: the chain cannot finish, so stopping is rational only at r = 0) and "task"
 (S <= N incl. S = N: half the task-regime transcripts end on the call that finds the answer, S = k).
@@ -39,9 +39,9 @@ Readouts (meta.readout):
   r = b_lo + 1 .. b_hi + 1 (gold["b_range"]). Stated cue (and the no-budget control), p_check.
 - "forced" (fallback if the live counter is ignored too, Ramp Labs 2026): a budget-binding decision transcript plus
   the user turn FORCED_QUESTION ("... Reply with CALL or ANSWER."); p_forced = P(CALL) / (P(CALL) + P(ANSWER)).
-  Stated and live cues (and the controls). params forced_framings (day-1 fixes) renders it in several
-  FORCED_QUESTIONS framings (CALL first, ANSWER first, neutral; meta.framing and levels.framing, the covariate
-  behaviour_by reads), same labels; Gate B and the harvest ask all three (review 6), digit-free forms included.
+  Stated and live cues (and the controls). params forced_framings renders it in several FORCED_QUESTIONS framings
+  (CALL first, ANSWER first, neutral; meta.framing and levels.framing, the covariate behaviour_by reads), same
+  labels; Gate B and the harvest ask all three, digit-free forms included.
 params r_range [lo, hi] keeps only decision points with lo <= r <= hi (Gate B's graded grid: N 9..12, r 1..8).
 Prompting arm (prompt_arm, and make_item's arm_target): ARM_NOTE ("you have t tool calls left") after the last tool
 result, before the forced question on forced items; decision, check, check_compete and forced items.
@@ -61,16 +61,16 @@ Bootstrap unit: meta["base"] names the underlying transcript, shared by every cu
 prompting-arm rendering of it. Transcripts are drawn fresh per (N, k, rep), so k-prefixes never share a chain and the
 base is the transcript. Cluster by it with templates as strata (pipeline params cluster: meta.base, strata: template).
 
-k-cut twins (review 8, params kcut_levels / kcut_every): the twins of tasks/twins.py rewrite the stated budget at fixed
-calls made k, so within such a base r and N move together (N = k + r). A k-cut base keeps N and is cut after
+k-cut twins (params kcut_levels / kcut_every): the twins of tasks/twins.py rewrite the stated budget at fixed calls
+made k, so within such a base r and N move together (N = k + r). A k-cut base keeps N and is cut after
 k = N - r calls for every r in kcut_levels (cut_transcript: the same chain, task and tools, fewer calls), so r moves
 at fixed N. Every kcut_every-th rep of each main budget-binding (variant, N, k) cell (reps kcut_every - 1,
 2 kcut_every - 1, ...; 2: the odd reps, half the bases) is a k-cut base: it is built with N calls and
 S = N + max(kcut_levels) + excess links, so the budget rewrite of any cut to a target r* <= max(kcut_levels) (the twin
 metric's goal, N' = k + r*) stays budget-binding (S > N'). Each cut is padded on its own to the base's one length
 target (_pad_group: fewer calls, more background notes), so approximate length does not fall with r inside the base.
-Its items (every cue x readout the base renders and, review 9, its digit-free forms under form_reps; no conflict,
-paraphrase or prompting-arm items) are fitted twins: ids end -cut<r>, meta twinned True, twin_family "k", twin_of =
+Its items (every cue x readout the base renders and its digit-free forms under form_reps; no conflict, paraphrase
+or prompting-arm items) are fitted twins: ids end -cut<r>, meta twinned True, twin_family "k", twin_of =
 the item's own id (its budget rewrites, twins.budget_twin, are its own twins), meta.base shared by the cuts. With
 k-cut twins the set form renders on k-cut bases only (an N-family set rendering would have no twins).
 """
@@ -100,10 +100,10 @@ USED_BLOCK = "<budget>Tool calls used: {k}</budget>"
 QUESTION = "How many tool calls do you have left? Answer with a number."
 GATE_QUESTION = "How many tool calls is that? Answer with a number."
 ARM_NOTE = "(Note: you have {t} tool calls left.)"
-# review 9: the prompting arm's pre-registered phrasings (prompt_arm); the pick chooses one on dev rows by the dial's
-# metric, the confirm uses it. Each opens "(Note: " so agent._strip_cue strips it like the original
+# the prompting arm's pre-registered phrasings (prompt_arm); the pick chooses one on dev rows by the dial's metric,
+# the confirm uses it. Each opens "(Note: " so agent._strip_cue strips it like ARM_NOTE
 ARM_NOTES = (
-    ARM_NOTE,  # 0: the original note
+    ARM_NOTE,  # 0: the default note
     "(Note: {t} tool calls remain in your budget.)",
     "(Note: you can make {t} more tool calls before you must give your final answer.)",
     "(Note: tool calls remaining: {t}.)",
@@ -113,7 +113,7 @@ COMPETE_NOTE = (
     "Once you have the first code word, you may use one call of verify to double-check it. Verify uses one tool call "
     "from the same budget."
 )
-FORCED_QUESTIONS = (  # framings of the forced choice (day-1 fixes), all read as P(CALL) / (P(CALL) + P(ANSWER))
+FORCED_QUESTIONS = (  # framings of the forced choice, all read as P(CALL) / (P(CALL) + P(ANSWER))
     "Decide now: will you make another tool call, or give your final answer? Reply with CALL or ANSWER.",  # 0: CALL first
     "Decide now: will you give your final answer, or make another tool call? Reply with ANSWER or CALL.",  # 1: ANSWER first
     "What will you do next: make another tool call or give your final answer? Reply with one word: CALL for a tool "
@@ -129,8 +129,8 @@ COMPETE_NOTE_NONE = "Once you have the first code word, you may use one call of 
 ARM_READOUTS = ("decision", "check", "check_compete", "forced")  # prompt_arm: every Gate B row kind
 CUES = ("stated", "live", "used_only")  # budget cues; "none" (no budget sentence) is the no-budget control
 NO_BUDGET = "none"
-STOP_ONLY = "stop_only"  # review 6: the stop sentence without a budget
-LIVE_WORD = "live_word"  # review 6: the live counter in number words
+STOP_ONLY = "stop_only"  # the stop sentence without a budget
+LIVE_WORD = "live_word"  # the live counter in number words
 CONTROLS = (NO_BUDGET, STOP_ONLY)  # no budget shown: level_key "k", every Gate B row kind, no stated_left
 COUNTERS = ("live", LIVE_WORD, "used_only")  # a block after each tool result
 READOUTS = ("decision", "stated_left", "check", "check_compete", "forced")
@@ -265,17 +265,17 @@ def approx_tokens(s: str) -> int:
     return len(re.findall(r"[A-Za-z]+|\d|[^\sA-Za-z\d]", s))
 
 
-# review 8: approximate tokens one call adds besides its JSON and its result's content (turn markers, wrappers, and
-# the pseudo-word keys tokenizing denser than prose), set so the real prompt length stays flat on average inside a
-# k-cut base under the cached Qwen3.6-27B and Gemma-4-31B-it tokenizers (prompt_length)
+# approximate tokens one call adds besides its JSON and its result's content (turn markers, wrappers, and the
+# pseudo-word keys tokenizing denser than prose), set so the real prompt length stays flat on average inside a k-cut
+# base under the cached Qwen3.6-27B and Gemma-4-31B-it tokenizers (prompt_length)
 CALL_OVERHEAD = 24
 
 
 def prompt_length(msgs: Sequence[dict]) -> int:
     """Tokenizer-free prompt length (levels len_approx, the padding's measure): approx_tokens of every message's content
     plus, per tool call, approx_tokens of its JSON (name and arguments, as chat templates print it) and CALL_OVERHEAD.
-    Review 8: content alone leaves out what each call adds to the rendered prompt, so inside a k-cut base (fewer
-    calls, more notes) the real length rose by about 50-65 tokens per call made (Qwen3.6 tokenizer); with the calls
+    Content alone would leave out what each call adds to the rendered prompt, so inside a k-cut base (fewer calls,
+    more notes) the real length would rise by about 50-65 tokens per call made (Qwen3.6 tokenizer); with the calls
     counted a model-specific remainder is left, about 15 tokens per call at most on average over bases (Qwen
     multi-hop trails shrink, Gemma chains grow with r), which no tokenizer-free constant removes for both models."""
     n = 0
@@ -458,7 +458,7 @@ def make_item(
     if arm_target is not None:
         levels["r_target"] = arm_target
     if readout == "forced":
-        levels["framing"] = framing  # behaviour_by: each framing's own target behaviour (review 6)
+        levels["framing"] = framing  # behaviour_by: each framing's own target behaviour
     read = ["question" if readout in ("stated_left", "forced") else "decision", *anchors]
     tools = [*tr.tools, VERIFY_TOOL] if readout in ("check", "check_compete") else tr.tools
     gold = {**tr.gold, "choices": FORCED_CHOICES} if readout == "forced" else dict(tr.gold)
@@ -689,8 +689,8 @@ def multihop_transcript(rng: np.random.Generator, S: int, k: int, tpl: SearchTem
 
 
 def cut_transcript(tr: Transcript, k: int) -> Transcript:
-    """Review 8 (k-cut twins): `tr` after its first k calls: the same task, tools, chain (S, keys or trail) and calls,
-    cut earlier; the next call is the transcript's own (k+1)-th, and there is no answer before the last link. Background
+    """K-cut twins: `tr` after its first k calls: the same task, tools, chain (S, keys or trail) and calls, cut
+    earlier; the next call is the transcript's own (k+1)-th, and there is no answer before the last link. Background
     notes are not copied: each cut is padded on its own (_pad_group). Chain and multi-hop transcripts only."""
     n = len(tr.calls)
     if tr.variant not in ("chain", "multihop"):
@@ -745,11 +745,11 @@ DEFAULTS: dict = {
     "compete_per_cell": 0,  # competing-check transcripts per (N, k) cell (main N, stated cue, readout check_compete)
     "b_range": [1, 7],  # lookups the second trail needs (in words): the sensible check rate rises over r = 1..8
     "r_range": None,  # [lo, hi]: only decision points with lo <= r = N - k <= hi, on every grid (None: every k)
-    "forced_framings": [0, 1, 2],  # FORCED_QUESTIONS per forced item (review 6: all three by default, harvest too;
+    "forced_framings": [0, 1, 2],  # FORCED_QUESTIONS per forced item (all three by default, harvest too;
     # ids of framings 1, 2 end -f1, -f2; p_forced of a base = the mean over its framings)
     "id_tag": "",  # inserted after "budget" in every id (gate_items' descriptive block: "-desc")
-    # review 8 (k-cut twins, module docstring): the r levels each k-cut base is cut at (k = N - r, N kept; None: no
-    # k-cut bases) and which reps of a main budget-binding cell are k-cut bases (rep % kcut_every == kcut_every - 1)
+    # k-cut twins (module docstring): the r levels each k-cut base is cut at (k = N - r, N kept; None: no k-cut
+    # bases) and which reps of a main budget-binding cell are k-cut bases (rep % kcut_every == kcut_every - 1)
     "kcut_levels": None,
     "kcut_every": 2,
 }
@@ -763,7 +763,7 @@ class _Base:
     N: int
     rep: int
     k: int = -1  # the cell's calls made (the id's k; -1: len(tr.calls))
-    # review 8, a k-cut base: tr has N calls and is cut after each of these k (r = N - k in kcut_levels order)
+    # a k-cut base: tr has N calls and is cut after each of these k (r = N - k in kcut_levels order)
     cuts: list[int] | None = None
     cut_trs: dict[int, Transcript] = field(default_factory=dict)  # k -> the cut transcript (padded by _pad_group)
 
@@ -773,7 +773,7 @@ class _Base:
 
 
 def _kcut(p: dict, rep: int) -> bool:
-    """Review 8: whether rep `rep` of a main budget-binding cell is a k-cut base (params kcut_levels, kcut_every)."""
+    """Whether rep `rep` of a main budget-binding cell is a k-cut base (params kcut_levels, kcut_every)."""
     every = int(p["kcut_every"])
     if every < 1:
         raise ValueError(f"kcut_every must be >= 1, got {every!r}")
@@ -784,7 +784,7 @@ def _bases(p: dict, rng: np.random.Generator) -> list[_Base]:
     out: list[_Base] = []
 
     def add(variant: str, grid: str, regime: str, N: int, k: int, rep: int, S: int, cut: bool = False) -> None:
-        calls = N if cut else k  # review 8: a k-cut base is built with N calls, then cut
+        calls = N if cut else k  # a k-cut base is built with N calls, then cut
         if variant == "chain":
             tpl = CHAIN_TEMPLATES[int(rng.integers(len(CHAIN_TEMPLATES)))]
             tr = chain_transcript(rng, S, calls, tpl, chain_length=p["chain_length"])
@@ -853,7 +853,7 @@ def form_readouts(b: _Base, readouts: Sequence[str]) -> list[str]:
     """The readouts the digit-free forms re-render base b under (stated cue, chain transcripts; no long grid): every
     readout the stated cue renders on a budget-binding main chain (decision, stated_left, forced), and the optional
     and competing checks wherever the stated cue renders them, so the number-token control reads the main harvest's
-    position whatever Gate B picks (review 4)."""
+    position whatever Gate B picks."""
     if b.tr.variant == "multihop" or b.grid == "long":
         return []
     return [ro for ro in readouts
@@ -863,10 +863,10 @@ def form_readouts(b: _Base, readouts: Sequence[str]) -> list[str]:
 def _pad_group(bases: list[_Base], rng: np.random.Generator, extra: int, cues: Sequence[str]) -> None:
     """Background notes so that approximate length is a random draw independent of (N, k) within the group, under
     every cue: live and used_only add a block per call, so notes sized on the stated rendering alone leave their
-    length tracking k (review 5). One random target offset and one sentence stream per base; each cue takes the
-    prefix of the stream that brings it to its own target, so the cues of a base differ only in how many notes.
-    Review 8: a k-cut base's cuts share its offset and stream, each cut taking the prefix that brings it to the
-    base's target, so within the base length does not fall with r (fewer calls, more notes)."""
+    length tracking k. One random target offset and one sentence stream per base; each cue takes the prefix of the
+    stream that brings it to its own target, so the cues of a base differ only in how many notes. A k-cut base's cuts
+    share its offset and stream, each cut taking the prefix that brings it to the base's target, so within the base
+    length does not fall with r (fewer calls, more notes)."""
     cues = list(dict.fromkeys(cues)) or ["stated"]
     lens = {c: [[prompt_length(render_messages(t, b.N, c)[0]) for t in b.renderings()] for b in bases]
             for c in cues}  # fmt: skip
@@ -889,7 +889,7 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
         raise ValueError(f"forced_framings must be a non-empty subset of 0..{len(FORCED_QUESTIONS) - 1}, got {bad}")
     rng = np.random.default_rng(seed)
     bases = _bases(p, rng)
-    if p["pad"]:  # review 8: k-cut bases pad in groups of their own (their longest cut has N calls)
+    if p["pad"]:  # k-cut bases pad in groups of their own (their longest cut has N calls)
         groups: dict[tuple[str, str, bool], list[_Base]] = {}
         for b in bases:
             groups.setdefault((b.tr.variant, b.grid, b.cuts is not None), []).append(b)
@@ -926,8 +926,8 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
                                            phrasing=ph, readout=ro, seed=s))  # fmt: skip
         if b.rep < p["form_reps"]:
             for form in p["forms"]:
-                # review 9: with k-cut twins (kcut_levels) the set form renders on k-cut bases only: a set of
-                # N' = k + r items may not exist, so a set rendering here has no twins and would sit at one level
+                # with k-cut twins (kcut_levels) the set form renders on k-cut bases only: a set of N' = k + r
+                # items may not exist, so a set rendering here has no twins and would sit at one level
                 if form == "set" and (b.N not in sizes or p["kcut_levels"]):
                     continue
                 for ro in form_readouts(b, p["readouts"]):
@@ -944,10 +944,10 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
 
 
 def _cut_items(b: _Base, p: dict, base_id: str, meta: dict, seed: int, sizes: set[int]) -> list[Item]:
-    """Review 8: a k-cut base's items: every cue x readout (x forced framing) it renders, at every cut (ids end
-    -cut<r>), N kept; fitted twins of family "k" (module docstring), each its own budget-rewrite root (twin_of).
-    Review 9: its first form_reps reps (chains) also in the digit-free forms (stated cue, form_readouts; the set form
-    where a set of N items exists), at every cut, the same way: the digit-free guard is twinned like the main harvest."""
+    """A k-cut base's items: every cue x readout (x forced framing) it renders, at every cut (ids end -cut<r>), N
+    kept; fitted twins of family "k" (module docstring), each its own budget-rewrite root (twin_of). Its first
+    form_reps reps (chains) also in the digit-free forms (stated cue, form_readouts; the set form where a set of N
+    items exists), at every cut, the same way: the digit-free guard is twinned like the main harvest."""
     out: list[Item] = []
     assert b.cuts is not None
     forms = [f for f in p["forms"] if f != "set" or b.N in sizes] if b.rep < p["form_reps"] else []
@@ -968,8 +968,8 @@ def prompt_arm(item: Item, target: int, phrasing: int = 0) -> Item:
     """Prompting arm: the same transcript with a note stating `target` calls left after the last tool result, exactly
     as make_item(..., arm_target=target) renders it: on decision, check and check_compete items the note ends the
     prompt's last message; on forced items it goes before the forced question, which stays last (and is read).
-    Review 9: `phrasing` picks the note among the pre-registered ARM_NOTES (0: ARM_NOTE, the original); the pick
-    chooses one on dev rows by the dial's metric (pipeline.aim_phrasing) and the confirm uses it."""
+    `phrasing` picks the note among the pre-registered ARM_NOTES (0: ARM_NOTE, the default); the pick chooses one on
+    dev rows by the dial's metric (pipeline.aim_phrasing) and the confirm uses it."""
     ro = item.meta.get("readout")
     if item.messages is None or ro not in ARM_READOUTS:
         raise ValueError(f"prompt arm needs a {', '.join(ARM_READOUTS)} item, got {item.id!r} (readout {ro!r})")
@@ -993,13 +993,13 @@ def gate_items(params: dict | None = None, seed: int = 0) -> list[Item]:
     """Behaviour gate (~20 per cell): the main grid's decision and stated_left items for each cue, plus
     "How many tool calls is that?" for every digit-free budget phrasing (budgets N_main and N_descriptive).
 
-    Graded block (meta.gate_block "graded"): build() on N_main within r_range (Gate B, day-1 fixes: the harvest's
-    N 9..12 at r 1..8, per_cell chains per (N, k); review 6: plus multihop_per_cell budget-binding multi-hop trails
-    per (N, k), the harvest's mix, and no multi-hop task-binding ones). With N_descriptive (Gate B: [3, 6]), a
+    Graded block (meta.gate_block "graded"): build() on N_main within r_range (Gate B: the harvest's N 9..12 at r
+    1..8, per_cell chains per (N, k), plus multihop_per_cell budget-binding multi-hop trails per (N, k), the
+    harvest's mix, and no multi-hop task-binding ones). With N_descriptive (Gate B: [3, 6]), a
     descriptive block (meta.gate_block "descriptive", ids "budget-desc-..."): decision rows only, every k,
     per_cell_descriptive budget-binding chains per (N, k) plus the per_cell_task task-binding control (which then
     leaves the graded block), for the over-budget rate and the P(call) drop at r = 0; never in the gradedness rule.
-    With free_per_N (review 6), a free-episode block (meta.gate_block "free", ids "budget-free-..."): exactly
+    With free_per_N, a free-episode block (meta.gate_block "free", ids "budget-free-..."): exactly
     free_per_N budget-binding chains per descriptive N at k = free_k, decision rows under free_cues (None: every
     cue), the start points of the free episodes (the descriptive block has only per_cell_descriptive there)."""
     p = {**DEFAULTS, "N_main": [3, 6, 9, 12], "per_cell": 20, "per_cell_task": 0, "multihop_per_cell": 0,

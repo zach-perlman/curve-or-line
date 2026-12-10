@@ -40,7 +40,7 @@ __all__ = [
 SMALL_G = 30  # below this many clusters the t interval on cluster means is reported too and the wider one decides
 # z(0.95) + z(0.90) = 1.645 + 1.282 = 2.93: a TOST of two one-sided 5% tests (the 90% CI inside +-X) has 80% power at
 # a true difference of 0 (power 2 Phi(X / SE - 1.645) - 1, the misses split over both sides) only if the margin X is at
-# least this many standard errors of the difference (review 6)
+# least this many standard errors of the difference
 TOST_POWER_SE = 2.9
 
 
@@ -77,12 +77,12 @@ def cluster_bootstrap(
     two_stage: bool = False,
 ) -> np.ndarray:
     """(n_boot,) bootstrap draws of stat(values): resample clusters with replacement, each drawn cluster with all its
-    rows (review 6: clusters only, the default). two_stage=True also resamples the rows within each drawn cluster
-    with replacement (the earlier default; it adds the within-cluster variance a second time, so its intervals are
-    wider than the design's). Rows of `values` are items; clusters=None: every item alone (both schemes agree). With
-    `strata` (e.g. templates, with base transcripts as clusters) clusters are resampled within each stratum, so the
-    stratum mix is held fixed (strata as fixed effects). A stat returning an array gives (n_boot, *its shape) draws,
-    every entry from the same resample (paired)."""
+    rows (clusters only, the default). two_stage=True also resamples the rows within each drawn cluster with replacement
+    (it adds the within-cluster variance a second time, so its intervals are wider than the design's). Rows of `values`
+    are items; clusters=None: every item alone (both schemes agree). With `strata` (e.g. templates, with base
+    transcripts as clusters) clusters are resampled within each stratum, so the stratum mix is held fixed (strata as
+    fixed effects). A stat returning an array gives (n_boot, *its shape) draws, every entry from the same resample
+    (paired)."""
     v = np.asarray(values, float)
     if len(v) == 0:
         raise ValueError("cluster_bootstrap needs at least one value")
@@ -144,7 +144,7 @@ def small_g_ci(
 ) -> dict[str, Any]:
     """The interval to report and decide with: the bootstrap's `boot` (lo, hi), or with fewer than SMALL_G clusters
     the union of it and the t interval on cluster means (t_cluster_ci), [min lower, max upper], so neither bound is
-    tighter than either method's (review 5: picking the wider interval by width could raise the lower bound).
+    tighter than either method's (picking the wider interval by width could raise the lower bound).
     {"ci", "method", "boot", "t", "n_clusters"}."""
     b = [float(x) for x in np.asarray(boot, float)]
     g = len(_cluster_means(values, clusters))
@@ -251,7 +251,7 @@ def decide(
 
 
 def tost_power(margin: float | None, se: float | None, k: float = TOST_POWER_SE) -> dict[str, Any]:
-    """Whether a TOST at this margin is UNDERPOWERED (review 6): margin < k x SE of the difference, i.e. below 80%
+    """Whether a TOST at this margin is UNDERPOWERED: margin < k x SE of the difference, i.e. below 80%
     power to call "line enough" even when the true difference is 0 (k = TOST_POWER_SE). {margin, se, ratio (margin /
     se), k, underpowered (None when either is missing)}."""
     ratio = None
@@ -350,8 +350,8 @@ def ladder(
     seed: int = 0,
     level: float = 0.95,
 ) -> dict[str, Any]:
-    """Which rungs of a prompt ladder move a measure in the expected direction (review 6; Gate B's rule, day-1 fixes,
-    in place of every step within monotone_tol 0.02 of monotone, which had ~0% power at realistic n).
+    """Which rungs of a prompt ladder move a measure in the expected direction (Gate B's rule; requiring every step
+    within monotone_tol 0.02 of monotone has ~0% power at realistic n).
 
     Rows are items: `values` the per-item measure, `rungs` its rung's position 0..R-1 in the nominal order, `clusters`
     its record (resampled whole, so the rungs of a record stay paired), `groups` its category / source (the bootstrap

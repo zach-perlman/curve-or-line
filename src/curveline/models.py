@@ -6,8 +6,8 @@ Conventions
 - Revisions are pinned by scripts/prefetch.py into configs/revisions.json; load() refuses a model that is not pinned.
 - Qwen3.5/3.6 checkpoints are multimodal; AutoModelForCausalLM loads their text model only (all we need). Gemma 4
   loads through its multimodal class, whose decoder sits at model.language_model.
-- Every model load passes use_kernels=False (LOAD_KWARGS; review 6): transformers >= 5.25 defaults to True and swaps
-  in Hub kernels fetched at load time, code no pin covers, which could change the numbers between boxes. Every
+- Every model load passes use_kernels=False (LOAD_KWARGS): transformers >= 5.25 defaults to True and swaps in Hub
+  kernels fetched at load time, code no pin covers, which could change the numbers between boxes. Every
   from_pretrained of a model goes through _from_pretrained (tests/test_pins.py checks it).
 """
 
@@ -62,7 +62,7 @@ GEMMA4_EMPTY_THOUGHT = "<|channel>thought\n<channel|>"
 MODELS: dict[str, ModelSpec] = {
     s.key: s
     for s in (
-        # Primary (the Qwen3.8 headline rerun was cut, review 3).
+        # Primary.
         ModelSpec(key="qwen3.6-27b", repo="Qwen/Qwen3.6-27B", revision=None, family="qwen3_5", base=False,
                   chat_kwargs={"enable_thinking": False}, bos=False, hybrid=True),
         # Replication: Gemma 4 31B, instruction-tuned and base.

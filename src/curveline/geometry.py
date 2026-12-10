@@ -711,8 +711,8 @@ def _line_null(
     null_splits: int = 8,
 ) -> dict[str, Any]:
     """Line-null: the rank-1 fit (fitted direction u, empirical possibly uneven spacing m) plus noise, with the noise
-    correction RE-ESTIMATED in every replicate (review 5: reusing the observed correction left out its variance, and
-    the null was anti-conservative with few items or clusters: 'curved' on 13% of planted lines at 3 items/level).
+    correction RE-ESTIMATED in every replicate (reusing the observed correction leaves out its variance, and the null
+    is then anti-conservative with few items or clusters: 'curved' on 13% of planted lines at 3 items/level).
 
     Replicate b is the data the line would give: centroids line + N_b and a noise stack from null_splits fresh split
     halves, both from the level-centred residuals with each item's sign flipped at random (a wild cluster bootstrap:

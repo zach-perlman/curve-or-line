@@ -43,9 +43,9 @@ the plan are skipped as not needed).
 Merged plans: `python -m curveline.lanes a.yaml b.yaml` (make lanes PLAN="a.yaml b.yaml") runs both as one plan;
 a job both list runs once. The session plans use it to swap the budget chain between the lead and the replica model.
 Positive controls: an exp13 job's params.positive_control.run (an exp01 run: months on Qwen3.6 / Gemma-4, line
-position on Gemma-2-9B for budget and lists) is OPTIONAL (review 8; descriptive since review 6): when the plan makes
-it, the analysis waits for it to end and goes on whether it failed or not (Job.optional); when it does not, nothing
-is checked, and exp13 attaches its results if a finished run is there.
+position on Gemma-2-9B for budget and lists) is OPTIONAL (descriptive): when the plan makes it, the analysis waits
+for it to end and goes on whether it failed or not (Job.optional); when it does not, nothing is checked, and exp13
+attaches its results if a finished run is there.
 Conditions: `when: gate_b` on an entry skips the job as "not_needed" when its spec's params.readout_from (Gate B,
 an exp03 run) recommends no budget readout; its dependants go on (budget steering stops, the rest of the plan runs).
 A failed dependency or download skips the jobs that need it; everything else goes on. GPU jobs run with their torch
@@ -304,7 +304,7 @@ def load_plan(
             j.after.add(sanity[j.spec.model])
         if j.spec.exp in CACHED_EXPS and j.spec.model in checks:
             j.after.add(checks[j.spec.model])
-        pc = (j.spec.params.get("positive_control") or {}).get("run")  # exp13's exp01 run: descriptive (review 8)
+        pc = (j.spec.params.get("positive_control") or {}).get("run")  # exp13's exp01 run: descriptive
         hard = references({k: v for k, v in j.spec.params.items() if k != "positive_control"}, ids) | j.after
         j.optional = (references({"run": pc}, ids) if pc else set()) - hard - {j.id}
         j.after |= references(j.spec.params, ids) - {j.id}

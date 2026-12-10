@@ -1,6 +1,6 @@
-"""Day-1 checks (review 6: metric): four quick looks, run from the explore kernel before the first steering run, that
-say whether the headline metric and the damage axis can see what the decision needs. Each wraps the repo's own
-passes (prompt cache, hooks, readouts); none gates anything (docs/RUNBOOK.md, "Day-1 checks").
+"""Day-1 checks: five quick looks, run from the explore kernel before the first steering run, that say whether the
+headline metric and the damage axis can see what the decision needs. Each wraps the repo's own passes (prompt cache,
+hooks, readouts); none gates anything (docs/RUNBOOK.md, "Day-1 checks").
 
 (a) level_spread: the within-level SD of the unsteered readout at each held-out level against the margin X there. A
     per-row |achieved - mean target| error hides a line's bias when the spread is large: with SD 8X a bias of 2X
@@ -11,10 +11,10 @@ passes (prompt cache, hooks, readouts); none gates anything (docs/RUNBOOK.md, "D
     change per position says where the quantity is read (the read position should move it most).
 (d) sampled_agreement: the first-token proxy (p_call) against 8 sampled replies per row: the share whose first token
     is in the proxy's label set (same quantity, sampled) and the share containing it anywhere (the behaviour).
-(e) massive_activations (review 7): at the read token and the candidate layers, the top-10 dimensions by mean |value|
-    against the median |value|, and how many spike eigenvalues spike_whitener finds on the reference rows. A few
-    dimensions hundreds of times the median (massive activations) put their noise into the curve's off-line PCs:
-    then switch the fit to pc_space spike_whitened (exp12 params.pc_space; Zach's call, RUNBOOK "Day-1 checks").
+(e) massive_activations: at the read token and the candidate layers, the top-10 dimensions by mean |value| against the
+    median |value|, and how many spike eigenvalues spike_whitener finds on the reference rows. A few dimensions hundreds
+    of times the median (massive activations) put their noise into the curve's off-line PCs: then switch the fit to
+    pc_space spike_whitened (exp12 params.pc_space; RUNBOOK "Day-1 checks").
 """
 
 from __future__ import annotations
@@ -63,8 +63,9 @@ def level_spread(
 ) -> dict[str, dict[str, Any]]:
     """(a) Per held-out level h (the keys of `margins`, e.g. analysis.margin(...)["per_level"]): the within-level SD
     of the unsteered readout `values` at h, its rows, the margin X_h, sd / X_h, and the rise of the mean per-row
-    |error| a line biased by `bias_in_margins` x X_h would cause, in units of X_h (below 1: the old metric cannot see
-    that bias at its own margin). A level without two finite rows gets None for the numbers."""
+    |error| a line biased by `bias_in_margins` x X_h would cause, in units of X_h (below 1: the per-row |achieved -
+    mean target| error cannot see that bias at its own margin). A level without two finite rows gets None for the
+    numbers."""
     v, lv = np.asarray(values, float), np.asarray(levels, float)
     out: dict[str, dict[str, Any]] = {}
     for h, x in sorted(margins.items()):
@@ -222,7 +223,7 @@ MASSIVE = 100.0  # (e): a dimension whose mean |value| is this many times the me
 def massive_activations(
     acts: dict[int, np.ndarray], reference: dict[int, np.ndarray] | None = None, *, top: int = 10, seed: int = 0
 ) -> dict[str, dict[str, Any]]:
-    """(e) Review 7, per layer of `acts` ({layer: (n, d)} reads at the read token, e.g. the harvest's at the exp11
+    """(e) Per layer of `acts` ({layer: (n, d)} reads at the read token, e.g. the harvest's at the exp11
     candidate layers): the `top` dimensions by mean |value| over rows, their mean |value|, the median |value| over
     every row and dimension, each top dimension's ratio to it, and "massive" (the top ratio >= MASSIVE, Sun et al.'s
     massive activations run to 10^3-10^4); with `reference` ({layer: (m, d)}, the neutral reads: the whitener's own

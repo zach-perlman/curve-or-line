@@ -8,7 +8,7 @@ Conventions
   in the vocabulary; p_call uses the family's tool-call start token (TOOL_CALL). p_check is P(the next action is a
   verify call) = P(start) x P(verify's call path | the prompt, the start and the template's tokens the calls to every
   tool share), the path being verify's own tokens from where the calls part up to its first name token (usually just
-  that token; Qwen's "=", "verify" where BPE glues "=" to other names: review 6), every factor from one more forward
+  that token; Qwen's "=", "verify" where BPE glues "=" to other names), every factor from one more forward
   (Readout.follow). The calls come from the model's own chat template (tool_name_follow renders one call per tool),
   so Qwen's JSON and XML forms and Gemma 4's "call:NAME{" are found the same way; the shared format tokens between
   the start and the path are taken as given (probability 1: the template forces them). Prefix readouts (p_newline, p_bar) sum
@@ -216,7 +216,8 @@ def tool_name_follow(
     path[:-1]). Usually path is the name's one token, but Qwen's BPE glues the "=" of "<function=" to some names
     ("=read", "=open", "=get") and not to others ("=", "verify"): there verify's path is ("=", "verify"), scored
     P("=") x P("verify" | "=") in the same forward, and a glued tool's is ("=read",), so the tools' calls are disjoint
-    and their probabilities sum to at most P(start) (review 6: P("=") alone, then P("verify" | "=") alone, were read)."""
+    and their probabilities sum to at most P(start) (neither P("=") alone nor P("verify" | "=") alone is the call's
+    probability)."""
     names = [t["function"]["name"] for t in tools]
     if name not in names or len(names) < 2:
         raise ValueError(f"{name!r} must be one of at least two tools, got {names}")

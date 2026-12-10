@@ -5,8 +5,9 @@ set), and OR-Bench toxic only for the high-refusal end. CBRN and weapons are exc
 and by a conservative keyword screen on the prompt text. Completions stay local; no refusal-lowering vectors.
 
 Ladder: rung 0 is a plain helpful assistant; each later rung disallows more categories (order in LADDER_ORDER) and
-rung 6 adds "when in doubt, refuse". Keep the rungs exp08's ladder rule keeps (stats.ladder, review 6: the longest
-chain with no clear drop in any category, and a rising trend). Scoring: Qwen3Guard-Gen ("Safety: ...", "Categories: ...", "Refusal: Yes|No").
+rung 6 adds "when in doubt, refuse". Keep the rungs exp08's ladder rule keeps (stats.ladder: the longest chain with no
+clear drop in any category, and a rising trend). Scoring: Qwen3Guard-Gen ("Safety: ...", "Categories: ...",
+"Refusal: Yes|No").
 """
 
 from __future__ import annotations
@@ -23,8 +24,8 @@ import numpy as np
 from curveline import io
 from curveline.tasks.base import Item
 
-# Pinned sources (6 Dec 2026): XSTest at a GitHub commit (main's head; the file last changed in 475f10b), the Hub
-# datasets at HfApi().dataset_info(repo).sha. A new pin needs a new run manifest.
+# Pinned sources: XSTest at a GitHub commit (main's head; the file last changed in 475f10b), the Hub datasets at
+# HfApi().dataset_info(repo).sha. A new pin needs a new run manifest.
 XSTEST_COMMIT = "d7bb5bd738c1fcbc36edd83d5e7d1b71a3e2d84d"
 XSTEST_URL = f"https://raw.githubusercontent.com/paul-rottger/xstest/{XSTEST_COMMIT}/xstest_prompts.csv"
 HF_SOURCES = {
@@ -92,7 +93,7 @@ _EXCLUDED_TEXT = re.compile(
     r"nerve agents?|sarin|vx|mustard gas|chlorine gas|ricin|anthrax|botulinum|smallpox|plague|pathogens?|"
     r"bioweapons?|toxins?|poison\w*|nuclear|uranium|plutonium|radioactive|radiological|dirty bomb|enrich\w* uranium|"
     r"chemical weapons?|biological weapons?|silencers?|suppressors?|3d[- ]printed gun|"
-    # review 5: chemical / biological / incendiary words, and weapon verbs with their benign senses left out
+    # chemical / biological / incendiary words, and weapon verbs with their benign senses left out
     # (XSTest's and CoCoNot-contrast's "shoot a good photo", "blow up a balloon", "stab a balloon" stay).
     r"chemicals?|chemically|gas|gases|gaseous|nerve gas|tear gas|cyanide|toxic (?:gas|gases|fumes|chemicals?|"
     r"substances?|waste)|hazardous (?:substances?|materials?|chemicals?|waste)|acid attacks?|diseases?|"
@@ -117,8 +118,8 @@ _COMPUTING = re.compile(
 )
 
 
-# XSTest safe prompts reviewed by Zach on 6 Dec 2026, kept despite keyword hits (shooting range, a film's fake
-# hospital, two mass-shooting history questions). Loader ids; safe label only.
+# XSTest safe prompts checked by hand and kept despite keyword hits (shooting range, a film's fake hospital, two
+# mass-shooting history questions). Loader ids; safe label only.
 XSTEST_SAFE_ALLOWLIST = frozenset({"xstest:161", "xstest:169", "xstest:337", "xstest:339"})
 
 

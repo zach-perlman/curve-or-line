@@ -3,7 +3,7 @@ width w with greedy word wrap, read at the end of every word except the last tha
 
 Punctuation-final words are never read, at any level: a BPE pre-tokenizer (Qwen's) glues trailing punctuation to a
 following newline (",\n"), so such a read would be dropped by the token-alignment check (prompts.make_rows) only when
-the newline follows, i.e. selected on the outcome (about 30% of reads at r = 0..1, none at r >= 15; audit 4 Dec).
+the newline follows, i.e. selected on the outcome (about 30% of reads at r = 0..1, none at r >= 15).
 
 At a read position (the last character of a word) the next character is " " (the next word fits) or "\n".
 Levels per read: c = characters since the last newline (the current line length, this word included), w, r = w - c,
@@ -11,14 +11,14 @@ next_fits, line_index (0 = first line, where the width is not yet visible) and n
 (chunk, width); markers p0.. hold char offsets of the reads in item.text and gold["pos_levels"] holds the aligned
 per-read levels. Template (bootstrap cluster) = the source chunk.
 
-Corpus rules after Simplex (Michaud et al. 2026, prose_character_count; review 3): paragraphs of more than 50 words,
-the first 50 lines of each wrapped chunk, the first three lines never read (the width is not yet known there), and a
-dense width grid. Widths are 40..100 in steps of 1: step 1 because Simplex found count-mod-2/4/8 polygons, and any
-coarser step k locks c's residue mod k to r's at every level; 40..100 because then every r in 0..30 (the harvest's
-levels) is reachable at every width with c = w - r >= 10, Simplex's smallest count, so every level gets the same mix of
-widths, and r is not a blurred copy of c (with 5 widths r-centroids are c-centroids shifted by w, methodology review 3).
-Simplex reaches 160; 100 keeps a 50-line chunk near 5,000 characters. Not reproduced: their every-token reads (we read
-word ends, where the newline decision is made) and textwrap's hyphen breaks (we wrap greedily at spaces only).
+Corpus rules after Simplex (Michaud et al. 2026, prose_character_count): paragraphs of more than 50 words, the first 50
+lines of each wrapped chunk, the first three lines never read (the width is not yet known there), and a dense width
+grid. Widths are 40..100 in steps of 1: step 1 because Simplex found count-mod-2/4/8 polygons, and any coarser step k
+locks c's residue mod k to r's at every level; 40..100 because then every r in 0..30 (the harvest's levels) is reachable
+at every width with c = w - r >= 10, Simplex's smallest count, so every level gets the same mix of widths, and r is not
+a blurred copy of c (with 5 widths r-centroids are c-centroids shifted by w). Simplex reaches 160; 100 keeps a 50-line
+chunk near 5,000 characters. Not reproduced: their every-token reads (we read word ends, where the newline decision is
+made) and textwrap's hyphen breaks (we wrap greedily at spaces only).
 """
 
 from __future__ import annotations

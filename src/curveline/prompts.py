@@ -171,12 +171,12 @@ def splits(
     units: Sequence[str] | np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Boolean row masks train / heldout / extrap / descriptive (levels) and dev / test, plus the level lists.
-    `descriptive` levels are set aside before the split (review 6: budget r = 0, a stop switch rather than a dial
-    point): harvested and reported, never trained on, held out or extrapolated to. Dev/test splits whole units:
-    `units` (cluster_ids of params.split.dev_by: "item", "template" or an Item field such as "meta.base", so all
-    renderings of one problem fall on one side), else items or templates by `dev_by`. Units that sit at one level are
-    split per level (stratified); units spanning levels form one stratum with at least one unit on each side. Raises
-    if a held-out, extrapolation or descriptive row id is also a training row id."""
+    `descriptive` levels are set aside before the split (budget r = 0, a stop switch rather than a dial point):
+    harvested and reported, never trained on, held out or extrapolated to. Dev/test splits whole units: `units`
+    (cluster_ids of params.split.dev_by: "item", "template" or an Item field such as "meta.base", so all renderings of
+    one problem fall on one side), else items or templates by `dev_by`. Units that sit at one level are split per level
+    (stratified); units spanning levels form one stratum with at least one unit on each side. Raises if a held-out,
+    extrapolation or descriptive row id is also a training row id."""
     lv = levels_of(rows)
     desc_lv = sorted({float(x) for x in descriptive} & set(lv.tolist()))
     dial = lv[~np.isin(lv, desc_lv)]
