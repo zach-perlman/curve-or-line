@@ -101,11 +101,11 @@ def test_setup_ships_a_bundle_and_only_two_secrets(world):
 
 def test_sync_fast_forwards_and_refuses_a_dirty_box(world):
     box(world, "setup")
-    put(world["vps"] / "configs" / "plans" / "week1.yaml", "jobs: []\n")
+    put(world["vps"] / "configs" / "plans" / "known_curves.yaml", "jobs: []\n")
     subprocess.run(["git", "add", "."], cwd=world["vps"], check=True, env=world["env"])
-    subprocess.run(["git", "commit", "-qm", "week1"], cwd=world["vps"], check=True, env=world["env"])
+    subprocess.run(["git", "commit", "-qm", "known_curves"], cwd=world["vps"], check=True, env=world["env"])
     box(world, "sync")
-    assert (world["box"] / "configs" / "plans" / "week1.yaml").exists()
+    assert (world["box"] / "configs" / "plans" / "known_curves.yaml").exists()
     put(world["box"] / "configs" / "plans" / "day1.yaml", "edited on the box\n")
     assert "dirty" in box(world, "sync", ok=False).stderr
 
@@ -192,11 +192,11 @@ def test_setup_falls_back_to_a_bundle_when_the_box_cannot_clone_origin_and_sync_
     origin = subprocess.run([*box_git, "remote", "get-url", "origin"], capture_output=True, text=True, check=True)
     assert origin.stdout.strip() == f"{world['box']}.bundle"
     subprocess.run([*git, "checkout", "-qb", "feature"], check=True, env=world["env"])
-    put(world["vps"] / "configs" / "plans" / "week1.yaml", "jobs: []\n")
-    commit(world, "week1")
+    put(world["vps"] / "configs" / "plans" / "known_curves.yaml", "jobs: []\n")
+    commit(world, "known_curves")
     box(world, "sync")
     head = subprocess.run([*box_git, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, check=True)
-    assert head.stdout.strip() == "feature" and (world["box"] / "configs" / "plans" / "week1.yaml").exists()
+    assert head.stdout.strip() == "feature" and (world["box"] / "configs" / "plans" / "known_curves.yaml").exists()
 
 
 def test_run_starts_a_one_off_job_with_the_box_env(world):

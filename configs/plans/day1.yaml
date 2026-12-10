@@ -1,14 +1,15 @@
-# Phase 1 (docs/PIPELINE.md, "Phases"); Gemma's sanity and cache check run here, its Gate B in day1_gemma.yaml.
-# W1 day 1 on the H200 (docs/RUNBOOK.md, "Day 1"): sanity on every session model, the cache check on both big
+# Phase 1 (docs/PIPELINE.md, "Phases"); Gemma's sanity and cache check run here, its Gate B in gate_b_gemma.yaml.
+# Session 1, day 1 on the H200 (docs/RUNBOOK.md, "Day 1"): sanity on every session model, the cache check on both big
 # models, Gate B (exp03, frozen spec) on Qwen3.6-27B, and the day-1 quick jobs (explore e2-e4, e5 confidence), side by
-# side, unattended. Gemma's Gate B runs only if Qwen's misses branch 1 (configs/plans/day1_gemma.yaml); the e5 refusal
-# look is an optional phase-2 job (a comment in rung2.yaml).
+# side, unattended. Gemma's Gate B runs only if Qwen's misses branch 1 (configs/plans/gate_b_gemma.yaml); the e5 refusal
+# look is an optional phase-2 job (a comment in refusal.yaml).
 #   bash scripts/box.sh lanes configs/plans/day1.yaml   Vast, from the VPS (the path: docs/RUNBOOK.md)
 #   make day1                                           RunPod: setup, then this plan in tmux (RUNBOOK appendix)
 # Each lane runs its earliest-listed ready job; a model's jobs wait for its download and its sanity run, exp12 jobs
 # (e4) for the cache check, and a job that names another's run in its params waits for it (curveline.lanes).
 # Big lane order: every Qwen3.6-27B job, then Gemma-4-31B-it's sanity and cache check (one model swap).
-session: session1   # configs/prefetch.txt: 0.8B and the guard first, then Qwen3.6-27B, Gemma-4-31B-it, the controls
+session: session1   # the download set every H200 session uses (configs/prefetch.txt), not session 1: 0.8B and the
+                    # guard first, then Qwen3.6-27B, Gemma-4-31B-it, the controls
 headroom_gb: 6
 jobs:
   - jobs/exp00_sanity/qwen35_08b.yaml       # small lane: starts a few minutes after setup

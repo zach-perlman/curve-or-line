@@ -1,9 +1,10 @@
 # Phase 2 (docs/PIPELINE.md, "Phases").
-# W3 (session 4b): the pre-registered lists confirm, then its analysis (its positive control: the Gemma-2-9B
-# line-position run from week1.yaml, descriptive and optional for the preflight).
+# Session 6, lists, after Gate C (docs/RUNBOOK.md, "Session 6"): the pre-registered lists confirm, then its analysis
+# (its positive control: the Gemma-2-9B line-position run from known_curves.yaml, descriptive and optional for the
+# preflight).
 #   make lanes PLAN=configs/plans/lists_confirm.yaml
 session: session1
 headroom_gb: 6
 jobs:
   - jobs/exp12_steer/lists_qwen36_confirm.yaml
-  - jobs/exp13_analyze/lists_qwen36_pilot.yaml
+  - jobs/exp13_analyze/lists_qwen36_confirm.yaml

@@ -1,10 +1,10 @@
-id: analyze_confidence_qwen36_pilot
+id: analyze_confidence_gemma4_31b_it_confirm
 exp: exp13_analyze
-model: qwen3.6-27b
+model: gemma-4-31b-it
 confirmatory: true
 gpu_gb: 0
 question: >-
-  At each held-out level (bins 1 and 4 (every third interior bin)) of measured confidence: quantile bins of agreement among committed answers over 20 of 40 samples under one fixed prompt (the other 20 score the level) in Qwen3.6-27B, does one direction set the level (the dial: the line brings the rows of every source bin to that level's behaviour on average, within its margin, at full strength, lambda 1; and at the damage matched to the prompting arm, does steering beat prompting?), and where it does not, why: does following the curve win, is the level switch-like, or is the edit too weak at that damage?
+  At each held-out level (bins 1 and 4 (every third interior bin)) of measured confidence: quantile bins of agreement among committed answers over 20 of 40 samples under one fixed prompt (the other 20 score the level) in Gemma-4-31B-it, does one direction set the level (the dial: the line brings the rows of every source bin to that level's behaviour on average, within its margin, at full strength, lambda 1; and at the damage matched to the prompting arm, does steering beat prompting?), and where it does not, why: does following the curve win, is the level switch-like, or is the edit too weak at that damage?
 why_it_matters: >-
   The rung's headline is the dial: whether one residual direction sets confidence to an in-between level it was not fitted on, from every training bin it starts at. The line-vs-curve verdicts, behind pre-checks that rule out vacuous outcomes (an edit too local, no in-between target, a blind metric, no level-specific steering, both arms missing the target), are read as the explanation of a miss.
 hypotheses:
@@ -58,8 +58,8 @@ decision_rule: >-
   (upper 90% bound of affine - oracle below the margin, else "both miss the target"); "curve better" also needs the
   patch test's sufficiency (scored by the population bias; else "curve better (off-line part not sufficient)"). Sanity
   check per budget: if the shuffled curve does not do worse than the curve (lower 95% bound of curve_shuffled - curve
-  above 0; PROPOSED), that budget's results become "invalid: shuffled curve not worse". First-token proxy (p_abstain;
-  A7): when the steer run's sampled check finds the proxy uncalibrated, the sampled rates re-decide the result verdicts
+  above 0; PROPOSED), that budget's results become "invalid: shuffled curve not worse". First-token proxy
+  (p_abstain): when the steer run's sampled check finds the proxy uncalibrated, the sampled rates re-decide the result verdicts
   of the primary pair at the primary budget behind every gate above (a gate's own verdict stands), on the damage axis
   the check was read on only (exp12 reads it at the primary, collateral axis's anchor); the task axis reads "undetermined: sampled check not run on this axis", and the
   combined verdict is then the collateral axis's, noted "task axis not sampled"; a required check that is missing or failed reads "undetermined: sampled check missing". The
@@ -93,12 +93,12 @@ sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
-  affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported; frozen from steer_confidence_qwen36_pick
+  affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported; frozen from steer_confidence_gemma4_31b_it_pick
 pilot_history: []
 deviations: []
 params:
-  steer: results/exp12_steer/*_steer_confidence_qwen36_confirm
-  positive_control: {source: months, run: results/exp01_known_curves/*_known_curves_qwen36}  # Gate A's months; descriptive
+  steer: results/exp12_steer/*_steer_confidence_gemma4_31b_it_confirm
+  positive_control: {source: months, run: results/exp01_known_curves/*_known_curves_gemma4_31b_it}  # Gate A's months; descriptive
   kl_axis: task  # only the positive control's axis and the anchor of a steer run without anchor_kl_axes; damage axes: params.axes (default collateral, task)
   primary_budget: anchor
   family: [[affine_vs_curve, anchor]]  # accepted and unused (no Holm in this run); exp14's Holm across rungs and models is the correction

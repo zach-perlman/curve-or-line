@@ -208,7 +208,7 @@ def test_cli(repo, monkeypatch):
 def test_sesoi_keys_are_checked_at_load(tmp_path):
     """A misspelt SESOI must fail at load, not in exp13 after the GPU runs."""
     raw = yaml.safe_load(
-        (Path(__file__).resolve().parents[1] / "jobs/exp13_analyze/budget_qwen36_pilot.yaml").read_text()
+        (Path(__file__).resolve().parents[1] / "jobs/exp13_analyze/budget_qwen36_confirm.yaml").read_text()
     )
     for bad in ({"pts": 10}, {"points": 10, "levels": 1}):
         path = tmp_path / "x.yaml"

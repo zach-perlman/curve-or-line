@@ -1,0 +1,10 @@
+# Phase 2 (docs/PIPELINE.md, "Phases").
+# Session 5, refusal, after the hand labels and Gate C (docs/RUNBOOK.md, "Session 5"): the labels-only step, the
+# pre-registered refusal confirm (its sampled check scores with the guard), then its analysis.
+#   make lanes PLAN=configs/plans/refusal_confirm.yaml
+session: session1
+headroom_gb: 6
+jobs:
+  - jobs/exp08_refusal_gate/labels_qwen36.yaml               # cpu lane: guard_accuracy.json from the filled sheet, no GPU
+  - {job: jobs/exp12_steer/refusal_qwen36_confirm.yaml, needs: [qwen3guard-gen-0.6b]}   # sampled check: the guard
+  - jobs/exp13_analyze/refusal_qwen36_confirm.yaml

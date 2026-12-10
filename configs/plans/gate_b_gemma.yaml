@@ -1,0 +1,16 @@
+# Phase 1 if it runs in session 1, else phase 2 (docs/PIPELINE.md, "Phases").
+# Gate B on Gemma-4-31B-it. In session 1 (day 1) run it only if Qwen's Gate B misses branch 1 (its recommended_primary
+# is not a stated-cue p_call, p_check or p_check_compete: pipeline.gate_b_branch 0). Then Gemma-4-31B-it could still
+# come earlier in exp03's order and lead budgets; if Qwen hits branch 1, Gemma can at best tie and Qwen leads (a tie
+# keeps Qwen3.6-27B).
+#   bash scripts/box.sh lanes configs/plans/gate_b_gemma.yaml   after day1.yaml has finished (one runner per tree)
+# If it did not run in session 1, it still must run before the Gemma budget pilot (its readout_from) and exp14 (Gate
+# D): it is merged into session 7, the Gemma replication (docs/RUNBOOK.md, "Session 7"), which then waits for it;
+# --skip-done skips it there when session 1 already ran it:
+#   bash scripts/box.sh lanes configs/plans/gate_b_gemma.yaml configs/plans/replication.yaml \
+#     configs/plans/budget_pilot_gemma4_31b_it.yaml -- --skip-done
+# Gemma's sanity run and cache check ran in session 1 (day1.yaml); restore them onto a fresh box first (box.sh restore).
+session: session1
+headroom_gb: 6
+jobs:
+  - jobs/exp03_budget_gate/gemma4_31b_it.yaml   # Gate B on Gemma-4-31B-it (frozen spec): with Qwen's, picks the lead

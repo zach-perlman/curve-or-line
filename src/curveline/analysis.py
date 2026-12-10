@@ -787,7 +787,7 @@ def sensitivity(m: dict[str, dict], *, n_boot: int, seed: int) -> dict[str, Any]
 
 
 def hits_target(m: dict[str, dict], arm: str, bound: str, sesoi: float, *, n_boot: int, seed: int) -> dict[str, Any]:
-    """Does the line hit the target (A5)? Non-inferiority of `arm` to the bound: the upper 95% (one-sided) bound of
+    """Does the line hit the target? Non-inferiority of `arm` to the bound: the upper 95% (one-sided) bound of
     mean(arm error - bound error) below the margin. "line enough" without it means both arms miss alike."""
     if bound not in m or arm not in m:
         return {"ok": None, "note": f"no {bound} arm"}

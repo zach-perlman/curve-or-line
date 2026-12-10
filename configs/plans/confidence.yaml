@@ -1,0 +1,19 @@
+# Phase 1 (docs/PIPELINE.md, "Phases").
+# Session 4, confidence (docs/RUNBOOK.md, "Session 4"): confidence on natural variation through the layer pick, the raw
+# example page, and the context ladder that gives the prompting arm its rungs. Then write the confidence confirm spec
+# from its TEMPLATE (layer from the pick; prompt_rungs come from the pick), commit, and run
+# configs/plans/confidence_confirm.yaml.
+#   make lanes PLAN=configs/plans/confidence.yaml
+session: session1
+headroom_gb: 6
+jobs:
+  # big lane, in order: vLLM measurement, the harvests that bin by it, the ladder while the geometry runs on the CPU,
+  # then the pick (it resolves its prompting arm's rungs from its ladder run, and waits for it)
+  - jobs/exp02_examples/confidence_qwen36.yaml               # raw confidence examples first
+  - jobs/exp07_confidence_gate/measure_qwen36.yaml
+  - jobs/exp10_harvest/confidence_qwen36_pilot.yaml           # levels from the measurement: waits for it
+  - jobs/exp10_harvest/confidence_commit_qwen36_pilot.yaml    # answers_from the measurement
+  - jobs/exp11_geometry/confidence_qwen36_pilot.yaml          # cpu lane
+  - jobs/exp11_geometry/confidence_commit_qwen36_pilot.yaml   # cpu lane
+  - jobs/exp07_confidence_gate/qwen36.yaml                    # context ladder: the pick's prompt_rungs
+  - jobs/exp12_steer/confidence_qwen36_pick.yaml

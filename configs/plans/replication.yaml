@@ -1,11 +1,12 @@
 # Phase 2 (docs/PIPELINE.md, "Phases").
-# W5 (docs/RUNBOOK.md, session 6a): lists, confidence and refusal on Gemma-4-31B-it through the layer picks, its two
-# prompt ladders and its months control. Run it merged with the REPLICA model's budget pilot:
+# Session 7, Gemma replication (docs/RUNBOOK.md, "Session 7"): lists, confidence and refusal on Gemma-4-31B-it
+# through the layer picks, its two prompt ladders and its months control. Run it merged with the REPLICA model's budget
+# pilot:
 #   make lanes PLAN="configs/plans/replication.yaml configs/plans/budget_pilot_gemma4_31b_it.yaml"   (Qwen led)
 #   make lanes PLAN="configs/plans/replication.yaml configs/plans/budget_pilot_qwen36.yaml"          (Gemma led)
-# Then write the confirm specs from their TEMPLATEs (prompt_rungs: the picks froze them from Gemma's own ladders), commit, and run
-# replication_confirm.yaml merged with the replica's budget confirm (it ends with exp14: Holm, Gate D).
-# The cache checks ran on day 1 (cache/check_cache_*.json); the preflight refuses exp12 jobs without them.
+# Then write the confirm specs from their TEMPLATEs (prompt_rungs: the picks froze them from Gemma's own ladders),
+# commit, and run replication_confirm.yaml merged with the replica's budget confirm (it ends with exp14: Holm, Gate D).
+# The cache checks ran in session 1 (cache/check_cache_*.json); the preflight refuses exp12 jobs without them.
 session: session1
 headroom_gb: 6
 jobs:

@@ -144,7 +144,7 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert all(v is None or -1 <= v <= 1 for v in rw["cos"].values()) and rw["chance_sd"] > 0
     template = bjob("exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml", pick=str(pk))
     assert template.params["layer"] is None and template.params["stage"] == "confirm"
-    steer_glob = load_spec(ROOT / "jobs" / "exp13_analyze" / "budget_qwen36_pilot.yaml").params["steer"]
+    steer_glob = load_spec(ROOT / "jobs" / "exp13_analyze" / "budget_qwen36_confirm.yaml").params["steer"]
     assert steer_glob.endswith(f"*_{template.id}")  # exp13 reads what the documented confirm spec writes
     assert template.params["n_eval"] is None  # the confirm's size comes from the pick
     confirm = template.model_copy(
@@ -220,7 +220,7 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
         assert len(v["valid_calls"]) == len(gen["episode_rows"]) and all(
             0 <= x <= y for x, y in zip(v["valid_calls"], v["calls"], strict=True))  # fmt: skip
     assert cs["crosstalk"] is None and not (c / "crosstalk.json").exists()  # confidence only
-    a = run(bjob("exp13_analyze/budget_qwen36_pilot.yaml", steer=str(c)), tmp_path / "a")
+    a = run(bjob("exp13_analyze/budget_qwen36_confirm.yaml", steer=str(c)), tmp_path / "a")
     s = io.read_json(a / "summary.json")
     assert list(s)[:2] == ["dial", "explanation"]  # the dial leads, the line-vs-curve verdicts explain
     assert {"hits_target", "vs_prompting", "vs_oracle", "answer"} <= set(s["dial"]) and s["dial"]["budget"] == "anchor"
@@ -268,7 +268,7 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     cs2 = io.read_json(c2 / "summary.json")
     assert cs2["discreteness"]["status"] == "error" and "MemoryError" in cs2["discreteness"]["error"]
     assert "error" in io.read_json(c2 / "discreteness.json") and cs2["arms"] == cs["arms"]
-    a2 = run(bjob("exp13_analyze/budget_qwen36_pilot.yaml", steer=str(c2)), tmp_path / "a2")
+    a2 = run(bjob("exp13_analyze/budget_qwen36_confirm.yaml", steer=str(c2)), tmp_path / "a2")
     assert (a2 / "explorer.html").exists()
 
 
@@ -677,7 +677,7 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     text = (c / "crosstalk.json").read_text()  # ids and numbers only: no prompt text, no completion
     assert not any(r["prompt"] in text for r in refusal.load_xstest(FIX / "xstest_mini.csv"))
     assert cs["steered_generation"] is None and cs["crosstalk"]["alpha"] == cross["alpha"]
-    a = run(job("exp13_analyze/confidence_qwen36_pilot.yaml", steer=str(c)), tmp_path / "a")
+    a = run(job("exp13_analyze/confidence_qwen36_confirm.yaml", steer=str(c)), tmp_path / "a")
     s = io.read_json(a / "summary.json")
     assert s["primary_budget"] == "anchor" and "anchor" in s["budgets"]
     arms = s["heldout"]["by_budget"]["anchor"]["arms"]
@@ -820,7 +820,7 @@ def test_gate_b_none_stops_steering_but_not_the_harvest(tmp_path, fake_models, m
     monkeypatch.setattr(models, "load", lambda *a, **k: pytest.fail("the model loaded before the checks"))
     for path, inp in (
         ("exp12_steer/budget_qwen36_pick.yaml", "harvest"),
-        ("exp13_analyze/budget_qwen36_pilot.yaml", "steer"),
+        ("exp13_analyze/budget_qwen36_confirm.yaml", "steer"),
     ):
         with pytest.raises(ValueError, match="recommended no budget readout"):
             script(load_spec(ROOT / "jobs" / path).exp).main(job(path, readout_from=gb, **{inp: str(h)}), tmp_path)
@@ -834,7 +834,7 @@ def test_countdown_rungs_take_line_position_as_their_positive_control():
         if path.name.startswith(("budget_", "lists_")):
             assert pc == {"source": "linepos", "run": "results/exp01_known_curves/*_known_curves_gemma2_9b"}, path
         else:
-            model = path.stem.split("_", 1)[1].removesuffix("_pilot")
+            model = path.stem.split("_", 1)[1].removesuffix("_confirm")
             assert pc == {"source": "months", "run": f"results/exp01_known_curves/*_known_curves_{model}"}, path
     gemma2 = load_spec(ROOT / "jobs" / "exp01_known_curves" / "gemma2_9b.yaml")
     assert gemma2.id == "known_curves_gemma2_9b" and "linepos" in gemma2.params["tasks"]
@@ -844,7 +844,7 @@ def test_countdown_rungs_take_line_position_as_their_positive_control():
 def test_steering_and_analysis_refuse_several_seeds(tmp_path, monkeypatch):
     """A spec listing several seeds for exp12 or exp13 raises before any work, not run on spec.seeds[0] silently."""
     monkeypatch.setattr(models, "load", lambda *a, **k: pytest.fail("the model loaded before the check"))
-    for path in ("exp12_steer/budget_qwen36_pick.yaml", "exp13_analyze/budget_qwen36_pilot.yaml"):
+    for path in ("exp12_steer/budget_qwen36_pick.yaml", "exp13_analyze/budget_qwen36_confirm.yaml"):
         spec = job(path).model_copy(update={"seeds": [0, 1]})
         with pytest.raises(ValueError, match="one seed per job"):
             script(spec.exp).main(spec, tmp_path)

@@ -1,4 +1,4 @@
-# exp02 raw examples, confidence task, primary model (Plan, Artifacts: a raw-example page per dataset first).
+# exp02 raw examples, confidence task, primary model: a raw-example page per dataset.
 id: examples_confidence_qwen36
 exp: exp02_examples
 model: qwen3.6-27b
