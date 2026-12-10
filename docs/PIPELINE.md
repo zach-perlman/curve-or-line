@@ -181,13 +181,16 @@ Not arms, but in every confirm: the patch test (gates "curve better"), discreten
 (leave-one-level-out, descriptive) and the sampled check.
 
 ## Phases
-- **Phase 1: budgets and confidence on Qwen3.6-27B.** `dryrun.yaml`; `day1.yaml` (sanity, cache checks, Qwen's Gate
-  B; `day1_gemma.yaml` too if Qwen's Gate B misses branch 1); the day-1 checks; explore sessions; `week1.yaml` +
-  `budget_pilot_qwen36.yaml`; `budget_confirm_qwen36.yaml`; the confidence jobs of `rung2*.yaml`.
-- **Phase 2: the rest.** Lists (`lists*.yaml`); refusal (the refusal jobs of `rung2*.yaml`, hand labels); the Gemma
-  replication (`day1_gemma.yaml` if not run on day 1, `replication*.yaml`, `budget_*_gemma4_31b_it.yaml`); exp14 and
-  Gate D. Length and ABC stay parked.
-- If Gate B makes Gemma the budget lead, the two budget chains swap phases. Each plan's first line names its phase.
+- **Phase 1: budgets and confidence on Qwen3.6-27B.** The dry run (`dryrun.yaml`, a cheap GPU); session 1, day 1
+  (`day1.yaml`: sanity, cache checks, Qwen's Gate B, the quick jobs; `gate_b_gemma.yaml` too if Qwen's Gate B misses
+  branch 1; then the day-1 checks); explore sessions; session 2, budget pilot (`known_curves.yaml` +
+  `budget_pilot_qwen36.yaml`); session 3, budget confirm (`budget_confirm_qwen36.yaml`); session 4, confidence
+  (`confidence.yaml`, `confidence_confirm.yaml`).
+- **Phase 2: the rest.** Session 5, refusal (`refusal.yaml`, hand labels, `refusal_confirm.yaml`); session 6, lists
+  (`lists.yaml`, `lists_confirm.yaml`); session 7, Gemma replication (`gate_b_gemma.yaml` if session 1 did not run it,
+  `replication*.yaml`, `budget_*_gemma4_31b_it.yaml`), ending with exp14 and Gate D. Length and ABC stay parked.
+- Sessions are numbered in run order ([RUNBOOK](RUNBOOK.md) "Sessions at a glance"). If Gate B makes Gemma the budget
+  lead, the two budget chains swap phases. Each plan's first line names its phase, its second its session.
 
 ## Risks
 | Risk | Response |

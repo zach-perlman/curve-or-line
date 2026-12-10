@@ -1,7 +1,7 @@
 # Phase 2 (docs/PIPELINE.md, "Phases"): the Gemma replication; phase 1 if Gate B makes Gemma the lead.
-# The budget pilot on Gemma-4-31B-it through the layer pick, with its months control: W1 when Gemma leads (merged
-# with week1.yaml), W5 when it is the replica (merged with replication.yaml). Harvests and geometry always run; the
-# pick only if Gate B found a graded readout (when: gate_b; "none" marks it not_needed).
+# The budget pilot on Gemma-4-31B-it through the layer pick, with its months control: session 2 when Gemma leads
+# (merged with known_curves.yaml), session 7 when it is the replica (merged with replication.yaml). Harvests and
+# geometry always run; the pick only if Gate B found a graded readout (when: gate_b; "none" marks it not_needed).
 session: session1
 headroom_gb: 6
 jobs:

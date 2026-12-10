@@ -1,6 +1,6 @@
 # Phase 2 (docs/PIPELINE.md, "Phases").
-# W3 (docs/RUNBOOK.md, session 4a): list ends through the layer pick. Then write the lists confirm spec from its
-# TEMPLATE (layer from the pick), commit, and run configs/plans/lists_confirm.yaml.
+# Session 6, lists (docs/RUNBOOK.md, "Session 6"): list ends through the layer pick. Then write the lists confirm spec
+# from its TEMPLATE (layer from the pick), commit, and run configs/plans/lists_confirm.yaml.
 #   make lanes PLAN=configs/plans/lists.yaml
 session: session1
 headroom_gb: 6

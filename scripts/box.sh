@@ -31,8 +31,7 @@
 # BOX_RUN_JOB and BOX_RUNS (default /root/run_job.sh, /workspace/runs: what ~/bin/gpu_bootstrap.sh installs);
 # CLONE_TIMEOUT (s, default 120) for the box's clone of origin; KERNEL_WAIT (s, default 300) for a kernel to start;
 # WANDB_BIN (the wandb CLI for pull's sync; default this checkout's .venv/bin/wandb, else wandb on PATH).
-# Not scripts/gpu.sh of the sprint repo: its rsync --delete --exclude .git strips .git (run.py then refuses every
-# non-explore job) and wipes the box's results.
+# Use scripts/box.sh, not a generic rsync-based GPU script: those strip .git and delete the box's results.
 set -euo pipefail
 
 BOX="${BOX:-gpu}"

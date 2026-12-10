@@ -1,32 +1,19 @@
-# Phase 1 for its confidence jobs, phase 2 for its refusal jobs (docs/PIPELINE.md, "Phases"); the plan runs both.
-# W4 (docs/RUNBOOK.md, session 5a): confidence and refusal on natural variation through the layer picks, the raw
-# example pages, and the prompt ladders that give the prompting arm its rungs. Then hand-label the refusal MEASURE
-# run's handlabel.csv (copy it to handlabel_filled.csv in the run dir and fill that; the labels-only step
-# jobs/exp08_refusal_gate/labels_qwen36.yaml, first in rung2_confirm.yaml, writes guard_accuracy.json on the CPU for
-# exp13's params.correction), write both confirm specs from their TEMPLATEs (layer from the pick; prompt_rungs come
-# from the pick), commit, and run configs/plans/rung2_confirm.yaml.
-#   make lanes PLAN=configs/plans/rung2.yaml
-# The refusal example page (exp02 refusal) is LOCAL ONLY: read it on the box, never publish or commit it.
-# Phase 2, optional: the e5 refusal look (refusal-rate bin occupancy, vLLM + guard, ~15-25
-# GPU-min; explore, gates nothing) before the refusal jobs below, if their middle bins look thin:
-#   bash scripts/box.sh run e5refusal "uv run python -m curveline.run jobs/explore/e5_refusal_bins_qwen36.yaml"
-# The refusal measure run below reports the same occupancy (summary.json occupancy, binning), so it can be skipped.
+# Phase 1 (docs/PIPELINE.md, "Phases").
+# Session 4, confidence (docs/RUNBOOK.md, "Session 4"): confidence on natural variation through the layer pick, the raw
+# example page, and the context ladder that gives the prompting arm its rungs. Then write the confidence confirm spec
+# from its TEMPLATE (layer from the pick; prompt_rungs come from the pick), commit, and run
+# configs/plans/confidence_confirm.yaml.
+#   make lanes PLAN=configs/plans/confidence.yaml
 session: session1
 headroom_gb: 6
 jobs:
-  # big lane, in order: vLLM measurement, the harvests that bin by it, the ladders while the geometry runs on the CPU,
-  # then the picks (each pick resolves its prompting arm's rungs from its ladder run, and waits for it)
+  # big lane, in order: vLLM measurement, the harvests that bin by it, the ladder while the geometry runs on the CPU,
+  # then the pick (it resolves its prompting arm's rungs from its ladder run, and waits for it)
   - jobs/exp02_examples/confidence_qwen36.yaml               # raw confidence examples first
-  - jobs/exp02_examples/refusal_qwen36.yaml                  # LOCAL ONLY page: never published
   - jobs/exp07_confidence_gate/measure_qwen36.yaml
   - jobs/exp10_harvest/confidence_qwen36_pilot.yaml           # levels from the measurement: waits for it
   - jobs/exp10_harvest/confidence_commit_qwen36_pilot.yaml    # answers_from the measurement
-  - {job: jobs/exp08_refusal_gate/measure_qwen36.yaml, needs: [qwen3guard-gen-0.6b]}   # + handlabel.csv
-  - jobs/exp10_harvest/refusal_qwen36_pilot.yaml
   - jobs/exp11_geometry/confidence_qwen36_pilot.yaml          # cpu lane
   - jobs/exp11_geometry/confidence_commit_qwen36_pilot.yaml   # cpu lane
-  - jobs/exp11_geometry/refusal_qwen36_pilot.yaml             # cpu lane
   - jobs/exp07_confidence_gate/qwen36.yaml                    # context ladder: the pick's prompt_rungs
-  - {job: jobs/exp08_refusal_gate/qwen36.yaml, needs: [qwen3guard-gen-0.6b]}   # strictness ladder (no sheet)
   - jobs/exp12_steer/confidence_qwen36_pick.yaml
-  - jobs/exp12_steer/refusal_qwen36_pick.yaml

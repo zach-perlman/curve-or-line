@@ -1,11 +1,9 @@
-# Phase 1 for its confidence jobs, phase 2 for its refusal jobs (docs/PIPELINE.md, "Phases"); the plan runs both.
-# W4 (session 5b): the pre-registered confidence and refusal confirms (with their sampled checks), then the analyses.
-#   make lanes PLAN=configs/plans/rung2_confirm.yaml
+# Phase 1 (docs/PIPELINE.md, "Phases").
+# Session 4, confidence, after Gate C (docs/RUNBOOK.md, "Session 4"): the pre-registered confidence confirm (with its
+# sampled check), then its analysis.
+#   make lanes PLAN=configs/plans/confidence_confirm.yaml
 session: session1
 headroom_gb: 6
 jobs:
-  - jobs/exp08_refusal_gate/labels_qwen36.yaml               # cpu lane: guard_accuracy.json from the filled sheet, no GPU
   - jobs/exp12_steer/confidence_qwen36_confirm.yaml
-  - {job: jobs/exp12_steer/refusal_qwen36_confirm.yaml, needs: [qwen3guard-gen-0.6b]}   # sampled check: the guard
   - jobs/exp13_analyze/confidence_qwen36_confirm.yaml
-  - jobs/exp13_analyze/refusal_qwen36_confirm.yaml

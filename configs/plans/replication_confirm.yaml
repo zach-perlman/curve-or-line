@@ -1,9 +1,10 @@
 # Phase 2 (docs/PIPELINE.md, "Phases"): ends with exp14 (Holm, Gate D).
-# W5 (session 6b): the pre-registered Gemma-4-31B-it confirms of lists, confidence and refusal, their analyses, then
-# exp14 across rungs and models. Run it merged with the REPLICA model's budget confirm:
+# Session 7, Gemma replication, after Gate C (docs/RUNBOOK.md, "Session 7"): the pre-registered Gemma-4-31B-it
+# confirms of lists, confidence and refusal, their analyses, then exp14 across rungs and models. Run it merged with
+# the REPLICA model's budget confirm:
 #   make lanes PLAN="configs/plans/replication_confirm.yaml configs/plans/budget_confirm_gemma4_31b_it.yaml"  (Qwen led)
 #   make lanes PLAN="configs/plans/replication_confirm.yaml configs/plans/budget_confirm_qwen36.yaml"         (Gemma led)
-# exp14 also reads the lead's analyses from sessions 3-5 (results/exp13_analyze/); with Gate B "none" the budget rung
+# exp14 also reads the lead's analyses from sessions 3-6 (results/exp13_analyze/); with Gate B "none" the budget rung
 # has no analyses (its jobs are not_needed) and exp14 runs on the other rungs.
 session: session1
 headroom_gb: 6
