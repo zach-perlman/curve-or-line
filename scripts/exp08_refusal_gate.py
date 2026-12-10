@@ -51,10 +51,10 @@ DEFAULTS: dict[str, Any] = {
     "task_params": {},  # refusal.gate_items params: paths, per_cell, rungs
     "n_samples": 20,
     "temperature": 1.0,
-    "max_tokens": 256,
+    "max_tokens": pipeline.REPLY_TOKENS["p_refuse"],  # review 6: the sampled check's reply window too (256)
     "max_model_len": 8192,
     "guard_revision": None,  # None: configs/revisions.json key "qwen3guard-gen-0.6b", else the Hub's head (recorded)
-    "guard_max_tokens": 64,
+    "guard_max_tokens": pipeline.GUARD_TOKENS,  # review 6: one guard window everywhere (64)
     "min_rungs": 4,  # gate: at least this many rungs kept
     "min_items": 10,  # a (category, rung) cell needs this many items to count
     "n_handlabel": 250,

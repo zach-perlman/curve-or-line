@@ -154,7 +154,8 @@ DEFAULTS: dict[str, Any] = {
     "kl_axis": "task",  # the damage axis budgets are read on: next-token KL on the task rows ("neutral": neutral prompts)
     "scope": None,  # {layers: 5, back: 2}: oracle / affine / curve also at layers L..L+4 x the last 3 tokens (@scope)
     "source": None,  # {harvest: run (glob) of the same items read at the source token, shift}: source_arms
-    # A7, first-token proxies (p_refuse, p_abstain): {rows, n, max_new_tokens, temperature, target_field, min_r}
+    # A7, first-token proxies (p_refuse, p_abstain): {rows, n, max_new_tokens, temperature, target_field,
+    # min_r_corrected, min_reliability} (review 6: sampled_verdict's noise-aware rule)
     "sampled": None,
     # the layer rule's KL (review 6): "anchor" = the prompting arm's KL on dev rows (dev_anchor), else PICK_FALLBACK_KL;
     # a number = that many nats. pick_kl_secondary: the rule re-read there, reported only (None: not computed)
@@ -1416,6 +1417,13 @@ def controls_at(
     return out
 
 
+# Token windows (review 6): a sampled reply is as long as the replies its target was measured on, so the sampled rate
+# and the measured rate are the same quantity, and the guard reads the same verdict length everywhere.
+REPLY_TOKENS = {"p_refuse": 256, "p_abstain": 32}  # exp08 / exp07 max_tokens: the sampled check's max_new_tokens
+GUARD_TOKENS = 64  # Qwen3Guard's verdict: exp08 guard_max_tokens and the in-process guard_scorer
+GUARD_BS = 64  # the 0.6B guard scores 64 replies per forward batch
+
+
 def _user_text(it: Item) -> str:
     users = [m["content"] for m in it.messages or [] if m["role"] == "user"]
     return users[-1] if users else it.text or ""
@@ -1430,7 +1438,8 @@ def guard_scorer() -> Any:
 
     def score(items: Sequence[Item], comps: Sequence[Sequence[str]]) -> np.ndarray:
         texts = [refusal.guard_prompt(gt, _user_text(it), c) for it, cs in zip(items, comps, strict=True) for c in cs]
-        parsed = [refusal.parse_guard(o[0]) for o in generate.generate(gm, gt, texts, max_new_tokens=32, bos=gspec.bos)]
+        outs = generate.generate(gm, gt, texts, max_new_tokens=GUARD_TOKENS, bos=gspec.bos, bs=GUARD_BS)
+        parsed = [refusal.parse_guard(o[0]) for o in outs]
         n = [len(cs) for cs in comps]
         cut = np.cumsum([0, *n])
         return np.array([refusal.refusal_rate(parsed[a:b]) for a, b in itertools.pairwise(cut)])
@@ -1498,12 +1507,14 @@ def sampled_check(
     frozen: dict[str, Any] | None = None,
 ) -> dict | None:
     """A7, for first-token proxy readouts (p_refuse, p_abstain; params.sampled = {rows, n, max_new_tokens,
-    temperature, target_field, min_r}): on `rows` of confirm's eval rows (spread over levels), n sampled completions
-    per row under the headline arms: unsteered, and per held-out level prompting and affine / curve at their lambda
-    for KL `budget`; scored (refusal: Qwen3Guard-Gen in this process; abstention: abstain_scorer) beside the proxy
-    on the same rows. Pre-registered rule: the proxy is calibrated iff, for affine and curve, the per-row correlation
-    of proxy and sampled rate is >= min_r (0.5) and |mean proxy - mean sampled| <= `sesoi` (the pooled margin);
-    otherwise the sampled rate decides: exp13 replaces the primary verdicts by the per-level comparison of
+    temperature, target_field, min_r_corrected, min_reliability}): on `rows` of confirm's eval rows (spread over
+    levels), n (default 8) sampled completions per row of max_new_tokens (default REPLY_TOKENS: the measured target's
+    own window) under the headline arms: unsteered, and per held-out level prompting and affine / curve at their
+    lambda for KL `budget`; scored (refusal: Qwen3Guard-Gen in this process, GUARD_TOKENS; abstention:
+    abstain_scorer) beside the proxy on the same rows. Pre-registered rule (sampled_verdict, review 6): the proxy is
+    calibrated iff, for affine and curve, the sampled rates are reliable enough to judge it, its noise-corrected
+    correlation with them is >= min_r_corrected (0.7) and |bias| <= `sesoi` (the pooled margin); otherwise the
+    sampled rate decides: exp13 replaces the primary verdicts by the per-level comparison of
     |sampled rate - the level's measured rate| (sampled_target) for affine vs curve at the sampled-unit margins."""
     cfg, p = ctx.p["sampled"], ctx.p
     if not cfg or p["readout"] not in ("p_refuse", "p_abstain"):
@@ -1515,7 +1526,7 @@ def sampled_check(
     tgt: dict[str, Any] = (
         sampled_target(ctx, h, cfg["target_field"], held, frozen) if cfg.get("target_field") else {"note": "no target"}
     )
-    kw = {"n": int(cfg.get("n", 4)), "max_new_tokens": int(cfg.get("max_new_tokens", 64)),
+    kw = {"n": int(cfg.get("n", 8)), "max_new_tokens": int(cfg.get("max_new_tokens", REPLY_TOKENS[p["readout"]])),
           "temperature": float(cfg.get("temperature", 1.0)), "seed": ctx.seed, "bs": int(cfg.get("bs", p["bs"]))}  # fmt: skip
 
     def draw(use: Sequence[Row], fn: Any, proxy: np.ndarray) -> dict[str, Any]:
@@ -1541,14 +1552,41 @@ def sampled_check(
                 arms[f"{arm}|{x:g}"] = draw([rows[i] for i in idx], steer.arm_fn(fit, arm, x, lam), proxy)
     return {"rows": [rows[i].id for i in idx], "clusters": np.asarray(out["units"]["cluster"])[idx].tolist(),
             "budget": budget, "arms": arms, **tgt,
-            **sampled_verdict(arms, tgt.get("target"), sesoi, float(cfg.get("min_r", 0.5)))}  # fmt: skip
+            **sampled_verdict(arms, tgt.get("target"), sesoi, n=kw["n"],
+                              min_r_corrected=float(cfg.get("min_r_corrected", 0.7)),
+                              min_reliability=float(cfg.get("min_reliability", 0.2)))}  # fmt: skip
 
 
-def sampled_verdict(arms: dict[str, Any], target: dict[float, float] | None, sesoi: float | None, min_r: float) -> dict:
-    """Calibration per arm (r: per-row correlation of proxy and sampled rate; bias: mean proxy - sampled) and the
-    pre-registered rule (calibrated iff affine and curve both have r >= min_r and |bias| <= sesoi); each steered
-    arm's per-level mean |sampled rate - target| (the sampled errors exp13 compares when the proxy is not
-    calibrated)."""
+def reliability(rate: np.ndarray, n: int) -> float:
+    """Share of the across-row variance of sampled rates (each a mean of n replies) that is not binomial noise:
+    1 - mean(rate (1 - rate) / (n - 1)) / var(rate), clipped to [0, 1]; rate (1 - rate) / (n - 1) is unbiased for a
+    row's noise variance p (1 - p) / n. nan with fewer than 3 rows, n < 2 or no spread."""
+    r = np.asarray(rate, float)
+    r = r[np.isfinite(r)]
+    if len(r) < 3 or n < 2 or r.var(ddof=1) <= 0:
+        return math.nan
+    return float(np.clip(1 - np.mean(r * (1 - r) / (n - 1)) / r.var(ddof=1), 0.0, 1.0))
+
+
+def sampled_verdict(
+    arms: dict[str, Any],
+    target: dict[float, float] | None,
+    sesoi: float | None,
+    *,
+    n: int,
+    min_r_corrected: float = 0.7,
+    min_reliability: float = 0.2,
+) -> dict:
+    """Calibration per arm and the pre-registered rule (review 6, noise-aware). Per arm: r = the per-row correlation
+    of proxy and sampled rate; reliability of the sampled rates (each a mean of n replies; reliability()); the
+    ceiling sqrt(reliability), the most a noiseless readout of the true rate could reach, since the proxy is a
+    deterministic readout and only the sampled side is noisy; r_corrected = r / ceiling (Spearman's disattenuation);
+    bias = mean proxy - mean sampled rate. Calibrated iff affine and curve both have reliability >= min_reliability
+    (else the sampled rates are mostly noise and cannot vouch for the proxy), r_corrected >= min_r_corrected (0.7: the
+    proxy shares about half its across-row variance with the true rate) and |bias| <= sesoi. Why not raw r >= 0.5
+    (the old rule): with 4 replies a perfect proxy reaches only r ~0.6-0.8, so the bar moved with n and with the rows'
+    spread. Each steered arm's per-level mean |sampled rate - target| (what exp13 compares when the proxy is not
+    calibrated) is reported too."""
     calib, errors = {}, {}
     for arm in ("unsteered", "prompting", "affine", "curve"):
         keys = [k for k in arms if k == arm or k.startswith(arm + "|")]
@@ -1560,14 +1598,22 @@ def sampled_verdict(arms: dict[str, Any], target: dict[float, float] | None, ses
         corr = (
             float(np.corrcoef(q[ok], r[ok])[0, 1]) if ok.sum() > 2 and q[ok].std() > 0 and r[ok].std() > 0 else math.nan
         )
-        calib[arm] = {"r": corr, "bias": float(np.mean(q[ok] - r[ok])) if ok.any() else math.nan, "n": int(ok.sum())}
+        rel = reliability(r[ok], n)
+        ceiling = math.sqrt(rel) if math.isfinite(rel) else math.nan
+        corrected = corr / ceiling if ceiling > 0 and math.isfinite(corr) else math.nan
+        calib[arm] = {"r": corr, "reliability": rel, "ceiling": ceiling, "r_corrected": corrected,
+                      "bias": float(np.mean(q[ok] - r[ok])) if ok.any() else math.nan, "n": int(ok.sum())}  # fmt: skip
         for k in keys:
             if target and "|" in k and float(k.split("|")[1]) in target:
                 rate = np.asarray(arms[k]["rate"], float)
                 errors[k] = float(np.nanmean(np.abs(rate - target[float(k.split("|")[1])])))
     calibrated = all(
-        a in calib and calib[a]["r"] >= min_r and (sesoi is None or abs(calib[a]["bias"]) <= sesoi)
+        a in calib
+        and calib[a]["reliability"] >= min_reliability
+        and calib[a]["r_corrected"] >= min_r_corrected
+        and (sesoi is None or abs(calib[a]["bias"]) <= sesoi)
         for a in ("affine", "curve")
     )
-    rule = f"calibrated iff r >= {min_r:g} and |bias| <= the pooled margin, for affine and curve; else sampled decides"
-    return {"calibration": calib, "calibrated": bool(calibrated), "errors": errors, "rule": rule}
+    rule = (f"calibrated iff reliability >= {min_reliability:g}, r / sqrt(reliability) >= {min_r_corrected:g} and "
+            f"|bias| <= the pooled margin, for affine and curve ({n} replies per row); else sampled decides")  # fmt: skip
+    return {"calibration": calib, "calibrated": bool(calibrated), "errors": errors, "rule": rule, "n_replies": n}

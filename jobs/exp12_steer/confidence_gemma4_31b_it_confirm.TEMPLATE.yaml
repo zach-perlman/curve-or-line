@@ -27,7 +27,7 @@ controls:
   - the patch test - sufficiency (gating) on every eval row - affine + off-line swap vs affine alone, against norm-matched random steps inside and outside the top PCs; floor = half the pooled margin (PROPOSED); necessity (descriptive) on held-out-level test rows, the real target prompts
   - QA top-1 accuracy (100 held-out prompts) and KL on neutral prompts beside the task KL
   - Spokes-style discreteness on dev rows in the model's dtype (arc-length grid, span form, Hellinger over the readout's labels + other, random-orthogonal control, occupancy; pre-registered "discrete-like" criterion with PROPOSED thresholds (a sensitivity minimum near >= 75% of the interior knots, contrast >= 2 and >= 2x the random control, occupancy RMS < 0.5 of the knot spacing); reported beside the curve verdicts, never gating)
-  - "sampled check (A7, first-token proxy) - 100 rows x 4 completions under unsteered, prompting, affine and curve at the primary budget, scored as abstentions; calibrated iff r >= 0.5 and |bias| <= the pooled margin for affine and curve, else the sampled rate decides (exp13)"
+  - "sampled check (A7, first-token proxy) - 100 rows x 8 completions of 32 tokens (the measured target's window) under unsteered, prompting, affine and curve at the primary budget, scored as abstentions; calibrated iff, for affine and curve, the sampled rates' reliability (1 - binomial noise variance / their variance over rows) is >= 0.2, r / sqrt(reliability) >= 0.7 (the correlation over its noise ceiling) and |bias| <= the pooled margin, else the sampled rate decides (exp13)"
 n:
   test_rows: "from the pick (chosen_layer.json n_eval)"
   lambdas: 10
@@ -62,7 +62,9 @@ params:
   cluster: template
   strata: meta.source
   discreteness: {rows: 16, per_step: 4, n_random: 1}
-  sampled: {rows: 100, bs: 32, n: 4, max_new_tokens: 64, temperature: 1.0, target_field: meta.abstain_rate_score, min_r: 0.5}  # A7: sampled check of the first-token proxy at the primary budget; min_r PROPOSED
+  # A7: sampled check of the first-token proxy at the primary budget (review 6: 8 replies of the target's own window,
+  # 32 tokens = the measure run's max_tokens; noise-aware rule, pipeline.sampled_verdict; thresholds PROPOSED)
+  sampled: {rows: 100, bs: 32, n: 8, max_new_tokens: 32, temperature: 1.0, target_field: meta.abstain_rate_score, min_r_corrected: 0.7, min_reliability: 0.2}
   smoke_params: {sampled: {rows: 4, n: 2, max_new_tokens: 4}}
   n_examples: 8
   n_boot: 10000

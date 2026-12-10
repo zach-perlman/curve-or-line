@@ -1046,9 +1046,56 @@ def test_an_uncalibrated_proxy_hands_the_verdict_to_the_sampled_rate():
         assert s["missing"] and c["verdict"] == analysis.SAMPLED_MISSING and c["proxy_verdict"] == "line enough"
         assert a["by_budget"]["b"]["per_level"]["1"]["affine_vs_curve"]["verdict"] == analysis.SAMPLED_MISSING
         assert not a["holm"][0]["line_enough"] and a["holm"][0]["verdict"] == analysis.SAMPLED_MISSING
-    v = pipeline.sampled_verdict(_sampled(0.3, 0.8, False)["arms"], {1.0: 0.8}, 0.1, 0.5)
+    v = pipeline.sampled_verdict(_sampled(0.3, 0.8, False)["arms"], {1.0: 0.8}, 0.1, n=8)
     assert not v["calibrated"] and math.isnan(v["calibration"]["affine"]["r"])  # a constant proxy has no correlation
     assert v["errors"]["affine|1"] == pytest.approx(0.5, abs=0.05) and v["errors"]["curve|1"] < 0.1
+
+
+def _replies(p: np.ndarray, n: int, seed: int) -> np.ndarray:
+    return np.random.default_rng(seed).binomial(n, p) / n
+
+
+def test_sampled_verdict_compares_r_with_its_noise_ceiling():
+    """Review 6: with 8 replies per row a perfect proxy (the true rate) correlates with the sampled rate well below 1,
+    so the rule divides r by its ceiling sqrt(reliability) (binomial noise vs the spread over rows) and needs 0.7; a
+    proxy unrelated to the rate fails, and sampled rates that are mostly noise cannot vouch for any proxy."""
+    rng = np.random.default_rng(0)
+    p = rng.uniform(0.05, 0.95, 200)
+    assert pipeline.reliability(np.full(10, 0.5), 8) != pipeline.reliability(np.full(10, 0.5), 8)  # no spread: nan
+    rel = pipeline.reliability(_replies(p, 8, 1), 8)
+    assert rel == pytest.approx(np.var(p) / (np.var(p) + np.mean(p * (1 - p)) / 8), abs=0.06)
+
+    def verdict(proxy: np.ndarray, true: np.ndarray, seed: int) -> dict:
+        arms = {f"{a}|1": {"rate": _replies(true, 8, seed + k).tolist(), "proxy": proxy.tolist()}
+                for k, a in enumerate(("affine", "curve"))}  # fmt: skip
+        return pipeline.sampled_verdict(arms, None, 0.2, n=8)
+
+    good = verdict(p, p, 2)
+    c = good["calibration"]["affine"]
+    assert good["calibrated"] and c["r"] < c["r_corrected"] and c["r_corrected"] == pytest.approx(1.0, abs=0.1)
+    assert c["ceiling"] == pytest.approx(math.sqrt(c["reliability"])) and good["n_replies"] == 8
+    assert not verdict(rng.permutation(p), p, 3)["calibrated"]  # unrelated proxy
+    flat = np.full(200, 0.5) + rng.normal(0, 0.01, 200)  # true rates barely differ: the spread is all noise
+    noisy = verdict(flat, flat, 4)
+    assert not noisy["calibrated"] and noisy["calibration"]["affine"]["reliability"] < 0.2
+
+
+def test_reply_and_guard_windows_match_the_measured_targets_everywhere():
+    """Review 6: one reply window per readout (the measure run's max_tokens) and one guard window, in code and specs."""
+    from curveline.run import load_spec
+
+    jobs = Path(__file__).parent.parent / "jobs"
+    assert pipeline.REPLY_TOKENS == {"p_refuse": 256, "p_abstain": 32} and pipeline.GUARD_TOKENS == 64
+    for model in ("qwen36", "gemma4_31b_it"):
+        for exp, name, readout in (("exp08_refusal_gate", "refusal", "p_refuse"),
+                                   ("exp07_confidence_gate", "confidence", "p_abstain")):  # fmt: skip
+            for spec in (f"measure_{model}", model):
+                prm = load_spec(jobs / exp / f"{spec}.yaml").params
+                assert prm["max_tokens"] == pipeline.REPLY_TOKENS[readout], spec
+                assert prm.get("guard_max_tokens", pipeline.GUARD_TOKENS) == pipeline.GUARD_TOKENS, spec
+            sampled = load_spec(jobs / "exp12_steer" / f"{name}_{model}_confirm.TEMPLATE.yaml").params["sampled"]
+            assert sampled["max_new_tokens"] == pipeline.REPLY_TOKENS[readout] and sampled["n"] == 8
+            assert {"min_r_corrected", "min_reliability"} <= set(sampled) and "min_r" not in sampled
 
 
 def test_scope_edits_start_back_or_at_and_cover_their_span():

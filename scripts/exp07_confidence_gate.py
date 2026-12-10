@@ -27,7 +27,7 @@ DEFAULTS: dict[str, Any] = {
     "task_params": {},  # confidence.gate_items params: paths, n_per_source, rungs
     "n_samples": 20,  # the measure specs draw 40: 20 bin each item, the other 20 score it (review 6)
     "temperature": 1.0,
-    "max_tokens": 32,
+    "max_tokens": pipeline.REPLY_TOKENS["p_abstain"],  # review 6: the sampled check's reply window too (32)
     "max_model_len": 8192,
     "confident": 0.8,  # agreement at or above this counts as confident
     "min_rungs": 5,  # gate: at least this many rungs kept
