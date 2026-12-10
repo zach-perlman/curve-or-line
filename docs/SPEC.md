@@ -164,8 +164,10 @@ class Fit:                     # everything the arms need, fitted on training it
     # pca = the curve's span: row 0 is u itself, then the top k-1 PCs of the centroids with u projected out, so the
     # curve's span contains the line's direction (curve ⊇ line) and the two differ only off u
 def fit(acts: np.ndarray, levels: np.ndarray, *, k_pca: int, ref_mask=None) -> Fit
-    # k_pca: frozen by the pick (pipeline.curve_k: 1 + the off-line PCs above the largest split-half noise
-    # eigenvalue on dev rows, geometry.offline_rank; at most k_max)
+    # k_pca: frozen by the pick (pipeline.curve_k / span_k on the dev training-level rows): k = 1 + n, n = the number
+    # of off-line PCs kept, clipped to 1..k_max - 1. geometry.offline_rank keeps an off-line PC (an eigenvalue of the
+    # centred level centroids with u projected out; at most L - 2 of them) when its eigenvalue exceeds the 95th
+    # percentile, over 50 split-half noise draws, of the LARGEST split-half noise eigenvalue (u projected out too)
 def target(fit: Fit, point: str, level: float, rng=None) -> np.ndarray   # target points (POINTS)
     # curve: mean + span coordinates [step(level), natural spline of the off-line coordinates] @ pca (the u
     #   coordinate uses the same PCHIP step as affine, so curve and affine agree on u at every level; beyond the
@@ -312,9 +314,10 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
 - Refusal: pilot a ~7-rung strictness ladder, keep rungs monotone within category; borderline/over-refusal data only,
   no CBRN/weapons; completions stay local; no refusal-lowering vectors published. Scorer Qwen3Guard-Gen-0.6B.
 - Arms (review 3, 5 Dec): the HEADLINE is affine vs curve in ONE edit form, both ACE projections from the same
-  reference (affine: the u-coordinate; curve: the span [u, off-line centroid PCs], k by the noise rule on dev rows;
-  at least one off-line PC, so with none above noise the pick records k_forced and exp13 shows it; the rule failing
-  raises outside smoke runs).
+  reference (affine: the u-coordinate; curve: the span [u, off-line centroid PCs], k by the noise rule on dev rows:
+  the off-line PCs whose eigenvalue exceeds the 95th percentile, over 50 split-half draws, of the largest split-half
+  noise eigenvalue (geometry.offline_rank; review 6 wording); at least one off-line PC, so with none above noise the
+  pick records k_forced and exp13 shows it; the rule failing raises outside smoke runs).
   Bounds and checks of the curve, in its form: oracle (ceiling), oracle_shift (full-space ceiling), snap (the
   neighbour chosen on dev rows by the pick), chord, curve_shuffled (negative). Controls: random (the median
   direction by mean error of 10 directions, each affine's edit along a random unit direction with the same reference
