@@ -1369,7 +1369,7 @@ def sample_completions(
     bs: int = 8,
 ) -> list[list[str]]:
     """n sampled completions per row with edit `fn` at `layer` from each row's read position on, generated tokens
-    included (None: unsteered): the sampled check of a first-token proxy readout (A7). `fn` may be one edit per row
+    included (None: unsteered): the sampled check of a first-token proxy readout. `fn` may be one edit per row
     (cross-fitted edits: rows sharing an edit object are edited in one call)."""
     from curveline import generate
 

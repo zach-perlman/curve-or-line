@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Drive a rented Vast.ai GPU box from the VPS (run from the VPS checkout; the box is the `gpu` ssh alias that
-# ~/bin/set-gpu HOST PORT writes, after which /root/run_job.sh exists on the box).
+# infra/set-gpu HOST PORT writes, after which /root/run_job.sh exists on the box).
 #   bash scripts/box.sh setup [SESSION]        clone the repo to /workspace/curve-or-line (if absent; this branch as a
 #                                              git bundle when origin is not a URL or the box cannot clone it), write
 #                                              its .env (HF_TOKEN and WANDB_API_KEY from ~/.env only, and
@@ -28,7 +28,7 @@
 #   bash scripts/box.sh pins                   the box's configs/revisions.json (written by `make pin` there) into
 #                                              this checkout, then shows the diff; you commit it
 # Env: BOX (ssh host, default gpu), BOX_DIR (default /workspace/curve-or-line), LINES (status tail, default 40);
-# BOX_RUN_JOB and BOX_RUNS (default /root/run_job.sh, /workspace/runs: what ~/bin/gpu_bootstrap.sh installs);
+# BOX_RUN_JOB and BOX_RUNS (default /root/run_job.sh, /workspace/runs: what infra/gpu_bootstrap.sh installs);
 # CLONE_TIMEOUT (s, default 120) for the box's clone of origin; KERNEL_WAIT (s, default 300) for a kernel to start;
 # WANDB_BIN (the wandb CLI for pull's sync; default this checkout's .venv/bin/wandb, else wandb on PATH).
 # Use scripts/box.sh, not a generic rsync-based GPU script: those strip .git and delete the box's results.
@@ -55,7 +55,7 @@ usage() { awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "${BA
 BOX_ENV='export PATH="$HOME/.local/bin:$PATH"; set -a; [ -f .env ] && . ./.env; set +a; export WANDB_MODE=offline; '
 
 need_bootstrap() {
-  on_box test -x "$(q "$BOX_RUN_JOB")" || die "$BOX has no $BOX_RUN_JOB: run ~/bin/set-gpu HOST PORT first"
+  on_box test -x "$(q "$BOX_RUN_JOB")" || die "$BOX has no $BOX_RUN_JOB: run bash infra/set-gpu HOST PORT first"
 }
 
 branch() {

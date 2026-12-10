@@ -2240,7 +2240,7 @@ CONTROL_SOURCES = ("months", "linepos")  # exp13 params.positive_control.source:
 def controls_at(
     gate_dir: Path | None, budget: float, axis: str, *, source: str = "months", n_boot: int = 2000, seed: int = 0
 ) -> dict:
-    """The positive controls of an exp01 run read at a rung's own primary budget (B3): each task's affine vs curve
+    """The positive controls of an exp01 run read at a rung's own primary budget: each task's affine vs curve
     (pooled over its held-out levels, with its own margins and gates) re-read from its frontier at KL = `budget` on the
     `axis` rows, plus the planted arc's geometry verdict. passed = the `source` task reads "curve better" there AND its
     planted arc (a mild bend in the same real activations) is called curved. `source`: "months" (Gate A's months, the
@@ -2325,7 +2325,7 @@ def abstain_scorer(items: Sequence[Item], comps: Sequence[Sequence[str]]) -> np.
 
 
 def sampled_margin(ctx: Ctx, h: Harvest, factor: float = 0.5) -> dict[str, Any] | None:
-    """The sampled-unit margins (A7), frozen by the pick like the proxy's: analysis.margin on the item field
+    """The sampled-unit margins, frozen by the pick like the proxy's: analysis.margin on the item field
     params.sampled.target_field (e.g. levels.measured_value, meta.abstain_rate_score) over the DEV training-level rows,
     per held-out level `factor` x its step to the nearest training level, pooled = their mean. None when the readout is
     not a first-token proxy or params.sampled names no target_field; margin None (noted) when the field is missing."""

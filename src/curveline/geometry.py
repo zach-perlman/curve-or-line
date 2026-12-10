@@ -1374,7 +1374,7 @@ def grouping_shares(
     n_null: int = 20,
     seed: int = 0,
 ) -> dict:
-    """Simplex's variance decomposition (B1): over the (w, c) cell centroids with r = w - c < r_max and >= min_rows rows
+    """Simplex's variance decomposition: over the (w, c) cell centroids with r = w - c < r_max and >= min_rows rows
     (equal weight per cell), the share of their variance explained by grouping the cells by c and by r (each group's
     mean of cell centroids), with a null from shuffling the c labels across cells (mean of n_null shuffles)."""
     X, W, C = np.asarray(acts, float), np.asarray(w, float), np.asarray(c, float)

@@ -227,7 +227,7 @@ def test_curve_span_contains_the_line_and_the_offline_basis_is_its_rest() -> Non
 
 @pytest.mark.parametrize("where", ["inside", "outside"])
 def test_norm_matched_random_control(where: str) -> None:
-    """A1's control: a step of the off-line swap's size per row, along a seeded random direction off both spans."""
+    """The patch test's random control: a step of the off-line swap's size per row, along a seeded random direction off both spans."""
     rng = np.random.default_rng(0)
     X = rng.normal(size=(400, 80)) * np.linspace(3, 0.5, 80)
     q = np.repeat(np.arange(8.0), 50)

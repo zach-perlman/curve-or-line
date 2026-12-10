@@ -57,7 +57,7 @@ Magnitude and fit: beside each "curve better" of the primary pair (pooled and pe
 the same decision (analysis.magnitude; summary magnitude, the label): equivalent -> "curve's gain is magnitude" (the
 norm-matched line does as well), descriptive, never changing a verdict. The steer run's fit record (direction rule and
 its cosine with the median split, cross-fitted knots and their excursion beside the in-sample one, PC space) is carried
-into summary fit and the gate note. The A7 sampled check decides by the headline metric (population bias for confidence
+into summary fit and the gate note. The sampled check decides by the headline metric (population bias for confidence
 and refusal).
 
 Verdict ("dials or switches"): summary.json and the gate note LEAD with the dial (dial_report: analysis.dial, each part
@@ -78,7 +78,7 @@ only where the pick's in-between test passed; snap and the misaimed line must no
 within +-X of their own goal and the pooled-over-sources test beside it. Budgets: per twin family (N, k) and the
 k-family against its k-cut siblings ("sets the stated number, not calls left" when it hits the rewrite twins only). The
 explanation reads (a) at lambda 1 from the full-strength verdicts and "weak edit at this damage" beside (a@matched) when
-the oracle misses wherever the line does. The A7 sampled verdict applies on the damage axis the check ran on only
+the oracle misses wherever the line does. The sampled check's verdict applies on the damage axis the check ran on only
 (sampled_by_axis; the other axis reads "sampled check not run"; with the primary axis sampled the combined verdict is
 its verdict, noted "task axis not sampled"), re-deciding only result verdicts behind every gate. The patch test (exp12)
 is scored by the headline metric.

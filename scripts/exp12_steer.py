@@ -199,7 +199,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
     except Exception as e:
         get_logger("exp12_steer").warning(f"read_write failed: {type(e).__name__}: {e}")
         rw = {"error": f"{type(e).__name__}: {e}"}
-    sampled_mg = pipeline.sampled_margin(ctx, h, spec.sesoi.get("half_gap", 0.5))  # A7's margins, dev rows
+    sampled_mg = pipeline.sampled_margin(ctx, h, spec.sesoi.get("half_gap", 0.5))  # the sampled check's margins, dev rows
     agree = cand.get("family_agreement")  # budget: exp11's cos(u_N, u_k) and its reading
     agree_at = pipeline.agreement_at(agree, rule["layer"])
     agree_summary = None if agree is None else {"chosen": agree_at, "per_layer": agree["layers"], "rule": agree["rule"]}

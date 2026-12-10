@@ -41,7 +41,7 @@ COMPARISONS = {
     "curve_shuffled_vs_curve": ("curve_shuffled", "curve"),
     "oracle_vs_curve": ("oracle", "curve"),
     "oracle_shift_vs_oracle": ("oracle_shift", "oracle"),
-    "snap_vs_oracle": ("snap", "oracle"),  # A4's literal in-between rule, reported beside analysis.in_between
+    "snap_vs_oracle": ("snap", "oracle"),  # the literal in-between rule, reported beside analysis.in_between
     "affine_norm_vs_curve": ("affine_norm", "curve"),  # does the norm-matched line match the curve?
 }
 # beside a "curve better" verdict, what the same decision says of affine_norm vs the curve (magnitude())
@@ -737,7 +737,7 @@ def full_strength(res: dict[str, Any], arm: str) -> dict[str, Any]:
 
 
 def precheck(res: dict[str, Any], bound: str, sesoi: float, *, n_boot: int, seed: int) -> dict[str, Any]:
-    """Edit-scope pre-check (B2), read at lambda 1 (the full edit), not at a budget's lambda: the bound (the true
+    """Edit-scope pre-check, read at lambda 1 (the full edit), not at a budget's lambda: the bound (the true
     target centroid in the curve's form) must move behaviour toward the target by more than the margin: lower 95%
     bound of mean(unsteered error - bound's error) > sesoi. If even the full true-centroid edit cannot, the edit (one
     layer, read position on) is too local for line vs curve to mean anything; a KL budget too small to reach that
@@ -1877,7 +1877,7 @@ def in_between(
     n_boot: int = 2000,
     seed: int = 0,
 ) -> dict[float, dict[str, Any]]:
-    """Is there an in-between target (A4)? For each interior held-out level h with training neighbours lo < h < hi, from
+    """Is there an in-between target? For each interior held-out level h with training neighbours lo < h < hi, from
     the unsteered rows given (the pick passes every harvested row: unsteered behaviour, no steering outcome): "ok" iff
     the bracket is not flat (lower 95% bound of the gap b(hi) - b(lo), oriented by its sign, above 0) AND both behaviour
     steps lo -> h and h -> hi, oriented the same way, exceed a quarter of the gap. A step at one end (b(h) = b(lo) or
