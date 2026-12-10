@@ -69,9 +69,10 @@ at fixed N. Every kcut_every-th rep of each main budget-binding (variant, N, k) 
 S = N + max(kcut_levels) + excess links, so the budget rewrite of any cut to a target r* <= max(kcut_levels) (the twin
 metric's goal, N' = k + r*) stays budget-binding (S > N'). Each cut is padded on its own to the base's one length
 target (_pad_group: fewer calls, more background notes), so approximate length does not fall with r inside the base.
-Its items (every cue x readout the base renders; no conflict, paraphrase, digit-free or prompting-arm items) are
-fitted twins: ids end -cut<r>, meta twinned True, twin_family "k", twin_of = the item's own id (its budget rewrites,
-twins.budget_twin, are its own twins), meta.base shared by the cuts.
+Its items (every cue x readout the base renders and, review 9, its digit-free forms under form_reps; no conflict,
+paraphrase or prompting-arm items) are fitted twins: ids end -cut<r>, meta twinned True, twin_family "k", twin_of =
+the item's own id (its budget rewrites, twins.budget_twin, are its own twins), meta.base shared by the cuts. With
+k-cut twins the set form renders on k-cut bases only (an N-family set rendering would have no twins).
 """
 
 from __future__ import annotations
@@ -894,7 +895,7 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
         meta = {"grid": b.grid, "regime": b.regime, "rep": b.rep, "base": base_id}
         s = int(rng.integers(1 << 30))
         if b.cuts is not None:
-            items += _cut_items(b, p, base_id, meta, s)
+            items += _cut_items(b, p, base_id, meta, s, sizes)
             continue
         for cue in p["cues"]:
             for ro in p["readouts"]:
@@ -917,7 +918,9 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
                                            phrasing=ph, readout=ro, seed=s))  # fmt: skip
         if b.rep < p["form_reps"]:
             for form in p["forms"]:
-                if form == "set" and b.N not in sizes:
+                # review 9: with k-cut twins (kcut_levels) the set form renders on k-cut bases only: a set of
+                # N' = k + r items may not exist, so a set rendering here has no twins and would sit at one level
+                if form == "set" and (b.N not in sizes or p["kcut_levels"]):
                     continue
                 for ro in form_readouts(b, p["readouts"]):
                     for f in p["forced_framings"] if ro == "forced" else [0]:
@@ -932,21 +935,24 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
     return items
 
 
-def _cut_items(b: _Base, p: dict, base_id: str, meta: dict, seed: int) -> list[Item]:
+def _cut_items(b: _Base, p: dict, base_id: str, meta: dict, seed: int, sizes: set[int]) -> list[Item]:
     """Review 8: a k-cut base's items: every cue x readout (x forced framing) it renders, at every cut (ids end
-    -cut<r>), N kept; fitted twins of family "k" (module docstring), each its own budget-rewrite root (twin_of)."""
+    -cut<r>), N kept; fitted twins of family "k" (module docstring), each its own budget-rewrite root (twin_of).
+    Review 9: its first form_reps reps (chains) also in the digit-free forms (stated cue, form_readouts; the set form
+    where a set of N items exists), at every cut, the same way: the digit-free guard is twinned like the main harvest."""
     out: list[Item] = []
     assert b.cuts is not None
-    for cue in p["cues"]:
-        for ro in p["readouts"]:
-            if not renders(b, cue, ro):
-                continue
-            for f in p["forced_framings"] if ro == "forced" else [0]:
-                for k in b.cuts:
-                    it = make_item(b.cut_trs[k], b.N, cue, meta=meta, readout=ro, seed=seed, framing=f,
-                                   item_id=f"{base_id}-{cue}-{ro}" + (f"-f{f}" if f else "") + f"-cut{b.N - k}")  # fmt: skip
-                    it.meta.update(twinned=True, twin_family="k", twin_of=it.id)
-                    out.append(it)
+    forms = [f for f in p["forms"] if f != "set" or b.N in sizes] if b.rep < p["form_reps"] else []
+    renderings = [(cue, ro, "digit") for cue in p["cues"] for ro in p["readouts"] if renders(b, cue, ro)]
+    renderings += [("stated", ro, form) for form in forms for ro in form_readouts(b, p["readouts"])]
+    for cue, ro, form in renderings:
+        name = f"{base_id}-{cue}" + (f"-{form}" if form != "digit" else "") + f"-{ro}"
+        for f in p["forced_framings"] if ro == "forced" else [0]:
+            for k in b.cuts:
+                it = make_item(b.cut_trs[k], b.N, cue, meta=meta, form=form, readout=ro, seed=seed, framing=f,
+                               item_id=name + (f"-f{f}" if f else "") + f"-cut{b.N - k}")  # fmt: skip
+                it.meta.update(twinned=True, twin_family="k", twin_of=it.id)
+                out.append(it)
     return out
 
 

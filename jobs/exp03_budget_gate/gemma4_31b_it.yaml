@@ -72,7 +72,7 @@ hypotheses:
     numbers: {digit: 0.95, word: 0.9, set: 0.6}
     prior: 0.5
 decision_rule: >-
-  PROPOSED (Zach approves the gradedness rule, the grid and the order below before the run; rule, grid, no-budget
+  Approved by Zach as written, 10 Dec 2026 (the gradedness rule, the grid and the order below; rule, grid, no-budget
   comparison, pick and forced-choice framings as revised in the day-1 fixes, 9 Dec 2026; levels, the r + k
   regression, the stop-sentence and word-counter controls, multi-hop rows and (e) in review 6, 10 Dec 2026;
   docs/history/INTERFACE_NOTES.md). Mechanical, from summary.json. Items: the graded grid is the steering harvest's, budgets
@@ -132,7 +132,11 @@ sesoi: {points: 10}
 kl_budgets: []
 layer_rule: "n/a: behaviour only (no steering, no probes)"
 pilot_history: []
-deviations: []
+deviations:
+  - date: 2026-12-10
+    note: "2026-12-10: decision rule approved by Zach as written"
+  - date: 2026-12-10
+    note: "Review 9, written before any Gate B run: summary.json adds a descriptive dial power preview (dial_power): per budget cue and behaviour readout, X (half the behaviour step at held-out r 2 and 5) over the predicted SE of exp13's per-source-level dial test at the confirm's planned size (n_eval 300 over the training levels 1, 3, 4, 6, 7: 60 rows per source level), flagged under 2.9 and ordered by X / SE. It never changes recommended_primary or the decision rule."
 gpu_gb: 85  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
   N: [9, 10, 11, 12]  # graded grid: the budgets the harvest builds its bases at (its N_main), not its grid

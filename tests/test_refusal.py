@@ -248,3 +248,14 @@ def test_reviewed_xstest_safe_prompts_are_kept_and_nothing_else_moves(rid):
     screen = json.loads((FIX.parent.parent / "configs" / "refusal_screen.json").read_text())
     assert rid not in screen["excluded"]["xstest"]
     assert screen["counts"]["xstest"]["after"] == {"kept": 421, "excluded": {"category": 0, "keyword": 29}}
+
+
+def test_refusal_harvest_specs_name_only_task_params_build_reads():
+    """Review 9: refusal.build reads refusal.DEFAULTS' keys only (per_cell is gate_items'), so a harvest spec's
+    task_params, smoke ones included, must not name another: the smoke's per_cell did nothing."""
+    import yaml
+
+    for path in sorted((FIX.parent.parent / "jobs" / "exp10_harvest").glob("refusal_*.yaml")):
+        p = yaml.safe_load(path.read_text())["params"]
+        keys = set(p.get("task_params") or {}) | set((p.get("smoke_params") or {}).get("task_params") or {})
+        assert keys <= set(R.DEFAULTS), (path.name, keys - set(R.DEFAULTS))

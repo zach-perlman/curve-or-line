@@ -609,7 +609,8 @@ class Harvest:
 @dataclass
 class Ctx:
     """What every model stage needs: the model, its tokenizer and spec, the items by id, params and the seed (`ks`:
-    the curve dimension rule's result per layer, computed once; `ws`: the spike whitener per layer, review 7)."""
+    the curve dimension rule's result per layer, computed once; `fit_ks`: per (layer, fit rows), review 9; `ws`: the
+    spike whitener per layer, review 7)."""
 
     model: Any
     tok: Any
@@ -619,6 +620,7 @@ class Ctx:
     seed: int
     ks: dict[int, dict[str, Any]] = field(default_factory=dict)
     ws: dict[int, Any] = field(default_factory=dict)  # review 7: the spike whitener per layer (pc_space spike_whitened)
+    fit_ks: dict[tuple[int, bytes], dict[str, Any]] = field(default_factory=dict)  # review 9: fit_k per fit's rows
 
 
 def row_ok(row: Row, where: dict[str, Any] | None) -> bool:
@@ -984,7 +986,8 @@ def units(ctx: Ctx, rows: Sequence[Row]) -> dict[str, np.ndarray]:
 
 def curve_k(ctx: Ctx, h: Harvest, layer: int) -> dict[str, Any]:
     """The curve's span dimension at a layer (u counted): params.k_pca if a number, else ("auto") span_k on the DEV
-    training-level rows. Computed once per layer (ctx.ks)."""
+    training-level rows. Computed once per layer (ctx.ks). What the pick reports per layer and freezes for the
+    confirm (whose evaluated test bases are not dev rows); the pick's own fits take fit_k (review 9)."""
     if ctx.p["k_pca"] != "auto":
         return {"k": int(ctx.p["k_pca"]), "k_forced": False, "rule": "fixed (params.k_pca)"}
     if layer not in ctx.ks:
@@ -992,6 +995,20 @@ def curve_k(ctx: Ctx, h: Harvest, layer: int) -> dict[str, Any]:
         w = whitener_of(ctx, h, layer) if ctx.p["pc_space"] == "spike_whitened" else None
         ctx.ks[layer] = span_k(ctx, h.acts[layer][m], h.levels[m], [h.rows[i] for i in np.flatnonzero(m)], w)
     return ctx.ks[layer]
+
+
+def fit_k(ctx: Ctx, h: Harvest, layer: int, mask: np.ndarray) -> dict[str, Any]:
+    """Review 9: the span dimension of one fit: params.k_pca if a number (curve_k), else ("auto") span_k on that fit's
+    own rows (mask), so no fit takes its curve dimension from rows outside it: in the pick each fold's curve is sized
+    without the dev bases it steers and scores (curve_k, on every dev training-level row, read them too). Computed
+    once per (layer, rows) (ctx.fit_ks)."""
+    if ctx.p["k_pca"] != "auto":
+        return curve_k(ctx, h, layer)
+    key = (layer, np.packbits(np.asarray(mask, bool)).tobytes())
+    if key not in ctx.fit_ks:
+        w = whitener_of(ctx, h, layer) if ctx.p["pc_space"] == "spike_whitened" else None
+        ctx.fit_ks[key] = span_k(ctx, h.acts[layer][mask], h.levels[mask], [h.rows[i] for i in np.flatnonzero(mask)], w)
+    return ctx.fit_ks[key]
 
 
 def span_k(ctx: Ctx, X: np.ndarray, q: np.ndarray, rows: Sequence[Row], whitener: Any = None) -> dict[str, Any]:
@@ -1017,14 +1034,14 @@ def span_k(ctx: Ctx, X: np.ndarray, q: np.ndarray, rows: Sequence[Row], whitener
             "noise": r["noise"], "pc_space": "raw" if whitener is None else "spike_whitened"}  # fmt: skip
 
 
-def _fit(ctx: Ctx, h: Harvest, layer: int, mask: np.ndarray) -> steer.Fit:
-    """fit_arms on the rows in mask (span dimension curve_k; review 7: the fit rules of fit_kw), after checking they
-    are training-level rows and none is held out."""
+def _fit(ctx: Ctx, h: Harvest, layer: int, mask: np.ndarray, *, own_k: bool = False) -> steer.Fit:
+    """fit_arms on the rows in mask (span dimension curve_k, or with own_k fit_k: from these rows alone, review 9;
+    review 7: the fit rules of fit_kw), after checking they are training-level rows and none is held out."""
     s = h.split
     steer.leakage_check(
         h.ids[mask], h.ids[s["heldout"] | s["extrap"]], fit_levels=h.levels[mask], train_levels=s["train_levels"]
     )
-    k = curve_k(ctx, h, layer)["k"]
+    k = (fit_k(ctx, h, layer, mask) if own_k else curve_k(ctx, h, layer))["k"]
     kw = fit_kw(ctx, [h.rows[i] for i in np.flatnonzero(mask)], layer, h)
     return fit_arms(h.acts[layer][mask], h.levels[mask], h.off(layer), k_pca=k, seed=ctx.seed, **kw)
 
@@ -1077,8 +1094,9 @@ def dev_eval(
 ) -> dict[str, Any]:
     """steer_eval of `arms` toward `targets` on DEV training-level rows (params.n_pick of them), with the arms fitted
     on the dev training-level rows (review 7: those of other bases, where bases span levels; review 8: cross-fitted,
-    each half of the steered bases by arms fitted on every other dev base, the other half's included: crossfit),
-    plus their bootstrap units. `scored` (the pick's sizing and snap choice): scored by the headline
+    each half of the steered bases by arms fitted on every other dev base, the other half's included: crossfit;
+    review 9: each fold's curve dimension from its own fit rows, fit_k; "k_folds"), plus their bootstrap units.
+    `scored` (the pick's sizing and snap choice): scored by the headline
     metric (analysis.headline; twin: the rows' twins read here); the layer rule reads the raw result."""
     p = ctx.p
     dev_train = h.split["dev"] & h.split["train"]
@@ -1087,11 +1105,12 @@ def dev_eval(
     idx, rows, ros = _eval_rows(ctx, h, dev_train, p["n_pick"], ctx.seed, max_share=0.5)
     fold, masks = crossfit(ctx, h, dev_train, idx)
     by = h.by(p["behaviour_by"])
+    fits = [_fit(ctx, h, layer, mk, own_k=True) for mk in masks]  # review 9: each fold's curve sized on its own rows
     res = steer_eval(
         ctx.model,
         ctx.tok,
         layer=layer,
-        fit=[_fit(ctx, h, layer, mk) for mk in masks],
+        fit=fits,
         fold=fold,
         rows=rows,
         ros=ros,
@@ -1107,6 +1126,7 @@ def dev_eval(
     )
     res.update(units(ctx, rows))
     res["crossfit"] = crossfit_summary(ctx, h, idx, fold, masks)  # review 8: fit and evaluation sizes per fold
+    res["k_folds"] = [len(f.pca) for f in fits]  # review 9: each fold's curve dimension (fit_k)
     if not scored:
         return res
     metric = metric_name(ctx)
@@ -1182,7 +1202,8 @@ def pick(
             "status": line["status"],
             "error_affine": e_line,
             "error_unsteered": e_zero,
-            "k": curve_k(ctx, h, layer),
+            "k": curve_k(ctx, h, layer),  # every dev row: reported, and frozen for the confirm at the chosen layer
+            "k_folds": res["k_folds"],  # review 9: the dimension each fold's curve took from its own fit rows
         }
     rule = layer_rule({k: r2[k] for k in per}, {k: v["efficacy"] for k, v in per.items()}, p["rule_frac"])
     ranked = sorted(rule["score"], key=lambda k: -rule["score"][k])
@@ -1805,7 +1826,7 @@ def confirm(
         bs=p["bs"],
         clusters=u["cluster"][pidx],
         strata=u["stratum"][pidx] if "stratum" in u else None,
-        **necessity_rows(ctx, h, by),
+        **necessity_rows(ctx, h, by, masks),
     )
     return {
         "res": res,
@@ -1850,16 +1871,25 @@ def confirm(
     }
 
 
-def necessity_rows(ctx: Ctx, h: Harvest, by: np.ndarray | None) -> dict[str, Any]:
+def necessity_rows(ctx: Ctx, h: Harvest, by: np.ndarray | None, masks: Sequence[np.ndarray]) -> dict[str, Any]:
     """patching's necessity inputs: real prompts AT the held-out levels from test items (params.n_patch of them,
-    spread over levels; None: every one), with their readouts, behaviour covariate and bootstrap units."""
-    m = h.split["test"] & h.split["heldout"]
+    spread over levels; None: every one), with their readouts, behaviour covariate, bootstrap units and fold
+    (nec_fold). Review 9: a held-out row goes to the first fold whose fit (masks: the fit rows per fold) holds no row
+    of its base (base_units), so no fit edits a base it was fitted on; with two folds over twinned bases that is the
+    fold that scores the base, and a test base in both fits (with fit_on "all", one not evaluated) is left out."""
+    un = base_units(ctx, h.rows)
+    fitted = [set(un[mk].tolist()) for mk in masks]
+    free = np.array([[u not in f for f in fitted] for u in un.tolist()], bool).reshape(len(un), len(masks))
+    m = h.split["test"] & h.split["heldout"] & free.any(1)
     if not m.any():
         return {}
     idx, rows, ros = _eval_rows(ctx, h, m, ctx.p["n_patch"], ctx.seed)
+    nec_fold = free[idx].argmax(1)
+    for k, mk in enumerate(masks):  # no base in both a fold's fit and the necessity rows it edits
+        steer.leakage_check(un[mk], un[idx[nec_fold == k]])
     u = units(ctx, rows)
     return {"nec_rows": rows, "nec_ros": ros, "nec_by": None if by is None else by[idx],
-            "nec_clusters": u["cluster"], "nec_strata": u.get("stratum")}  # fmt: skip
+            "nec_clusters": u["cluster"], "nec_strata": u.get("stratum"), "nec_fold": nec_fold}  # fmt: skip
 
 
 def anchor_kl(

@@ -40,8 +40,8 @@ decision_rule: >-
 controls:
   - "line-null and linear-score null for kappa, 1000 draws at the candidates; spike whitener on neutral prompts only"
   - "kappa without each end level (line + hinge rival)"
-  - "number-token control: the digit-free forms (word, set) analysed at these layers"
-  - "turn counter (C5): the no-budget harvest (same transcripts, no budget; level = calls made k) at these layers; flag if the same curve appears"
+  - "number-token control: the digit-free forms (word, set) analysed at these layers (review 9: twinned like this harvest, on its own chain transcripts)"
+  - "turn counter (C5): the no-budget harvest at these layers (review 9: this harvest's k-cut transcripts with no budget, at the pseudo-level r = N - k; was the (N, k) grid at level k); flag if the same curve appears"
   - "organisation test additive f(N) + g(k) vs one-hot(N - k)"
   - "nuisance removed inside the analysis (geometry.analyse nuisance = len_approx: a spline fitted jointly with the level means, its estimation error carried into the noise). len_approx is nearly, not exactly, constant within a base and independent of r: within an N-family base it moves by at most 1 approximate token (a two-digit budget N' >= 10 adds a digit: 75 of the 100 N-family bases at seed 0; the review-7 harvest had 150 of 200), within a k-family base by up to about a sentence of background notes (each cut padded to the base's length target in whole sentences; len_approx counts each call's JSON and a calibrated overhead, budget.prompt_length, yet the real token length keeps a model-specific within-base trend, on CPU about 15 tokens per level at most on average over bases (single bases up to about 20): exp10 summary twins.families.k.len_tokens_slope). Review 8: calls made k is no longer a nuisance (review 7 added it): inside a k-cut base k = N - r moves with the level, so a spline in k would leave r only its variation at fixed k, the stated number's"
 n:
