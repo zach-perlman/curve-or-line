@@ -80,7 +80,7 @@ import yaml
 
 from curveline import gpu, io
 from curveline.models import revisions
-from curveline.run import JobSpec, check_committed, load_spec, run_base
+from curveline.run import JobSpec, check_committed, check_proposed, load_spec, run_base
 
 ROOT = Path(__file__).resolve().parents[2]
 PREFETCH_LIST = ROOT / "configs" / "prefetch.txt"
@@ -476,12 +476,15 @@ class Lanes:
 
     # --- preflight -------------------------------------------------------------------------------------------------
     def preflight(self, skip_done: bool = False) -> None:
-        """Refuse to start what cannot finish: real runs from a dirty tree, GPU jobs without a GPU or too big for it."""
+        """Refuse to start what cannot finish: real runs from a dirty tree, confirmatory specs that still say PROPOSED
+        (run.check_proposed), GPU jobs without a GPU or too big for it."""
         problems = []
         if not self.smoke:
             for j in self.plan.jobs:
                 if not j.spec.explore:
                     try:
+                        if isinstance(j.spec, JobSpec):
+                            check_proposed(j.path, j.spec)
                         check_committed(j.path, self.root)
                     except SystemExit as e:
                         problems.append(f"{j.id}: {e}")

@@ -216,6 +216,10 @@ dirty tree or an uncommitted spec unless `--smoke` (smoke runs write to `cache/s
 model key + revision, package versions, host, start time) BEFORE calling `scripts/<exp>.py:main(spec, run_dir)`,
 then writes `done.json` (end time, exit status, gpu_peak_gb). `scripts/run.sh` wraps this in a detached tmux session
 with a log in `log/`; `python -m curveline.lanes configs/plans/<plan>.yaml` runs a session's jobs side by side.
+A spec with `confirmatory: true` (the field decides: today the exp12 confirms, exp13 and exp14) is refused, by the
+runner and by the lanes preflight, while its file still says PROPOSED anywhere, comments included (run.check_proposed
+names the file and each marked key; review 6). Pilot, pick, gate and explore specs (`confirmatory: false`) and
+`--smoke` runs are not checked.
 Job spec fields:
 ```yaml
 id: budget_gate_qwen36            # unique

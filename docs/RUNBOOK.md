@@ -497,6 +497,9 @@ BLAS threads otherwise oversubscribe the cores. `make test-model` (real tokenize
 
 ## Before each confirmatory run
 - The spec is committed and the tree is clean (the runner and the lanes preflight refuse otherwise).
+- No value in it says PROPOSED: approve or change each one and drop the marker (comments count). The runner and the
+  lanes preflight refuse a `confirmatory: true` spec that still has one and list the keys (review 6); `--smoke` runs
+  it as is.
 - `pilot_history` says what ran before (the pick's run dir, the explore runs that shaped it); any later change goes in
   `deviations` with a date, written before the confirmatory numbers are seen.
 - After the run: copy `gate_note.md` into the doc tab and `docs/gates/`; add VERIFIED.md cards only after you rerun

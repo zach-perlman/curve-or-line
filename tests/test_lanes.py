@@ -274,6 +274,19 @@ def test_preflight_refuses_what_cannot_finish(root):
     Lanes(explore_only, root, query=lambda: card, out=lambda m: None).preflight()  # explore: no git, no pins
 
 
+def test_preflight_refuses_a_confirmatory_spec_that_still_says_proposed(root):
+    """Review 6: the plan stops before it starts, not when the confirmatory job's turn comes (run.check_proposed)."""
+    conf = spec("analyze_conf", "qwen3.6-27b", 0, "exp13_analyze", confirmatory=True, hypotheses={"h": {"prediction": "p"}},
+                decision_rule="r", controls=["c"], n={"rows": 1}, sesoi={"half_gap": 0.5}, kl_budgets=[0.05],
+                layer_rule="pick", params={"floor": 0.1})  # fmt: skip
+    text = yaml.safe_dump(conf).replace("floor: 0.1", "floor: 0.1  # PROPOSED")
+    write(root / "jobs" / "exp13_analyze" / "conf.yaml", text)
+    plan = load_plan(make_plan(root, ["jobs/exp13_analyze/conf.yaml"]), root)
+    with pytest.raises(SystemExit, match=r"analyze_conf: .*conf\.yaml is confirmatory but still has PROPOSED values: "
+                                         r"params\.floor"):  # fmt: skip
+        Lanes(plan, root, query=lambda: None, out=lambda m: None).preflight()
+
+
 def test_skip_done_skips_jobs_whose_last_run_finished_ok(root):
     io.write_json(root / "runs/explore/exp03_budget_gate/20261205-000000_e1_budget/done.json", {"status": "ok"})
     io.write_json(root / "runs/explore/exp10_harvest/20261205-000000_e2_harvest/done.json", {"status": "error"})

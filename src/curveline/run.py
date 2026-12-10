@@ -8,6 +8,9 @@ Run dir: <base>/<exp>/<YYYYmmdd-HHMMSS>_<id>/, created with exist_ok=False, wher
                     then saves git_status.txt and git_diff.patch (tracked changes plus untracked source files) beside
                     the manifest so the run can be rebuilt
     cache/smoke/    --smoke: no git checks, spec.smoke set (scripts shrink their n)
+A confirmatory spec (`confirmatory: true`: the exp12 confirms, exp13, exp14; the field decides, not the file name) is
+refused while its file still says PROPOSED anywhere, comments included: a value Zach has not approved
+(check_proposed; review 6). Pilot, pick and explore specs (confirmatory: false) and --smoke runs are not checked.
 Files:
     manifest.json  written BEFORE the experiment starts: spec, spec sha256, git sha + dirty flag, model key + revision,
                    package versions, host, argv, start time, explore, gpu_gb
@@ -200,6 +203,48 @@ def git_state(root: Path) -> dict[str, Any]:
     return {"sha": _git(root, "rev-parse", "HEAD").stdout.strip(), "dirty": bool(status), "status": status}
 
 
+PROPOSED = "PROPOSED"  # marks a spec value (or its comment) Zach has not approved yet; upper case only
+
+
+def proposed_keys(text: str) -> list[str]:
+    """Where a spec's YAML text still says PROPOSED: "<dotted key> (line n)" per marked line, the key being the
+    innermost one whose entry spans that line (a comment on a value's line or inside its block counts; a flow mapping
+    names its parent; text outside every key is "(top level)")."""
+    marked = [i for i, line in enumerate(text.splitlines()) if PROPOSED in line]
+    if not marked:
+        return []
+    root = yaml.compose(text)
+    return [f"{_key_at(root, i, '') or '(top level)'} (line {i + 1})" for i in marked]
+
+
+def _key_at(node: Any, line: int, path: str) -> str:
+    if isinstance(node, yaml.MappingNode):
+        kids = [(f"{path}.{k.value}" if path else str(k.value), k.start_mark.line, v) for k, v in node.value]
+    elif isinstance(node, yaml.SequenceNode):
+        kids = [(f"{path}[{j}]", v.start_mark.line, v) for j, v in enumerate(node.value)]
+    else:
+        return path
+    if sum(start == line for _, start, _ in kids) > 1:  # several entries on this line (flow style): their parent
+        return path
+    for j, (key, start, value) in enumerate(kids):
+        end = kids[j + 1][1] - 1 if j + 1 < len(kids) else value.end_mark.line - (value.end_mark.column == 0)
+        if start <= line <= max(start, end):
+            return _key_at(value, line, key)
+    return path
+
+
+def check_proposed(spec_path: Path, spec: JobSpec) -> None:
+    """Refuse a confirmatory spec whose file still says PROPOSED (proposed_keys), naming the file and the keys."""
+    if not spec.confirmatory:
+        return
+    keys = proposed_keys(Path(spec_path).read_text())
+    if keys:
+        raise SystemExit(
+            f"{spec_path} is confirmatory but still has PROPOSED values: {'; '.join(keys)}. Approve or change each, "
+            f"drop its PROPOSED marker and commit, then run it (--smoke runs it as is)."
+        )
+
+
 def check_committed(spec_path: Path, root: Path) -> None:
     """Refuse a dirty tree or a spec file git does not track (a real run must be reproducible from its sha)."""
     state = git_state(root)
@@ -299,6 +344,7 @@ def run(spec_path: str | Path, *, smoke: bool = False, root: Path | None = None)
     if smoke:
         spec = spec.model_copy(update={"smoke": True})
     elif not spec.explore:
+        check_proposed(spec_path, spec)
         check_committed(spec_path, root)
     main = load_main(spec.exp, root)
     run_dir = start_run(spec, spec_path, root)
