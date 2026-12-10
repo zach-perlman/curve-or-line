@@ -14,8 +14,8 @@ why_it_matters: >-
   Kumaran 2603.17839) and Gemma's commit/abstain decision is read there (2606.29490, a bimodal axis). The single-phase
   harvest reads before any answer; this one reads where the prior work found the signal, on the same items, measured the same way.
 decision_rule: >-
-  Exploratory read position (no verdict of its own): usable iff at least 4 levels remain after merging (each has
-  >= 30 items by construction; summary.json per_level) and the leakage check passed. The edges are recomputed on
+  Exploratory read position (no verdict of its own): usable iff at least 4 levels remain after merging or dropping thin bins
+  (each has >= 60 items by construction; summary.json per_level, binning) and the leakage check passed. The edges are recomputed on
   the committed items, so they can differ from the single-phase harvest's (meta.measured_edges records them).
 controls:
   - the same records, fixed prompt and measured agreement as harvest_confidence_qwen36_pilot; items whose model never committed
@@ -49,10 +49,12 @@ params:
   bs: 8
   levels_from:
     run: results/exp07_confidence_gate/*_confidence_measure_qwen36
-    key: agreement
-    quantiles: 7  # equal-count edges (pipeline.bin_edges); ties collapse
-    min_rows: 30  # thinner bins merge into their smaller neighbour
-    fields: [source, category, modal_correct, abstain_rate]  # per-item columns copied to meta: exp11 strata
+    key: agreement_bin  # review 6: the even half of the 40 samples assigns the level
+    score_key: agreement_score  # the odd half is the level's measured value (levels.measured_value)
+    quantiles: 6  # equal-count edges (pipeline.binning); ties collapse
+    min_rows: 60  # review 6: every level >= 60 items
+    edge: drop  # a thin bin at either end is dropped (reported: summary.json binning), a thin interior bin merged
+    fields: [source, category, modal_correct, abstain_rate, abstain_rate_score]  # meta: exp11 strata; the sampled target
   level_key: measured
   smoke_params:
     task_params: {n_per_source: 4, answers_from: null}

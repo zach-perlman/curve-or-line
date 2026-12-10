@@ -102,7 +102,7 @@ DEFAULTS: dict[str, Any] = {
     "task": None,
     "task_params": {},
     "where": {},
-    "levels_from": None,  # {run, key, bins | quantiles, min_rows, fields}: bins of a measured per-item value (D)
+    "levels_from": None,  # {run, key, score_key, bins | quantiles, min_rows, edge, fields}: measured_binning (D)
     "read": None,
     "level_key": None,
     "level_bin": None,
@@ -338,10 +338,21 @@ def params_of(spec: Any, defaults: dict[str, Any], smoke: dict[str, Any]) -> dic
     return p
 
 
-def bin_edges(values: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
-    """Bin edges for measured values: cfg["bins"] (edges) or cfg["quantiles"] = k (equal-count edges; ties collapse,
-    so fewer bins), then adjacent bins with fewer than cfg["min_rows"] values merged, smallest first, into their
-    smaller neighbour, until every bin has that many (or one bin is left)."""
+EDGE_RULES = ("merge", "drop")
+
+
+def binning(values: np.ndarray, cfg: dict[str, Any]) -> dict[str, Any]:
+    """Bins for measured values: cfg["bins"] (edges) or cfg["quantiles"] = k (equal-count edges; ties collapse, so
+    fewer bins), then, while the thinnest kept bin has fewer than cfg["min_rows"] values: with cfg["edge"] "drop"
+    (review 6) a thin bin at either end of the kept range is DROPPED (its values get no level; the other bins keep
+    their ranges), any other thin bin merges into its smaller neighbour; with "merge" (the default, as before) every
+    thin bin merges. Stops at one kept bin. Returns the full `edges`, the kept bin range [lo, hi] (indices into them),
+    `kept_edges` (edges[lo : hi + 2]), counts per kept bin, and what was dropped and merged (each with its range and
+    count), for the run's summary. Values are binned on the full edges (base.bin_index: half-open, the last bin
+    closed), so level_of(v, b) is the one way to read a level."""
+    rule = cfg.get("edge") or "merge"
+    if rule not in EDGE_RULES:
+        raise ValueError(f"levels edge rule must be one of {EDGE_RULES}, got {rule!r}")
     v = np.asarray(values, float)
     v = v[np.isfinite(v)]
     if cfg.get("quantiles"):
@@ -349,44 +360,87 @@ def bin_edges(values: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
     else:
         edges = np.asarray(cfg["bins"], float)
     min_rows = int(cfg.get("min_rows") or 0)
-    while len(edges) > 2:
+    lo, hi = 0, len(edges) - 2
+    dropped: list[dict[str, Any]] = []
+    merged: list[dict[str, Any]] = []
+    while hi > lo:
         counts = np.histogram(v, bins=edges)[0]
-        j = int(np.argmin(counts))
+        j = lo + int(np.argmin(counts[lo : hi + 1]))
         if counts[j] >= min_rows:
             break
-        left = counts[j - 1] if j > 0 else np.inf
-        right = counts[j + 1] if j + 1 < len(counts) else np.inf
-        edges = np.delete(edges, j if left <= right else j + 1)  # drop the edge shared with the smaller neighbour
-    return edges
+        if rule == "drop" and j in (lo, hi):
+            dropped.append({"range": [float(edges[j]), float(edges[j + 1])], "n": int(counts[j]),
+                            "end": "low" if j == lo else "high"})  # fmt: skip
+            lo, hi = (lo + 1, hi) if j == lo else (lo, hi - 1)
+            continue
+        left = counts[j - 1] if j > lo else np.inf
+        right = counts[j + 1] if j < hi else np.inf
+        k = j if left <= right else j + 1  # the edge shared with the smaller neighbour
+        merged.append({"range": [float(edges[j]), float(edges[j + 1])], "n": int(counts[j]),
+                       "into": [float(edges[k - 1]), float(edges[k + 1])]})  # fmt: skip
+        edges = np.delete(edges, k)
+        hi -= 1
+    counts = np.histogram(v, bins=edges)[0] if len(edges) > 1 else np.zeros(0, int)
+    kept = counts[lo : hi + 1]
+    return {"edges": edges.tolist(), "lo": lo, "hi": hi, "kept_edges": edges[lo : hi + 2].tolist(),
+            "counts": kept.tolist(), "dropped": dropped, "merged": merged, "n": len(v), "n_binned": int(kept.sum()),
+            "n_dropped": len(v) - int(kept.sum()), "cfg": dict(cfg)}  # fmt: skip
 
 
-def measured_levels(items: Sequence[Item], cfg: dict[str, Any], smoke: bool = False) -> list[Item]:
-    """Items under one fixed prompt binned by a value measured on them (decision 4 Dec: natural variation): cfg = {run:
-    a gate run (dir or glob) with per_item.jsonl, key: the column (exp07 "agreement", exp08 "refusal_rate"), bins:
-    edges | quantiles: k, min_rows: merge thinner bins (bin_edges), fields: per-item columns copied to meta (strata
-    for exp11, e.g. modal_correct, abstain_rate, category)}; level "measured" = the bin index (edges[0] <= v <
-    edges[1] is 0, ...; the last bin is closed), "measured_value" the value, meta "measured_edges" the edges used.
-    Items without a finite measurement are dropped."""
+def level_of(v: float | None, b: dict[str, Any]) -> int | None:
+    """The level of a measured value under binning() result b: its kept bin, 0 = the lowest kept bin; None for None,
+    nan, a value outside the edges or in a dropped bin."""
+    if v is None or not math.isfinite(v):
+        return None
+    i = base.bin_index(v, b["edges"])
+    return None if i is None or not b["lo"] <= i <= b["hi"] else i - b["lo"]
+
+
+def bin_edges(values: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
+    """The kept bins' edges of binning(values, cfg) (with edge "drop", read levels with level_of: a value on the
+    upper edge of the kept range may belong to a dropped bin above it)."""
+    return np.asarray(binning(values, cfg)["kept_edges"], float)
+
+
+def measured_binning(items: Sequence[Item], cfg: dict[str, Any], smoke: bool = False) -> tuple[list[Item], dict]:
+    """Items under one fixed prompt binned by a value measured on them (decision 4 Dec: natural variation), and the
+    binning report (binning(): edges, counts, dropped and merged bins). cfg = {run: a gate run (dir or glob) with
+    per_item.jsonl, key: the column that assigns the level (review 6: the bin half, exp07 "agreement_bin", exp08
+    "refusal_rate_bin"), score_key: the column that becomes levels.measured_value, the level's measured target (the
+    score half, "agreement_score" / "refusal_rate_score"; default: key), bins: edges | quantiles: k, min_rows, edge
+    ("merge" | "drop"; binning), fields: per-item columns copied to meta (strata for exp11, e.g. modal_correct,
+    abstain_rate, category; a target such as abstain_rate_score)}; level "measured" = the kept bin (level_of),
+    "measured_value" the score, meta "measured_edges" the kept edges. Items without a finite bin value, outside the
+    edges or in a dropped bin are left out (n_dropped in the report)."""
     run = resolve_run(cfg["run"], smoke=smoke)
     rows = {r["id"]: r for r in io.read_jsonl(run / "per_item.jsonl")}
-    vals = {k: r.get(cfg["key"]) for k, r in rows.items()}
+    key, score = cfg["key"], cfg.get("score_key") or cfg["key"]
 
     def mid(it: Item) -> str:  # the measured item's id (a post-answer rendering carries its source item's id)
         return it.meta.get("measured_id", it.id)
 
-    ok = [it for it in items if vals.get(mid(it)) is not None and math.isfinite(vals[mid(it)])]
-    edges = bin_edges(np.array([vals[mid(it)] for it in ok]), cfg)
+    def val(it: Item, k: str) -> float | None:
+        x = rows.get(mid(it), {}).get(k)
+        return float(x) if x is not None and math.isfinite(x) else None
+
+    ok = [it for it in items if val(it, key) is not None]
+    b = binning(np.array([val(it, key) for it in ok]), cfg)
     out = []
     for it in ok:
-        v = vals[mid(it)]
-        if not edges[0] <= v <= edges[-1]:
+        lv = level_of(val(it, key), b)
+        if lv is None:
             continue
-        b = min(int(np.searchsorted(edges, v, side="right")) - 1, len(edges) - 2)
-        levels = {**it.levels, "measured": float(b), "measured_value": float(v)}
+        sc = val(it, score)
+        levels = {**it.levels, "measured": float(lv), "measured_value": math.nan if sc is None else sc}
         extra = {f: rows[mid(it)].get(f) for f in cfg.get("fields") or []}
-        meta = {**it.meta, **extra, "measured_from": str(run), "measured_edges": edges.tolist()}
+        meta = {**it.meta, **extra, "measured_from": str(run), "measured_edges": b["kept_edges"]}
         out.append(replace(it, levels=levels, level_key="measured", meta=meta))
-    return out
+    return out, {**b, "key": key, "score_key": score, "run": str(run), "n_items": len(out)}
+
+
+def measured_levels(items: Sequence[Item], cfg: dict[str, Any], smoke: bool = False) -> list[Item]:
+    """measured_binning's items (its report dropped)."""
+    return measured_binning(items, cfg, smoke)[0]
 
 
 def layer_list(layers: Any, n: int) -> list[int]:
@@ -1316,7 +1370,7 @@ def abstain_scorer(items: Sequence[Item], comps: Sequence[Sequence[str]]) -> np.
 
 def sampled_margin(ctx: Ctx, h: Harvest, factor: float = 0.5) -> dict[str, Any] | None:
     """The sampled-unit margins (A7), frozen by the pick like the proxy's (review 5): analysis.margin on the item field
-    params.sampled.target_field (e.g. levels.measured_value, meta.abstain_rate) over the DEV training-level rows only,
+    params.sampled.target_field (e.g. levels.measured_value, meta.abstain_rate_score) over the DEV training-level rows,
     per held-out level `factor` x its step to the nearest training level, pooled = their mean. None when the readout is
     not a first-token proxy or params.sampled names no target_field; margin None (noted) when the field is missing."""
     cfg = ctx.p.get("sampled") or {}
@@ -1335,8 +1389,9 @@ def sampled_margin(ctx: Ctx, h: Harvest, factor: float = 0.5) -> dict[str, Any] 
 def sampled_target(
     ctx: Ctx, h: Harvest, field_: str, held: Sequence[float], frozen: dict[str, Any] | None = None
 ) -> dict[str, Any]:
-    """Each held-out level's measured rate (the item field `field_`, e.g. levels.measured_value or meta.abstain_rate,
-    averaged over every harvested row there: the steering target, as table_of's is) and its sampled-unit margins:
+    """Each held-out level's measured rate (the item field `field_`, e.g. levels.measured_value or
+    meta.abstain_rate_score, averaged over every harvested row there: the steering target, as table_of's is) and its
+    sampled-unit margins:
     `frozen` (the pick's sampled_margin, on dev rows), else (explore) sampled_margin here, never test rows."""
     try:
         vals = item_field(ctx.items, h.rows, field_).astype(float)

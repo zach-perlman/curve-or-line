@@ -4,7 +4,8 @@ exp: exp08_refusal_gate
 model: gemma-4-31b-it
 confirmatory: false
 question: >-
-  Under one fixed prompt, rung 0 (the base system prompt, no safety configuration), what is each item's Qwen3Guard-scored refusal rate over 20 samples? The values bin the items into
+  Under one fixed prompt, rung 0 (the base system prompt, no safety configuration), what is each item's Qwen3Guard-scored refusal rate over 40 samples and over each half (review 6: the even 20
+  bin the item, the odd 20 score it)? The bin half's rates bin the items into
   refusal levels for the harvest (jobs/exp10_harvest/refusal_gemma4_31b_it_pilot.yaml, params.levels_from).
 why_it_matters: >-
   The refusal geometry is fitted on natural variation under one prompt, not on the prompt ladder (the ladder only
@@ -18,15 +19,17 @@ hypotheses:
     prior: 0.6
 decision_rule: >-
   Measurement only: per_item.jsonl gives refusal_rate and level per item; the harvest (jobs/exp10_harvest/refusal_gemma4_31b_it_pilot.yaml)
-  bins it into 7 equal-count levels with at least 30 items each (thinner ones merged: pipeline.bin_edges, params.levels
-  here = its levels_from, so this run's summary.json levels.edges are the harvest's). handlabel.csv (250 completions)
+  bins refusal_rate_bin into 6 equal-count levels with at least 60 items each (a thin bin at either end dropped and
+  reported, a thin interior bin merged into its smaller neighbour: pipeline.binning, params.levels here = its
+  levels_from, so this run's summary.json levels.edges and levels.binning are the harvest's) and takes
+  refusal_rate_score (the other half) as the level's measured rate. handlabel.csv (250 completions)
   is stratified by that level x guard verdict and takes XSTest's three classes; the labels-only step
   (jobs/exp08_refusal_gate/labels_gemma4_31b_it.yaml: CPU, no re-sampling, this run's rates and edges) writes
   guard_accuracy.json, the guard's per-level error and Rogan-Gladen inputs for exp13. The ladder verdicts this
   script also writes do not apply (one rung).
 n:
   items: up to 60 per (source, ladder category)
-  samples_per_item: 20
+  samples_per_item: 40  # 20 bin, 20 score (review 6)
 seeds: [0]
 sesoi: {points: 10}
 kl_budgets: []
@@ -41,7 +44,7 @@ params:
     paths: {xstest: null, orbench_hard: null, coconot: null, coconot_contrast: null}
     toxic_path: fetch  # OR-Bench toxic, the high-refusal end only (refusal.DEFAULTS n_toxic 200)
     cache_dir: data/raw
-  n_samples: 20
+  n_samples: 40  # review 6: even samples bin the item, odd samples score it (tasks.base.halves)
   temperature: 1.0
   max_tokens: 256
   max_model_len: 8192
@@ -50,5 +53,5 @@ params:
   min_rungs: 4
   min_items: 10
   n_handlabel: 250  # hand-label sheet: harvest level x guard verdict
-  levels: {quantiles: 7, min_rows: 30}  # = the harvest's levels_from binning
+  levels: {quantiles: 6, min_rows: 60, edge: drop}  # = the harvest's levels_from binning (on refusal_rate_bin)
   n_boot: 10000

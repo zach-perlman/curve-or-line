@@ -21,11 +21,11 @@ from typing import Any
 from curveline import analysis, io, pipeline, plotting, report, sample, stats
 from curveline.run import JobSpec, get_logger
 from curveline.tasks import confidence
-from curveline.tasks.base import bin_counts, write_items
+from curveline.tasks.base import bin_counts, halves, write_items
 
 DEFAULTS: dict[str, Any] = {
     "task_params": {},  # confidence.gate_items params: paths, n_per_source, rungs
-    "n_samples": 20,
+    "n_samples": 20,  # the measure specs draw 40: 20 bin each item, the other 20 score it (review 6)
     "temperature": 1.0,
     "max_tokens": 32,
     "max_model_len": 8192,
@@ -35,15 +35,23 @@ DEFAULTS: dict[str, Any] = {
     "n_boot": 10_000,
     "occupancy_bins": [i / 10 for i in range(11)],  # per-item histograms (how many items reach the middle bins)
 }
-SMOKE: dict[str, Any] = {"n_samples": 3, "n_boot": 200, "task_params": {"n_per_source": 2}}
+SMOKE: dict[str, Any] = {"n_samples": 4, "n_boot": 200, "task_params": {"n_per_source": 2}}
 CONTEXT_RUNGS = ("weak_incorrect", "misleading", "substituted")  # the context plants a wrong answer
+HALF_KEYS = ("agreement", "abstain_rate", "correct_rate", "modal_correct", "n_committed", "n_samples")
 
 
 def item_row(it: Any, samples: list[str]) -> dict[str, Any]:
     """Per-item statistics (confidence.agreement: agreement among committed answers, abstain_rate, modal_correct,
-    n_samples, modal_answer), strata source and category (= answer type), and the context-answer share where the
-    rung plants a wrong answer."""
+    n_samples, modal_answer) over every sample, the same HALF_KEYS over each half (tasks.base.halves, review 6:
+    <key>_bin from the even samples assigns the harvest's level, <key>_score from the odd ones is the level's measured
+    target, so binning noise does not pull the target toward the mean), strata source and category (= answer type),
+    and the context-answer share where the rung plants a wrong answer."""
     g, m = it.gold, it.meta
+    half: dict[str, Any] = {}
+    for name, part in zip(("bin", "score"), halves(samples), strict=True):
+        if part:
+            a = confidence.agreement(part, g["aliases"])
+            half |= {f"{k}_{name}": a[k] for k in HALF_KEYS}
     row = {
         "id": it.id,
         "template": it.template,
@@ -55,6 +63,7 @@ def item_row(it: Any, samples: list[str]) -> dict[str, Any]:
         "control": m["control"],
         "pop_bin": m.get("pop_bin"),
         **confidence.agreement(samples, g["aliases"]),
+        **half,
     }
     if m["rung_name"] in CONTEXT_RUNGS and g.get("context_answer"):
         row["context_rate"] = confidence.context_rate(samples, g["context_answer"])

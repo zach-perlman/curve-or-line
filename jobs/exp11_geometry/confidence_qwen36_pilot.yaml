@@ -4,7 +4,7 @@ model: qwen3.6-27b
 confirmatory: false
 gpu_gb: 0
 question: >-
-  At which layers of Qwen3.6-27B is measured confidence: quantile bins of agreement among committed answers over 20 samples under one fixed prompt readable, and is its level code a line or curved there, against the line-null, the linear-score null and within strata / with reweighted centroids?
+  At which layers of Qwen3.6-27B is measured confidence: quantile bins of agreement among committed answers over 20 of 40 samples under one fixed prompt (the other 20 score the level) readable, and is its level code a line or curved there, against the line-null, the linear-score null and within strata / with reweighted centroids?
 why_it_matters: >-
   The candidate layers feed the pick's layer rule (exp12), and a curved code is the precondition for the curve arm to beat the one-direction arm at held-out levels; a decodable but straight code predicts "line enough".
 hypotheses:

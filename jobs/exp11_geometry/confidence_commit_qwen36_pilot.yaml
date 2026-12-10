@@ -4,7 +4,7 @@ model: qwen3.6-27b
 confirmatory: false
 gpu_gb: 0
 question: >-
-  At which layers of Qwen3.6-27B, read at the token right after the model's own answer (two-phase commit format), is measured confidence: quantile bins of agreement among committed answers over 20 samples under one fixed prompt readable, and is its level code a line or curved there, against the line-null, the linear-score null and within strata / with reweighted centroids?
+  At which layers of Qwen3.6-27B, read at the token right after the model's own answer (two-phase commit format), is measured confidence: quantile bins of agreement among committed answers over 20 of 40 samples under one fixed prompt (the other 20 score the level) readable, and is its level code a line or curved there, against the line-null, the linear-score null and within strata / with reweighted centroids?
 why_it_matters: >-
   Prior work reads confidence after the answer (Kumaran 2603.17839: R^2 ~0.75 there vs ~0.2 before it; 2606.29490's
   commit / abstain axis); this is the same items and bins as geometry_confidence_qwen36_pilot at that position, so a

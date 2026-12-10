@@ -148,13 +148,18 @@ def test_toxic_fetch_adds_the_high_end_to_measure_and_harvest(monkeypatch):
 @pytest.mark.parametrize("model", ["qwen36", "gemma4_31b_it"])
 def test_measure_levels_match_the_harvest_binning(model):
     """The hand-label sheet's strata are the harvest's levels: the measure spec bins its own per-item rates with the
-    harvest's levels_from config (pipeline.bin_edges on the same items gives the same edges); the ladder writes none."""
+    harvest's levels_from config (pipeline.binning on the same bin-half rates gives the same levels); the ladder writes
+    none."""
     from curveline.run import load_spec
 
     jobs = FIX.parent.parent / "jobs"
     measure = load_spec(jobs / "exp08_refusal_gate" / f"measure_{model}.yaml").params
     harvest = load_spec(jobs / "exp10_harvest" / f"refusal_{model}_pilot.yaml").params["levels_from"]
-    assert measure["levels"] == {k: harvest[k] for k in ("quantiles", "min_rows")} and measure["n_handlabel"] > 0
+    assert (
+        measure["levels"] == {k: harvest[k] for k in ("quantiles", "min_rows", "edge")} and measure["n_handlabel"] > 0
+    )
+    assert harvest["key"] == "refusal_rate_bin" and harvest["score_key"] == "refusal_rate_score"  # review 6
+    assert measure["n_samples"] == 40
     assert harvest["run"].endswith(f"_refusal_measure_{model}") and "bins" not in harvest
     assert load_spec(jobs / "exp08_refusal_gate" / f"{model}.yaml").params["n_handlabel"] == 0
 

@@ -270,7 +270,9 @@ def test_exp07_confidence_gate(tmp_path, fake_models, monkeypatch):
     per = io.read_jsonl(out / "per_item.jsonl")
     assert all({"agreement", "abstain_rate", "modal_correct", "n_samples", "source", "category"} <= set(r) for r in per)
     samples = io.read_jsonl(out / "main_samples.jsonl")
-    assert len(samples) == s["n_items"] and all(len(r["samples"]) == 3 for r in samples)
+    assert len(samples) == s["n_items"] and all(len(r["samples"]) == 4 for r in samples)
+    assert all({"agreement_bin", "agreement_score", "abstain_rate_score", "n_samples_bin"} <= set(r) for r in per)
+    assert all(r["n_samples_bin"] == r["n_samples_score"] == 2 for r in per)  # review 6: even / odd halves
 
 
 def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch):
@@ -303,10 +305,13 @@ def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch)
     m = run(measure, tmp_path / "m")
     sm, per = io.read_json(m / "summary.json"), io.read_jsonl(m / "per_item.jsonl")  # refusal levels_from
     assert per and all(0 <= r["refusal_rate"] <= 1 for r in per if r["refusal_rate"] is not None)
-    assert all({"n_samples", "source", "category", "level"} <= set(r) and r["n_samples"] <= 3 for r in per)
+    assert all({"n_samples", "source", "category", "level"} <= set(r) and r["n_samples"] <= 4 for r in per)
+    assert all(r["n_samples_bin"] <= 2 and r["n_samples_score"] <= 2 for r in per)  # review 6: split halves
     edges = sm["levels"]["edges"]
-    rates = np.array([r["refusal_rate"] for r in per if r["refusal_rate"] is not None])
-    assert edges == pipeline.bin_edges(rates, {"quantiles": 3, "min_rows": 2}).tolist()  # the harvest's edges
+    rates = np.array([r["refusal_rate_bin"] for r in per if np.isfinite(r["refusal_rate_bin"])])  # the bin half
+    cfg = {"quantiles": 3, "min_rows": 2, "edge": "drop"}  # the spec's edge rule, merged under the override
+    assert edges == pipeline.bin_edges(rates, cfg).tolist()  # the harvest's edges
+    assert all(r["level"] == pipeline.level_of(r["refusal_rate_bin"], sm["levels"]["binning"]) for r in per)
     with (m / "handlabel.csv").open(newline="") as f:
         sheet = list(csv.DictReader(f))
     assert sheet and all(r["human_class"] == "" and r["level"] != "" for r in sheet)
@@ -333,7 +338,7 @@ def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch)
     assert (m / "LOCAL_ONLY.txt").exists() and (again / "LOCAL_ONLY.txt").exists()
     assert rg["n_labelled"] > 0 and rg["sensitivity"]["rate"] == 1.0 and rg["specificity"]["rate"] == 1.0
     assert ga["edges"] == edges and set(ga["levels"]) == {str(b) for b in range(len(edges) - 1)}
-    assert ga["pooled"]["partial_share"]["k"] == 1 and ga["levels_cfg"] == {"quantiles": 3, "min_rows": 2}
+    assert ga["pooled"]["partial_share"]["k"] == 1 and ga["levels_cfg"] == cfg
     for lv in ga["levels"].values():
         assert {"tp", "fp", "tn", "fn", "sensitivity", "specificity", "partial_share", "mean_rate", "corrected"} <= set(
             lv
@@ -341,8 +346,8 @@ def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch)
         if lv["corrected"] is not None:  # sens = spec = 1: the correction leaves the level's mean unchanged
             assert lv["corrected"] == pytest.approx(lv["mean_rate"])
     assert sum(lv["tp"] + lv["fp"] + lv["tn"] + lv["fn"] for lv in ga["levels"].values()) == rg["n_labelled"]
-    means = {b: np.mean([r["refusal_rate"] for r in per if r["level"] == int(b)]) for b in ga["levels"]}
-    assert all(ga["levels"][b]["mean_rate"] == pytest.approx(v) for b, v in means.items())  # the measure run's rates
+    means = {b: np.nanmean([r["refusal_rate_score"] for r in per if r["level"] == int(b)]) for b in ga["levels"]}
+    assert all(ga["levels"][b]["mean_rate"] == pytest.approx(v) for b, v in means.items())  # the score half's rates
     with pytest.raises(ValueError, match="both"):  # handlabels without from_run would re-sample: refused
         run(job("exp08_refusal_gate/labels_qwen36.yaml", from_run=None), tmp_path / "half")
 
@@ -454,8 +459,9 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     tp = {"paths": paths, "n_per_source": 300, "rungs": ["none"], "formats": ["abstain"], "cache_dir": "data/raw"}
     lv = {"run": str(m), "key": "agreement", "bins": [0.0, 0.34, 0.67, 1.0]}  # smoke_params: fixed bins, min_rows 1
     spec_lv = job("exp10_harvest/confidence_qwen36_pilot.yaml").params["levels_from"]
-    assert spec_lv["quantiles"] == 7 and spec_lv["min_rows"] == 30
-    assert spec_lv["fields"] == ["source", "category", "modal_correct", "abstain_rate"]
+    assert spec_lv["quantiles"] == 6 and spec_lv["min_rows"] == 60 and spec_lv["edge"] == "drop"  # review 6
+    assert spec_lv["key"] == "agreement_bin" and spec_lv["score_key"] == "agreement_score"
+    assert spec_lv["fields"] == ["source", "category", "modal_correct", "abstain_rate", "abstain_rate_score"]
     h = run(job("exp10_harvest/confidence_qwen36_pilot.yaml", task_params=tp, levels_from=lv), tmp_path / "h")
     rows = io.read_jsonl(h / "rows.jsonl")
     assert rows and {r["level"] for r in rows} <= {0.0, 1.0, 2.0}

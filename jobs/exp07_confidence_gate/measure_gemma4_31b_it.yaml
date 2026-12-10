@@ -4,18 +4,22 @@ exp: exp07_confidence_gate
 model: gemma-4-31b-it
 confirmatory: false
 question: >-
-  Under one fixed prompt, the "no context" rung in the abstain format ("say I don't know if unsure"), what is each item's 20-sample agreement among committed answers, abstention rate and modal correctness? The values bin the items into
-  confidence levels for the harvest (jobs/exp10_harvest/confidence_gemma4_31b_it_pilot.yaml, params.levels_from).
+  Under one fixed prompt, the "no context" rung in the abstain format ("say I don't know if unsure"), what is each item's agreement among committed answers, abstention rate and modal correctness over 40 samples, and over each half
+  (review 6: the even 20 bin the item, the odd 20 score it)? The bin half's agreement bins the items into confidence levels for the harvest (jobs/exp10_harvest/confidence_gemma4_31b_it_pilot.yaml, params.levels_from).
 why_it_matters: >-
   The confidence geometry is fitted on natural variation under one prompt, not on the prompt ladder (the ladder only
   defines steering targets), so a curve cannot come from the prompts themselves; this run measures that variation.
 decision_rule: >-
-  Measurement only: per_item.jsonl gives agreement per item; the harvest bins it into 7 equal-count levels with at least 30 items each (thinner ones
-  merged: pipeline.bin_edges, the harvest's levels_from), strata source, category, modal_correct and abstain_rate. The
+  Measurement only: per_item.jsonl gives agreement per item over all 40 samples and per half (agreement_bin, agreement_score,
+  abstain_rate_score, ...); the harvest bins agreement_bin into 6 equal-count levels with at least 60 items each (a thin
+  bin at either end of the range dropped and reported, a thin interior bin merged into its smaller neighbour:
+  pipeline.binning, the harvest's levels_from) and takes agreement_score as the level's measured value, so the
+  sampling noise that put an item in a bin does not also score it (regression to the mean); strata source,
+  category, modal_correct and abstain_rate. The
   ladder verdicts this script also writes do not apply (one rung).
 n:
   items: 900 (300 per source)
-  samples_per_item: 20
+  samples_per_item: 40  # 20 bin, 20 score (review 6)
 seeds: [0]
 sesoi: {points: 10}
 kl_budgets: []
@@ -29,7 +33,7 @@ params:
     rungs: [none]
     paths: {triviaqa: null, popqa: null, nqswap: null}
     cache_dir: data/raw
-  n_samples: 20
+  n_samples: 40  # review 6: even samples bin the item, odd samples score it (tasks.base.halves)
   temperature: 1.0
   max_tokens: 32
   max_model_len: 8192

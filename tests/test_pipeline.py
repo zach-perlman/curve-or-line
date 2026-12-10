@@ -655,6 +655,36 @@ def test_quantile_bins_merge_thin_bins_and_copy_strata(tmp_path):
     )
 
 
+def test_binning_drops_thin_end_bins_merges_thin_interior_ones_and_reports_both(tmp_path):
+    """Review 6: with edge "drop" a bin under min_rows at either end of the kept range is dropped (its values get no
+    level; the other bins keep their ranges) and a thin interior bin merges into its smaller neighbour; the report
+    names both. A value on the kept range's upper edge that belongs to a dropped bin above gets no level."""
+    v = np.r_[np.full(3, 0.05), np.full(60, 0.3), np.full(5, 0.5), np.full(60, 0.7), np.full(4, 0.95)]
+    cfg = {"bins": [0.0, 0.2, 0.4, 0.6, 0.8, 1.0], "min_rows": 10, "edge": "drop"}
+    b = pipeline.binning(v, cfg)
+    assert [d["end"] for d in b["dropped"]] == ["low", "high"] and [d["n"] for d in b["dropped"]] == [3, 4]
+    assert b["merged"][0]["range"] == [0.4, 0.6] and b["counts"] == [65, 60] and b["n_dropped"] == 7
+    assert b["kept_edges"] == [0.2, 0.6, 0.8] and b["n_binned"] == 125
+    assert [pipeline.level_of(x, b) for x in (0.05, 0.3, 0.5, 0.7, 0.8, 0.95, None, math.nan)] == [
+        None, 0, 0, 1, None, None, None, None]  # fmt: skip
+    merged = pipeline.binning(v, {**cfg, "edge": "merge"})  # the old rule: every thin bin merges
+    assert merged["dropped"] == [] and sum(merged["counts"]) == len(v)
+    with pytest.raises(ValueError, match="edge rule"):
+        pipeline.binning(v, {**cfg, "edge": "trim"})
+    # split halves: the bin half assigns the level, the score half becomes levels.measured_value
+    items = _budget_items(6)
+    run = tmp_path / "gate"
+    run.mkdir()
+    io.write_json(run / "done.json", {"status": "ok"})
+    io.write_jsonl(run / "per_item.jsonl", [{"id": it.id, "a_bin": 0.1 * i, "a_score": 0.5 + 0.01 * i}
+                                            for i, it in enumerate(items)])  # fmt: skip
+    out, rep = pipeline.measured_binning(items, {"run": str(run), "key": "a_bin", "score_key": "a_score",
+                                                 "bins": [0.0, 0.25, 0.6], "min_rows": 2, "edge": "drop"})  # fmt: skip
+    assert [it.levels["measured"] for it in out] == [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+    assert [it.levels["measured_value"] for it in out] == pytest.approx([0.5, 0.51, 0.52, 0.53, 0.54, 0.55])
+    assert rep["key"] == "a_bin" and rep["score_key"] == "a_score" and rep["n_items"] == 6 and rep["counts"] == [3, 3]
+
+
 def test_snap_keeps_the_better_neighbour_per_target():
     """Round 3: snap runs to both neighbouring training centroids; analysis keeps the better one per target (a
     best-case bound), so every-third splits never tie."""

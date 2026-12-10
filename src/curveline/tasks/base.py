@@ -166,6 +166,14 @@ def prefill_offsets(rendered: str, prefill: str, positions: Sequence[int]) -> li
     return [start + p for p in positions]
 
 
+def halves[T](samples: Sequence[T]) -> tuple[list[T], list[T]]:
+    """(bin half, score half) of one item's samples: the even-indexed samples assign its level (bin), the odd-indexed
+    ones score it (review 6). Binning and scoring on the same samples pulls every bin's mean toward the overall mean
+    (regression to the mean): an item lands in a high bin partly by sampling luck, which its own samples then repeat.
+    The samples of one vLLM request are independent draws, so the split is fair whatever their order."""
+    return list(samples[0::2]), list(samples[1::2])
+
+
 def bin_index(v: float | None, edges: Sequence[float]) -> int | None:
     """Bin of v for ascending edges (edges[i] <= v < edges[i+1]; the last bin is closed); None outside or for None."""
     if v is None or not edges[0] <= v <= edges[-1]:
