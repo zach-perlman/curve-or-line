@@ -35,6 +35,7 @@ from scipy.interpolate import CubicSpline, PchipInterpolator
 from curveline import geometry
 
 __all__ = [
+    "AGREE_THRESHOLD",
     "ARMS",
     "CURVE_FITS",
     "DIRECTIONS",
@@ -47,6 +48,7 @@ __all__ = [
     "affine_coord",
     "arm_fn",
     "compose",
+    "family_agreement",
     "fit",
     "geometric_error",
     "knots_of",
@@ -126,11 +128,11 @@ def adjusted_centroids(
     `nuisance` (n, p) covariates (a centred cubic spline basis each, geometry._nuisance_basis), the level effects m of
     X ~ level + group + spline(nuisance) by least squares, everything demeaned within groups first (base / stratum
     fixed effects: what a row's group adds is removed, so transcript content cancels between the levels of one base,
-    and a covariate constant within a group, as calls made k is within a twinned base, drops out). A tiny ridge keeps
-    the solve well-posed (a group seen at one level adds nothing; collinear nuisance columns). Location: centroid_l =
-    m_l + mean_i(x_i - spline_i - m_(l_i)), the level-l centroid of a row with the average group effect; for balanced
-    twins (every base once at every level) the plain level means exactly. Raises Unidentified when no chain of
-    groups spanning two levels connects every level (the within-group level design has rank < L - 1)."""
+    and a covariate constant within a group, as calls made k is within an N-family twin base, drops out). A tiny
+    ridge keeps the solve well-posed (a group seen at one level adds nothing; collinear nuisance columns). Location:
+    centroid_l = m_l + mean_i(x_i - spline_i - m_(l_i)), the level-l centroid of a row with the average group effect;
+    for balanced twins (every base once at every level) the plain level means exactly. Raises Unidentified when no
+    chain of groups spanning two levels connects every level (the within-group level design has rank < L - 1)."""
     X = np.asarray(acts, float)
     lv, li = np.unique(np.asarray(levels, float), return_inverse=True)
     li = li.ravel()
@@ -360,6 +362,141 @@ def fit(
         norm_mean=float(rn.mean()),
         info=info,
     )
+
+
+# Review 8 (k-cut twins), the agreement check's pre-stated reading (family_agreement): the lower bound of the 95%
+# bootstrap interval of the noise-corrected cos(u_N, u_k) must reach AGREE_THRESHOLD for "calls-left direction".
+# Why 0.5: if u_N and u_k are a shared part plus family-specific parts of equal size, their cosine is the shared part's
+# share of each direction's squared norm, so the bound says at least half of each family's direction is common to
+# both. Why noise-corrected: estimation noise in thousands of dimensions shrinks the raw cosine toward 0 even for one
+# shared direction (its expectation is the true cosine times the two estimates' reliabilities), so a rule on the raw
+# cosine reads "separately" for a real calls-left code unless the directions are nearly noise-free (CPU simulation in
+# DECISIONS.md, 11 Dec 2026). Noise still counts against agreement through the interval: a noisy fit reads
+# "separately" (the cautious write-up), never "calls left". The raw cosine and its interval are reported beside it.
+AGREE_THRESHOLD = 0.5
+AGREE_READINGS = {True: "calls-left direction", False: "stated number and calls made coded separately"}
+AGREE_NOTE = "the budget rung's write-up must say the direction may track the stated number"
+AGREE_RULE = (f"lower 95% bound of the noise-corrected cos(u_N, u_k) >= {AGREE_THRESHOLD:g}: '{AGREE_READINGS[True]}'; "
+              f"otherwise '{AGREE_READINGS[False]}' ({AGREE_NOTE})")  # fmt: skip
+
+
+def _contrast(lv: np.ndarray, direction: str) -> np.ndarray:
+    """The level contrast c (L,) whose sum_l c_l mu_l is the direction rule's vector at equal rows per level (_directions:
+    slope, l - mean level; median_dom, the upper-half mean minus the lower-half mean)."""
+    if direction == "slope":
+        return lv - lv.mean()
+    med = float(np.median(lv))
+    hi, lo = lv > med, lv < med
+    return hi / max(int(hi.sum()), 1) - lo / max(int(lo.sum()), 1)
+
+
+def _base_contrasts(X: np.ndarray, q: np.ndarray, groups: np.ndarray, lv: np.ndarray, c: np.ndarray) -> np.ndarray:
+    """(B, d) per base: sum_l c_l (its rows' mean at level l), bases with a row at every level only. The contrast sums
+    to 0, so a base's own mean (its fixed effect) cancels; with every base at every level once, the mean over bases is
+    the fit's direction vector after base fixed effects (adjusted_centroids: plain means for balanced twins)."""
+    out = []
+    for b in dict.fromkeys(groups.tolist()):
+        m = groups == b
+        means = [X[m & (q == x)] for x in lv]
+        if all(len(v) for v in means):
+            out.append(c @ np.stack([v.mean(0) for v in means]))
+    return np.array(out).reshape(len(out), X.shape[1])
+
+
+def _agree_stats(VA: np.ndarray, VB: np.ndarray) -> tuple[float, float, float, float]:
+    """(raw cosine, noise-corrected cosine, signal share A, signal share B) of the directions mean(VA), mean(VB). The
+    mean's squared norm is |signal|^2 + its noise, whose expectation tr Cov(v_b) / B is estimated without bias by the
+    spread of the per-base vectors; the two families' bases are disjoint, so their means' dot product is an unbiased
+    signal dot product. corrected = mA.mB / sqrt(S_A S_B), S = |m|^2 - noise (nan when S <= 0: no signal above the noise);
+    signal share = S / |m|^2 (reliability, the expected squared cosine of the estimate with its target)."""
+    out = []
+    for V in (VA, VB):
+        m = V.mean(0)
+        nm = float(m @ m)
+        noise = float(((V - m) ** 2).sum()) / (len(V) * (len(V) - 1)) if len(V) > 1 else math.nan
+        out.append((m, nm, nm - noise))
+    (ma, na, sa), (mb, nb, sb) = out
+    dot = float(ma @ mb)
+    raw = dot / math.sqrt(na * nb) if na > 0 and nb > 0 else math.nan
+    corrected = dot / math.sqrt(sa * sb) if sa > 0 and sb > 0 else math.nan
+    return raw, corrected, sa / na if na > 0 else math.nan, sb / nb if nb > 0 else math.nan
+
+
+def _quantiles(d: list[float]) -> list[float | None]:
+    """The 95% percentile interval of bootstrap draws; a nan draw (no signal above the noise) counts as the lowest
+    agreement (-inf), so it lowers the bound instead of being dropped; an infinite bound is None."""
+    v = np.array([-math.inf if not math.isfinite(x) else x for x in d], float)
+    if len(v) < 2:
+        return [None, None]
+    return [float(x) if math.isfinite(x) else None for x in np.quantile(v, [0.025, 0.975])]
+
+
+def family_agreement(
+    acts: ArrayLike,
+    levels: ArrayLike,
+    groups: Sequence[Any] | np.ndarray,
+    families: Sequence[Any] | np.ndarray,
+    *,
+    pair: tuple[str, str] = ("N", "k"),
+    direction: str = "slope",
+    n_boot: int = 1000,
+    seed: int = 0,
+    threshold: float = AGREE_THRESHOLD,
+) -> dict[str, Any]:
+    """Review 8: do the two twin families give one direction? u_N and u_k are the line directions (`direction`, the
+    fit's rule) of each family's rows alone after base fixed effects (`groups`: each row's base; pass training-level
+    rows): within an N-family base only the stated budget moves with r, within a k-family base only calls made, so one
+    calls-left code gives u_N = u_k, while a stated-number code and a calls-made code on separate directions give a
+    cosine near 0. Each direction is the mean over its family's bases of their own level contrasts (_base_contrasts:
+    exactly the fit's for twins, every base once at every level; a base missing a level is left out and counted).
+
+    Returns the raw cosine (both oriented toward higher levels) and the noise-corrected one (_agree_stats), each with
+    a 95% percentile interval from n_boot resamples of bases within each family, the pre-stated reading (AGREE_RULE:
+    the corrected cosine's lower bound against `threshold`) and, per family, its bases, rows, signal share (the
+    direction estimate's reliability) and cos_pooled (the raw cosine with the pooled direction, both families' bases
+    together: the primary fit's estimate without nuisance). Raises if a family has fewer than 2 complete bases."""
+    if direction not in DIRECTIONS:
+        raise ValueError(f"direction must be one of {DIRECTIONS}, got {direction!r}")
+    X = np.asarray(acts, float)
+    q = np.asarray(levels, float)
+    fam, g = np.asarray(families, object), np.asarray(groups, object)
+    if X.ndim != 2 or q.shape != (len(X),) or fam.shape != q.shape or g.shape != q.shape:
+        raise ValueError(f"acts (n, d) and levels, groups, families (n,) needed, got {X.shape!r}, {q.shape!r}, "
+                         f"{g.shape!r}, {fam.shape!r}")  # fmt: skip
+    lv = np.unique(q)
+    c = _contrast(lv, direction)
+    V: dict[str, np.ndarray] = {}
+    per: dict[str, Any] = {}
+    for f in pair:
+        m = fam == f
+        if any(x is None for x in g[m]):
+            raise ValueError(f"every row of twin family {f!r} needs its base (groups)")
+        V[f] = _base_contrasts(X[m], q[m], g[m], lv, c)
+        n_all = len(set(g[m].tolist()))
+        if len(V[f]) < 2:
+            raise ValueError(f"twin family {f!r}: {len(V[f])} of {n_all} bases have a row at every level {lv.tolist()}")
+        per[f] = {"bases": len(V[f]), "bases_left_out": n_all - len(V[f]), "rows": int(m.sum())}
+    A, B = V[pair[0]], V[pair[1]]
+    raw, corr, sa, sb = _agree_stats(A, B)
+    rng = np.random.default_rng(seed)
+    draws = [_agree_stats(A[rng.integers(0, len(A), len(A))], B[rng.integers(0, len(B), len(B))])
+             for _ in range(n_boot)]  # fmt: skip
+    raw_ci, corr_ci = _quantiles([d[0] for d in draws]), _quantiles([d[1] for d in draws])
+    pooled = np.vstack([A, B]).mean(0)
+    for f, share in zip(pair, (sa, sb), strict=True):
+        uf = V[f].mean(0)
+        per[f].update(signal_share=share, cos_pooled=float(uf @ pooled / (np.linalg.norm(uf) * np.linalg.norm(pooled))))
+    shared = corr_ci[0] is not None and corr_ci[0] >= threshold
+    why = None
+    if not shared:  # descriptive: too noisy to tell, or the corrected cosine itself is low
+        why = ("a family has no signal above its noise" if not math.isfinite(corr)
+               else "the corrected cosine reaches the threshold, its interval does not (too noisy to tell)"
+               if corr >= threshold else "the corrected cosine is below the threshold")  # fmt: skip
+    return {"cos": raw, "ci": raw_ci, "cos_corrected": corr if math.isfinite(corr) else None, "ci_corrected": corr_ci,
+            "ci_level": 0.95, "n_boot": n_boot, "no_signal_draws": int(sum(not math.isfinite(d[1]) for d in draws)),
+            "threshold": threshold, "reading": AGREE_READINGS[shared], "note": None if shared else AGREE_NOTE,
+            "why": why, "rule": AGREE_RULE, "pair": list(pair), "direction": direction,
+            "levels": [float(x) for x in lv], "families": per}  # fmt: skip
 
 
 def _span_with(u: np.ndarray, P: np.ndarray) -> np.ndarray:

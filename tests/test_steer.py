@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import math
 from pathlib import Path
 from types import ModuleType
 
@@ -439,6 +440,69 @@ def test_nuisance_is_regressed_out_of_the_fit_where_rows_are_not_twinned() -> No
     np.testing.assert_allclose(np.diff(adj[:, 0]), np.diff([1.0, 3.0, 4.0, 6.0, 7.0]), atol=1e-6)
     with pytest.raises(ValueError, match="nan"):
         steer.adjusted_centroids(X, q, nuisance=np.r_[k[:-1], np.nan][:, None])
+
+
+_LV = np.array([1.0, 3.0, 4.0, 6.0, 7.0])
+
+
+def _families(code: str, *, d: int = 64, sigma: float = 0.3, n_b: int = 60, seed: int = 0) -> tuple:
+    """Review 8: synthetic twinned rows at the training levels. N-family bases keep calls made k_b = 1..4 (N = k_b + r),
+    k-family bases keep N_b = 9..12 (k = N_b - r); acts = base content + code(N, k) + noise; codes: "r" (calls left on
+    one direction e0), "separate" (N on e0, k on e1), "N" (the stated number only), "half" (calls left on e0 plus
+    N and k on their own directions of equal size: a true cosine of 0.5)."""
+    rng = np.random.default_rng(seed)
+    e = np.eye(d)
+    fn = {"r": lambda N, k: (N - k) * e[0], "separate": lambda N, k: N * e[0] - k * e[1],
+          "N": lambda N, k: N * e[0], "half": lambda N, k: (N - k) * e[0] + N * e[1] - k * e[2]}[code]  # fmt: skip
+    X, q, g, f = [], [], [], []
+    for fam in ("N", "k"):
+        for b in range(n_b):
+            content = 3 * rng.normal(size=d)
+            for r in _LV:
+                N, k = (1 + b % 4 + r, 1 + b % 4) if fam == "N" else (9 + b % 4, 9 + b % 4 - r)
+                X.append(content + fn(N, k) + sigma * rng.normal(size=d))
+                q.append(r)
+                g.append(f"{fam}{b}")
+                f.append(fam)
+    return np.array(X), np.array(q), np.array(g, object), np.array(f, object)
+
+
+@pytest.mark.parametrize(("code", "shared"), [("r", True), ("separate", False), ("N", False), ("half", False)])
+def test_family_agreement_reads_one_calls_left_direction_and_rejects_separate_codes(code, shared):
+    """Review 8: one direction coding calls left gives u_N = u_k (corrected cosine near 1, interval above 0.5: "calls-
+    left direction"); N and k on orthogonal directions give a cosine near 0, a stated-number code alone leaves the
+    k-family without signal, and a shared part of only half the squared norm gives about 0.5: each reads "separately"
+    with the cautious note."""
+    a = steer.family_agreement(*_families(code), n_boot=300)
+    assert a["reading"] == steer.AGREE_READINGS[shared] and (a["note"] is None) == shared
+    assert a["families"]["N"]["bases"] == a["families"]["k"]["bases"] == 60 and a["n_boot"] == 300
+    if code == "r":
+        assert a["cos_corrected"] == pytest.approx(1.0, abs=0.05) and a["ci_corrected"][0] >= 0.5
+        assert min(f["signal_share"] for f in a["families"].values()) > 0.5 and a["why"] is None
+    elif code == "separate":
+        assert abs(a["cos"]) < 0.1 and abs(a["cos_corrected"]) < 0.15 and a["ci_corrected"][1] < 0.5
+        assert a["why"] == "the corrected cosine is below the threshold"
+    elif code == "N":
+        assert a["families"]["k"]["signal_share"] < 0.2 and (a["ci_corrected"][0] or -1.0) < 0.5
+    else:
+        assert a["cos_corrected"] == pytest.approx(0.5, abs=0.1)
+
+
+def test_family_agreement_corrects_the_noise_that_shrinks_the_raw_cosine():
+    """Review 8: with one calls-left direction and noisy estimates (signal share well under 1 in each family) the raw
+    cosine falls far below 1 (about the product of the reliabilities) while the noise-corrected one stays near 1;
+    the per-family direction is the fit's (steer.fit with base fixed effects) exactly."""
+    X, q, g, f = _families("r", d=1024, sigma=1.0, n_b=100, seed=1)
+    a = steer.family_agreement(X, q, g, f, n_boot=200)
+    sn, sk = (a["families"][x]["signal_share"] for x in ("N", "k"))
+    assert a["cos"] < 0.85 and a["cos"] == pytest.approx(math.sqrt(sn * sk), abs=0.05)
+    assert a["cos_corrected"] == pytest.approx(1.0, abs=0.1) and a["ci"][0] < a["ci_corrected"][0]
+    m = f == "N"
+    u = steer.fit(X[m], q[m], k_pca=1, groups=g[m], n_act_pcs=0).direction
+    V = steer._base_contrasts(X[m], q[m], g[m], _LV, steer._contrast(_LV, "slope")).mean(0)
+    assert float(u @ V) / np.linalg.norm(V) == pytest.approx(1.0, abs=1e-7)
+    with pytest.raises(ValueError, match="0 of 0 bases"):
+        steer.family_agreement(X[m], q[m], g[m], f[m])
 
 
 @pytest.mark.parametrize("seed", [0, 1])
