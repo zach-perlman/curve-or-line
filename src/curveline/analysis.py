@@ -1584,13 +1584,17 @@ def in_between(
 ) -> dict[float, dict[str, Any]]:
     """Is there an in-between target (A4)? For each interior held-out level h with training neighbours lo < h < hi,
     from the unsteered rows given (the pick passes every harvested row: unsteered behaviour, no steering outcome):
-    "ok" iff the bracket is not flat (lower 95% bound of the gap b(hi) - b(lo), oriented by its sign, above 0;
-    independent cluster bootstraps per level) AND both behaviour steps lo -> h and h -> hi, oriented the same way,
-    exceed a quarter of the gap. A step at one end (b(h) = b(lo) or b(hi)) or a flat bracket fails: the level then
-    has no behaviour of its own to steer to. (The literal rule, snap - oracle error above the level's margin, is a
-    steering outcome on test rows, so it cannot be frozen by the pick, and it shrinks with per-row noise in absolute
-    errors; it is reported beside this test as the snap_vs_oracle control pair.) target "level" (months): the level
-    is its behaviour, always ok. Beyond the training range: None."""
+    "ok" iff the bracket is not flat (lower 95% bound of the gap b(hi) - b(lo), oriented by its sign, above 0) AND
+    both behaviour steps lo -> h and h -> hi, oriented the same way, exceed a quarter of the gap. A step at one end
+    (b(h) = b(lo) or b(hi)) or a flat bracket fails: the level then has no behaviour of its own to steer to. The gap's
+    bootstrap (review 9): where rows are twinned (a cluster, e.g. a base transcript, has rows at more than one of lo,
+    h, hi), one paired cluster bootstrap of b(hi) - b(lo) over the clusters at the three levels, so a base's own
+    offset cancels between its twins as it does in the fit; clusters seen at one level only are resampled within
+    their level (strata). Where no cluster spans levels: independent cluster bootstraps per level, as before
+    ("paired" False). (The literal rule, snap - oracle error above the level's margin, is a steering outcome on test
+    rows, so it cannot be frozen by the pick, and it shrinks with per-row noise in absolute errors; it is reported
+    beside this test as the snap_vs_oracle control pair.) target "level" (months): the level is its behaviour, always
+    ok. Beyond the training range: None."""
     lv = [float(x) for x in sorted(train_levels)]
     q, v, c = np.asarray(levels, float), np.asarray(values, float), np.asarray(clusters)
     out: dict[float, dict[str, Any]] = {}
@@ -1602,23 +1606,58 @@ def in_between(
         if target == "level":
             out[h] = {"ok": True, "steps": [h - lo, hi - h], "threshold": (hi - lo) / 4}
             continue
-        draws = {}
-        for j, x in enumerate((lo, h, hi)):
-            k = (q == x) & np.isfinite(v)
-            if k.sum() < 2:
-                break
-            draws[x] = stats.cluster_bootstrap(v[k], c[k], np.mean, n_boot, seed + 10 * i + j)
-        if len(draws) < 3:
+        at = {x: (q == x) & np.isfinite(v) for x in (lo, h, hi)}
+        if any(k.sum() < 2 for k in at.values()):
             out[h] = {"ok": None, "note": "fewer than 2 rows at a level"}
             continue
-        mean = {x: float(np.mean(v[(q == x) & np.isfinite(v)])) for x in (lo, h, hi)}
+        mean = {x: float(np.mean(v[at[x]])) for x in (lo, h, hi)}
         sign = 1.0 if mean[hi] >= mean[lo] else -1.0
         steps = [sign * (mean[h] - mean[lo]), sign * (mean[hi] - mean[h])]
         thr = abs(mean[hi] - mean[lo]) / 4
-        gap_lo = float(np.quantile(sign * (draws[hi] - draws[lo]), 0.025))
+        gap, paired = _bracket_gap(v, q, c, at, (lo, hi), n_boot=n_boot, seed=seed + 10 * i)
+        gap_lo = float(np.quantile(sign * gap, 0.025))
         out[h] = {"ok": bool(gap_lo > 0 and min(steps) > thr), "steps": steps, "threshold": thr,
-                  "gap_lo95": gap_lo, "bracket": [lo, hi]}  # fmt: skip
+                  "gap_lo95": gap_lo, "bracket": [lo, hi], "paired": paired}  # fmt: skip
     return out
+
+
+def _bracket_gap(
+    v: np.ndarray,
+    q: np.ndarray,
+    c: np.ndarray,
+    at: dict[float, np.ndarray],
+    ends: tuple[float, float],
+    *,
+    n_boot: int,
+    seed: int,
+) -> tuple[np.ndarray, dict[str, Any] | bool]:
+    """Bootstrap draws of b(hi) - b(lo) for in_between: paired over the clusters that span the bracket's levels
+    (`at`: rows per level), the rest resampled within their level; independent per-level bootstraps (seeds seed,
+    seed + 2: the pre-review-9 draws) when no cluster spans levels. Returns (draws, paired: False or its counts)."""
+    lo, hi = ends
+    sel = np.logical_or.reduce(list(at.values()))
+    levels_of_cluster: dict[Any, set[float]] = {}
+    for cl, x in zip(c[sel].tolist(), q[sel].tolist(), strict=True):
+        levels_of_cluster.setdefault(cl, set()).add(x)
+    spans = {cl for cl, xs in levels_of_cluster.items() if len(xs) > 1}
+    if not spans:
+        draws = {
+            x: stats.cluster_bootstrap(v[at[x]], c[at[x]], np.mean, n_boot, seed + j) for j, x in ((0, lo), (2, hi))
+        }
+        return draws[hi] - draws[lo], False
+    rows = np.stack([v[sel], q[sel]], 1)
+    strata = np.array(["paired" if cl in spans else f"level {x:g}" for cl, x in zip(c[sel].tolist(), q[sel].tolist(),
+                                                                                     strict=True)])  # fmt: skip
+
+    def gap(a: np.ndarray) -> float:
+        top, bottom = a[a[:, 1] == hi, 0], a[a[:, 1] == lo, 0]
+        return float(top.mean() - bottom.mean()) if len(top) and len(bottom) else math.nan
+
+    draws = stats.cluster_bootstrap(rows, c[sel], gap, n_boot, seed, strata=strata)
+    return draws[np.isfinite(draws)], {
+        "clusters_paired": len(spans),
+        "clusters_one_level": len(levels_of_cluster) - len(spans),
+    }
 
 
 def superiority_rows(d: np.ndarray, margin: float, n_targets: int, power: float = 0.8) -> dict[str, Any]:

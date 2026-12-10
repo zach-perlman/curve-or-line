@@ -14,7 +14,7 @@ import pytest
 import tiny
 import torch
 
-from curveline import analysis, chat, geometry, io, passes, pipeline, prompts, readouts, report, steer
+from curveline import analysis, chat, geometry, io, passes, pipeline, prompts, readouts, report, stats, steer
 from curveline.models import MODELS
 from curveline.run import JobSpec, load_spec
 from curveline.tasks import budget, linepos, neutral
@@ -1075,6 +1075,30 @@ def test_per_level_margins_and_the_in_between_test():
     flat = rng.normal(0, 0.01, len(lv))
     assert analysis.in_between(flat, lv, cl, train, [1.0], n_boot=300)[1.0]["ok"] is False
     assert analysis.in_between(flat, lv, cl, train, [1.0], "level", n_boot=300)[1.0]["ok"] is True
+    assert ib[1.0]["paired"] is False  # one row per cluster: the independent per-level bootstraps, as before
+    old = {x: stats.cluster_bootstrap(lin[lv == x], cl[lv == x], np.mean, 300, j) for j, x in ((0, 0.0), (2, 2.0))}
+    assert ib[1.0]["gap_lo95"] == pytest.approx(float(np.quantile(old[2.0] - old[0.0], 0.025)))  # the same draws
+
+
+def test_the_in_between_gap_is_bootstrapped_paired_over_twinned_bases():
+    """Review 9: twinned bases (one transcript at every level) carry a base offset far larger than the level step.
+    Bootstrapping each level apart counts that offset three times and calls the bracket flat; one paired bootstrap
+    over bases cancels it, as the fit's base fixed effects do. Bases seen at one level only stay within their level."""
+    rng = np.random.default_rng(0)
+    bases, levels = 40, np.array([1.0, 2.0, 3.0])
+    offset = rng.normal(0, 1.0, bases)  # base offset, SD 1; level step 0.1
+    lv = np.tile(levels, bases)
+    cl = np.repeat(np.arange(bases), len(levels))
+    vals = np.repeat(offset, len(levels)) + 0.1 * lv + rng.normal(0, 0.01, len(lv))
+    paired = analysis.in_between(vals, lv, cl, [1.0, 3.0], [2.0], n_boot=500)[2.0]
+    alone = analysis.in_between(vals, lv, np.arange(len(lv)), [1.0, 3.0], [2.0], n_boot=500)[2.0]
+    assert paired["ok"] and paired["paired"] == {"clusters_paired": bases, "clusters_one_level": 0}
+    assert alone["ok"] is False and alone["paired"] is False and alone["gap_lo95"] < 0 < paired["gap_lo95"]
+    extra = np.concatenate([vals, rng.normal(0.3, 0.01, 10)])  # 10 un-twinned rows at level 3, own clusters
+    mixed = analysis.in_between(extra, np.concatenate([lv, np.full(10, 3.0)]),
+                                np.concatenate([cl.astype(str), [f"u{i}" for i in range(10)]]), [1.0, 3.0], [2.0],
+                                n_boot=500)[2.0]  # fmt: skip
+    assert mixed["paired"] == {"clusters_paired": bases, "clusters_one_level": 10} and mixed["ok"]
 
 
 @pytest.mark.parametrize(
