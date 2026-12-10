@@ -1,23 +1,33 @@
 """Day-1 check helpers on tiny random models: the folded-normal arithmetic (a large spread hides a line's bias from the
 mean per-row |error|), the KL share at the readout token against a teacher-forced continuation (and the continuation
-KL itself on both paths), the one-position patch sweep and the sampled vs first-token agreement."""
+KL itself on both paths), the one-position patch sweep and the sampled vs first-token agreement; and run_all end to
+end: the RUNBOOK "Day-1 checks" cell executed as written on a small synthetic e2 harvest, and a failing check that is
+recorded while the others run."""
 
 from __future__ import annotations
 
 import math
+from collections import Counter
+from dataclasses import replace
+from pathlib import Path
 
 import numpy as np
 import pytest
 import tiny
 import torch
 
-from curveline import day1_checks, generate, passes, readouts, steer
+from curveline import day1_checks, explore, generate, io, models, passes, pipeline, readouts, steer
 from curveline.passes import Scope
 from curveline.prompts import Row
 from curveline.readouts import Readout
+from curveline.run import load_spec
+from curveline.tasks.base import Item
 
 LAYER = 1
 TOK = tiny.tokenizer("qwen")
+ROOT = Path(__file__).resolve().parents[1]
+QWEN = replace(models.MODELS["qwen3.6-27b"], revision="test")
+HARVEST = "runs/explore/exp10_harvest/*_e2_harvest_budget_qwen36"  # the RUNBOOK cell's glob, relative to the checkout
 
 
 def _rows(n: int = 8) -> list[Row]:
@@ -149,3 +159,117 @@ def test_massive_activations_flag_a_dimension_hundreds_of_times_the_median():
     assert out["3"]["n_spikes"] >= 1 and out["3"]["spike_dims"][0] == 7 and len(out["3"]["top_dims"]) == 10
     assert not out["5"]["massive"] and out["5"]["n_spikes"] == 0 and out["5"]["ratio"][0] < 5
     assert "n_spikes" not in day1_checks.massive_activations({3: spiky})["3"]
+
+
+def test_spread_rows_is_even_over_levels_and_nested():
+    lv = np.repeat([1.0, 3.0, 6.0], [10, 2, 10])
+    few, more = (day1_checks.spread_rows(lv, np.arange(22), n, seed=0) for n in (7, 12))
+    assert Counter(lv[few].tolist()) == {1.0: 3, 3.0: 2, 6.0: 2} and set(few) <= set(more)
+    assert (np.diff(more) > 0).all() and len(day1_checks.spread_rows(lv, np.arange(22), 99)) == 22
+    assert Counter(lv[day1_checks.spread_rows(lv, np.flatnonzero(lv != 3.0), 4)].tolist()) == {1.0: 2, 6.0: 2}
+
+
+def _runbook_cell() -> str:
+    """The python block of RUNBOOK "Day-1 checks": the kernel cell that calls run_all."""
+    section = (ROOT / "docs" / "RUNBOOK.md").read_text().split("\n### Day-1 checks\n", 1)[1].split("\n## ", 1)[0]
+    return section.split("```python\n", 1)[1].split("```", 1)[0]
+
+
+def _e2_runs(root: Path) -> pipeline.Harvest:
+    """What the box holds once day1.yaml has ended, small: an e2 budget harvest (54 short budget-style prompts at r =
+    0..8; the committed e2 spec's smoke params through pipeline.build_harvest, as exp10 runs it, on the tiny Llama with
+    the Qwen tokenizer, as the wire tests run Qwen keys) and an e2 geometry run naming its candidate layers, under the
+    run dirs the RUNBOOK cell globs."""
+    items = [
+        Item(id=f"b{r}-{j}", task="budget", template=f"t{j % 3}", level_key="r", read=["decision"],
+             messages=[{"role": "user", "content": f"You have a budget of {r + j % 4} tool calls; {r} left. Answer."}],
+             levels={"r": float(r), "N": float(r + j % 4)}, meta={"base": f"b{r}-{j}"})
+        for r in range(9) for j in range(6)
+    ]  # fmt: skip
+    job = load_spec(ROOT / "jobs" / "explore" / "e2_harvest_budget_qwen36.yaml").model_copy(update={"smoke": True})
+    ctx = pipeline.Ctx(tiny.model("llama"), TOK, QWEN, {it.id: it for it in items},
+                       pipeline.params_of(job, pipeline.DEFAULTS, pipeline.SMOKE), 0)  # fmt: skip
+    h = pipeline.build_harvest(ctx, items)
+    hdir = root / "runs/explore/exp10_harvest/20261210-120000_e2_harvest_budget_qwen36"
+    hdir.mkdir(parents=True)
+    pipeline.save_harvest(hdir, h, items)
+    io.write_json(hdir / "manifest.json", {"id": job.id, "model": {"key": QWEN.key}})
+    io.write_json(hdir / "done.json", {"status": "ok"})
+    gdir = root / "runs/explore/exp11_geometry/20261210-123000_e2_geometry_budget_qwen36"
+    io.write_json(gdir / "candidates.json", {"layers": h.layers, "harvest": str(hdir)})
+    io.write_json(gdir / "done.json", {"status": "ok"})
+    return h
+
+
+@pytest.fixture
+def day1_kernel(tmp_path, monkeypatch):
+    """The day-1 kernel on the CPU: cwd at a checkout holding the e2 runs, explore.load giving the tiny model (the wire
+    tests' fake models.load), a fresh kernel run dir. Returns (run dir, harvest)."""
+    monkeypatch.chdir(tmp_path)
+    h = _e2_runs(tmp_path)
+    monkeypatch.setattr(models, "load", lambda key, device="cuda", dtype=None: (
+        tiny.model("llama"), TOK, replace(models.MODELS[key], revision="test")))  # fmt: skip
+    monkeypatch.setattr(explore, "_LOADED", {})
+    run_dir = tmp_path / "runs" / "explore" / "20261210-130000_day1checks"
+    run_dir.mkdir(parents=True)
+    return run_dir, h
+
+
+def _level(row_id: str) -> float:
+    return float(row_id[1:].split("-")[0])  # "b<r>-<j>@decision"
+
+
+def test_run_all_runs_the_runbook_cell_as_written(day1_kernel):
+    """The RUNBOOK cell, executed as written with only RUN_DIR defined (as in a kernel): all five checks run at both
+    candidate layers without an error, in order, at the documented sizes (capped by the rows there are), and
+    day1_checks.json in the run dir holds the returned dict. (b) and (c) use training-level rows off the target only."""
+    run_dir, h = day1_kernel
+    ns: dict = {"RUN_DIR": run_dir}
+    exec(compile(_runbook_cell(), "RUNBOOK.md Day-1 checks", "exec"), ns)
+    out = ns["out"]
+    assert out["errors"] == [] and io.read_json(run_dir / "day1_checks.json") == io.jsonable(out)
+    assert (out["model"], out["readout"], out["target"], out["layers"]) == ("qwen3.6-27b", "p_call", 4.0, [1, 2])
+    labels = ["level_spread", "kl_share/1", "kl_share/2", "patch_sweep/1", "patch_sweep/2", "sampled_agreement",
+              "massive_activations/1", "massive_activations/2"]  # fmt: skip
+    assert list(out["seconds"]) == labels and all(k in out for k in day1_checks.CHECKS)
+    a = out["level_spread"]  # held out 2, 5; extrapolation 8 (the e2 split)
+    assert set(a["levels"]) == {"2", "5", "8"} and all(v["n"] == 6 for v in a["levels"].values()) and a["margin"] > 0
+    for check in ("kl_share", "patch_sweep"):
+        assert {_level(r) for r in out["rows"][check]} == {1.0, 3.0, 6.0, 7.0}  # training levels, not the target
+    assert len(out["rows"]["kl_share"]) == len(out["rows"]["patch_sweep"]) == 24  # every such row (< 32, < 64)
+    for layer in ("1", "2"):
+        b, c, e = (out[k][layer] for k in ("kl_share", "patch_sweep", "massive_activations"))
+        assert b["n"] == 24 and 0 < b["share_mean"] <= 1 and b["edit"] == {"arm": "affine", "target": 4.0, "lam": 0.5}
+        assert c["positions"] == list(range(-8, 0)) and c["best"] in c["positions"] and c["read_at"] == [-1]
+        assert c["goal"] == pytest.approx(float(np.mean(h.values["p_call"][h.levels == 4.0])))
+        assert e["n"] == len(h.rows) == 54 and len(e["top_dims"]) == 10 and "n_spikes" in e
+    d = out["sampled_agreement"]
+    assert d["n_rows"] == len(out["rows"]["sampled_agreement"]) == 48 and d["samples_per_row"] == 8
+    assert set(d["by_level"]) == {str(r) for r in range(9)}  # every level, held out included (no centroids)
+
+
+def test_run_all_records_a_failing_check_and_runs_the_rest(day1_kernel, monkeypatch):
+    """A check that raises (here the patch sweep, at every layer) is recorded with its error in its place and in
+    errors; the checks after it still run. Inputs day 1 must not use are refused before any check: a held-out target,
+    a layer the harvest lacks, a harvest made with another model."""
+    run_dir, _ = day1_kernel
+
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(day1_checks, "patch_sweep", boom)
+    model, tok, spec = explore.load("qwen3.6-27b")
+    out = day1_checks.run_all(model, tok, spec, HARVEST, [1, 2], run_dir=run_dir, n_kl=4, n_patch=4, n_sampled=3,
+                              samples=2, max_new_tokens=3, reply_tokens=3)  # fmt: skip
+    assert out["errors"] == ["patch_sweep/1: RuntimeError: boom", "patch_sweep/2: RuntimeError: boom"]
+    assert out["patch_sweep"]["2"]["error"] == "RuntimeError: boom" and "boom" in out["patch_sweep"]["2"]["traceback"]
+    assert out["sampled_agreement"]["n_rows"] == 3 and set(out["massive_activations"]) == {"1", "2"}
+    assert all("error" not in out["kl_share"][k] for k in ("1", "2")) and "error" not in out["level_spread"]
+    assert io.read_json(run_dir / "day1_checks.json")["errors"] == out["errors"]
+    with pytest.raises(ValueError, match="day 1 never uses held-out centroids"):
+        day1_checks.run_all(model, tok, spec, HARVEST, 1, 2.0, run_dir=run_dir)
+    with pytest.raises(ValueError, match="harvested layers"):
+        day1_checks.run_all(model, tok, spec, HARVEST, [0, 1], run_dir=run_dir)
+    with pytest.raises(ValueError, match=r"harvested with qwen3\.6-27b, not gemma-4-31b-it"):
+        day1_checks.run_all(model, tok, replace(models.MODELS["gemma-4-31b-it"], revision="test"), HARVEST, 1,
+                            run_dir=run_dir)  # fmt: skip
