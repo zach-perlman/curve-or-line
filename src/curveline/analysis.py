@@ -1492,11 +1492,26 @@ def frontier(res: dict[str, Any], axis: str = "neutral", n_boot: int = 1000, see
     return out
 
 
+# steer_eval / headline / confirm arrays that are NOT per condition (per row, per twin target, scalars): subset keeps
+# them whole even when the row count happens to equal the condition count
+NOT_PER_CONDITION = ("template", "row", "level", "value0", "cluster", "stratum", "by", "qa_row", "twin",
+                     "twin_target", "sibling", "family", "layer")  # fmt: skip
+
+
 def subset(res: dict[str, Any], targets: Sequence[float]) -> dict[str, Any]:
-    """steer_eval results restricted to some target levels (interpolation and extrapolation are never pooled)."""
+    """steer_eval results restricted to some target levels (interpolation and extrapolation are never pooled): every
+    array whose first dimension is the number of conditions C = len(res["arm"]) is cut to the kept conditions
+    (arm, lam, target, value, error, every KL set incl. kl_coll_*, acc_qa, headline()'s goal / signed / error_row, and
+    any array added later), except the per-row ones in NOT_PER_CONDITION. Review 9: a fixed column list missed the
+    collateral KL (kl_coll_*) and headline()'s arrays, so a subset read other conditions' collateral KL and, in the
+    per-level lambda-1 pre-check, other conditions' signed deviations."""
+    C = len(res["arm"])
     keep = np.isin(res["target"], np.asarray(targets, float))
-    cols = ("arm", "lam", "target", "value", "error", "kl_task", "kl_neutral", "acc_qa")
-    return {**res, **{k: res[k][keep] for k in cols if k in res}}
+    out = dict(res)
+    for k, v in res.items():
+        if k not in NOT_PER_CONDITION and isinstance(v, np.ndarray) and v.ndim >= 1 and v.shape[0] == C:
+            out[k] = v[keep]
+    return out
 
 
 def sesoi_of(spec: Any, margin: dict | None = None) -> float:

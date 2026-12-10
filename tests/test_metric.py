@@ -161,6 +161,38 @@ def test_the_collateral_axis_reads_its_own_kl():
     assert full["comparisons"]["affine_vs_curve"]["kl"].startswith("full strength")
 
 
+def test_subset_cuts_every_per_condition_array_including_collateral_kl():
+    """Review 9 (/tmp/bh/subset_coll.py): subset cut a fixed column list, so the extrapolation level and the per-level
+    pre-check read other conditions' collateral KL (kl_coll_*) and headline()'s signed deviations. Every array with
+    the condition count as first dimension is cut now, per-row arrays stay whole even when rows = conditions."""
+    arms, lams, tg = [], [], []
+    for h in (2.0, 8.0):
+        arms += ["unsteered", "affine", "affine"]
+        lams += [0.0, 0.5, 1.0]
+        tg += [h, h, h]
+    C = len(arms)
+    n = C  # rows = conditions: a per-row array must not be mistaken for a per-condition one
+    coll = np.array([0, 0.01, 0.02, 0, 1.0, 2.0])  # collateral KL: target 8 far above target 2
+    res = {"arm": np.array(arms), "lam": np.array(lams), "target": np.array(tg), "value": np.outer(coll, np.ones(n)),
+           "error": np.zeros((C, n)), "kl_task": np.zeros((C, n)), "kl_neutral": np.zeros((C, 2)),
+           "acc_qa": np.zeros((C, 0)), "template": np.array([f"t{i}" for i in range(n)]), "row": np.arange(n),
+           "level": np.arange(n, dtype=float), "value0": np.arange(n, dtype=float),
+           "kl_coll_task": np.outer(coll, np.ones(n)), "kl_coll_neutral": np.outer(coll, np.ones(2)),
+           "kl_coll_qa": np.outer(coll, np.ones(1)), "twin": np.zeros((2, n)), "twin_target": np.array([2.0, 8.0]),
+           "layer": 3}  # fmt: skip
+    ext = analysis.subset(res, [8.0])
+    assert len(ext["arm"]) == 3 and all(len(ext[f"kl_coll_{s}"]) == 3 for s in analysis.COLLATERAL_SETS)
+    assert [analysis._kl_axis(ext, c, "collateral") for c in range(3)] == [0.0, 1.0, 2.0]
+    m = analysis.at_budget(ext, "affine", 1.5, "collateral")  # was "capped" at lambda 1, reading target 2's KL
+    assert m["status"] == {8.0: "interpolated"} and m["lam"][8.0] == pytest.approx(0.75)
+    for k in ("template", "row", "level", "value0", "twin", "twin_target"):
+        np.testing.assert_array_equal(ext[k], res[k])
+    h = analysis.headline(res, "twin", {"levels": [2.0, 8.0], "mean": [0, 0], "sd": [0, 0], "n": [1, 1]})
+    sub = analysis.subset(h, [8.0])  # headline()'s goal / signed / error_row follow their conditions
+    np.testing.assert_allclose(sub["signed"], h["signed"][3:])
+    np.testing.assert_allclose(sub["goal"], h["goal"][3:])
+
+
 def test_axes_must_agree():
     res = _res({"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0)})
     h = analysis.headline(res, "twin", res["table"])
