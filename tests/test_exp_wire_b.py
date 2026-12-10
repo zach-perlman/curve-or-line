@@ -144,7 +144,7 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert all(v is None or -1 <= v <= 1 for v in rw["cos"].values()) and rw["chance_sd"] > 0
     template = bjob("exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml", pick=str(pk))
     assert template.params["layer"] is None and template.params["stage"] == "confirm"
-    steer_glob = load_spec(ROOT / "jobs" / "exp13_analyze" / "budget_qwen36_pilot.yaml").params["steer"]
+    steer_glob = load_spec(ROOT / "jobs" / "exp13_analyze" / "budget_qwen36_confirm.yaml").params["steer"]
     assert steer_glob.endswith(f"*_{template.id}")  # exp13 reads what the documented confirm spec writes
     assert template.params["n_eval"] is None  # the confirm's size comes from the pick
     confirm = template.model_copy(
