@@ -1318,6 +1318,9 @@ Four problems, each with a CPU test; no GPU run yet, so every cost below is an e
   budget pick ~800); misaimed +10 conditions per target. Budget confirm +10-20 GPU-min, budget pick +4-8, lists /
   confidence / refusal confirms +3-8 each (short prompts, no twins for the bias rungs), their picks +1-3: about 25-60
   GPU-min per model, 1-2 GPU-h over both models (~$4-8 at $3.50-4.00/h). Replace with done.json seconds.
+- exp01 (known curves: the descriptive positive control) keeps its pre-review-6 steering: its DEFAULTS set
+  collateral null and misaimed false, and months / linepos score by "row". Smoke runs cap the collateral rows per set
+  and reply tokens at 2 in pipeline.collateral_cfg (not through SMOKE, so a spec's `collateral: null` stays off).
 - Not changed (other owners): readouts.tool_name_follow, confidence / refusal binning, the sampled-check rule (A7's
   sampled_override still compares per-row |sampled rate - target|, not the population bias: OPEN for Zach),
   discreteness, stats.py internals, the layer pick's rule, box.sh / check_cache. readouts.target_error is unchanged

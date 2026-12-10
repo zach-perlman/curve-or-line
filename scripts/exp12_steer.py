@@ -222,6 +222,7 @@ def run_confirm(
     io.write_json(run_dir / "patching.json", out["patching"])
     loo = loo_curve(ctx, h, layer, out["fit"])
     io.write_json(run_dir / "loo_curve.json", loo)
+    tw = {float(t): k for k, t in enumerate(res.get("twin_target", []))}  # review 6: each row's twin per target
     io.write_jsonl(
         run_dir / "per_item.jsonl",
         (
@@ -233,8 +234,10 @@ def run_confirm(
                 "lam": float(res["lam"][c]),
                 "target": float(res["target"][c]),
                 "value": float(res["value"][c, i]),
-                "error": float(res["error"][c, i]),
+                "error": float(res["error"][c, i]),  # the old per-row metric (review 6: a secondary)
                 "kl_task": float(res["kl_task"][c, i]),
+                **({"twin": float(res["twin"][tw[float(res["target"][c])], i])} if tw else {}),
+                **({"kl_coll_task": float(res["kl_coll_task"][c, i])} if "kl_coll_task" in res else {}),
             }
             for c in range(len(res["arm"]))
             for i in range(len(rows))

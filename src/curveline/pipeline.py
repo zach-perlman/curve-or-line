@@ -221,12 +221,14 @@ SMOKE: dict[str, Any] = {
     "random_lams": [4.0],
     "qa_items": 4,
     "discreteness": {"rows": 2, "per_step": 1, "n_random": 1},
-    "collateral": {"tokens": 2, "task_rows": 2, "neutral_rows": 2, "qa_rows": 2},
     "n_examples": 2,
     "n_boot": 200,
     "n_neutral": 16,
     "bs": 16,
 }
+
+
+SMOKE_COLLATERAL = 2  # smoke runs: at most 2 rows per collateral set and 2 reply tokens (collateral_rows)
 
 
 def resolve_run(pattern: str | Path, smoke: bool = False) -> Path:
@@ -989,11 +991,21 @@ def twin_values(ctx: Ctx, rows: Sequence[Row], targets: Sequence[float]) -> tupl
     return out, {"targets": [float(t) for t in targets], "share_with_twin": cover, "n_rows": len(rows)}
 
 
+def collateral_cfg(ctx: Ctx) -> dict[str, int] | None:
+    """params.collateral as run: None when off; smoke runs at most SMOKE_COLLATERAL rows per set and reply tokens
+    (applied here, not through SMOKE, so a spec's null stays null in its smoke run)."""
+    cfg = ctx.p["collateral"]
+    if not cfg:
+        return None
+    cap = SMOKE_COLLATERAL if ctx.p.get("smoke") else None
+    return {k: int(v) if cap is None else min(int(v), cap) for k, v in cfg.items()}
+
+
 def collateral_rows(ctx: Ctx, rows: Sequence[Row], neutral: Sequence[Row], qa_set: Sequence[Row]) -> Collateral | None:
     """Review 6, the collateral damage axis's rows (params.collateral; None: not measured): task_rows of `rows` spread
     over levels, neutral_rows and qa_rows spread over theirs, each with its unsteered greedy reply (passes.replies,
     `tokens` tokens, cut at EOS / end of turn). One greedy generation per chosen row, once per run."""
-    cfg = ctx.p["collateral"]
+    cfg = collateral_cfg(ctx)
     if not cfg:
         return None
 
@@ -1306,7 +1318,7 @@ def confirm(
         },
         "metric": metric,
         "twins": twin_info,
-        "collateral": None if coll is None else collateral_cost(p["collateral"], coll, len(res["arm"])),
+        "collateral": None if coll is None else collateral_cost(collateral_cfg(ctx) or {}, coll, len(res["arm"])),
         "targets": targets,
         "heldout_levels": held,
         "extrap_level": s["extrap_level"],

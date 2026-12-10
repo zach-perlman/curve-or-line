@@ -840,7 +840,8 @@ def test_pick_sizes_the_confirm_and_chooses_snap_on_dev_rows(monkeypatch):
                 "kl_neutral": np.outer([c[1] for c in conds], np.ones(3)), "template": np.arange(n),
                 "cluster": np.arange(n), "row": np.arange(n)}  # fmt: skip
 
-    def dev_eval(ctx: Any, h: Any, layer: int, arms: Any, targets: Any) -> dict:
+    def dev_eval(ctx: Any, h: Any, layer: int, arms: Any, targets: Any, scored: bool = False) -> dict:
+        # review 6: the sizing and snap ask for scored rows; this fake's "error" is already the score ("row" metric)
         parts = [x for a in arms for x in analysis.PARTS.get(a, (a,))]  # steer_eval runs snap as its parts
         return fake(ctx, h, layer, parts, list(targets))
 
@@ -865,7 +866,9 @@ def test_the_confirm_size_carries_the_dev_clusters_design_effect(monkeypatch):
     ctx = pipeline.Ctx(None, None, QWEN, {}, {**pipeline.DEFAULTS, "n_eval": 10, "kl_axis": "neutral"}, 0)
     n, rng = 80, np.random.default_rng(3)
 
-    def dev_eval(ctx: Any, h: Any, layer: int, arms: Any, targets: Any, clustered: bool = True) -> dict:
+    def dev_eval(
+        ctx: Any, h: Any, layer: int, arms: Any, targets: Any, clustered: bool = True, scored: bool = False
+    ) -> dict:
         cl = np.arange(n) // 8 if clustered else np.arange(n)
         shared = rng.normal(0, 0.3, n // 8)[np.arange(n) // 8] if clustered else rng.normal(0, 0.3, n)
         conds = [(a, lam, t) for t in targets for a in arms for lam in (0.5, 1.0)]
@@ -883,7 +886,7 @@ def test_the_confirm_size_carries_the_dev_clusters_design_effect(monkeypatch):
     assert size["rows"] == math.ceil(size["rows_iid"] * size["deff"]) and size["n_eval"] == min(
         size["cap"], max(10, size["rows"])
     )
-    monkeypatch.setattr(pipeline, "dev_eval", lambda *a: dev_eval(*a, clustered=False))
+    monkeypatch.setattr(pipeline, "dev_eval", lambda *a, **k: dev_eval(*a, clustered=False))
     iid = pipeline.size_confirm(ctx, h, 0, kl=0.75, margin_value=0.3)
     assert 1.0 <= iid["deff"] < 1.3  # independent rows: about 1
 

@@ -399,7 +399,7 @@ def compare_metric(
 def _kl_axis(res: dict[str, Any], c: int | np.integer, axis: str) -> float:
     """Mean KL of condition c on the axis rows; rows an arm did not edit (nan: pipeline.mask_source) are left out.
     "collateral" (review 6): the mean over the task, neutral and QA sets of their per-token KL over teacher-forced
-    replies (res kl_coll_*: passes.collateral_axis); nan when the run measured none."""
+    replies (res kl_coll_*: collateral_axis); nan when the run measured none."""
     if axis == "collateral":
         return collateral_axis([res[f"kl_coll_{k}"][c] for k in COLLATERAL_SETS if f"kl_coll_{k}" in res])
     kl = np.asarray(res["kl_neutral"][c] if axis == "neutral" else res["kl_task"][c], float)

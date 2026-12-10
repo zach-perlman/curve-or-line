@@ -158,6 +158,7 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert {"kl_coll_task", "kl_coll_neutral", "kl_coll_qa"} <= set(fz.files) and cs["collateral"]["tokens"] == 2
     assert cs["collateral"]["suffix_tokens"] > 0 and set(cs["anchor_kl_axes"]) == {"task", "neutral", "collateral"}
     assert (c / "loo_curve.json").exists() and "loo_curve" in cs
+    assert all("twin" in r and "kl_coll_task" in r for r in rows)  # per_item.jsonl: recompute the twin errors
     a = run(bjob("exp13_analyze/budget_qwen36_pilot.yaml", steer=str(c)), tmp_path / "a")
     s = io.read_json(a / "summary.json")
     assert s["metric"] == "twin" and s["axes"] == ["collateral", "task"] and s["axis_agreement"]["axes"] == s["axes"]
