@@ -208,9 +208,11 @@ def _call_ids(tok: Any, spec: ModelSpec, tools: Sequence[dict], name: str) -> li
 def tool_name_follow(
     tok: Any, spec: ModelSpec, tools: Sequence[dict], name: str
 ) -> tuple[tuple[int, ...], tuple[int, ...]]:
-    """(appended, ids) for P(a call to `name`): appended = the call start and the template's tokens up to the tool
-    names (the longest token prefix the calls to every tool in `tools` share), ids = `name`'s next token there, which
-    no other tool's call has at that position."""
+    """(appended, ids) for P(a call to `name`): ids = the first token of `name`'s call that holds a character of the
+    name and lies past the token prefix the calls to every tool share; appended = the call start and the template's
+    tokens before it. Usually that prefix ends right before the names, but Qwen's BPE glues the "=" of "<function="
+    to some names ("=read", "=open", "=get") and not to others ("=", "verify"), so those calls part at "=", a format
+    token: it is appended as given and the name's own token read (review 6: the readout read "=" there)."""
     names = [t["function"]["name"] for t in tools]
     if name not in names or len(names) < 2:
         raise ValueError(f"{name!r} must be one of at least two tools, got {names}")
@@ -218,7 +220,11 @@ def tool_name_follow(
     mine = calls[name]
     j = min(next((i for i, (a, b) in enumerate(zip(mine, c, strict=False)) if a != b), min(len(mine), len(c)))
             for n, c in calls.items() if n != name)  # fmt: skip
-    if j >= len(mine) or any(len(c) > j and c[j] == mine[j] for n, c in calls.items() if n != name):
+    at = tok.decode(mine).find(name, len(tool_call_markers(tok, spec)[0]))
+    if at < 0:
+        raise ValueError(f"the {spec.family} chat template writes no {name!r} in a call to it")
+    j = max(j, next((i for i in range(len(mine)) if len(tok.decode(mine[: i + 1])) > at), len(mine)))
+    if j >= len(mine) or any(c[: j + 1] == mine[: j + 1] for n, c in calls.items() if n != name):
         raise ValueError(f"the calls to {name!r} and another tool share their first name token: {names}")
     return tuple(mine[:j]), (mine[j],)
 

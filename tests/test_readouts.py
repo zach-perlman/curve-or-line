@@ -238,6 +238,67 @@ def test_p_check_reads_the_verify_call_in_every_template_form(form):
         readouts.tool_name_follow(t, spec, tools[1:], "verify")
 
 
+class SplitTok:
+    """A stand-in tokenizer: greedy longest match over a fixed vocabulary, so a call text splits exactly as the real
+    Qwen3.6-27B / Gemma-4-31B-it tokenizers split it (checked on the cached Hub tokenizers, 10 Dec 2026)."""
+
+    def __init__(self, vocab: list[str], template: str):
+        self.vocab = {t: i for i, t in enumerate(vocab)}
+        self.inv = dict(enumerate(vocab))
+        self.template = template
+
+    def __len__(self):
+        return len(self.vocab)
+
+    def get_vocab(self):
+        return dict(self.vocab)
+
+    def __call__(self, s, add_special_tokens=False):
+        out, i = [], 0
+        while i < len(s):
+            t = max((t for t in self.vocab if s.startswith(t, i)), key=len)
+            out.append(self.vocab[t])
+            i += len(t)
+        return {"input_ids": out}
+
+    def decode(self, ids):
+        return "".join(self.inv[int(i)] for i in ids)
+
+    def apply_chat_template(self, msgs, tools=None, tokenize=False, **kw):
+        import jinja2
+
+        return jinja2.Template(self.template).render(messages=msgs, tools=tools, **kw)
+
+
+# the real splits: Qwen3.6 glues "=" to read / open / get / search / find / query but not to verify, lookup, resolve
+QWEN36_SPLIT = ["<tool_call>", "</tool_call>", "\n", "<", "</", ">", "function", "=", "=read", "_note", "=open",
+                "_lock", "er", "=get", "_page", "=search", "=find", "_entry", "=query", "_registry", "verify",
+                "lookup", "resolve", *"abcdefghijklmnopqrstuvwxyz_"]  # fmt: skip
+GEMMA4_SPLIT = ["<|tool_call>", "<tool_call|>", "call", ":", "{}", "verify", "read", "_", "note", "open", "locker",
+                "get", "page", "lookup", "resolve", "search", "find", "entry", "query", "registry",
+                *"abcdefghijklmnopqrstuvwxyz"]  # fmt: skip
+
+
+@pytest.mark.parametrize("model", ["qwen3.6-27b", "gemma-4-31b-it"])
+@pytest.mark.parametrize(
+    "tool", [*(t.tool for t in budget.CHAIN_TEMPLATES), *(t.tool for t in budget.SEARCH_TEMPLATES)]
+)
+def test_p_check_reads_the_name_token_where_qwen_glues_the_equals_sign(model, tool):
+    """Review 6: Qwen3.6 splits "<function=read_note>" as "function", "=read", "_note" but "<function=verify>" as
+    "function", "=", "verify", so the calls part at "="; the readout must still score verify's own name token (it read
+    "=" on read_note, open_locker, get_page, ...). Gemma 4 parts at the name in every template."""
+    spec = MODELS[model]
+    t = SplitTok(QWEN36_SPLIT, XML_CALLS) if model == "qwen3.6-27b" else SplitTok(GEMMA4_SPLIT, GEMMA4_CALLS)
+    tools = [budget.tool_schema(tool, "d", {"key": "k"}), budget.VERIFY_TOOL]
+    app, ids = readouts.tool_name_follow(t, spec, tools, "verify")
+    assert text_of(t, ids) == ["verify"]
+    assert t.decode(app).endswith("<function=" if model == "qwen3.6-27b" else "<|tool_call>call:")
+    glued = model == "qwen3.6-27b" and tool not in ("lookup", "resolve")
+    other = readouts._call_ids(t, spec, tools, tool)
+    assert (list(app) == other[: len(app)]) is not glued  # glued: the "=" token is verify's own, appended as given
+    assert t.decode(other).startswith(t.decode(app))  # the text up to the name is the template's, for every tool
+
+
 def test_p_check_probability_is_the_start_times_the_name_token(tok):
     items = budget.build({"N_main": [3, 4], "N_long": [], "per_cell": 1, "per_cell_task": 2, "multihop_per_cell": 0,
                           "cues": ["stated"], "readouts": ["check"], "paraphrase_reps": 0, "form_reps": 0,
