@@ -1,5 +1,44 @@
-# Runbook: one H200, six weeks
+# Runbook: one H200, two phases
 
+What to run, in order. The map of what each stage does is [PIPELINE.md](PIPELINE.md); the design rules are
+[SPEC.md](SPEC.md). Phase 1 comes first, as a short list of commands; phase 2 follows; then each session in detail,
+then the reference sections. Times are the "Time and cost" table's rows below: estimates until `done.json` says.
+
+## Phase 1: budgets and confidence on Qwen3.6-27B (the path)
+1. **Dry run** on a cheap CUDA-13 GPU, 1.0-1.5 h, $1-2: `make dryrun`, then commit and push `configs/revisions.json`.
+2. **Day 1** on the H200, 6.6-10.1 h of wall clock: `make day1` (sanity, both cache checks, Gate B on both models,
+   the quick jobs e2-e5). Read the sanity runs, the cache checks and Gate B: which readout, which lead model, or
+   "none" (then budget steering stops: "the failure path" under "The six weeks").
+3. **Day-1 checks** in a kernel, a few minutes per model ("Day-1 checks" under "Exploring interactively"). They gate
+   nothing; decide `pc_space` before the first pick.
+4. **Explore week**, at most 4 GPU-h (1.8-4.6 h): `make run JOB=jobs/explore/...` as the day-1 memo asks.
+5. **Session 2**, 1.1-2.1 h: `make lanes PLAN="configs/plans/week1.yaml configs/plans/budget_pilot_qwen36.yaml"`.
+   Read the geometry and the pick's `chosen_layer.json`.
+6. **Gate C** (the box can be off): write `jobs/exp12_steer/budget_qwen36_confirm.yaml` from its TEMPLATE, commit.
+7. **Session 3**, 0.6-1.0 h: `make lanes PLAN=configs/plans/budget_confirm_qwen36.yaml`. Read exp13's
+   `gate_note.md`: the budget result.
+8. **Confidence** (half of session 5), 1.2-2.5 h: `make lanes PLAN=configs/plans/rung2.yaml` runs the confidence
+   and the refusal pilots together (refusal is phase 2 riding along). For confidence alone, `make run` its lines
+   under "Session 5" one at a time, each after the one before has finished.
+9. **Confidence confirm**: write `jobs/exp12_steer/confidence_qwen36_confirm.yaml` from its TEMPLATE (leave
+   `prompt_rungs` null), commit, then `make run` it and then `jobs/exp13_analyze/confidence_qwen36_pilot.yaml`.
+   (`rung2_confirm.yaml` also needs the refusal confirm spec and the filled hand-label sheet: phase 2.)
+
+Phase-1 subtotal and all-in cost: the "Time and cost" table. If Gate B makes Gemma-4-31B-it the budget lead, steps 5-7
+use the `gemma4_31b_it` plans instead ("Who leads budgets").
+
+## Phase 2: lists, refusal, the Gemma replication, exp14 and Gate D (the path)
+1. **Lists** (session 4), 1.3-2.6 h: `make lanes PLAN=configs/plans/lists.yaml`; write and commit
+   `jobs/exp12_steer/lists_qwen36_confirm.yaml` from its TEMPLATE; `make lanes PLAN=configs/plans/lists_confirm.yaml`.
+2. **Refusal on Qwen** (the other half of session 5), 1.2-2.4 h plus the review 6 sampled check: the refusal pilot
+   jobs if phase 1 ran confidence alone; the hand labels (~1 h, no GPU); the refusal confirm spec; then
+   `make lanes PLAN=configs/plans/rung2_confirm.yaml ARGS=--skip-done` (the confidence jobs that finished are skipped).
+3. **The Gemma replication** (session 6), 4.6-9.1 h: the replication plan merged with the replica's budget pilot,
+   then four confirm specs, then the confirm plans merged (the commands under "Session 6"; it ends with exp14).
+4. **Gate D**: read exp14's `note.md` (Holm across rungs x models; per rung replicated / not replicated /
+   inconclusive). Then the write-up. Length and ABC stay parked, out of every plan.
+
+## How a session runs
 Everything runs on one rented H200 (141 GB; about 140 GiB visible). A GPU session is a plan in `configs/plans/` (or
 two merged), run by the lanes runner (`curveline.lanes`): jobs go side by side on the card by their declared
 `gpu_gb`, CPU stages run beside them, and models download in the background while the first jobs start. Every job is
@@ -18,16 +57,19 @@ Each session below lists its jobs as `make run JOB=...` lines: that is what the 
 
 ## The six weeks
 
-| Week | GPU session (plans) | Gate | Read and decide |
-| --- | --- | --- | --- |
-| W0 | dry run on a cheap CUDA-13 GPU (`make dryrun`) | | read the core code (hooks, cache, steer, readouts, tasks/budget); push the pins |
-| W1 day 1 | 1. `make day1` (day1.yaml) | **B** | sanity per model; Gate B on both models picks the budget readout and the lead model; the day-1 quick jobs |
-| W1 days 2-5 | explore week (`make run` explore specs); 2. week1.yaml + the lead's budget_pilot | A (descriptive), **C** | Gate A on months (descriptive); the budget pick; write and commit the budget confirm spec (design frozen); quick take |
-| W2 | 3. the lead's budget_confirm | | the budget result (exp13); draft post 1 |
-| W3 | 4. lists.yaml, then lists_confirm.yaml | | post 1 out; the lists result |
-| W4 | 5. rung2.yaml, then rung2_confirm.yaml | | hand labels; confidence and refusal results |
-| W5 | 6. replication.yaml + the replica's budget_pilot, then replication_confirm.yaml + the replica's budget_confirm | **D** | Gemma-4-31B-it on every other rung (its own ladders); the budget replica; exp14: Holm, Gate D |
-| W6 | none | | write-up |
+| Week | Phase | GPU session (plans) | Gate | Read and decide |
+| --- | --- | --- | --- | --- |
+| W0 | 1 | dry run on a cheap CUDA-13 GPU (`make dryrun`) | | read the core code (hooks, cache, steer, readouts, tasks/budget); push the pins |
+| W1 day 1 | 1 | 1. `make day1` (day1.yaml) | **B** | sanity per model; Gate B on both models picks the budget readout and the lead model; the day-1 quick jobs |
+| W1 days 2-5 | 1 | explore week (`make run` explore specs); 2. week1.yaml + the lead's budget_pilot | A (descriptive), **C** | Gate A on months (descriptive); the budget pick; write and commit the budget confirm spec (design frozen); quick take |
+| W2 | 1 | 3. the lead's budget_confirm | | the budget result (exp13); draft post 1 |
+| W3 | 2 | 4. lists.yaml, then lists_confirm.yaml | | post 1 out; the lists result |
+| W4 | 1: confidence; 2: refusal | 5. rung2.yaml, then rung2_confirm.yaml | | hand labels; confidence and refusal results |
+| W5 | 2 | 6. replication.yaml + the replica's budget_pilot, then replication_confirm.yaml + the replica's budget_confirm | **D** | Gemma-4-31B-it on every other rung (its own ladders); the budget replica; exp14: Holm, Gate D |
+| W6 | - | none | | write-up |
+
+The week labels are the original six-week order. By phase, phase 1 runs W0-W2 and the confidence half of W4 first
+(the paths above); W3, the refusal half of W4 and W5 are phase 2.
 
 Gates, as the plan doc states them:
 - **Gate B (day 1): budget behaviour picks the primary readout and the lead model.** exp03 (frozen specs) runs on
@@ -79,53 +121,9 @@ Gates, as the plan doc states them:
   then per rung "replicated" / "not replicated" / "inconclusive" for the replica against the reference (budgets: the
   Gate B lead). The write-up claims a rung for both models only if replicated.
 
-## Lanes: what shares the card, and when
+## Phase 1 in detail
 
-The lanes runner puts every job in one lane; a lane runs one job at a time (the earliest-listed ready one), and a
-GPU job starts only when nvidia-smi's free memory minus the 6 GB headroom covers its `gpu_gb` and the declared
-`gpu_gb` of the running jobs plus its own stays within the card. Under the runner a job's torch allocator is capped at
-its `gpu_gb`, so one that outgrows its declaration fails alone (raise `gpu_gb` and rerun: `done.json` `gpu_peak_gb`
-says what it used, `log/<stamp>_<plan>/gpu.tsv` the card over time). vLLM jobs take `gpu_gb` / the card's total as
-`gpu_memory_utilization`.
-
-| Lane | Jobs | Beside what |
-| --- | --- | --- |
-| big | Qwen3.6-27B and Gemma-4-31B-it jobs (52 and 58 GiB of weights; specs declare 62-105 GB), vLLM sampling of them, the cache checks | one at a time: the two never share the card (110 GiB of weights before activations, and both are bandwidth-bound) |
-| small | Gemma-2-9B, Qwen3-8B-Base, Qwen3.5-0.8B (specs 6-30 GB) | beside any big job that leaves room: up to ~100 + 30 + 6 GB |
-| cpu | exp11 geometry, exp13 analysis, exp14, explore geometry (`gpu_gb: 0`) | beside everything: no GPU visible, BLAS threads capped at all cores but 4 |
-
-When, in practice:
-- **Day 1:** the 0.8B sanity run starts minutes after setup; the small sanity runs go beside the big lane. The big
-  lane runs every Qwen3.6-27B job, then every Gemma-4-31B-it job (one model swap; Gemma downloads meanwhile). e2's
-  geometry runs on the CPU while the big lane runs Gate B; e4 waits for it.
-- **Week 1:** Gate A's two reports (Gemma-2-9B, Qwen3-8B-Base, ~1-2 h together) run in the small lane beside the
-  whole budget pilot; exp11 budget runs on the CPU while the big lane does months, the digit harvest and the
-  examples; the pick starts the moment the geometry lands.
-- **Lists, rung 2, replication:** exp11 for one rung runs on the CPU while the big lane harvests the next rung or runs
-  a ladder, months or a gate; exp13 runs on the CPU as each confirm lands, so only the last one (and exp14) trails.
-- What does not overlap: two big-model jobs; a 100-105 GB exp12 job with anything over ~25 GB. Sharing fills idle
-  time (loads, CPU phases, small jobs); it does not add compute, since two decoders split the card's bandwidth.
-
-W&B. With `WANDB_API_KEY` in `.env`, every run except `--smoke` is mirrored to the W&B project `curve-or-line`
-(run name = the run dir's name; config = spec, seeds, git sha, model and revision; done.json and summary.json's
-scalars at the end; console capture off). The run files stay the record; a W&B outage only logs a warning. On a box
-driven by `scripts/box.sh`, W&B runs offline (review 6: `WANDB_MODE=offline` in the box `.env` that `box.sh setup`
-writes and in every `box.sh` command): each run's W&B files stay in `<run dir>/wandb/`, and `box.sh pull` runs
-`wandb sync` on the pulled offline runs from the VPS (key from `~/.env`, passed in the environment, never printed;
-skipped with a message, the pull still done, without the wandb CLI or the key; the next pull retries). Runs inside a
-LOCAL_ONLY dir are never pulled, so never synced.
-
-Stopping and restarting. Ctrl-C, SIGTERM and SIGHUP (`tmux kill-session`, a closed ssh, `kill <runner pid>`) all
-stop every running job's process group and the download before the runner exits; only `kill -9` leaves them
-running. One runner per tree: `log/lanes.lock` holds the runner's pid and each running job's process group, so a
-second `make lanes` (with or without `--skip-done`) is refused while the first runs, and also after the first died
-by `kill -9` while its jobs still run (the message names them and the `kill -TERM -- -<pgid>` to stop them). A lock
-whose runner and jobs are gone is stale and taken over. A GPU job that is ready, whose lane is free and which finds
-no room while nothing else of the plan is on the card (something outside the plan holds memory: check
-`nvidia-smi`) fails as `stalled` after `stall_min` minutes (plan key, or `--stall-min`; default 30, 0 waits
-forever) and its dependants are skipped. Waiting behind the plan's own jobs never times out.
-
-## W0: the dry run (step 0, before renting the H200)
+### W0: the dry run (step 0, before renting the H200)
 
 A cheap NVIDIA box with CUDA 13 (driver >= 580; RunPod: a CUDA 13 template; Vast: CUDA filter >= 13.0), any GPU with
 >= 16 GB, >= 50 GB of disk. About 1-1.5 h, ~$1-2.
@@ -142,7 +140,7 @@ Read: the CUDA and fla kernel checks pass; `cache/vllm_smoke/samples.jsonl` has 
 "falling back" warning for `chunk_gated_delta_rule` in the logs (one for causal_conv1d is expected). Then stop the
 box. Also in W0: read the core code yourself; you will have to debug and defend it.
 
-## Before renting the H200
+### Before renting the H200
 - **Driver for CUDA 13.** torch 2.15 (CUDA 13.2) and vLLM 0.34 (torch 2.14, CUDA 13.0) have no CUDA 12 build;
   `setup_box.sh` stops on a driver older than R580.
 - **Pins.** The vLLM venv installs exactly `configs/vllm.lock.txt` (review 6: vllm 0.34.0 and its ~200 dependencies,
@@ -156,7 +154,7 @@ box. Also in W0: read the core code yourself; you will have to debug and defend 
   the volume between sessions: results/ and runs/ are not in git.
 - **Pins committed** (W0) and the repo pushed; git credentials on the box for the confirm-spec commits.
 
-## Session 1 (W1 day 1): `make day1`
+### Session 1 (W1 day 1): `make day1`
 ```bash
 cd /workspace && git clone <repo-url> && cd curve-or-line && echo "HF_TOKEN=<token>" > .env
 make day1        # setup_box (SESSION=session1; downloads only the 0.8B now), make test-model, then day1.yaml in tmux
@@ -196,7 +194,7 @@ Read, in order:
    e3 (months: does the curve arm beat the affine arm at small KL?), e4 (does anything steer P(call) toward r = 2 and
    5 before the KL gets large?), e5 (items per middle bin for confidence and refusal). Write the exploration memo.
 
-## Explore week and session 2 (W1 days 2-5): week1.yaml + the lead's budget pilot
+### Explore week and session 2 (W1 days 2-5): week1.yaml + the lead's budget pilot
 Further explore specs (`explore: true`, any tree, `runs/explore/`) as the memo asks: `make run JOB=jobs/explore/...`
 (budget them at ~4 GPU-h; see the time table). Then Gate A (descriptive) and the lead's budget pilot, merged into one session:
 ```bash
@@ -233,7 +231,7 @@ Read Gate A (`results/exp01_known_curves/*_known_curves_qwen36/gate_note.md`), t
 TEMPLATE, commit. With Gate B "none" the pick is `not_needed`: no confirm spec, W2 has no GPU session. Post the
 quick take.
 
-## Session 3 (W2): the lead's budget confirm
+### Session 3 (W2): the lead's budget confirm
 ```bash
 make lanes PLAN=configs/plans/budget_confirm_qwen36.yaml           # Qwen3.6-27B leads
 make lanes PLAN=configs/plans/budget_confirm_gemma4_31b_it.yaml    # Gemma-4-31B-it leads
@@ -246,27 +244,14 @@ make run JOB=jobs/exp12_steer/budget_gemma4_31b_it_confirm.yaml   # big lane, 10
 make run JOB=jobs/exp13_analyze/budget_gemma4_31b_it_pilot.yaml   # cpu lane: the confirm and line position (descriptive)
 ```
 Read `gate_note.md` of exp13; copy it into the doc tab and docs/gates/. VERIFIED.md cards after you rerun the
-recompute script and read the examples. The lists pilot can follow in the same rental (`make lanes
-PLAN=configs/plans/lists.yaml`) to save a restart.
+recompute script and read the examples. The next pilot can follow in the same rental to save a restart: by phase,
+the confidence pilot (`make lanes PLAN=configs/plans/rung2.yaml`, phase 1); in the six-week order, the lists pilot
+(`make lanes PLAN=configs/plans/lists.yaml`, phase 2).
 
-## Session 4 (W3): lists.yaml, then lists_confirm.yaml
-```bash
-make lanes PLAN=configs/plans/lists.yaml
-make run JOB=jobs/exp04_lists_gate/qwen36.yaml                   # which (set, order, format) the model lists exactly
-make run JOB=jobs/exp10_harvest/lists_qwen36_pilot.yaml          # task_params.kept_from the gate: runs after it
-make run JOB=jobs/exp11_geometry/lists_qwen36_pilot.yaml         # cpu lane
-make run JOB=jobs/exp12_steer/lists_qwen36_pick.yaml
-make run JOB=jobs/exp10_harvest/lists_lookup_qwen36_pilot.yaml   # lookup control, while exp11 runs
-make run JOB=jobs/exp02_examples/lists_qwen36.yaml
-```
-Write `jobs/exp12_steer/lists_qwen36_confirm.yaml` from its TEMPLATE, commit, then:
-```bash
-make lanes PLAN=configs/plans/lists_confirm.yaml
-make run JOB=jobs/exp12_steer/lists_qwen36_confirm.yaml
-make run JOB=jobs/exp13_analyze/lists_qwen36_pilot.yaml
-```
+### Session 5 (W4): rung2.yaml, then rung2_confirm.yaml
 
-## Session 5 (W4): rung2.yaml, then rung2_confirm.yaml
+Phase 1 for the confidence lines below (exp02 confidence, exp07, the two confidence harvests and geometries, the
+confidence pick), phase 2 for the refusal lines: the plan runs both.
 ```bash
 make lanes PLAN=configs/plans/rung2.yaml
 make run JOB=jobs/exp02_examples/confidence_qwen36.yaml              # raw confidence examples
@@ -316,7 +301,26 @@ make run JOB=jobs/exp13_analyze/confidence_qwen36_pilot.yaml
 make run JOB=jobs/exp13_analyze/refusal_qwen36_pilot.yaml      # params.correction: the labels-only run
 ```
 
-## Session 6 (W5): replication.yaml + the replica's budget pilot, then the confirms
+## Phase 2 in detail
+
+### Session 4 (W3): lists.yaml, then lists_confirm.yaml
+```bash
+make lanes PLAN=configs/plans/lists.yaml
+make run JOB=jobs/exp04_lists_gate/qwen36.yaml                   # which (set, order, format) the model lists exactly
+make run JOB=jobs/exp10_harvest/lists_qwen36_pilot.yaml          # task_params.kept_from the gate: runs after it
+make run JOB=jobs/exp11_geometry/lists_qwen36_pilot.yaml         # cpu lane
+make run JOB=jobs/exp12_steer/lists_qwen36_pick.yaml
+make run JOB=jobs/exp10_harvest/lists_lookup_qwen36_pilot.yaml   # lookup control, while exp11 runs
+make run JOB=jobs/exp02_examples/lists_qwen36.yaml
+```
+Write `jobs/exp12_steer/lists_qwen36_confirm.yaml` from its TEMPLATE, commit, then:
+```bash
+make lanes PLAN=configs/plans/lists_confirm.yaml
+make run JOB=jobs/exp12_steer/lists_qwen36_confirm.yaml
+make run JOB=jobs/exp13_analyze/lists_qwen36_pilot.yaml
+```
+
+### Session 6 (W5): replication.yaml + the replica's budget pilot, then the confirms
 ```bash
 make lanes PLAN="configs/plans/replication.yaml configs/plans/budget_pilot_gemma4_31b_it.yaml"   # Qwen led budgets
 make lanes PLAN="configs/plans/replication.yaml configs/plans/budget_pilot_qwen36.yaml"          # Gemma led budgets
@@ -354,6 +358,52 @@ make run JOB=jobs/exp13_analyze/confidence_gemma4_31b_it_pilot.yaml
 make run JOB=jobs/exp13_analyze/refusal_gemma4_31b_it_pilot.yaml
 make run JOB=jobs/exp14_summary/headline.yaml                         # cpu lane: Holm across rungs x models, Gate D
 ```
+
+## Lanes: what shares the card, and when
+
+The lanes runner puts every job in one lane; a lane runs one job at a time (the earliest-listed ready one), and a
+GPU job starts only when nvidia-smi's free memory minus the 6 GB headroom covers its `gpu_gb` and the declared
+`gpu_gb` of the running jobs plus its own stays within the card. Under the runner a job's torch allocator is capped at
+its `gpu_gb`, so one that outgrows its declaration fails alone (raise `gpu_gb` and rerun: `done.json` `gpu_peak_gb`
+says what it used, `log/<stamp>_<plan>/gpu.tsv` the card over time). vLLM jobs take `gpu_gb` / the card's total as
+`gpu_memory_utilization`.
+
+| Lane | Jobs | Beside what |
+| --- | --- | --- |
+| big | Qwen3.6-27B and Gemma-4-31B-it jobs (52 and 58 GiB of weights; specs declare 62-105 GB), vLLM sampling of them, the cache checks | one at a time: the two never share the card (110 GiB of weights before activations, and both are bandwidth-bound) |
+| small | Gemma-2-9B, Qwen3-8B-Base, Qwen3.5-0.8B (specs 6-30 GB) | beside any big job that leaves room: up to ~100 + 30 + 6 GB |
+| cpu | exp11 geometry, exp13 analysis, exp14, explore geometry (`gpu_gb: 0`) | beside everything: no GPU visible, BLAS threads capped at all cores but 4 |
+
+When, in practice:
+- **Day 1:** the 0.8B sanity run starts minutes after setup; the small sanity runs go beside the big lane. The big
+  lane runs every Qwen3.6-27B job, then every Gemma-4-31B-it job (one model swap; Gemma downloads meanwhile). e2's
+  geometry runs on the CPU while the big lane runs Gate B; e4 waits for it.
+- **Week 1:** Gate A's two reports (Gemma-2-9B, Qwen3-8B-Base, ~1-2 h together) run in the small lane beside the
+  whole budget pilot; exp11 budget runs on the CPU while the big lane does months, the digit harvest and the
+  examples; the pick starts the moment the geometry lands.
+- **Lists, rung 2, replication:** exp11 for one rung runs on the CPU while the big lane harvests the next rung or runs
+  a ladder, months or a gate; exp13 runs on the CPU as each confirm lands, so only the last one (and exp14) trails.
+- What does not overlap: two big-model jobs; a 100-105 GB exp12 job with anything over ~25 GB. Sharing fills idle
+  time (loads, CPU phases, small jobs); it does not add compute, since two decoders split the card's bandwidth.
+
+W&B. With `WANDB_API_KEY` in `.env`, every run except `--smoke` is mirrored to the W&B project `curve-or-line`
+(run name = the run dir's name; config = spec, seeds, git sha, model and revision; done.json and summary.json's
+scalars at the end; console capture off). The run files stay the record; a W&B outage only logs a warning. On a box
+driven by `scripts/box.sh`, W&B runs offline (review 6: `WANDB_MODE=offline` in the box `.env` that `box.sh setup`
+writes and in every `box.sh` command): each run's W&B files stay in `<run dir>/wandb/`, and `box.sh pull` runs
+`wandb sync` on the pulled offline runs from the VPS (key from `~/.env`, passed in the environment, never printed;
+skipped with a message, the pull still done, without the wandb CLI or the key; the next pull retries). Runs inside a
+LOCAL_ONLY dir are never pulled, so never synced.
+
+Stopping and restarting. Ctrl-C, SIGTERM and SIGHUP (`tmux kill-session`, a closed ssh, `kill <runner pid>`) all
+stop every running job's process group and the download before the runner exits; only `kill -9` leaves them
+running. One runner per tree: `log/lanes.lock` holds the runner's pid and each running job's process group, so a
+second `make lanes` (with or without `--skip-done`) is refused while the first runs, and also after the first died
+by `kill -9` while its jobs still run (the message names them and the `kill -TERM -- -<pgid>` to stop them). A lock
+whose runner and jobs are gone is stale and taken over. A GPU job that is ready, whose lane is free and which finds
+no room while nothing else of the plan is on the card (something outside the plan holds memory: check
+`nvidia-smi`) fails as `stalled` after `stall_min` minutes (plan key, or `--stall-min`; default 30, 0 waits
+forever) and its dependants are skipped. Waiting behind the plan's own jobs never times out.
 
 ## Running from the VPS (Vast)
 Zach drives a Vast.ai box from the VPS: `~/bin/set-gpu HOST PORT` points the `gpu` ssh alias at the rental and
