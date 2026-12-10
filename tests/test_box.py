@@ -87,7 +87,7 @@ def test_setup_ships_a_bundle_and_only_two_secrets(world):
     r = box(world, "setup", "session1")
     assert "bundle" in r.stdout and (world["box"] / ".git").is_dir()
     env_lines = (world["box"] / ".env").read_text().split()
-    assert sorted(env_lines) == ["HF_TOKEN=hf_secret_value", "WANDB_API_KEY=wandb_secret_value"]
+    assert sorted(env_lines) == ["HF_TOKEN=hf_secret_value", "WANDB_API_KEY=wandb_secret_value", "WANDB_MODE=offline"]
     assert oct((world["box"] / ".env").stat().st_mode & 0o777) == "0o600"
     (started,) = world["bin"].glob("started_col-setup-*")
     _, where, cmd = started.read_text().splitlines()
@@ -95,7 +95,8 @@ def test_setup_ships_a_bundle_and_only_two_secrets(world):
     put(world["box"] / ".env", "HF_HOME=/workspace/hf\nHF_TOKEN=old\n")
     box(world, "setup")  # a re-run keeps setup_box's lines and refreshes the two secrets
     assert sorted((world["box"] / ".env").read_text().split()) == [
-        "HF_HOME=/workspace/hf", "HF_TOKEN=hf_secret_value", "WANDB_API_KEY=wandb_secret_value"]  # fmt: skip
+        "HF_HOME=/workspace/hf", "HF_TOKEN=hf_secret_value", "WANDB_API_KEY=wandb_secret_value",
+        "WANDB_MODE=offline"]  # fmt: skip
 
 
 def test_sync_fast_forwards_and_refuses_a_dirty_box(world):
@@ -118,6 +119,7 @@ def test_lanes_runs_the_plan_in_the_foreground_of_run_job_at_the_same_commit(wor
         "exec uv run python -m curveline.lanes configs/plans/day1.yaml --skip-done"
     )
     assert ". ./.env" in cmd and "tmux" not in cmd and "make" not in cmd  # its own foreground, not run.sh's tmux
+    assert "export WANDB_MODE=offline" in cmd  # review 6: W&B offline on the box; pull syncs from the VPS
     put(world["vps"] / "x.txt")
     subprocess.run(["git", "add", "."], cwd=world["vps"], check=True, env=world["env"])
     subprocess.run(["git", "commit", "-qm", "x"], cwd=world["vps"], check=True, env=world["env"])
@@ -245,3 +247,86 @@ def test_kernel_wrappers_drive_a_real_kernel_on_the_fake_box(world):
     box(world, "pull")
     (nb,) = (world["vps"] / "runs" / "explore").glob("*_k1/notebook.ipynb")
     assert "prints hi 42" in nb.read_text() and not (world["vps"] / "runs" / "explore" / ".kernels").exists()
+
+
+FAKE_WANDB = """#!/usr/bin/env bash
+# wandb sync DIR...: records the dirs and whether a key came through the environment, marks each run synced
+[ "$1" = sync ] || exit 2
+shift
+printf '%s\\n' "$@" >> "$(dirname "$0")/wandb_synced"
+[ -n "${WANDB_API_KEY:-}" ] && echo yes >> "$(dirname "$0")/wandb_key_seen"
+for d in "$@"; do for f in "$d"/*.wandb; do touch "$f.synced"; done; done
+echo "Syncing: https://wandb.ai/someone/curve-or-line/runs/abc ... done."
+"""
+
+
+def test_pull_syncs_offline_wandb_runs_once_and_skips_without_a_key_or_cli(world):
+    """Review 6: the box runs W&B offline; pull syncs each pulled offline run from the VPS (the key from ~/.env, through
+    the environment only), once; never a local-only run's; without a key or the CLI it says so and the pull succeeds."""
+    put(world["bin"] / "wandb", FAKE_WANDB).chmod(0o755)
+    b, vps = world["box"], world["vps"]
+    run = "results/exp03_budget_gate/20261206-010000_budget_qwen36"
+    put(b / run / "summary.json")
+    put(b / run / "wandb" / "offline-run-20261206_010000-abc" / "run-abc.wandb")
+    local = "results/exp08_refusal_gate/20261206-020000_measure_qwen36"
+    put(b / local / "LOCAL_ONLY.txt")
+    put(b / local / "wandb" / "offline-run-20261206_020000-def" / "run-def.wandb")
+    r = box(world, "pull")
+    synced = (world["bin"] / "wandb_synced").read_text().split()
+    assert synced == [str(vps / run / "wandb" / "offline-run-20261206_010000-abc")] and "W&B: syncing 1" in r.stdout
+    assert (world["bin"] / "wandb_key_seen").read_text() == "yes\n"  # the key reached wandb, never the output
+    box(world, "pull")  # synced runs are not synced again
+    assert (world["bin"] / "wandb_synced").read_text().split() == synced
+    put(b / "results/exp03_budget_gate/20261206-030000_x/wandb/offline-run-20261206_030000-ghi/run-ghi.wandb")
+    put(world["tmp"] / "home" / ".env", "HF_TOKEN=hf_secret_value\n")
+    assert "no WANDB_API_KEY" in box(world, "pull").stderr  # skipped, the pull itself succeeded
+    nocli = {**world, "env": {**world["env"], "WANDB_BIN": str(world["tmp"] / "nope"), "WANDB_API_KEY": "k_secret"}}
+    assert "no wandb CLI" in box(nocli, "pull").stderr
+
+
+@pytest.mark.skipif(not shutil.which("tmux"), reason="no tmux")
+def test_predestroy_says_what_destroying_the_box_would_lose(world):
+    """Review 6: predestroy lists OK / NOT OK and exits 1 unless every run is pulled (summary.json sizes match), every
+    local-only run has a numbers dir beside it and that is pulled, nothing is left to pull, no explore kernel is live
+    and no job runs."""
+    from curveline.run import mark_local_only, numbers_dir, write_numbers
+
+    b, env = world["box"], world["env"]
+    (b / ".git").mkdir(parents=True)
+    run = b / "results/exp03_budget_gate/20261206-010000_budget_qwen36"
+    for name in ("manifest.json", "summary.json", "done.json"):
+        put(run / name, "{}\n")
+    local = b / "results/exp08_refusal_gate/20261206-020000_measure_qwen36"
+    put(local / "manifest.json", "{}\n")
+    mark_local_only(local, "refusal")
+    put(local / "completions.jsonl", '{"completion": "text"}\n')
+    write_numbers(local, "rows.jsonl", [{"row_id": "a#0", "refusal": True}])
+    r = box(world, "predestroy", ok=False)
+    assert "NOT OK  results/exp03_budget_gate/20261206-010000_budget_qwen36: not on the VPS" in r.stdout
+    assert "rows.jsonl: not pulled" in r.stdout and "file(s) not pulled yet" in r.stdout and "NOT OK" in r.stderr
+    assert "OK      no explore kernel live" in r.stdout and "OK      no job running" in r.stdout
+    box(world, "pull")
+    r = box(world, "predestroy")
+    assert "NOT OK" not in r.stdout and "2 run dirs pulled; 1 local-only, with 1 numbers files pulled" in r.stdout
+    assert "nothing left to pull" in r.stdout and not (world["vps"] / local.relative_to(b)).exists()
+    put(run / "summary.json", '{"more": 1}\n')  # the box's summary changed after the pull
+    assert "summary.json is 12 bytes on the box, 3 here" in box(world, "predestroy", ok=False).stdout
+    box(world, "pull")
+    old = b / "results/exp08_refusal_gate/20261205-020000_measure_qwen36"  # local only, from before review 6
+    put(old / "manifest.json", "{}\n")
+    mark_local_only(old, "refusal")
+    assert f"{old.name}.numbers/ beside it on the box" in box(world, "predestroy", ok=False).stdout
+    numbers_dir(old).mkdir()
+    put(numbers_dir(old) / "manifest.json", "{}\n")
+    box(world, "pull")
+    box(world, "predestroy")
+    runs = world["tmp"] / "runs"
+    subprocess.run(["tmux", "new-session", "-d", "-s", "col-kernel-k1", "sleep 60"], env=env, check=True)
+    subprocess.run(["tmux", "new-session", "-d", "-s", "col-lanes-day1-1210-0100", "sleep 60"], env=env, check=True)
+    put(runs / "col-lanes-day1-1210-0100.log", "START\nplan running\n")
+    subprocess.run(["tmux", "new-session", "-d", "-s", "col-setup-1210-0000", "sleep 60"], env=env, check=True)
+    put(runs / "col-setup-1210-0000.log", "done\nEXIT 0 2026-12-10T00:10:00\n")
+    subprocess.run(["tmux", "new-session", "-d", "-s", "ssh_tmux", "sleep 60"], env=env, check=True)  # Vast's own
+    out = box(world, "predestroy", ok=False).stdout
+    assert "NOT OK  explore kernel(s) live: col-kernel-k1" in out
+    assert "NOT OK  job(s) running: col-lanes-day1-1210-0100 (" in out  # finished jobs and other sessions: not listed

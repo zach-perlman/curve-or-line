@@ -21,7 +21,9 @@ A LOCAL_ONLY run dir (refusal completions: mark_local_only) never leaves the box
 <run dir>.numbers/ beside it (numbers_dir, write_numbers, export_numbers), which scripts/box.sh pull copies.
 W&B: with WANDB_API_KEY set, every run but a smoke run is mirrored to project curve-or-line (run name = run dir
 name; config = the manifest's spec, seeds, git and model; done.json and summary.json's scalar leaves at the end;
-console capture off; files under <run dir>/wandb/). W&B never fails a run: any error there is a warning.
+console capture off; files under <run dir>/wandb/). W&B never fails a run: any error there is a warning. On a box
+driven by scripts/box.sh, WANDB_MODE=offline (review 6): the files stay in <run dir>/wandb/ and box.sh pull syncs them
+from the VPS.
 gpu_gb (GiB; 0 = CPU only) is the job's peak GPU memory. run.py exports it for sample.run_vllm (vLLM's share of the
 card) and, under the lanes runner (curveline.lanes), caps the job's torch allocator at it (curveline.gpu).
 """

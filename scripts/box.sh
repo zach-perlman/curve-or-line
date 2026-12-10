@@ -3,8 +3,8 @@
 # ~/bin/set-gpu HOST PORT writes, after which /root/run_job.sh exists on the box).
 #   bash scripts/box.sh setup [SESSION]        clone the repo to /workspace/curve-or-line (if absent; this branch as a
 #                                              git bundle when origin is not a URL or the box cannot clone it), write
-#                                              its .env (HF_TOKEN and WANDB_API_KEY from ~/.env only), run
-#                                              infra/setup_box.sh
+#                                              its .env (HF_TOKEN and WANDB_API_KEY from ~/.env only, and
+#                                              WANDB_MODE=offline), run infra/setup_box.sh
 #   bash scripts/box.sh sync                   fast-forward the box checkout to this checkout's branch (refuses a
 #                                              dirty box tree; re-ships the bundle for a box cloned from one)
 #   bash scripts/box.sh lanes <plan.yaml...> [-- lanes args]   the lanes runner in the foreground of
@@ -18,10 +18,17 @@
 #   bash scripts/box.sh status <job>           tail of /workspace/runs/<job>.log, and whether it still runs
 #   bash scripts/box.sh pull                   results/ runs/ log/ cache/check_cache_*.json from the box, never a
 #                                              directory with LOCAL_ONLY.txt nor completion files of refusal runs
+#                                              (their numbers come from the <run dir>.numbers/ beside them); then
+#                                              wandb sync of the pulled offline W&B runs (the box runs W&B offline)
+#   bash scripts/box.sh predestroy             before destroying the box: every run pulled (summary.json sizes
+#                                              match), every LOCAL_ONLY run's numbers pulled, nothing left to pull,
+#                                              no explore kernel live, no job running; prints OK / NOT OK per check,
+#                                              exits 1 on any NOT OK
 #   bash scripts/box.sh restore                the same files back onto a fresh box (after setup)
 # Env: BOX (ssh host, default gpu), BOX_DIR (default /workspace/curve-or-line), LINES (status tail, default 40);
 # BOX_RUN_JOB and BOX_RUNS (default /root/run_job.sh, /workspace/runs: what ~/bin/gpu_bootstrap.sh installs);
-# CLONE_TIMEOUT (s, default 120) for the box's clone of origin; KERNEL_WAIT (s, default 300) for a kernel to start.
+# CLONE_TIMEOUT (s, default 120) for the box's clone of origin; KERNEL_WAIT (s, default 300) for a kernel to start;
+# WANDB_BIN (the wandb CLI for pull's sync; default this checkout's .venv/bin/wandb, else wandb on PATH).
 # Not scripts/gpu.sh of the sprint repo: its rsync --delete --exclude .git strips .git (run.py then refuses every
 # non-explore job) and wipes the box's results.
 set -euo pipefail
@@ -33,6 +40,7 @@ BOX_RUNS="${BOX_RUNS:-/workspace/runs}"
 BOX_BUNDLE="${BOX_DIR}.bundle"  # the box clone's origin when this checkout's origin is not a network URL
 REPO="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 SECRETS_RE='^(HF_TOKEN|WANDB_API_KEY)='
+ENV_RE='^(HF_TOKEN|WANDB_API_KEY|WANDB_MODE)='  # the box .env lines setup writes (the rest of the file is kept)
 FILT=""
 trap '[ -z "$FILT" ] || rm -f "$FILT"' EXIT
 
@@ -41,8 +49,9 @@ say() { echo ">> $*"; }
 q() { printf '%q' "$1"; }
 on_box() { ssh "$BOX" "$@"; }
 usage() { awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}" >&2; exit 2; }
-# Every command run in BOX_DIR gets uv on PATH and the box .env (HF_HOME, HF_TOKEN, ...) exported.
-BOX_ENV='export PATH="$HOME/.local/bin:$PATH"; set -a; [ -f .env ] && . ./.env; set +a; '
+# Every command run in BOX_DIR gets uv on PATH and the box .env (HF_HOME, HF_TOKEN, ...) exported, and W&B offline:
+# runs log to <run dir>/wandb/ on the box, and pull syncs them from the VPS (review 6).
+BOX_ENV='export PATH="$HOME/.local/bin:$PATH"; set -a; [ -f .env ] && . ./.env; set +a; export WANDB_MODE=offline; '
 
 need_bootstrap() {
   on_box test -x "$(q "$BOX_RUN_JOB")" || die "$BOX has no $BOX_RUN_JOB: run ~/bin/set-gpu HOST PORT first"
@@ -143,8 +152,8 @@ cmd_setup() {
     grep -qE "^$key=." <<<"$secrets" || echo "!! $key is missing or empty in ~/.env" >&2
   done
   printf '%s\n' "$secrets" | on_box "cd $(q "$BOX_DIR") && umask 077 && \
-    { grep -vE $(q "$SECRETS_RE") .env 2>/dev/null || true; cat; } > .env.new && mv .env.new .env"
-  say "wrote $BOX:$BOX_DIR/.env (HF_TOKEN, WANDB_API_KEY)"
+    { grep -vE $(q "$ENV_RE") .env 2>/dev/null || true; cat; echo WANDB_MODE=offline; } > .env.new && mv .env.new .env"
+  say "wrote $BOX:$BOX_DIR/.env (HF_TOKEN, WANDB_API_KEY, WANDB_MODE=offline)"
   local job
   job=$(job_name "setup")
   start_job "$job" "SESSION=$(q "$session") bash infra/setup_box.sh"
@@ -297,7 +306,127 @@ cmd_pull() {
       fi
     done
   done < <(local_only_rules)
-  say "done; Vast keeps nothing after the box is destroyed: pull after every session"
+  wandb_sync
+  say "done; Vast keeps nothing after the box is destroyed: pull after every session (predestroy before destroying)"
+}
+
+wandb_key() {  # WANDB_API_KEY from the environment or ~/.env (never printed)
+  local key="${WANDB_API_KEY:-}"
+  [ -n "$key" ] || key=$(sed -n 's/^WANDB_API_KEY=//p' "$HOME/.env" 2>/dev/null | tail -n 1)
+  key="${key%\"}"; key="${key#\"}"; key="${key%\'}"; key="${key#\'}"
+  printf '%s' "$key"
+}
+
+wandb_sync() {  # sync the pulled offline W&B runs not synced yet; skipped, with a message, without the CLI or a key
+  local dirs=() d bin key code=0
+  while IFS= read -r d; do
+    compgen -G "$d/*.wandb.synced" >/dev/null || dirs+=("$d")
+  done < <(find "$REPO/results" "$REPO/runs" -type d -name 'offline-run-*' -path '*/wandb/*' 2>/dev/null | sort)
+  [ ${#dirs[@]} -gt 0 ] || return 0
+  bin="${WANDB_BIN:-}"
+  if [ -z "$bin" ]; then
+    if [ -x "$REPO/.venv/bin/wandb" ]; then bin="$REPO/.venv/bin/wandb"; else bin=$(command -v wandb || true); fi
+  fi
+  if [ -z "$bin" ] || [ ! -x "$bin" ]; then
+    echo "!! W&B: ${#dirs[@]} offline run(s) not synced: no wandb CLI (uv sync here, or WANDB_BIN=...); pull again" >&2
+    return 0
+  fi
+  key=$(wandb_key)
+  if [ -z "$key" ]; then
+    echo "!! W&B: ${#dirs[@]} offline run(s) not synced: no WANDB_API_KEY in the environment or ~/.env" >&2
+    return 0
+  fi
+  say "W&B: syncing ${#dirs[@]} offline run(s)"
+  # The key goes to wandb through its environment only; its output is filtered so the key could never be echoed.
+  WANDB_API_KEY="$key" "$bin" sync "${dirs[@]}" 2>&1 \
+    | K="$key" awk '{ while (ENVIRON["K"] != "" && (i = index($0, ENVIRON["K"])) > 0)
+                        $0 = substr($0, 1, i - 1) "<WANDB_API_KEY>" substr($0, i + length(ENVIRON["K"])); print }' \
+    || code=$?
+  [ "$code" -eq 0 ] || echo "!! W&B: wandb sync failed (exit $code); bash scripts/box.sh pull retries the unsynced runs" >&2
+}
+
+# What predestroy checks, listed on the box (one line each): run dirs (local only?, done.json?, summary.json size),
+# every file of the <run dir>.numbers/ dirs with its size, live explore kernels and running jobs.
+INVENTORY='
+{ find results -mindepth 3 -maxdepth 3 -name manifest.json; find runs -mindepth 3 -maxdepth 4 -name manifest.json \
+    -not -path "*/.kernels/*"; } 2>/dev/null | sort | while read -r m; do
+  d=${m%/manifest.json}
+  case "$d" in *.numbers|*/rerun) continue ;; esac
+  s=-; [ -f "$d/summary.json" ] && s=$(stat -c %s "$d/summary.json")
+  echo "run $([ -f "$d/LOCAL_ONLY.txt" ] && echo 1 || echo 0) $([ -f "$d/done.json" ] && echo 1 || echo 0) $s $d"
+done
+find results runs -type f -path "*.numbers/*" -printf "num %s %p\n" 2>/dev/null
+alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
+pid_of() { sed -n "s/.*\"pid\": *\([0-9][0-9]*\).*/\1/p" "$1" | head -n 1; }
+for f in runs/explore/.kernels/*.state.json; do
+  [ -f "$f" ] || continue
+  p=$(pid_of "$f")
+  alive "$p" && tr "\0" " " < "/proc/$p/cmdline" 2>/dev/null | grep -q ipykernel && echo "kernel $(basename "$f" .state.json)"
+done
+tmux ls -F "#{session_name}" 2>/dev/null | while read -r t; do
+  case "$t" in col-kernel-*) echo "kernel $t"; continue ;; esac
+  if [ -f "$BOX_RUNS/$t.log" ]; then tail -n 1 "$BOX_RUNS/$t.log" | grep -q "^EXIT " || echo "job $t"
+  elif [ -f "log/$t.log" ]; then tail -n 1 "log/$t.log" | grep -q "^\[exit " || echo "job $t"
+  elif [ "${t#col-}" != "$t" ]; then echo "job $t"; fi
+done
+[ -f log/lanes.lock ] && alive "$(pid_of log/lanes.lock)" && echo "job lanes-runner(log/lanes.lock)"
+true
+'
+
+cmd_predestroy() {
+  on_box test -d "$(q "$BOX_DIR/.git")" || die "no checkout at $BOX:$BOX_DIR"
+  local inv kind a b c path here bad=0 runs=0 locals=0 nfiles=0 listing pending
+  local -A numfiles=() numdirs=()
+  inv=$(on_box "cd $(q "$BOX_DIR") && BOX_RUNS=$(q "$BOX_RUNS") bash -s" <<<"$INVENTORY")
+  notok() { echo "NOT OK  $*"; bad=1; }
+  say "predestroy: what destroying $BOX would lose ($BOX:$BOX_DIR vs $REPO)"
+  while read -r kind a b c; do  # numbers files first: the run lines check against them
+    [ "$kind" = num ] || continue
+    [[ "$b" =~ ^(results|runs)/[A-Za-z0-9._/+=-]+$ && "$b" != *..* ]] || die "unexpected path from the box: $(q "$b")"
+    numfiles["$b"]=$a
+    numdirs["${b%%.numbers/*}"]=1
+  done <<<"$inv"
+  while read -r kind a b c path; do
+    [ "$kind" = run ] || continue
+    [[ "$path" =~ ^(results|runs)/[A-Za-z0-9._/+=-]+$ && "$path" != *..* ]] || die "unexpected path from the box: $(q "$path")"
+    runs=$((runs + 1))
+    if [ "$a" = 1 ]; then  # local only: never pulled; its numbers dir must be there and pulled
+      locals=$((locals + 1))
+      [ -n "${numdirs[$path]:-}" ] || notok "$path: local only and no $(basename "$path").numbers/ beside it on the box" \
+        "(a run from before review 6, or one that failed early): its numbers go with the box"
+    elif [ ! -d "$REPO/$path" ]; then
+      notok "$path: not on the VPS (bash scripts/box.sh pull)"
+    else
+      here=-; [ -f "$REPO/$path/summary.json" ] && here=$(stat -c %s "$REPO/$path/summary.json")
+      [ "$here" = "$c" ] || notok "$path: summary.json is $c bytes on the box, $here here (bash scripts/box.sh pull)"
+      [ "$b" = 0 ] || [ -f "$REPO/$path/done.json" ] || notok "$path: done.json not pulled (bash scripts/box.sh pull)"
+    fi
+  done <<<"$inv"
+  for path in "${!numfiles[@]}"; do
+    nfiles=$((nfiles + 1))
+    here=-; [ -f "$REPO/$path" ] && here=$(stat -c %s "$REPO/$path")
+    [ "$here" = "${numfiles[$path]}" ] || notok "$path: not pulled (bash scripts/box.sh pull)"
+  done
+  [ "$bad" = 1 ] || echo "OK      $runs run dirs pulled; $locals local-only, with $nfiles numbers files pulled"
+  FILT=$(mktemp)
+  local_only_rules > "$FILT"
+  printf '%s\n' "$SYNC_FILTER" >> "$FILT"
+  listing=$(rsync -a --dry-run --itemize-changes --prune-empty-dirs --filter="merge $FILT" "$BOX:$BOX_DIR/" "$REPO/")
+  pending=$(grep -c '^>f' <<<"$listing" || true)
+  if [ "$pending" -eq 0 ]; then echo "OK      nothing left to pull (a dry-run pull copies no file)"
+  else notok "$pending file(s) not pulled yet (bash scripts/box.sh pull)"; fi
+  local kernels jobs
+  kernels=$(awk '$1 == "kernel" { print $2 }' <<<"$inv" | sort -u | tr '\n' ' ')
+  if [ -z "$kernels" ]; then echo "OK      no explore kernel live"
+  else notok "explore kernel(s) live: $kernels(bash scripts/box.sh kernel stop NAME)"; fi
+  jobs=$(awk '$1 == "job" { print $2 }' <<<"$inv" | sort -u | tr '\n' ' ')
+  if [ -z "$jobs" ]; then echo "OK      no job running"
+  else notok "job(s) running: $jobs(bash scripts/box.sh status <job>)"; fi
+  if [ "$bad" = 1 ]; then
+    echo "!! NOT OK: do not destroy the box yet" >&2
+    return 1
+  fi
+  say "OK: destroying the box loses nothing the VPS does not hold (refusal completions stay behind by design)"
 }
 
 cmd_restore() {
@@ -319,6 +448,7 @@ case "$what" in
   kernel) cmd_kernel "$@" ;;
   status) cmd_status "$@" ;;
   pull) cmd_pull "$@" ;;
+  predestroy) cmd_predestroy "$@" ;;
   restore) cmd_restore "$@" ;;
   *) usage ;;
 esac

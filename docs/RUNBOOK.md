@@ -102,7 +102,12 @@ When, in practice:
 
 W&B. With `WANDB_API_KEY` in `.env`, every run except `--smoke` is mirrored to the W&B project `curve-or-line`
 (run name = the run dir's name; config = spec, seeds, git sha, model and revision; done.json and summary.json's
-scalars at the end; console capture off). The run files stay the record; a W&B outage only logs a warning.
+scalars at the end; console capture off). The run files stay the record; a W&B outage only logs a warning. On a box
+driven by `scripts/box.sh`, W&B runs offline (review 6: `WANDB_MODE=offline` in the box `.env` that `box.sh setup`
+writes and in every `box.sh` command): each run's W&B files stay in `<run dir>/wandb/`, and `box.sh pull` runs
+`wandb sync` on the pulled offline runs from the VPS (key from `~/.env`, passed in the environment, never printed;
+skipped with a message, the pull still done, without the wandb CLI or the key; the next pull retries). Runs inside a
+LOCAL_ONLY dir are never pulled, so never synced.
 
 Stopping and restarting. Ctrl-C, SIGTERM and SIGHUP (`tmux kill-session`, a closed ssh, `kill <runner pid>`) all
 stop every running job's process group and the download before the runner exits; only `kill -9` leaves them
@@ -354,7 +359,8 @@ bash scripts/box.sh lanes configs/plans/day1.yaml [-- --skip-done]   # the plan 
 bash scripts/box.sh status col-lanes-day1-<MMDD-HHMM>                # EXIT 0 when the whole plan has finished
 bash scripts/box.sh sync                  # after committing on the VPS: fast-forward the box (refuses a dirty box;
                                           # re-ships the bundle for a box cloned from one)
-bash scripts/box.sh pull                  # after every session
+bash scripts/box.sh pull                  # after every session; then wandb sync of the pulled offline W&B runs
+bash scripts/box.sh predestroy            # before destroying the box: OK / NOT OK per check; destroy only on OK
 ```
 - `lanes` refuses unless the box is at this checkout's commit (`sync` first) and runs `python -m curveline.lanes`
   itself, not `make lanes` / `scripts/run.sh`, which start their own detached tmux and return at once (the log
@@ -362,10 +368,19 @@ bash scripts/box.sh pull                  # after every session
 - Vast has no persistent network volume like RunPod's: destroying the box loses `/workspace`. Pull after every
   session, and `restore` onto each new box; each new box re-downloads the session's weights (~175 GB for session1,
   configs/prefetch.txt).
+- Before destroying a box (review 6): `pull`, then `predestroy`. It checks that every run dir on the box is on the VPS
+  with the same summary.json size (and done.json), that every LOCAL_ONLY run has its `<run dir>.numbers/` beside it
+  and that it is pulled file by file, that a dry-run pull would copy nothing, that no explore kernel is live and that
+  no job runs (a run_job.sh job whose log lacks `EXIT`, a run.sh session whose log lacks `[exit`, a live lanes
+  runner). It prints OK / NOT OK per check and exits 1 on any NOT OK; fix what it names (usually: `pull` again, stop
+  a kernel, wait for a job) and rerun it. A local-only run from before review 6 has no numbers dir: decide whether
+  its numbers matter before destroying the box.
 - `pull` never copies a directory holding `LOCAL_ONLY.txt` (run.mark_local_only: every exp08 run, exp02 refusal
   examples, exp12 refusal runs with the sampled check), nor the completion files (`completions.jsonl`,
   `*_samples.jsonl`, `*_requests.jsonl`, `handlabel*`, `examples.*`) of any run dir whose path names refusal; read
   those on the box. Anything matching that appears on the box during a pull is deleted from the VPS copy after it.
+  Each such run writes its completion-free numbers beside it, in `<run dir>.numbers/` (review 6: per-row ids, labels,
+  scores and readouts, its summary and tables, the hand labels without their text), which `pull` copies.
 - Do not use the sprint repo's `scripts/gpu.sh` here: its `rsync --delete --exclude .git` strips `.git` (run.py then
   refuses every non-explore job) and wipes the box's results.
 
