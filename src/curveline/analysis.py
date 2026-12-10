@@ -345,6 +345,22 @@ def _bias_ci(
             "level": level, "method": "bootstrap (population bias)"}  # fmt: skip
 
 
+def paired_values(x: dict[str, Any], y: dict[str, Any]) -> np.ndarray:
+    """Per (target, row) values whose mean is score(x) - score(y), for the sizing rules (superiority_rows,
+    design_effect, n_for_ci_width): row / twin: the paired error differences; bias: the linearised population-bias
+    difference (each arm's signed deviations times the sign of its bias at that target), exact at the point estimate
+    with equal finite rows per target; nan where either value is."""
+    if metric_of(x) != "bias":
+        return np.asarray(x["error"], float) - np.asarray(y["error"], float)
+    sx, sy, t = (np.asarray(x["signed"], float), np.asarray(y["signed"], float), np.asarray(x["target"], float))
+    out = np.full(len(sx), math.nan)
+    for h in np.unique(t):
+        sel = (t == h) & np.isfinite(sx) & np.isfinite(sy)
+        if sel.any():
+            out[sel] = np.sign(sx[sel].mean()) * sx[sel] - np.sign(sy[sel].mean()) * sy[sel]
+    return out
+
+
 def score_ci(v: dict[str, Any], *, n_boot: int, seed: int, level: float = 0.95) -> dict[str, Any]:
     """An arm's headline score with its CI: mean_ci of the errors (row, twin) or the population bias (bias)."""
     if metric_of(v) != "bias":
@@ -1291,13 +1307,11 @@ def frontier(res: dict[str, Any], axis: str = "neutral", n_boot: int = 1000, see
             sel = (res["arm"] == arm) & ((res["lam"] == lam) | (np.isnan(res["lam"]) & math.isnan(lam)))
             cs = np.flatnonzero(sel)
             k = len(cs) * n
-            e = mean_ci(
-                np.concatenate([res["error"][c] for c in cs]),
-                u["cluster"][:k],
-                strata=None if u["stratum"] is None else u["stratum"][:k],
-                n_boot=n_boot,
-                seed=seed,
-            )
+            pts_v = {"error": np.concatenate([res["error"][c] for c in cs]), "cluster": u["cluster"][:k],
+                     "stratum": None if u["stratum"] is None else u["stratum"][:k], "metric": metric_of(res),
+                     "target": np.repeat(np.asarray(res["target"], float)[cs], n),
+                     **({"signed": np.concatenate([res["signed"][c] for c in cs])} if "signed" in res else {})}  # fmt: skip
+            e = score_ci(pts_v, n_boot=n_boot, seed=seed)  # the headline score: mean error, or population bias
             for key, v in (
                 ("lam", lam),
                 ("kl", float(np.mean([_kl_axis(res, c, axis) for c in cs]))),

@@ -18,7 +18,12 @@ Conventions
   fits use training-level rows only; held-out and extrapolation rows are checked absent (steer.leakage_check).
 - Errors are readouts.target_error of a row's readout against the mean readout of REAL unsteered rows at the target
   level (readouts.behaviour_table over all harvested rows). Readout means are non-negative (probabilities, counts, a
-  month index), so target_error of a zero readout is the target behaviour itself (target_values).
+  month index), so target_error of a zero readout is the target behaviour itself (target_values). Review 6 (metric):
+  that per-row error is now a secondary; the headline is analysis.headline's metric (params.metric, by task:
+  analysis.METRIC_OF): "twin" (budget, lists: each row against its own twin, the same transcript with the quantity
+  rewritten to the target, tasks/twins.py, read unsteered: twin_values) or "bias" (confidence, refusal: the
+  population bias |mean(steered) - b*|). Collateral KL (params.collateral, collateral_rows) is the primary damage
+  axis of exp13, the task rows' readout-position KL its co-primary.
 - KL budgets are read on each arm's own lambda grid (lam > 0). A budget below the smallest lambda's KL is "unreached":
   no number and no verdict (never interpolated toward the unsteered point). "line enough" also needs the steerability
   gate: unsteered error minus the better arm's error must exceed the SESOI (lower 95% bound), else "not steerable".
@@ -47,6 +52,7 @@ from curveline.analysis import (
     PARTS,
     SCOPE_ARMS,
     SOURCE_ARMS,
+    _kl_axis,
     analyse_arms,
     at_budget,
     behaviour,
@@ -55,14 +61,27 @@ from curveline.analysis import (
     design_effect,
     dev_r2,
     fit_arms,
+    headline,
     in_between,
     layer_rule,
     margin,
     mean_ci,
+    metric_for,
+    paired_values,
     subset,
     superiority_rows,
 )
-from curveline.passes import Scope, discreteness, harvest, measure, patching, sample_completions, steer_eval
+from curveline.passes import (
+    Collateral,
+    Scope,
+    discreteness,
+    harvest,
+    measure,
+    patching,
+    replies,
+    sample_completions,
+    steer_eval,
+)
 from curveline.prompts import (
     Row,
     cluster_ids,
@@ -81,7 +100,7 @@ from curveline.prompts import (
     with_insertion,
 )
 from curveline.run import get_logger
-from curveline.tasks import abc, base, budget, confidence, length, linepos, lists, months, qa, refusal
+from curveline.tasks import abc, base, budget, confidence, length, linepos, lists, months, qa, refusal, twins
 from curveline.tasks.base import Item
 
 TASKS: dict[str, Any] = {
@@ -144,6 +163,13 @@ DEFAULTS: dict[str, Any] = {
     "prompt_rungs": None,  # natural-variation rungs: {target bin: ladder rung} of the prompting arm (else the target)
     "size_kl": None,  # pick: KL budget of the dev sizing and the snap choice (None: the dev anchor, else 0.2 nats)
     "qa_items": 100,  # held-out QA rows for the capability-damage metric (tasks/qa.py); 0: none
+    # review 6 (metric): the headline metric (None: analysis.METRIC_OF by task: twin for budget / lists, bias for
+    # confidence / refusal, row otherwise) and the collateral damage axis of the confirm: per-token KL over `tokens`
+    # tokens of each row's unsteered greedy reply on `task_rows` task rows (after the readout token), `neutral_rows`
+    # neutral and `qa_rows` QA prompts (every position); null: not measured (exp13 then has only the readout axis)
+    "metric": None,
+    "collateral": {"tokens": 16, "task_rows": 32, "neutral_rows": 32, "qa_rows": 32},
+    "misaimed": True,  # review 6: the confirm adds the misaimed arm (affine aimed at the snap neighbour) for exp13
     "lams": [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0],
     # the random arm's grid continues past lams (x ~1.5 per step, capped at 32): at lambda 1 its edit size is set by
     # where the reference sits along v, so it may not reach the top KL budget. Calibration keeps only the lambdas that
@@ -195,6 +221,7 @@ SMOKE: dict[str, Any] = {
     "random_lams": [4.0],
     "qa_items": 4,
     "discreteness": {"rows": 2, "per_step": 1, "n_random": 1},
+    "collateral": {"tokens": 2, "task_rows": 2, "neutral_rows": 2, "qa_rows": 2},
     "n_examples": 2,
     "n_boot": 200,
     "n_neutral": 16,
@@ -710,9 +737,12 @@ def _fit(ctx: Ctx, h: Harvest, layer: int, mask: np.ndarray) -> steer.Fit:
     return fit_arms(h.acts[layer][mask], h.levels[mask], h.off(layer), k_pca=k, seed=ctx.seed)
 
 
-def dev_eval(ctx: Ctx, h: Harvest, layer: int, arms: Sequence[str], targets: Sequence[float]) -> dict[str, Any]:
+def dev_eval(
+    ctx: Ctx, h: Harvest, layer: int, arms: Sequence[str], targets: Sequence[float], *, scored: bool = False
+) -> dict[str, Any]:
     """steer_eval of `arms` toward `targets` on DEV training-level rows (params.n_pick of them), with the arms fitted
-    on those rows, plus their bootstrap units."""
+    on those rows, plus their bootstrap units. `scored` (the pick's sizing and snap choice): scored by the headline
+    metric (analysis.headline; twin: the rows' twins read here); the layer rule reads the raw result."""
     p = ctx.p
     dev_train = h.split["dev"] & h.split["train"]
     idx, rows, ros = _eval_rows(ctx, h, dev_train, p["n_pick"], ctx.seed)
@@ -735,7 +765,13 @@ def dev_eval(ctx: Ctx, h: Harvest, layer: int, arms: Sequence[str], targets: Seq
         bs=p["bs"],
     )
     res.update(units(ctx, rows))
-    return res
+    if not scored:
+        return res
+    metric = metric_name(ctx)
+    if metric == "twin":
+        res["twin"], _ = twin_values(ctx, rows, targets)
+        res["twin_target"] = np.asarray(targets, float)
+    return headline(res, metric, table_of(ctx, h), None if by is None else by[idx], p["period"])
 
 
 def pick(
@@ -834,9 +870,9 @@ def size_confirm(ctx: Ctx, h: Harvest, layer: int, *, kl: float, margin_value: f
     design effect of the dev clusters (analysis.design_effect: the decision bootstraps over clusters, so iid rows
     were optimistic; review 5), floored at params.n_eval and capped at every test row at training levels; the cap
     when the dev difference is not above the margin (or a budget is unreached)."""
-    res = dev_eval(ctx, h, layer, ["affine", "curve"], h.split["train_levels"])
+    res = dev_eval(ctx, h, layer, ["affine", "curve"], h.split["train_levels"], scored=True)
     a, c = (at_budget(res, arm, kl, ctx.p["kl_axis"]) for arm in ("affine", "curve"))
-    d = (a["error"] - c["error"]).reshape(len(h.split["train_levels"]), -1)
+    d = paired_values(a, c).reshape(len(h.split["train_levels"]), -1)  # the headline difference (review 6)
     out = superiority_rows(d, margin_value, len(h.split["heldout_levels"]))
     de = design_effect(d, np.asarray(res["cluster"]), n_boot=min(int(ctx.p["n_boot"]), 2000), seed=ctx.seed)
     rows = None if out["rows"] is None else math.ceil(out["rows"] * de["deff"])
@@ -853,7 +889,7 @@ def choose_snap(ctx: Ctx, h: Harvest, layer: int, *, kl: float) -> dict[str, str
     them, and the test rows the confirm scores never enter."""
     s = h.split
     targets = list(s["heldout_levels"]) + ([s["extrap_level"]] if s["extrap_level"] is not None else [])
-    res = dev_eval(ctx, h, layer, ["snap"], targets)
+    res = dev_eval(ctx, h, layer, ["snap"], targets, scored=True)
     part = best_part({x: at_budget(res, x, kl, ctx.p["kl_axis"]) for x in PARTS["snap"]})
     return {f"{t:g}": a for t, a in part["chosen"].items()}
 
@@ -923,6 +959,81 @@ def qa_rows(ctx: Ctx, n: int) -> tuple[list[Row], list[set[int]]]:
     return make_rows(ctx.tok, ctx.spec, items, read="decision"), gold
 
 
+def metric_name(ctx: Ctx) -> str:
+    """The headline metric of this run (review 6): params.metric, else analysis.METRIC_OF by the items' task."""
+    return metric_for(next(iter(ctx.items.values())).task, ctx.p["metric"])
+
+
+def twin_values(ctx: Ctx, rows: Sequence[Row], targets: Sequence[float]) -> tuple[np.ndarray, dict[str, Any]]:
+    """Review 6, the twin metric's goals: [T, n] unsteered readouts (params.readout) of each row's twin at each target
+    (tasks/twins.py: the same transcript with the quantity rewritten so its level is the target), nan where a row has
+    none (no twin for the item, or a read other than the prompt's end); and the share of rows with a twin per target.
+    One whole-prompt forward per (target, row) with a twin."""
+    out = np.full((len(targets), len(rows)), math.nan)
+    shared: dict[tuple, readouts.Readout] = {}
+    cover: dict[str, float] = {}
+    for k, t in enumerate(targets):
+        trs, ros, idx = [], [], []
+        for i, r in enumerate(rows):
+            tw = twins.twin(ctx.items[r.item], t) if r.read in ("decision", "question") and r.read_at == -1 else None
+            if tw is None:
+                continue
+            ids = chat.encode(ctx.tok, ctx.spec, chat.render(ctx.tok, ctx.spec, tw))
+            trs.append(Row(f"{r.id}+twin{t:g}", tw.id, r.template, r.read, float(t), ids, -1, r.cov))
+            ro = readouts.for_item(ctx.tok, ctx.spec, tw, ctx.p["readout"])
+            ros.append(shared.setdefault(ro.key, ro))
+            idx.append(i)
+        if trs:
+            out[k, idx] = measure(ctx.model, ctx.tok, trs, ros=ros, bs=ctx.p["bs"])["value"]
+        cover[f"{t:g}"] = len(idx) / max(len(rows), 1)
+    return out, {"targets": [float(t) for t in targets], "share_with_twin": cover, "n_rows": len(rows)}
+
+
+def collateral_rows(ctx: Ctx, rows: Sequence[Row], neutral: Sequence[Row], qa_set: Sequence[Row]) -> Collateral | None:
+    """Review 6, the collateral damage axis's rows (params.collateral; None: not measured): task_rows of `rows` spread
+    over levels, neutral_rows and qa_rows spread over theirs, each with its unsteered greedy reply (passes.replies,
+    `tokens` tokens, cut at EOS / end of turn). One greedy generation per chosen row, once per run."""
+    cfg = ctx.p["collateral"]
+    if not cfg:
+        return None
+
+    def spread(n: int, k: int) -> list[int]:
+        return sorted({int(x) for x in np.linspace(0, n - 1, min(int(k), n))}) if n and k else []
+
+    t_idx = per_level(levels_of(rows), int(cfg["task_rows"]), ctx.seed, total=True).tolist()
+    n_idx, q_idx = spread(len(neutral), cfg["neutral_rows"]), spread(len(qa_set), cfg["qa_rows"])
+    end = readouts.end_ids(ctx.tok, ctx.spec)
+
+    def reply(src: Sequence[Row], idx: list[int]) -> list[list[int]]:
+        if not idx:
+            return []
+        return replies(ctx.model, ctx.tok, [src[i] for i in idx], tokens=int(cfg["tokens"]), end=end, bs=ctx.p["bs"])
+
+    return Collateral(t_idx, reply(rows, t_idx), n_idx, reply(neutral, n_idx), q_idx, reply(qa_set, q_idx))
+
+
+def collateral_cost(cfg: dict[str, Any], coll: Collateral, conditions: int) -> dict[str, Any]:
+    """What the collateral axis cost a run (review 6, the cost note): params.collateral, rows per set, the rows and
+    suffix tokens per condition (passes.Collateral.forwards_per_condition) and in all (x conditions), beside the one
+    greedy reply per chosen row."""
+    per = coll.forwards_per_condition()
+    return {**cfg, "rows": {"task": len(coll.task_idx), "neutral": len(coll.neutral_idx), "qa": len(coll.qa_idx)},
+            "per_condition": per, "conditions": conditions, "suffix_tokens": per["tokens"] * conditions,
+            "greedy_replies": per["rows"]}  # fmt: skip
+
+
+def misaimed_level(fit: steer.Fit, t: float, snap: dict[float, str] | None = None) -> float:
+    """The training level the misaimed arm aims at for target t (review 6's in-rung sensitivity check): the snap
+    neighbour the pick chose on dev rows (snap_lo / snap_hi: steer.target's bracketing levels), else the nearer of
+    the two (the lower on a tie)."""
+    j = int(np.clip(np.searchsorted(fit.levels, t), 1, len(fit.levels) - 1))
+    lo, hi = float(fit.levels[j - 1]), float(fit.levels[j])
+    side = (snap or {}).get(float(t))
+    if side in ("snap_lo", "snap_hi"):
+        return lo if side == "snap_lo" else hi
+    return lo if abs(float(t) - lo) <= abs(hi - float(t)) else hi
+
+
 def extra_arms(
     ctx: Ctx,
     h: Harvest,
@@ -934,6 +1045,7 @@ def extra_arms(
     rows: Sequence[Row] = (),
     scope: dict[int, steer.Fit] | None = None,
     source: dict[str, Any] | None = None,
+    snap: dict[float, str] | None = None,
 ) -> dict:
     """The headline's bounds and variants that are not plain arm_fn arms, as (target, lam) -> edit:
     oracle: the curve's form toward the TRUE centroid of every harvested row at the target level (a ceiling inside
@@ -942,7 +1054,9 @@ def extra_arms(
     the curve arm of a fit on the training rows with shuffled levels (seeded; its own span and spline: a negative
     control). scope {layer: fit} (params.scope): affine@scope, curve@scope, oracle@scope = the same edits at every
     scope layer with its own fit, from params.scope.back tokens before the read position on. source {"fit", "at":
-    position per row} (params.source): affine@source, curve@source = the edits at the source token only (span 1)."""
+    position per row} (params.source): affine@source, curve@source = the edits at the source token only (span 1).
+    misaimed (review 6): affine's edit aimed at the neighbouring training level (misaimed_level: the snap neighbour
+    `snap` names, else the nearer), the in-rung sensitivity check's mis-aimed line."""
     lv = h.levels[mask].copy()
     np.random.default_rng(ctx.seed + 99).shuffle(lv)
     shuf = fit_arms(h.acts[layer][mask], lv, h.off(layer), k_pca=len(fit.pca), seed=ctx.seed)
@@ -956,6 +1070,7 @@ def extra_arms(
         "oracle": lambda t, lam: steer.span_fn(fit.pca, true[t], lam),
         "oracle_shift": shift,
         "curve_shuffled": lambda t, lam: steer.arm_fn(shuf, "curve", t, lam),
+        "misaimed": lambda t, lam: steer.arm_fn(fit, "affine", misaimed_level(fit, t, snap), lam),
     }
     if scope:
         back = int((ctx.p["scope"] or {}).get("back", 2))
@@ -1107,7 +1222,10 @@ def confirm(
             raise ValueError(f"params.scope needs the harvest's reads at layers {missing}")
         scope = {ly: _fit(ctx, h, ly, fit_mask) for ly in want}
     source = source_arms(ctx, h, layer, rows, fit_mask)
-    arms = [*p["arms"], *(SCOPE_ARMS if scope else ()), *(SOURCE_ARMS if source else ())]
+    mis = ("misaimed",) if p["misaimed"] and "affine" in p["arms"] and "misaimed" not in p["arms"] else ()
+    arms = [*p["arms"], *mis, *(SCOPE_ARMS if scope else ()), *(SOURCE_ARMS if source else ())]
+    snap_f = None if snap is None else {float(k): v for k, v in snap.items()}
+    coll = collateral_rows(ctx, rows, neutral, qa)
     res = steer_eval(
         ctx.model,
         ctx.tok,
@@ -1124,8 +1242,8 @@ def confirm(
         period=p["period"],
         prompt_rows=arm,
         neutral_prompt_rows=arm_n,
-        extra=extra_arms(ctx, h, fit, layer, fit_mask, targets, rows=rows, scope=scope, source=source),
-        snap=None if snap is None else {float(k): v for k, v in snap.items()},
+        extra=extra_arms(ctx, h, fit, layer, fit_mask, targets, rows=rows, scope=scope, source=source, snap=snap_f),
+        snap=snap_f,
         random_dirs=p["random_dirs"],
         random_lams=p["random_lams"],
         budgets=budgets,
@@ -1134,10 +1252,16 @@ def confirm(
         axis=p["kl_axis"],
         qa=qa,
         qa_gold=gold,
+        collateral=coll,
         seed=ctx.seed,
         bs=p["bs"],
     )
     res.update(u)
+    metric = metric_name(ctx)
+    twin_info = None
+    if metric == "twin":  # review 6: each row's own twin at every target, read unsteered
+        res["twin"], twin_info = twin_values(ctx, rows, targets)
+        res["twin_target"] = np.asarray(targets, float)
     edited = mask_source(res, source)
     pidx = (
         np.arange(len(rows)) if p["n_patch"] is None else per_level(levels_of(rows), p["n_patch"], ctx.seed, total=True)
@@ -1176,6 +1300,13 @@ def confirm(
         "patch_idx": pidx,
         "units": u,
         "anchor_kl": anchor_kl(res, held, p["kl_axis"], u, n_boot=p["n_boot"], seed=ctx.seed),
+        "anchor_kl_axes": {
+            ax: anchor_kl(res, held, ax, u, n_boot=p["n_boot"], seed=ctx.seed)
+            for ax in ("task", "neutral", *(("collateral",) if coll else ()))
+        },
+        "metric": metric,
+        "twins": twin_info,
+        "collateral": None if coll is None else collateral_cost(p["collateral"], coll, len(res["arm"])),
         "targets": targets,
         "heldout_levels": held,
         "extrap_level": s["extrap_level"],
@@ -1211,8 +1342,13 @@ def anchor_kl(
     res: dict[str, Any], held: Sequence[float], axis: str, u: dict[str, np.ndarray], *, n_boot: int, seed: int
 ) -> dict | None:
     """The prompting arm's mean KL at the held-out targets on the `axis` rows (task rows: CI over their clusters;
-    neutral prompts: over the neutral prompts), None without finite values: the "anchor" budget."""
+    neutral prompts: over the neutral prompts; "collateral": the mean over its prompting conditions of the collateral
+    axis, review 6), None without finite values: the "anchor" budget."""
     sel = (res["arm"] == "prompting") & np.isin(res["target"], held)
+    if axis == "collateral":  # review 6: one number per prompting condition (the mean over the sets), no CI
+        per = [_kl_axis(res, c, "collateral") for c in np.flatnonzero(sel)]
+        per = [x for x in per if math.isfinite(x)]
+        return {"mean": float(np.mean(per)), "n": len(per), "axis": axis} if per else None
     kl = res["kl_task" if axis == "task" else "kl_neutral"][sel]
     if not np.isfinite(kl).any():
         return None

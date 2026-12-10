@@ -11,7 +11,7 @@ import pytest
 import tiny
 import torch
 
-from curveline import analysis, passes, steer
+from curveline import analysis, passes, pipeline, steer
 from curveline.prompts import Row
 from curveline.readouts import Readout
 
@@ -222,3 +222,13 @@ def test_steer_eval_measures_collateral_kl(monkeypatch):
     assert (res["kl_coll_task"][c][[0, 2, 5]] > 0).all() and (res["kl_coll_neutral"][c] > 0).all()
     assert analysis._kl_axis(res, c, "collateral") > 0
     assert coll.forwards_per_condition() == {"rows": 6, "tokens": 24}
+
+
+def test_the_misaimed_arm_aims_at_the_snap_neighbour():
+    acts = np.random.default_rng(0).standard_normal((60, 8))
+    fit = analysis.fit_arms(acts + np.repeat([0.0, 2.0, 3.0, 5.0, 6.0], 12)[:, None], np.repeat([0.0, 2, 3, 5, 6], 12),
+                            None, k_pca=2)  # fmt: skip
+    assert pipeline.misaimed_level(fit, 4.0) == 3.0  # nearer of 3 and 5 (a tie: the lower)
+    assert pipeline.misaimed_level(fit, 1.0) == 0.0 and pipeline.misaimed_level(fit, 1.6) == 2.0
+    assert pipeline.misaimed_level(fit, 4.0, {4.0: "snap_hi"}) == 5.0  # the pick's dev-chosen neighbour wins
+    assert pipeline.misaimed_level(fit, 7.0) == 6.0  # beyond the range: the end pair, nearer end
