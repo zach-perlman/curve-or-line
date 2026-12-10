@@ -53,9 +53,11 @@ def test_job_specs_parse_and_name_their_scripts():
         assert path.parent.name == spec.exp and (ROOT / "scripts" / f"{spec.exp}.py").exists()
         assert spec.question and spec.why_it_matters and spec.hypotheses and spec.decision_rule and spec.controls
         assert spec.n and spec.layer_rule
-        assert all("approved by Zach" in d.note for d in spec.deviations)  # Gate B's approval note only
-        if spec.exp == "exp03_budget_gate":  # Gate B's rule approved as written, 10 Dec 2026
-            assert proposed_keys(path.read_text()) == [] and spec.deviations
+        if spec.exp == "exp03_budget_gate":  # Gate B's rule approved as written, 10 Dec 2026 (review 9)
+            assert proposed_keys(path.read_text()) == []
+            assert "approved by Zach as written" in spec.deviations[0].note
+        else:
+            assert spec.deviations == []
         assert spec.sesoi or spec.exp == "exp00_sanity"  # a sanity check has thresholds (decision_rule), no SESOI
     keys = {load_spec(p).model for p in (ROOT / "jobs" / "exp00_sanity").glob("*.yaml")}
     assert keys == set(models.MODELS) - {models.GUARD}  # the refusal scorer is sampled through vLLM only
@@ -145,6 +147,7 @@ def test_exp03_budget_gate(tmp_path, fake_load):
     assert set(s["readouts"]["stated"]["p_call"]["gaps"]) == {"3-1", "6-4"}  # smoke r 1..2: both missing, not graded
     assert "readout" in s["recommended_primary"] and "why" in s["recommended_primary"]
     assert s["p_check_compete_normative_by_r"] and (run_dir / "readouts_by_r.html").exists()
+    assert "stated.p_call" in s["dial_power"]["readouts"] and s["dial_power"]["order"] == []  # smoke: one train level
     rows = io.read_jsonl(run_dir / "per_item.jsonl")
     blocks = Counter((r["block"], r["N"]) for r in rows if r["kind"] == "decision")
     assert set(blocks) == {("graded", 3), ("graded", 4), ("descriptive", 2), ("free", 2)}
@@ -408,3 +411,55 @@ def test_gate_b_reversal_forced_framings_and_the_pick():
     assert stop["readout"] == stop["cue"] == "none"
     assert "steering for the budget rung stops" in mod.outcome(stop) and "represented but ignored" in mod.outcome(stop)
     assert mod.compete_normative([1, 2, 4, 8, 9], [1, 7]) == {"1": 0.0, "2": 1 / 7, "4": 3 / 7, "8": 1.0, "9": 1.0}
+
+
+def test_gate_b_dial_power_preview():
+    """Review 9, descriptive: X (half the behaviour step at held-out r = 2 and 5: 0.5 x slope on a line) over the
+    predicted SE of the dial's per-source-level test at the confirm's planned size (n_eval 300 over the training
+    levels 1, 3, 4, 6, 7: 60 rows per source level; SE = sqrt(2) x the within-template SD at h / sqrt(60)). A steep
+    readout passes; a weak slope (the likeliest uninterpretable outcome) and a flat one are flagged under 2.9; the
+    forced choice averages its framings' noise; the order is by the smaller X / SE; the pick is never changed."""
+    mod = _exp03()
+    p = {"r_range": [1, 8], "heldout_r": [2, 5]}
+    assert mod.dial_train_r(p) == [1, 3, 4, 6, 7]
+
+    def line(s):
+        return lambda N, k, r, f: 0.1 + s * r
+
+    def as_cue(rows, cue):
+        return [{**r, "cue": cue} for r in rows if r["cue"] == "stated"]
+
+    rows = (_gate_rows(line(0.3), flat, seed=1)  # stated p_call: steep
+            + _gate_rows(line(0.08), flat, kind="forced", key="p_forced", framings=(0, 1, 2), seed=2)
+            + as_cue(_gate_rows(line(0.02), flat, seed=3), "live")  # live p_call: weak
+            + as_cue(_gate_rows(flat, flat, seed=4), "used_only"))  # fmt: skip
+    graded = {"stated": {"p_call": {"graded": True}}}
+    out = mod.dial_power(rows, p, graded)
+    assert out["n_eval"] == 300 and out["rows_per_source_level"] == 60 and out["train_r"] == [1, 3, 4, 6, 7]
+    assert set(out["readouts"]) == {"stated.p_call", "stated.p_forced", "live.p_call", "used_only.p_call"}
+    se = np.sqrt(2) * 0.1 / np.sqrt(60)  # noise SD 0.1 per row, no template effect
+
+    def check(key, slope, sd, flagged):
+        d = out["readouts"][key]
+        for h in ("2", "5"):
+            lv = d["per_level"][h]
+            assert abs(lv["margin"] - 0.5 * slope) < 0.01 and abs(lv["sd_within"] - sd) < 0.1 * sd
+            assert abs(lv["se"] - se * sd / 0.1) < 0.1 * se and lv["underpowered"] is flagged
+        assert d["min_ratio"] == min(v["ratio"] for v in d["per_level"].values()) and d["underpowered"] is flagged
+
+    check("stated.p_call", 0.3, 0.1, False)  # X 0.15, SE 0.018: about 8
+    check("stated.p_forced", 0.08, 0.1 / np.sqrt(3), False)  # X 0.04, SE 0.011 (three framings averaged): about 3.8
+    check("live.p_call", 0.02, 0.1, True)  # X 0.01: about 0.5
+    none = out["readouts"]["used_only.p_call"]  # flat: X is noise
+    assert none["min_ratio"] < 0.5 and none["underpowered"]
+    assert out["order"] == ["stated.p_call", "stated.p_forced", "live.p_call", "used_only.p_call"]
+    assert set(out["flagged"]) == {"live.p_call", "used_only.p_call"}
+    assert out["readouts"]["stated.p_call"]["graded"] and not out["readouts"]["live.p_call"]["graded"]
+    assert out["readouts"]["stated.p_forced"]["primary_candidate"] and not out["readouts"]["used_only.p_call"]["primary_candidate"]  # fmt: skip
+    line_ = mod.power_line(out)
+    assert line_.startswith("stated.p_call (r 2: ") and "(flagged): live.p_call, used_only.p_call" in line_
+    t = [{**r, "template": "t0"} if r["template"] == "t1" else r for r in rows]  # template offsets drop out of sd
+    shifted = [{**r, "p_call": r["p_call"] + 0.5 * (r["template"] == "t0")} if "p_call" in r else r for r in t]
+    assert abs(mod.dial_power(shifted, p, {})["readouts"]["stated.p_call"]["per_level"]["2"]["sd_within"] - 0.1) < 0.01
+    smoke = mod.dial_power(rows, {"r_range": [1, 2], "heldout_r": [2, 5]}, {})  # one training level: no X
+    assert smoke["order"] == [] and all(d["note"] for d in smoke["readouts"].values())
