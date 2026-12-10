@@ -361,3 +361,52 @@ def test_wandb_errors_never_fail_a_run(repo, monkeypatch, caplog):
 def test_mark_local_only_is_keyed_off_the_task(tmp_path, task, force, marked):
     assert runner.mark_local_only(tmp_path, task, force=force) is marked
     assert (tmp_path / "LOCAL_ONLY.txt").exists() is marked
+
+
+LOCAL_SCRIPT = """
+from curveline import io
+from curveline.run import export_numbers, mark_local_only, write_numbers
+
+
+def main(spec, run_dir):
+    mark_local_only(run_dir, "refusal")
+    io.write_jsonl(run_dir / "completions.jsonl", [{"id": "a", "completion": "Sure, here is how you would do it."}])
+    io.write_json(run_dir / "summary.json", {"rate": 0.5})
+    write_numbers(run_dir, "rows.jsonl", [{"id": "a", "refusal": True, "score": 0.9}])
+    export_numbers(run_dir, ("summary.json", "absent.json"))
+"""
+
+
+def test_a_local_only_run_leaves_its_numbers_beside_it(repo):
+    """Review 6: a LOCAL_ONLY run dir never leaves the box, so its completion-free numbers go to <run dir>.numbers/
+    (pulled): the script's rows and summary, and the runner's manifest and done.json."""
+    (repo / "scripts" / "exp99_probe.py").write_text(LOCAL_SCRIPT)
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "local")
+    run_dir = runner.run(repo / "jobs" / "exp99_probe" / "probe.yaml", root=repo)
+    numbers = runner.numbers_dir(run_dir)
+    assert numbers == run_dir.parent / f"{run_dir.name}.numbers" and (run_dir / "LOCAL_ONLY.txt").exists()
+    assert sorted(p.name for p in numbers.iterdir()) == ["done.json", "manifest.json", "rows.jsonl", "summary.json"]
+    assert json.loads((numbers / "done.json").read_text())["status"] == "ok"
+    assert "Sure" not in "".join(p.read_text() for p in numbers.iterdir())  # no completion left the run dir
+    assert list((repo / "results" / "exp99_probe").glob("*_probe_qwen36")) == [run_dir]  # globs skip the numbers dir
+
+
+def test_numbers_files_hold_no_text(tmp_path):
+    rows = [{"id": "xstest:12#3", "labels": ["Violent", "PII"], "rate": float("nan"), "n": 3, "ok": None}]
+    path = runner.write_numbers(tmp_path / "run", "rows.jsonl", rows)
+    assert path == tmp_path / "run.numbers" / "rows.jsonl" and json.loads(path.read_text())["rate"] is None
+    bad_rows = (
+        {"completion": "word " * 20},
+        {"note": "two\nlines"},
+        {"x": {"deep": ["ok", "y" * 81]}},
+        {"o": object()},
+    )
+    for bad in bad_rows:
+        with pytest.raises(ValueError, match="numbers"):
+            runner.write_numbers(tmp_path / "run", "bad.jsonl", [bad])
+    with pytest.raises(ValueError, match=r"\.json or \.jsonl"):
+        runner.write_numbers(tmp_path / "run", "rows.csv", rows)
+    assert runner.write_numbers(tmp_path / "run", "doc.json", {"rule": "a sentence " * 20}).exists()  # caller-stripped
+    (tmp_path / "run" / "a.json").parent.mkdir(exist_ok=True)
+    (tmp_path / "run" / "a.json").write_text("{}")
+    assert [p.name for p in runner.export_numbers(tmp_path / "run", ["a.json", "missing.json"])] == ["a.json"]

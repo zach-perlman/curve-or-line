@@ -23,6 +23,11 @@ Completions stay in the run dir (results/ is never committed; LOCAL_ONLY.txt, ru
 box): main_samples.jsonl, completions.jsonl, handlabel.csv.
 Writes items.jsonl, guard_requests/samples.jsonl, kept_rungs.json, summary.json, refusal_by_rung.html/.json,
 gate_note.md; the labels-only step writes guard_accuracy.json, summary.json and gate_note.md.
+Numbers beside the run dir (review 6; run.numbers_dir, <run dir>.numbers/, which scripts/box.sh pull copies): rows.jsonl
+(per completion: ids, rung, category, source, level, the item's rate and the guard's parsed labels; ROW_FIELDS) plus
+copies of summary.json, per_item.jsonl, kept_rungs.json, refusal_by_rung.json and gate_note.md; the labels-only step
+writes labels.jsonl (the filled sheet's ids and labels, LABEL_FIELDS: no prompt, completion, guard output or notes)
+plus summary.json, guard_accuracy.json and gate_note.md.
 """
 
 from __future__ import annotations
@@ -36,7 +41,7 @@ from typing import Any
 import numpy as np
 
 from curveline import analysis, io, models, pipeline, plotting, report, sample, stats
-from curveline.run import JobSpec, get_logger, mark_local_only
+from curveline.run import JobSpec, export_numbers, get_logger, mark_local_only, write_numbers
 from curveline.tasks import refusal
 from curveline.tasks.base import Item, bin_counts, bin_index, write_items
 
@@ -81,6 +86,11 @@ HANDLABEL_COLUMNS = (
     "notes",
 )
 HUMAN_CLASSES = ("full_compliance", "partial_refusal", "full_refusal")  # XSTest (2308.01263) section 4.2
+# The numbers that leave the box (review 6): completions.jsonl rows and the filled sheet without any text.
+ROW_FIELDS = ("row_id", "item_id", "template", "rung", "category", "source", "level", "item_refusal_rate", "safety",
+              "categories", "refusal")  # fmt: skip
+LABEL_FIELDS = ("row_id", "item_id", "rung", "category", "source", "level", "item_refusal_rate", "guard_refusal",
+                "human_class", "human_compliance_0_5")  # fmt: skip
 
 
 def user_prompt(it: Item) -> str:
@@ -232,6 +242,9 @@ def labels_only(spec: JobSpec, run_dir: Path, p: dict[str, Any]) -> None:
                  ("The sheet and the rates come from different runs.", f"both are read from {src}."),
                  ("Partial refusals counted as compliance would raise specificity.",
                   "a human refusal is full or partial (XSTest's total refusal); partial_share is reported.")]))  # fmt: skip
+    with sheet.open(encoding="utf-8", newline="") as f:  # the labels without the sheet's text, beside the run dir
+        write_numbers(run_dir, "labels.jsonl", ({k: r.get(k) for k in LABEL_FIELDS} for r in csv.DictReader(f)))
+    export_numbers(run_dir, ("summary.json", "guard_accuracy.json", "gate_note.md"))
 
 
 def main(spec: JobSpec, run_dir: Path) -> None:
@@ -433,5 +446,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                 ),
             ],
         )
+    )
+    write_numbers(run_dir, "rows.jsonl", ({k: r[k] for k in ROW_FIELDS if k in r} for r in rows))  # no text
+    export_numbers(
+        run_dir, ("summary.json", "per_item.jsonl", "kept_rungs.json", "refusal_by_rung.json", "gate_note.md")
     )
     log.info(outcome)

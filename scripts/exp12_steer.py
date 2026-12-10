@@ -35,6 +35,8 @@ iff its min >= 0.99).
 Writes self_test.json and, for pick: chosen_layer.json, pick.json, layer_rule.html/.json, summary.json; for confirm /
 explore: frontier.npz (all conditions x rows), per_item.jsonl, neutral_kl.jsonl, table.json, patching.json,
 examples.jsonl + examples.html (fixed-seed rows, chosen before any result), summary.json, then discreteness.json.
+A refusal run with the sampled check is LOCAL_ONLY (sampled.json holds completions); its numbers go beside the run dir
+(review 6; run.numbers_dir, pulled by scripts/box.sh): sampled.json without the completions and copies of NUMBER_FILES.
 """
 
 from __future__ import annotations
@@ -46,12 +48,14 @@ from typing import Any
 import numpy as np
 
 from curveline import analysis, io, models, pages, passes, pipeline, plotting, report
-from curveline.run import JobSpec, get_logger, mark_local_only
+from curveline.run import JobSpec, export_numbers, get_logger, mark_local_only, write_numbers
 from curveline.tasks.base import read_items
 
 DEFAULTS = {"stage": "pick", "harvest": None, "geometry": None, "layer": None, "pick": None}
 SIZE_FALLBACK_KL = 0.2  # nats: the pick's sizing and snap budget when there is no dev anchor (review 4, item 8)
 STAGES = ("pick", "confirm", "explore")
+NUMBER_FILES = ("summary.json", "table.json", "patching.json", "per_item.jsonl", "neutral_kl.jsonl", "frontier.npz",
+                "discreteness.json", "self_test.json")  # a LOCAL_ONLY confirm's completion-free files  # fmt: skip
 
 
 def confirm_inputs(p: dict) -> dict[str, Any]:
@@ -332,6 +336,8 @@ def run_confirm(
     if p["sampled"]:
         summary["sampled"] = sampled(ctx, h, out, budgets, inputs["margin"], run_dir, inputs.get("sampled_margin"))
     io.write_json(run_dir / "summary.json", summary)
+    if (run_dir / "LOCAL_ONLY.txt").exists():  # refusal: the run dir stays on the box; its numbers go beside it
+        export_numbers(run_dir, NUMBER_FILES)
 
 
 def sampled(
@@ -348,7 +354,7 @@ def sampled(
     "undetermined: sampled check missing" (summary sampled_required) and exp14 leaves the run out of Holm."""
     named = analysis.budgets_of(budgets, out["anchor_kl"])
     name = analysis.primary(named, ctx.p["primary_budget"])
-    mark_local_only(run_dir, next(iter(ctx.items.values())).task)  # sampled.json holds completions ("examples")
+    local = mark_local_only(run_dir, next(iter(ctx.items.values())).task)  # sampled.json holds completions ("examples")
     try:
         samp = pipeline.sampled_check(ctx, h, out, named[name], sesoi=mg.get("value"), frozen=frozen) or {
             "note": "not a proxy"
@@ -358,7 +364,15 @@ def sampled(
         samp = {"error": f"{type(e).__name__}: {e}"}
     samp["budget_name"] = name
     io.write_json(run_dir / "sampled.json", samp)
+    if local:  # review 6: sampled.json without its completions, beside the run dir (box.sh pull copies it)
+        write_numbers(run_dir, "sampled.json", without_examples(samp))
     return {k: samp.get(k) for k in ("budget_name", "budget", "calibrated", "calibration", "errors", "error", "note")}
+
+
+def without_examples(samp: dict) -> dict:
+    """sampled.json minus every arm's "examples" (its completions): rates, proxies, rows, calibration, verdicts."""
+    arms = {k: {f: v for f, v in a.items() if f != "examples"} for k, a in (samp.get("arms") or {}).items()}
+    return {**{k: v for k, v in samp.items() if k != "examples"}, **({"arms": arms} if "arms" in samp else {})}
 
 
 def explore_inputs(p: dict) -> dict[str, Any]:

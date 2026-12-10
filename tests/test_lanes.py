@@ -276,9 +276,9 @@ def test_preflight_refuses_what_cannot_finish(root):
 
 def test_preflight_refuses_a_confirmatory_spec_that_still_says_proposed(root):
     """Review 6: the plan stops before it starts, not when the confirmatory job's turn comes (run.check_proposed)."""
-    conf = spec("analyze_conf", "qwen3.6-27b", 0, "exp13_analyze", confirmatory=True, hypotheses={"h": {"prediction": "p"}},
-                decision_rule="r", controls=["c"], n={"rows": 1}, sesoi={"half_gap": 0.5}, kl_budgets=[0.05],
-                layer_rule="pick", params={"floor": 0.1})  # fmt: skip
+    conf = spec("analyze_conf", "qwen3.6-27b", 0, "exp13_analyze", confirmatory=True, decision_rule="r",
+                hypotheses={"h": {"prediction": "p"}}, controls=["c"], n={"rows": 1}, sesoi={"half_gap": 0.5},
+                kl_budgets=[0.05], layer_rule="pick", params={"floor": 0.1})  # fmt: skip
     text = yaml.safe_dump(conf).replace("floor: 0.1", "floor: 0.1  # PROPOSED")
     write(root / "jobs" / "exp13_analyze" / "conf.yaml", text)
     plan = load_plan(make_plan(root, ["jobs/exp13_analyze/conf.yaml"]), root)
