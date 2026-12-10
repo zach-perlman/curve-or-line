@@ -181,10 +181,20 @@ def run(kind: str, seed: int, monkeypatch: pytest.MonkeyPatch, *, d: int, bases:
                             strata=W["templ"][be].astype(str), metric="twin", goal=twin)  # fmt: skip
     analysis.patch_sufficiency(a, patch)
     entry = a["by_budget"]["anchor"]
-    dial = analysis.dial(analysis.arms_at(held, anchor, "task"), sesoi=margin["value"], margins=margins,
-                         n_boot=n_boot, seed=seed)  # fmt: skip
+    dkw = {
+        "sesoi": margin["value"],
+        "margins": margins,
+        "in_between": {h: v.get("ok") for h, v in ib.items()},
+        "strict": True,
+        "n_boot": n_boot,
+        "seed": seed,
+    }  # exp13's dial: behind the in-between test, strict
+    dial = analysis.dial(analysis.arms_at(held, anchor, "task"), **dkw)
+    expl = analysis.explanation(entry, dial["answer"], patch_passed=bool(patch["beyond_random"]), discreteness=None,
+                                dial=dial)  # fmt: skip
     return {"pooled": entry["comparisons"]["affine_vs_curve"], "per_level": entry["per_level"],
-            "sensitivity": entry["sensitivity"], "dial": dial, "patch": patch, "in_between": ib}  # fmt: skip
+            "sensitivity": entry["sensitivity"], "dial": dial, "explanation": expl["reading"], "patch": patch,
+            "in_between": ib, "held": held, "dial_kw": dkw}  # fmt: skip
 
 
 def check(kind: str, out: dict[str, Any]) -> None:
@@ -193,11 +203,14 @@ def check(kind: str, out: dict[str, Any]) -> None:
     v = out["pooled"]["verdict"]
     if kind in ("line", "arc270"):
         assert out["sensitivity"]["pooled"]["pairs"]["snap_vs_oracle"]["ok"], "snap must read worse than the oracle"
-    if kind == "line":
-        assert v == "line enough" and out["dial"]["hits_target"]["answer"] == analysis.HITS
+    if kind == "line":  # review 9: at the anchor the budget truncates every edit form at level 2 (far source
+        # levels stay short, the oracle's too): dial (a) hits, or the explanation names the budget, never the line
+        assert v == "line enough"
+        hit = out["dial"]["hits_target"]["answer"] == analysis.HITS
+        assert hit or out["explanation"].startswith("weak edit at this damage"), out["explanation"]
     elif kind == "arc270":
         assert v == "curve better" and out["patch"]["beyond_random"]  # the curve matters: patch test sufficient
-        assert out["dial"]["hits_target"]["answer"] == analysis.MISSES
+        assert out["dial"]["hits_target"]["answer"] == analysis.MISSES and out["explanation"].startswith("curvature")
         level2 = out["per_level"]["2"]["affine_vs_curve"]["verdict"]
         assert level2 != analysis.BLIND, "review 8: the line's failure to resolve a level step is not a blind metric"
     elif kind == "indep":
@@ -211,9 +224,33 @@ def check(kind: str, out: dict[str, Any]) -> None:
 WORLDS = ("line", "arc270", "indep", "nocode")
 
 
+def check_dial(out: dict[str, Any]) -> None:
+    """Review 9, dial (a) in the line world: the line at lambda 1 (the full edit) hits every held-out level; the same
+    line at lambda ~0.4 (read at the budget where its KL is 0.16 of lambda 1's, per level) does not, although rows
+    from below and above the target cancel in one pooled mean; snap and the misaimed line (aimed at a neighbouring
+    training level) hit nowhere, at lambda 1 or at the anchor."""
+    held, kw = out["held"], out["dial_kw"]
+    full = analysis.dial(analysis.arms_at(held, None, lam=1.0), **kw)["hits_target"]
+    assert full["answer"] == analysis.HITS
+    for h in HELD:
+        sub = analysis.subset(held, [h])
+        c = int(np.flatnonzero((sub["arm"] == "affine") & (sub["lam"] == 1.0))[0])
+        m = analysis.arms_at(sub, 0.16 * analysis._kl_axis(sub, c, "task"), "task")
+        assert m["affine"]["lam"][h] == pytest.approx(0.4, abs=0.02)
+        part = analysis.dial(m, **kw)["hits_target"]["per_level"][f"{h:g}"]
+        assert part["answer"] != analysis.HITS and part["affine"]["answer"] != analysis.HIT, h
+        assert analysis.MISS in {r["answer"] for r in part["affine"]["per_source"].values()}, h
+    for d in (full, out["dial"]["hits_target"]):
+        for row in d["per_level"].values():
+            assert analysis.HIT not in row["known_bad"].values() and None not in row["known_bad"].values()
+
+
 @pytest.mark.parametrize("kind", WORLDS)
 def test_known_truth_worlds_read_what_they_are(kind, monkeypatch):
-    check(kind, run(kind, 0, monkeypatch, **SMALL))
+    out = run(kind, 0, monkeypatch, **SMALL)
+    check(kind, out)
+    if kind == "line":
+        check_dial(out)
 
 
 @pytest.mark.slow

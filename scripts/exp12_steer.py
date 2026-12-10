@@ -65,7 +65,9 @@ exp13 reads "curve's gain is magnitude" off it), and a twinned harvest's twins a
 Review 9: the patch test is scored by the headline metric (patching.json metric; twin: each patch row's own twins,
 bias: the population bias), the old per-row metric beside it (patching.json sufficiency_row, never gating); the
 sampled check records the damage axis and budget it read (sampled.json axis, budget_name), since exp13 applies its
-verdict on that axis only.
+verdict on that axis only. frontier.npz family (each eval row's twin family) and, for the budget's k-family, sibling
+[targets, rows] / sibling_target: each k-cut row's sibling read off the harvest (the same base, N kept, cut to the
+target; summary siblings: the share found), which exp13's dial scores the k-family against beside its rewrite twins.
 
 Writes self_test.json and, for pick: chosen_layer.json, pick.json, layer_rule.html/.json, summary.json; for confirm /
 explore: frontier.npz (all conditions x rows), per_item.jsonl, neutral_kl.jsonl, table.json, patching.json,
@@ -365,6 +367,7 @@ def run_confirm(
         "anchor_kl_axes": out["anchor_kl_axes"],  # review 6: the prompting arm's KL on every axis (exp13's anchors)
         "metric": out["metric"],  # review 6: the headline metric exp13 scores by
         "twins": out["twins"],
+        "siblings": out.get("siblings"),  # review 9 (budget): k-cut siblings per k-family row (exp13's dial)
         "collateral": out["collateral"],
         "loo_curve": {k: loo.get(k) for k in ("relative_gain", "lo", "hi", "skipped")},
         "kl_axis": p["kl_axis"],

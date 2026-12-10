@@ -274,10 +274,10 @@ def _with_prompting(res: dict, shift: float, seed: int = 1) -> dict:
     return out
 
 
-def _dial(res: dict, metric: str = "twin") -> dict:
+def _dial(res: dict, metric: str = "twin", **kw: Any) -> dict:
     h = analysis.headline(res, metric, res["table"])
     return analysis.dial(analysis.arms_at(h, 0.2, "task"), sesoi=X, margins=dict.fromkeys(TARGETS, X), n_boot=400,
-                         seed=0)  # fmt: skip
+                         seed=0, **kw)  # fmt: skip
 
 
 def test_the_dial_asks_whether_the_line_hits_each_held_out_target():
@@ -288,8 +288,12 @@ def test_the_dial_asks_whether_the_line_hits_each_held_out_target():
     d = _dial(_with_prompting(_res(good), 2 * X))
     hit = d["hits_target"]
     assert hit["answer"] == analysis.HITS and d["answer"].startswith("dial:")
-    assert all(r["answer"] == analysis.HITS and not r["unsteered"]["hits"] for r in hit["per_level"].values())
-    assert hit["per_level"]["1"]["affine"]["level"] == 0.9 and hit["per_level"]["1"]["margin"] == X
+    assert all(r["answer"] == analysis.HITS and r["unsteered"]["answer"] == analysis.MISS
+               for r in hit["per_level"].values())  # fmt: skip
+    one = hit["per_level"]["1"]
+    assert one["affine"]["answer"] == analysis.HIT and one["margin"] == X and one["known_bad"] == {"snap": None,
+                                                                                                    "misaimed": None}  # fmt: skip
+    assert one["affine"]["per_source"]["0"]["n"] == 240 and one["affine"]["within_margin_share"]["mean"] == 1.0
     assert d["vs_prompting"]["answer"] == "steering beats prompting" and d["vs_prompting"]["estimate"] > X
     assert d["vs_oracle"]["within_margin"] and abs(d["vs_oracle"]["mean"]) < 0.1 * X
     biased = _dial(_res({**good, "affine": on(2 * X)}))
@@ -309,6 +313,87 @@ def test_the_dial_asks_whether_the_line_hits_each_held_out_target():
     assert off["hits_target"]["answer"] == analysis.MISSES
 
 
+def test_dial_a_needs_every_source_level_on_its_own_goal():
+    """Review 9: rows steered to a target come from training levels below and above it; a line that moves them only
+    part way leaves the two halves short on opposite sides, and one pooled mean of their signed deviations is ~0
+    (the review-8 test called it a hit). Per source level: a miss. Snap and the misaimed line (aimed at the
+    neighbouring level) must not hit, else the dial is blind; a deviation on the margin itself is underpowered, never
+    a miss; a level without an in-between target reports no dial; a source level below min_rows is left out."""
+    n = 240
+    src = np.where(np.arange(n) % 2, 3.0, 6.0)  # every other row from below / above the target
+    side = np.where(src < 4.5, -1.0, 1.0)
+
+    def part(lam: float, twin: np.ndarray, rng: np.random.Generator) -> np.ndarray:  # 2.4X short of the twin
+        return twin + side * 2.4 * X + 0.02 * X * rng.standard_normal(len(twin))
+
+    bad = {"snap_lo": on(-2 * X), "snap_hi": on(2 * X), "misaimed": on(-2 * X)}
+    good = {"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0), **bad}
+
+    def res_of(arms: dict, **kw: Any) -> dict:
+        r = _res(arms, n=n)
+        r["level"] = kw.get("level", src)
+        return r
+
+    kw = {"in_between": dict.fromkeys(TARGETS, True), "strict": True}
+    ok = _dial(res_of(good), **kw)["hits_target"]
+    assert ok["answer"] == analysis.HITS and ok["per_level"]["1"]["known_bad"] == {"snap": "miss", "misaimed": "miss"}
+    assert set(ok["per_level"]["1"]["affine"]["per_source"]) == {"3", "6"}
+    half = _dial(res_of({**good, "affine": part}), **kw)["hits_target"]
+    lv1 = half["per_level"]["1"]["affine"]
+    assert half["answer"] == analysis.MISSES and lv1["answer"] == analysis.MISS
+    assert {r["answer"] for r in lv1["per_source"].values()} == {analysis.MISS}
+    assert lv1["pooled_over_sources"]["hits"] and abs(lv1["pooled_over_sources"]["mean"]) < 0.1 * X  # the old test
+    assert lv1["within_margin_share"]["mean"] == 0.0 and lv1["miss_level"] == pytest.approx(1 - 0.10 / 4)
+    blind = _dial(res_of({**good, "snap_lo": on(0.0), "snap_hi": on(0.0)}), **kw)
+    assert blind["hits_target"]["answer"] == analysis.DIAL_BLIND and blind["answer"].startswith("dial blind")
+    edge = _dial(res_of({**good, "affine": on(X)}), **kw)["hits_target"]  # mean deviation on the margin itself
+    assert edge["answer"] == "undetermined" and edge["per_level"]["4"]["answer"] == analysis.UNDERPOWERED
+    assert edge["per_level"]["4"]["affine"]["answer"] == analysis.UNDETERMINED
+    no_bad = _dial(res_of({k: v for k, v in good.items() if k not in bad}), **kw)["hits_target"]
+    assert no_bad["answer"] == "undetermined" and no_bad["per_level"]["1"]["answer"] == analysis.CHECK_MISSING
+    flat = _dial(res_of(good), in_between={1.0: False, 4.0: True})
+    assert flat["hits_target"]["per_level"]["1"]["answer"] == analysis.NO_BETWEEN
+    assert "affine" not in flat["hits_target"]["per_level"]["1"] and flat["answer"].startswith("no dial reported")
+    assert _dial(res_of(good), in_between={4.0: True}, strict=True)["hits_target"]["per_level"]["1"]["answer"] == (
+        analysis.BETWEEN_MISSING)  # fmt: skip
+    few = _dial(res_of(good, level=np.where(np.arange(n) < 5, 0.0, src)), **kw)["hits_target"]  # 5 rows from level 0
+    assert few["answer"] == analysis.HITS and few["per_level"]["1"]["affine"]["per_source"]["0"]["n"] == 5
+    assert few["per_level"]["1"]["affine"]["per_source"]["0"]["answer"].startswith("left out")
+
+
+def test_the_budget_dial_reads_each_twin_family_and_the_k_cut_siblings():
+    """Review 9 (budget): the N-family keeps calls made and rewrites the budget, the k-family keeps N and cuts the
+    transcript. Scored against its k-cut siblings (N kept), a line that lands on the k-family's rewrite twins but 2X
+    off their siblings sets the stated number, not calls left; landing on both reads calls left."""
+    n = 240
+    fam = np.where(np.arange(n) % 2, "k", "N")
+    good = {"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0), "snap_lo": on(-2 * X), "snap_hi": on(2 * X),
+            "misaimed": on(-2 * X)}  # fmt: skip
+
+    def with_siblings(offset: float) -> dict:
+        r = _res(good, n=n)
+        r["family"] = fam
+        r["sibling"] = np.where(fam == "k", r["twin"] + offset, np.nan)
+        r["sibling_target"] = np.array(TARGETS)
+        return r
+
+    number = _dial(with_siblings(2 * X))
+    fams = number["by_family"]
+    assert set(fams) == {"N", "k", "k_sibling", "calls_left"} and number["hits_target"]["answer"] == analysis.HITS
+    assert fams["N"]["hits_target"]["answer"] == fams["k"]["hits_target"]["answer"] == analysis.HITS
+    assert fams["k_sibling"]["hits_target"]["answer"] == analysis.MISSES
+    assert fams["k_sibling"]["hits_target"]["per_level"]["1"]["affine"]["per_source"]["0"]["n"] == n // 2
+    assert fams["calls_left"]["answer"] == analysis.STATED_NUMBER
+    assert fams["calls_left"]["per_level"]["4"]["answer"] == analysis.STATED_NUMBER
+    assert _dial(with_siblings(0.0))["by_family"]["calls_left"]["answer"] == analysis.CALLS_LEFT
+    both = analysis.combine_dial({"collateral": number, "task": _dial(with_siblings(0.0))})
+    assert both["by_family"]["calls_left"]["answer"] == analysis.AXES_DISAGREE
+    assert both["by_family"]["k"]["hits_target"]["answer"] == analysis.HITS
+    plain = _res(good, n=n)  # one family (lists, or no families): no family block
+    plain["family"] = np.full(n, "K")
+    assert "by_family" not in _dial(plain)
+
+
 def test_the_dial_stands_only_where_the_axes_agree_and_the_explanation_reads_the_verdicts():
     good = {"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0)}
     a, b = _dial(_res(good)), _dial(_res({**good, "affine": on(2 * X)}))
@@ -316,7 +401,7 @@ def test_the_dial_stands_only_where_the_axes_agree_and_the_explanation_reads_the
     assert same["answer"] == a["answer"] and same["hits_target"]["by_axis"] == {"collateral": analysis.HITS,
                                                                                 "task": analysis.HITS}  # fmt: skip
     mixed = analysis.combine_dial({"collateral": a, "task": b})
-    assert mixed["hits_target"]["answer"] == analysis.AXES_DISAGREE and mixed["answer"].startswith("no dial")
+    assert mixed["hits_target"]["answer"] == analysis.AXES_DISAGREE and mixed["answer"].startswith("dial undetermined")
     assert {r["answer"] for r in mixed["hits_target"]["per_level"].values()} == {analysis.AXES_DISAGREE}
 
     def reading(verdict: str, dial: str = "no dial: x", disc: str | None = None) -> str:

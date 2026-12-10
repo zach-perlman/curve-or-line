@@ -39,6 +39,7 @@ import glob
 import itertools
 import math
 import os
+import re
 from collections.abc import Sequence
 from concurrent.futures import Future, ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -1453,6 +1454,35 @@ def twin_values(
                  "from_harvest": found / max(out.size, 1)}  # fmt: skip
 
 
+KCUT_ID = re.compile(r"-cut(\d+)$")  # tasks/budget.py: a k-cut item's id ends -cut<r>, its cut's calls left
+
+
+def sibling_values(
+    ctx: Ctx, rows: Sequence[Row], targets: Sequence[float], h: Harvest | None
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Review 9 (budget): [T, n] the harvested unsteered readout (params.readout) of each k-family row's k-cut SIBLING
+    at each target: the same base and rendering (cue, readout, framing) with N kept and the transcript cut after
+    k = N - t calls (item id ...-cut<t>, tasks/budget.py), read off the harvest (no forward); nan for rows of other
+    families and where the harvest has no such cut. Beside the rewrite twin (twin_values: calls made kept, the stated
+    budget rewritten), it tells "sets calls left" from "sets the stated number" (analysis.dial_families)."""
+    out = np.full((len(targets), len(rows)), math.nan)
+    kin = [i for i, r in enumerate(rows) if twins.family_of(ctx.items[r.item]) == "k" and KCUT_ID.search(r.item)]
+    info: dict[str, Any] = {"targets": [float(t) for t in targets], "n_k_rows": len(kin)}
+    if h is None or ctx.p["readout"] not in h.values or not kin:
+        return out, {**info, "note": "no k-family rows or no harvest readout"}
+    vals = h.values[ctx.p["readout"]]
+    harvested = {(r.item, r.read, r.read_at): float(vals[j]) for j, r in enumerate(h.rows) if np.isfinite(vals[j])}
+    for k, t in enumerate(targets):
+        if not float(t).is_integer():
+            continue
+        for i in kin:
+            r = rows[i]
+            sib = KCUT_ID.sub(f"-cut{int(t)}", r.item)
+            out[k, i] = harvested.get((sib, r.read, r.read_at), math.nan)
+    share = {f"{t:g}": float(np.isfinite(out[k, kin]).mean()) for k, t in enumerate(targets)}
+    return out, {**info, "share_with_sibling": share}
+
+
 def collateral_cfg(ctx: Ctx) -> dict[str, int] | None:
     """params.collateral as run: None when off; smoke runs at most SMOKE_COLLATERAL rows per set and reply tokens
     (applied here, not through SMOKE, so a spec's null stays null in its smoke run)."""
@@ -1700,7 +1730,9 @@ def confirm(
     names the pool ("all": every training row; "dev": the dev bases' training rows only, where there is nothing to
     cross), each half of the evaluated bases is scored by arms (scope and source fits, the shuffled curve and every
     extra arm included) fitted on the pool minus that half's bases; "fits" / "fit_masks" / "fold" in the output,
-    "fit" / "fit_mask" fold 0's (the reported fit), "crossfit" the sizes per fold."""
+    "fit" / "fit_mask" fold 0's (the reported fit), "crossfit" the sizes per fold. Review 9: res["family"] (each eval
+    row's twin family, "" for none) and, for the budget's k-family, res["sibling"] / "sibling_target" (its k-cut
+    siblings, sibling_values; exp13's dial per family)."""
     p = ctx.p
     s = h.split
     idx, rows, ros = _eval_rows(ctx, h, s["test"] & s["train"], p["n_eval"], ctx.seed)
@@ -1778,9 +1810,14 @@ def confirm(
     res.update(u)
     metric = metric_name(ctx)
     twin_info = None
+    res["family"] = np.array([twins.family_of(ctx.items[r.item]) or "" for r in rows])  # review 9: twin family per row
+    sib_info = None
     if metric == "twin":  # review 6: each row's own twin at every target, read unsteered (review 7: harvested)
         res["twin"], twin_info = twin_values(ctx, rows, targets, h)
         res["twin_target"] = np.asarray(targets, float)
+        if "k" in set(res["family"].tolist()):  # review 9 (budget): the k-family's k-cut siblings, off the harvest
+            res["sibling"], sib_info = sibling_values(ctx, rows, targets, h)
+            res["sibling_target"] = np.asarray(targets, float)
     edited = mask_source(res, source)
     pidx = (
         np.arange(len(rows)) if p["n_patch"] is None else per_level(levels_of(rows), p["n_patch"], ctx.seed, total=True)
@@ -1836,6 +1873,7 @@ def confirm(
         },
         "metric": metric,
         "twins": twin_info,
+        "siblings": sib_info,  # review 9 (budget): the k-family's k-cut siblings read off the harvest
         "collateral": None if coll is None else collateral_cost(collateral_cfg(ctx) or {}, coll, len(res["arm"])),
         "targets": targets,
         "heldout_levels": held,

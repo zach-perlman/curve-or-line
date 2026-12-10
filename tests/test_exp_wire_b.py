@@ -190,10 +190,16 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert 0 < cs["twins"]["from_harvest"] < 1.0 and "affine_norm" in cs["arms"]
     assert io.read_json(c / "loo_curve.json").get("fit", {}).get("curve") in ("crossfit", None)
     assert all("twin" in r and "kl_coll_task" in r for r in rows)  # per_item.jsonl: recompute the twin errors
+    # review 9: each row's twin family; the k-family's k-cut siblings off the harvest; the patch test on the twins
+    assert set(fz["family"].tolist()) == {"N", "k"} and fz["sibling"].shape == fz["twin"].shape
+    assert cs["siblings"]["n_k_rows"] > 0 and set(cs["siblings"]["share_with_sibling"].values()) == {1.0}
+    assert io.read_json(c / "patching.json")["metric"] == "twin"
     a = run(bjob("exp13_analyze/budget_qwen36_pilot.yaml", steer=str(c)), tmp_path / "a")
     s = io.read_json(a / "summary.json")
     assert list(s)[:2] == ["dial", "explanation"]  # review 8: the dial leads, the line-vs-curve verdicts explain
     assert {"hits_target", "vs_prompting", "vs_oracle", "answer"} <= set(s["dial"]) and s["dial"]["budget"] == "anchor"
+    assert set(s["dial"]["by_family"]) == {"N", "k", "k_sibling", "calls_left"}  # review 9: per twin family
+    assert set(s["sampled_by_axis"]) == {"collateral", "task"}
     assert s["decision"]["dial"] == s["dial"]["answer"] and s["explanation"]["reading"] == s["decision"]["explanation"]
     note = (a / "gate_note.md").read_text()
     assert note.index("DIAL (a)") < note.index("DIAL (b)") < note.index("DIAL (c)") < note.index("EXPLANATION")

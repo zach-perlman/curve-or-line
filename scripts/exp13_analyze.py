@@ -65,6 +65,17 @@ vs oracle; then the explanation (analysis.explanation): the line-vs-curve verdic
 line misses (curvature, switch, weak edit). "Metric blind" reads snap vs oracle only; misaimed vs affine is reported as
 line aim. No Holm here (above). The exp01 positive-control run is optional.
 
+Review 9 (verdict): dial (a) is a hit test per SOURCE level (analysis.dial_hits): the steered rows come from training
+levels below and above the target, whose signed deviations cancel in one pooled mean (a line at lambda ~0.4 passed),
+so each source level with >= params.dial_min_rows rows gets its own TOST (90% CI inside +-X) and every one must hit; a
+source level whose Bonferroni interval lies outside +-X misses; otherwise undetermined (never a miss). Reported only
+where the pick's in-between test passed; snap and the misaimed line must not hit ("dial blind"); the share of rows
+within +-X of their own goal and the review-8 pooled test beside it. Budgets: per twin family (N, k) and the k-family
+against its k-cut siblings ("sets the stated number, not calls left" when it hits the rewrite twins only). The
+explanation also reads "weak edit at this damage" when the oracle misses wherever the line does. The A7 sampled
+verdict applies on the damage axis the check ran on only (sampled_by_axis; the other axis reads "sampled check not
+run"), re-deciding only result verdicts behind every gate. The patch test (exp12) is scored by the headline metric.
+
 Writes summary.json, frontier.html/.json, explorer.html, gate_note.md.
 """
 
@@ -87,6 +98,7 @@ DEFAULTS: dict[str, Any] = {
     # review 8: unused. exp13's Holm ran over this family of one comparison, so it changed nothing; exp14 does the
     # real correction across rungs x models. Accepted so the approved specs that name it still parse.
     "family": [["affine_vs_curve", "anchor"]],
+    "dial_min_rows": analysis.DIAL_MIN_ROWS,  # review 9: rows a source level needs for its own TOST in dial (a)
 }
 FAMILY_ARMS = {k: analysis.COMPARISONS[k] for k in analysis.GATED}
 
@@ -194,14 +206,20 @@ def dial_report(
     sampled: dict[str, Any],
     patch_passed: bool,
     disc: str | None,
+    strict: bool,
+    min_rows: int,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Review 8, what the summary leads with: the dial (analysis.dial) at the primary budget on every damage axis that
     has it, its answers standing only where the axes agree (analysis.combine_dial), and the explanation block
-    (analysis.explanation: the unchanged line-vs-curve verdicts read as why the line misses). With an uncalibrated or
-    missing first-token proxy check (sampled), the dial still reads the proxy and says so."""
+    (analysis.explanation: the unchanged line-vs-curve verdicts read as why the line misses; review 9: and whether the
+    oracle misses where the line does). Review 9: (a) is a hit test per source level (min_rows rows each), reported
+    only where the pick's in-between test passed, strict in confirmatory runs (a missing check is undetermined), per
+    budget twin family and against the k-cut siblings (by_family). With an uncalibrated or missing first-token proxy
+    check (sampled), the dial still reads the proxy and says so."""
     dials = {
         ax: analysis.dial(analysis.arms_at(held, b[budget], ax), sesoi=kw["sesoi"], margins=kw["margins"],
-                          n_boot=kw["n_boot"], seed=kw["seed"])
+                          in_between=kw["in_between"], min_rows=min_rows, strict=strict, n_boot=kw["n_boot"],
+                          seed=kw["seed"])
         for ax, b in budgets_ax.items() if budget in b
     }  # fmt: skip
     dial = analysis.combine_dial(dials)
@@ -209,21 +227,53 @@ def dial_report(
     if sampled.get("applied") or sampled.get("missing") or sampled.get("not_run"):
         dial["answer"] += " [read on the first-token proxy, which the sampled check did not calibrate]"
     return dial, analysis.explanation(a["by_budget"][budget], dial["answer"], patch_passed=patch_passed,
-                                      discreteness=disc)  # fmt: skip
+                                      discreteness=disc, dial=dial)  # fmt: skip
+
+
+def _hits_line(block: dict[str, Any]) -> str:
+    """One dial (a) block (analysis.dial_hits) as text: per level the answer, the line's answer per source level
+    with its mean signed deviation, the share of rows within +-X, the review-8 pooled test, and the other arms."""
+
+    def arm(r: dict[str, Any] | None) -> str:
+        return "n/a" if not r else str(r.get("answer"))
+
+    out = []
+    for h, r in block.get("per_level", {}).items():
+        line = r.get("affine")
+        if not line:
+            out.append(f"level {h}: {r.get('answer')}")
+            continue
+        src = ", ".join(f"r={q}: {v['answer']}" + (f" {v['mean']:+.3g}" if "mean" in v else "")
+                        for q, v in (line.get("per_source") or {}).items())  # fmt: skip
+        old = line.get("pooled_over_sources") or {}
+        out.append(f"level {h}: {r['answer']} (X = {r['margin']:.4g}; line by source level [{src}]; share of rows "
+                   f"within +-X {report.fmt(line.get('within_margin_share'))}; pooled over sources (review 8, "
+                   f"descriptive) {report.fmt(old)} hits {old.get('hits')}; unsteered {arm(r.get('unsteered'))}, "
+                   f"oracle {arm(r.get('oracle'))}, snap {arm(r.get('snap'))}, misaimed {arm(r.get('misaimed'))})")  # fmt: skip
+    return "; ".join(out)
 
 
 def dial_lines(dial: dict[str, Any], expl: dict[str, Any], budget: str) -> list[tuple[str, str]]:
-    """The gate note's first lines (review 8): the dial's three answers, then the explanation's reading."""
+    """The gate note's first lines (review 8): the dial's three answers, then the explanation's reading; review 9:
+    (a) per source level, and for budgets per twin family and against the k-cut siblings."""
     hit = dial.get("hits_target") or {}
-    per = "; ".join(
-        f"level {h}: line {report.fmt(r.get('affine'))} (90% CI) vs +-{r['margin']:.4g} -> {r['answer']}, unsteered "
-        f"hits {(r.get('unsteered') or {}).get('hits')}, oracle hits {(r.get('oracle') or {}).get('hits')}"
-        for h, r in hit.get("per_level", {}).items()
-    )
     vp, vo = dial.get("vs_prompting") or {}, dial.get("vs_oracle") or {}
+    fam = dial.get("by_family") or {}
+    lines = [
+        (f"DIAL (a): does the line hit each held-out target at {budget}? Per source level, a TOST of the mean signed "
+         "deviation from each row's own goal within +-X; every source level must hit, the unsteered rows miss, snap "
+         "and misaimed not hit; only where the in-between test passed (dial.hits_target)",
+         f"{hit.get('answer', dial.get('note'))}; {_hits_line(hit)}"),
+    ]  # fmt: skip
+    for f, block in fam.items():
+        if "hits_target" in block:
+            lines.append((f"DIAL (a), twin family {f} (dial.by_family.{f}; goal: {block.get('goal')})",
+                          f"{block['hits_target'].get('answer')}; {_hits_line(block['hits_target'])}"))  # fmt: skip
+    if "calls_left" in fam:
+        lines.append(("DIAL (a), calls left or the stated number? the k-family on its rewrite twins vs its k-cut "
+                      "siblings (dial.by_family.calls_left)", str(fam["calls_left"].get("answer"))))  # fmt: skip
     return [
-        (f"DIAL (a): does the line hit each held-out target at {budget}? TOST of its signed deviation from the target "
-         "within +-X (dial.hits_target; the unsteered rows must miss)", f"{hit.get('answer', dial.get('note'))}; {per}"),
+        *lines,
         (f"DIAL (b): line vs prompting at {budget}, matched damage (dial.vs_prompting; prompting KL "
          f"{vp.get('prompting_kl')})", f"{vp.get('answer')}: {report.fmt(vp) if 'verdict' in vp else ''}"),
         (f"DIAL (c): line vs oracle, the headroom left (dial.vs_oracle: {vo.get('diff', 'n/a')}, 90% CI)",
@@ -345,7 +395,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         corr = analysis.guard_correction(ga, samp_json, s12["heldout_levels"])
     result, verdict = decision_text(a, main_budget)
     dial, expl = dial_report(held, a, kw, budgets_ax, main_budget, sampled=sampled, patch_passed=sufficiency["passed"],
-                             disc=disc.get("verdict") if disc.get("status") == "ok" else None)  # fmt: skip
+                             disc=disc.get("verdict") if disc.get("status") == "ok" else None,
+                             strict=spec.confirmatory, min_rows=int(p["dial_min_rows"]))  # fmt: skip
     m = analysis.arms_at(held, budgets[main_budget], axes[0])
     sized = sizing(held, m, sesoi, seed)
     power = power_report(s12, a, main_budget)

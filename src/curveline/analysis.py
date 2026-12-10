@@ -286,27 +286,38 @@ def headline(
     res["twin_target"]; row / bias: the target behaviour, the table's mean real readout), "signed" = value - goal
     (wrapped with a period), "error" = |signed| (twin: the headline per-row error; bias: per-row distances, a
     secondary: the decision reads the population bias of "signed"), "error_row" = steer_eval's own error (the old
-    per-row metric, kept as a labelled secondary) and "metric". A new dict; `res` is not changed."""
+    per-row metric, kept as a labelled secondary) and "metric". Review 9 (budget): with the k-cut siblings
+    (res["sibling"] [T, n] at res["sibling_target"]: pipeline.sibling_values, nan off the k-family), "signed_sib" =
+    value - the row's sibling (N kept, the transcript cut to the target), which dial() reads beside the rewrite
+    twin. A new dict; `res` is not changed."""
     if metric not in METRICS:
         raise ValueError(f"metric must be one of {METRICS}, got {metric!r}")
     out = dict(res)
     targets = np.asarray(res["target"], float)
     n = np.asarray(res["value"]).shape[1]
+
+    def per_target(key: str, at_key: str) -> np.ndarray:
+        """res[key] [T, n] (readouts at res[at_key]'s targets) as [C, n], each condition its target's row."""
+        at = {float(t): i for i, t in enumerate(np.asarray(res[at_key], float))}
+        missing = sorted({float(t) for t in targets} - set(at))
+        if missing:
+            raise ValueError(f"no {key} readouts at targets {missing}")
+        return np.stack([np.asarray(res[key], float)[at[float(t)]] for t in targets])
+
+    def wrap(d: np.ndarray) -> np.ndarray:
+        return d if period is None else (d + period / 2) % period - period / 2
+
     if metric == "twin":
         if "twin" not in res:
             raise ValueError("metric 'twin' needs the steer run's twin readouts (res['twin']; pipeline.twin_values)")
-        at = {float(t): i for i, t in enumerate(np.asarray(res["twin_target"], float))}
-        missing = sorted({float(t) for t in targets} - set(at))
-        if missing:
-            raise ValueError(f"no twin readouts at targets {missing}")
-        goal = np.stack([np.asarray(res["twin"], float)[at[float(t)]] for t in targets])
+        goal = per_target("twin", "twin_target")
     else:
         rb = None if by is None and "by" not in res else np.asarray(res["by"] if by is None else by)
         goal = np.stack([target_values(table, np.full(n, float(t)), rb) for t in targets])
-    signed = np.asarray(res["value"], float) - goal
-    if period is not None:
-        signed = (signed + period / 2) % period - period / 2
+    signed = wrap(np.asarray(res["value"], float) - goal)
     out.update(goal=goal, signed=signed, error=np.abs(signed), error_row=np.asarray(res["error"], float), metric=metric)
+    if "sibling" in res:
+        out["signed_sib"] = wrap(np.asarray(res["value"], float) - per_target("sibling", "sibling_target"))
     return out
 
 
@@ -451,16 +462,21 @@ def _grid(res: dict[str, Any], arm: str, h: float) -> list[int]:
 
 
 def _units_of(res: dict[str, Any], T: int) -> dict[str, Any]:
-    """Template, bootstrap cluster and stratum of each (target, row) pair: the rows' own, tiled over T targets."""
+    """Template, bootstrap cluster and stratum of each (target, row) pair: the rows' own, tiled over T targets; review
+    9: also the row's source level ("level", dial (a) tests each source level apart) and twin family ("family",
+    budget: "N" / "k", pipeline.confirm) where res has them."""
     cl = res.get("cluster", res["template"])
     return {
         "template": np.tile(res["template"], T),
         "cluster": np.tile(cl, T),
         "stratum": np.tile(res["stratum"], T) if "stratum" in res else None,
+        **{k: np.tile(np.asarray(res[k]), T) for k in ("level", "family") if k in res},
     }
 
 
-METRIC_KEYS = ("goal", "signed", "error_row")  # headline()'s per-(condition, row) arrays that at_budget carries
+# headline()'s per-(condition, row) arrays that at_budget carries (review 9: signed_sib, the k-cut sibling's)
+METRIC_KEYS = ("goal", "signed", "error_row", "signed_sib")
+PAIR_UNITS = ("template", "cluster", "level", "family")  # per (target, row) pair units (_units_of), "stratum" apart
 
 
 def at_budget(res: dict[str, Any], arm: str, budget: float, axis: str = "neutral") -> dict[str, Any]:
@@ -684,13 +700,20 @@ def worse_share(res: dict[str, Any], m: dict[str, Any], table: dict, period: flo
 
 def _subset_pairs(v: dict[str, Any], h: float) -> dict[str, Any]:
     """An at_budget result restricted to the (target, row) pairs of target h (error, value, units, status)."""
-    keep = np.asarray(v["target"]) == h
-    out = dict(v)
-    for k in ("error", "value", "target", "template", "cluster", *[x for x in METRIC_KEYS if x in v]):
-        out[k] = np.asarray(v[k])[keep]
-    out["stratum"] = None if v.get("stratum") is None else np.asarray(v["stratum"])[keep]
+    out = _pairs_where(v, np.asarray(v["target"]) == h)
     out["status"] = {t: st for t, st in v["status"].items() if t == h}
     out["unreached"] = [t for t in v["unreached"] if t == h]
+    return out
+
+
+def _pairs_where(v: dict[str, Any], keep: np.ndarray) -> dict[str, Any]:
+    """An at_budget result restricted to the (target, row) pairs in `keep` (every per-pair array; status and the QA
+    readouts as they are)."""
+    out = dict(v)
+    for k in ("error", "value", "target", *PAIR_UNITS, *METRIC_KEYS):
+        if k in v:
+            out[k] = np.asarray(v[k])[keep]
+    out["stratum"] = None if v.get("stratum") is None else np.asarray(v["stratum"])[keep]
     return out
 
 
@@ -1199,7 +1222,7 @@ def template_sensitivity(a: dict[str, Any], b: dict[str, Any], sesoi: float, *, 
         return {"skipped": f"{len(groups)} groups"}
 
     def part(v: dict[str, Any], keep: np.ndarray) -> dict[str, Any]:  # the pairs in `keep`, unstratified
-        keys = [k for k in ("error", "value", "target", "cluster", *METRIC_KEYS) if k in v]
+        keys = [k for k in ("error", "value", "target", *PAIR_UNITS, *METRIC_KEYS) if k in v]
         return {**v, **{k: np.asarray(v[k])[keep] for k in keys}, "stratum": None}
 
     metric = metric_of(b)
@@ -1328,55 +1351,238 @@ def prompting_minus_best(m: dict[str, dict[str, Any]], *, n_boot: int, seed: int
 HITS, MISSES, ALREADY = "line hits the target", "line misses the target", "undetermined: unsteered rows already on it"
 VS_PROMPTING = {"curve better": "steering beats prompting", "line better": "prompting beats steering",
                 "line enough": "steering and prompting equivalent"}  # stats.decide on prompting - affine  # fmt: skip
+# review 9, dial (a) as a hit test: one TOST per SOURCE level (the training level a steered row comes from), three
+# answers per arm and target (HIT / MISS / UNDETERMINED); the level answers beside HITS, MISSES and ALREADY
+HIT, MISS, UNDETERMINED = "hit", "miss", "undetermined"
+UNDERPOWERED = "undetermined: a source level neither on nor clearly off the target (underpowered or borderline)"
+NOT_OFF = "undetermined: unsteered rows not shown off the target"
+DIAL_BLIND = "dial blind: a known-bad arm (snap or misaimed) hits the target too"
+NO_BETWEEN = "no in-between target (dial not reported)"
+BETWEEN_MISSING = "undetermined: in-between test missing"
+CHECK_MISSING = "undetermined: known-bad arm missing"
+KNOWN_BAD = ("snap", "misaimed")  # aimed at the neighbouring training level: a hit test they pass cannot see a miss
+DIAL_MIN_ROWS = 10  # rows a source level needs for its own TOST (exp13 params.dial_min_rows); fewer: left out
+# review 9 (budget): the k-family's rows scored against their k-cut siblings (N kept) beside their rewrite twins
+STATED_NUMBER = "sets the stated number, not calls left"
+CALLS_LEFT = "sets calls left (the rewrite twin and the k-cut sibling alike)"
 
 
-def on_target(v: dict[str, Any], h: float, margin: float, *, n_boot: int, seed: int) -> dict[str, Any]:
-    """TOST of an arm's signed deviation from the goal at target h (headline(): value - the row's twin, or - the
-    target behaviour b* for "bias", whose mean IS the population bias) within +-margin: the 90% cluster-bootstrap
-    interval (mean_ci, small-G union) inside (-margin, margin) -> hits. None when the arm leaves h unreached."""
-    if h in v["unreached"] or "signed" not in v:
-        return {"hits": None, "note": "unreached at this budget" if h in v["unreached"] else "no signed deviation"}
+def on_target(
+    v: dict[str, Any],
+    h: float,
+    margin: float,
+    *,
+    n_boot: int,
+    seed: int,
+    min_rows: int = DIAL_MIN_ROWS,
+    n_cells: int = 1,
+    key: str = "signed",
+) -> dict[str, Any]:
+    """Review 9, dial (a) for one arm at target h: does EVERY source level land on it? The rows steered to h come from
+    training levels below and above it, so their signed deviations (headline(): value - the row's twin, or - b* for
+    "bias", whose mean is the population bias; `key` "signed_sib": the k-cut sibling) cancel in one pooled mean: a
+    line at lambda ~0.4 passed at r = 5 with rows from r = 1 still ~2.4 levels short. Per source level q with at least
+    `min_rows` finite rows, one cluster bootstrap (small-G union) of the mean signed deviation: "hit" iff its 90%
+    interval lies inside (-margin, margin) (TOST), "miss" iff its interval at 1 - 0.10 / n_cells (Bonferroni over the
+    dial's `n_cells` (target, source) cells) lies wholly outside, else "undetermined" (underpowered: never a miss).
+    The arm's answer at h: "hit" iff every tested source level hits, "miss" iff any misses, else "undetermined"
+    (also with no source level tested). Beside it: the share of rows within +-margin of their own goal
+    (within_margin_share, descriptive) and the review-8 pooled test (pooled_over_sources, descriptive: its
+    deviations can cancel). answer None when the arm leaves h unreached."""
+    if h in v["unreached"] or key not in v:
+        return {"answer": None, "note": "unreached at this budget" if h in v["unreached"] else f"no {key}"}
     s = _subset_pairs(v, h)
-    ci = mean_ci(s["signed"], s["cluster"], strata=s["stratum"], level=0.90, n_boot=n_boot, seed=seed)
-    ok = ci["lo"] is not None and stats.tost((ci["lo"], ci["hi"]), margin) == "equivalent"
-    return {**ci, "margin": margin, "hits": bool(ok)}
+    d = np.asarray(s[key], float)
+    ok = np.isfinite(d)
+    src = np.asarray(s["level"], float) if "level" in s else np.zeros(len(d))
+    cl, st = np.asarray(s["cluster"]), None if s.get("stratum") is None else np.asarray(s["stratum"])
+    miss_level = 1 - 0.10 / max(int(n_cells), 1)
+    per: dict[str, Any] = {}
+    for q in sorted({float(x) for x in src[ok]}):
+        sel = ok & (src == q)
+        if sel.sum() < min_rows:
+            per[f"{q:g}"] = {"answer": f"left out: {int(sel.sum())} < {min_rows} rows", "n": int(sel.sum())}
+            continue
+        x, c = d[sel], cl[sel]
+        draws = stats.cluster_bootstrap(x, c, np.mean, n_boot, seed, strata=None if st is None else st[sel])
+        hit = stats.small_g_ci(np.quantile(draws, [0.05, 0.95]), x, c, 0.90)
+        far = stats.small_g_ci(np.quantile(draws, [(1 - miss_level) / 2, (1 + miss_level) / 2]), x, c, miss_level)
+        (lo, hi), (flo, fhi) = hit["ci"], far["ci"]
+        ans = HIT if -margin < lo and hi < margin else MISS if flo > margin or fhi < -margin else UNDETERMINED
+        per[f"{q:g}"] = {"answer": ans, "mean": float(x.mean()), "ci90": [lo, hi], "ci_miss": [flo, fhi],
+                         "n": int(sel.sum()), "n_clusters": hit["n_clusters"], "method": hit["method"]}  # fmt: skip
+    tested = [r["answer"] for r in per.values() if r["answer"] in (HIT, MISS, UNDETERMINED)]
+    answer = MISS if MISS in tested else HIT if tested and all(a == HIT for a in tested) else UNDETERMINED
+    pooled = mean_ci(d, cl, strata=st, level=0.90, n_boot=n_boot, seed=seed)
+    old = pooled["lo"] is not None and stats.tost((pooled["lo"], pooled["hi"]), margin) == "equivalent"
+    share = mean_ci((np.abs(d[ok]) < margin).astype(float), cl[ok], n_boot=n_boot, seed=seed) if ok.any() else None
+    return {"answer": answer, "margin": margin, "per_source": per, "miss_level": miss_level, "min_rows": min_rows,
+            "within_margin_share": share,
+            "pooled_over_sources": {**pooled, "hits": bool(old), "role": "descriptive: the review-8 test, one mean "
+                                    "over every source level (their deviations can cancel)"}}  # fmt: skip
+
+
+def _cells(v: dict[str, Any], targets: Sequence[float], min_rows: int, key: str) -> int:
+    """The (target, source level) cells of an arm with at least min_rows finite rows (on_target's Bonferroni count)."""
+    n = 0
+    for h in targets:
+        if h in v["unreached"] or key not in v:
+            continue
+        s = _subset_pairs(v, h)
+        d = np.isfinite(np.asarray(s[key], float))
+        src = np.asarray(s["level"], float) if "level" in s else np.zeros(len(d))
+        n += sum(int((d & (src == q)).sum() >= min_rows) for q in np.unique(src[d]))
+    return n
+
+
+def dial_hits(
+    m: dict[str, dict],
+    *,
+    sesoi: float,
+    margins: dict[float, float] | None = None,
+    in_between: dict[float, bool | None] | None = None,
+    min_rows: int = DIAL_MIN_ROWS,
+    strict: bool = False,
+    n_boot: int,
+    seed: int,
+    key: str = "signed",
+) -> dict[str, Any]:
+    """Review 9, dial (a): does the line hit each held-out target? Per level h, reported only where the in-between test
+    passed (`in_between` [h] False: NO_BETWEEN; None with `strict`: BETWEEN_MISSING; no dict given: not checked):
+    on_target of affine within the level's margin X, beside the unsteered rows (which must MISS: a hit by rows left
+    alone is vacuous, ALREADY; neither: NOT_OFF), the oracle (ceiling, descriptive) and the known-bad arms (KNOWN_BAD:
+    snap, misaimed, aimed at the neighbouring training level), which must NOT hit, else DIAL_BLIND (missing with
+    `strict`: CHECK_MISSING). Level answer: HITS, MISSES, UNDERPOWERED (the line undetermined) or one of those.
+    Pooled: HITS iff every level hits (intersection-union, no correction), else MISSES if any level misses, else
+    DIAL_BLIND / NO_BETWEEN if a level reads so, else "undetermined"."""
+    if "affine" not in m:
+        return {"answer": "undetermined", "note": "no affine arm at this budget", "per_level": {}}
+    targets = sorted(m["affine"]["status"])
+    arms = [a for a in ("affine", "unsteered", "oracle", *KNOWN_BAD) if a in m]
+    per: dict[str, Any] = {}
+    for h in targets:
+        X = (margins or {}).get(h, sesoi)
+        row: dict[str, Any] = {"margin": X}
+        ib = None if in_between is None else in_between.get(h)
+        if ib is False or (ib is None and in_between is not None and strict):
+            row["answer"] = NO_BETWEEN if ib is False else BETWEEN_MISSING
+            per[f"{h:g}"] = row
+            continue
+        for a in arms:
+            row[a] = on_target(m[a], h, X, n_boot=n_boot, seed=seed, min_rows=min_rows, key=key,
+                               n_cells=_cells(m[a], targets, min_rows, key))  # fmt: skip
+        line, floor = row["affine"]["answer"], (row.get("unsteered") or {}).get("answer")
+        bad = {a: (row.get(a) or {}).get("answer") for a in KNOWN_BAD}
+        row["known_bad"] = bad
+        if line is None:
+            ans = "undetermined: unreached"
+        elif line != HIT:
+            ans = MISSES if line == MISS else UNDERPOWERED
+        elif floor is None:
+            ans = "undetermined: no unsteered rows"
+        elif floor != MISS:
+            ans = ALREADY if floor == HIT else NOT_OFF
+        elif HIT in bad.values():
+            ans = DIAL_BLIND
+        elif strict and None in bad.values():
+            ans = CHECK_MISSING
+        else:
+            ans = HITS
+        row["answer"] = ans
+        per[f"{h:g}"] = row
+    return {"answer": _pooled_dial([r["answer"] for r in per.values()]), "per_level": per, "min_rows": min_rows,
+            "goal": key, "rule": "per held-out level (where the in-between test passed): a TOST per source level of "
+            "the line's mean signed deviation from each row's own goal (twin or b*), 90% CI inside +-X, every source "
+            "level with >= min_rows rows must hit; a source level misses when its Bonferroni interval lies outside; "
+            "the unsteered rows must miss; snap and misaimed must not hit; pooled = every level"}  # fmt: skip
+
+
+def _pooled_dial(answers: list[str]) -> str:
+    """dial (a) pooled over the levels' answers (dial_hits)."""
+    if answers and all(a == HITS for a in answers):
+        return HITS
+    for a in (MISSES, DIAL_BLIND, NO_BETWEEN, AXES_DISAGREE):
+        if a in answers:
+            return a
+    return "undetermined"
+
+
+def dial_answer(pooled: str) -> str:
+    """The dial's one-line answer from (a)'s pooled answer ("dial:" only for a hit; explanation() reads the rest)."""
+    if pooled == HITS:
+        return "dial: the line sets every held-out level"
+    if pooled == MISSES:
+        return "no dial: the line misses a held-out target (see the explanation block)"
+    if pooled == NO_BETWEEN:
+        return "no dial reported: a held-out level has no in-between target"
+    if pooled == DIAL_BLIND:
+        return "dial blind: snap or the misaimed line hits a held-out target too, so a hit there says nothing"
+    return f"dial undetermined: {pooled} (see the explanation block)"
+
+
+def dial_families(m: dict[str, dict], **kw: Any) -> dict[str, Any]:
+    """Review 9 (budget): dial (a) per twin family (the rows' "family": "N" keeps calls made and rewrites the budget,
+    "k" keeps N and cuts the transcript) and, for the k-family, against each row's k-cut sibling from the harvest
+    ("signed_sib": N kept, cut to the target) beside its rewrite twin. calls_left: STATED_NUMBER when the line hits
+    the k-family's rewrite twins but misses their siblings (it moves the number in the system prompt, not the calls
+    left), CALLS_LEFT when it hits both. {} with fewer than two families (other tasks)."""
+    fam = m.get("affine", {}).get("family")
+    names = sorted({str(f) for f in np.asarray(fam).tolist()} - {""}) if fam is not None else []
+    if len(names) < 2:
+        return {}
+
+    def only(f: str) -> dict[str, dict]:
+        return {a: _pairs_where(v, np.asarray(v["family"]) == f) for a, v in m.items() if "family" in v}
+
+    out: dict[str, Any] = {f: {"hits_target": dial_hits(only(f), **kw), "goal": "rewrite twin"} for f in names}
+    if "k" in names and "signed_sib" in m["affine"]:
+        out["k_sibling"] = {"hits_target": dial_hits(only("k"), key="signed_sib", **kw),
+                            "goal": "k-cut sibling: the same base, N kept, cut after N - r* calls (the harvest's)"}  # fmt: skip
+        out["calls_left"] = calls_left(out["k"]["hits_target"], out["k_sibling"]["hits_target"])
+    return out
+
+
+def calls_left(twin: dict[str, Any], sib: dict[str, Any]) -> dict[str, Any]:
+    """Review 9: the k-family's dial (a) on its rewrite twins vs on its k-cut siblings, pooled and per level."""
+
+    def read(a: str | None, b: str | None) -> str:
+        if a != HITS:
+            return f"not read: the line does not hit the k-family's rewrite twins ({a})"
+        return STATED_NUMBER if b == MISSES else CALLS_LEFT if b == HITS else f"undetermined: the siblings read {b}"
+
+    levels = twin.get("per_level", {})
+    return {"answer": read(twin.get("answer"), sib.get("answer")),
+            "per_level": {h: {"answer": read(r.get("answer"), sib.get("per_level", {}).get(h, {}).get("answer"))}
+                          for h, r in levels.items()}}  # fmt: skip
 
 
 def dial(
-    m: dict[str, dict], *, sesoi: float, margins: dict[float, float] | None = None, n_boot: int, seed: int
+    m: dict[str, dict],
+    *,
+    sesoi: float,
+    margins: dict[float, float] | None = None,
+    in_between: dict[float, bool | None] | None = None,
+    min_rows: int = DIAL_MIN_ROWS,
+    strict: bool = False,
+    n_boot: int,
+    seed: int,
 ) -> dict[str, Any]:
     """Review 8, the dial headline at one budget (exp13: the primary budget, i.e. the matched damage), in order:
-    (a) does the line hit each held-out target? on_target of affine at every level within that level's margin X
-    (pooled: every level must hit, an intersection-union test, so no correction), beside the same test of the
-    unsteered rows (which must MISS: rows already on the target on average would make a hit vacuous, ALREADY) and the
-    oracle (ceiling). A population-level test: it does not see rows scattered around the target (a KL-truncated edit
-    from rows at different levels), which (c) does; and snap is no known-bad arm for it, since at a matched budget a
-    truncated step toward the far neighbour can land on the target on average. (b) line vs prompting (does steering beat just telling the model?): stats.decide on
-    score(prompting) - score(affine) at the pooled margin (VS_PROMPTING), with the prompting arm's KL status; (c) line
-    vs oracle (the headroom left): score(affine) - score(oracle), 90% interval, within_margin iff its upper bound is
-    below the margin (hits_target's rule). Descriptive of the line alone: no line-vs-curve verdict changes."""
+    (a) does the line hit each held-out target? Review 9: dial_hits, a hit test per source level, three-valued, behind
+    the in-between test, with snap and the misaimed line as known-bad arms that must not hit (by_family: the same per
+    budget twin family and against the k-family's k-cut siblings, dial_families). (b) line vs prompting (does
+    steering beat just telling the model?): stats.decide on score(prompting) - score(affine) at the pooled margin
+    (VS_PROMPTING), with the prompting arm's KL status; (c) line vs oracle (the headroom left): score(affine) -
+    score(oracle), 90% interval, within_margin iff its upper bound is below the margin (hits_target's rule).
+    Descriptive of the line alone: no line-vs-curve verdict changes."""
     if "affine" not in m:
         return {"note": "no affine arm at this budget"}
-    per: dict[str, Any] = {}
-    for h in sorted(m["affine"]["status"]):
-        X = (margins or {}).get(h, sesoi)
-        row: dict[str, Any] = {"margin": X}
-        for arm in ("affine", "unsteered", "oracle"):
-            if arm in m:
-                row[arm] = on_target(m[arm], h, X, n_boot=n_boot, seed=seed)
-        line, floor = row["affine"]["hits"], (row.get("unsteered") or {}).get("hits")
-        row["answer"] = (
-            "undetermined: unreached" if line is None else MISSES if not line else
-            "undetermined: no unsteered rows" if floor is None else ALREADY if floor else HITS
-        )  # fmt: skip
-        per[f"{h:g}"] = row
-    answers = [r["answer"] for r in per.values()]
-    pooled = HITS if answers and all(a == HITS for a in answers) else MISSES if MISSES in answers else "undetermined"
-    out: dict[str, Any] = {
-        "hits_target": {"answer": pooled, "per_level": per, "rule": "TOST: the line's signed deviation from the "
-                        "target (twin or b*), 90% CI inside +-X per held-out level; pooled = every level; the "
-                        "unsteered rows must miss"},
-    }  # fmt: skip
+    kw = {"sesoi": sesoi, "margins": margins, "in_between": in_between, "min_rows": min_rows, "strict": strict,
+          "n_boot": n_boot, "seed": seed}  # fmt: skip
+    out: dict[str, Any] = {"hits_target": dial_hits(m, **kw)}
+    fam = dial_families(m, **kw)
+    if fam:
+        out["by_family"] = fam
     if "prompting" in m and not m["prompting"]["unreached"] and not m["affine"]["unreached"]:
         c = compare_metric(m["prompting"], m["affine"], sesoi, n_boot=n_boot, seed=seed)
         out["vs_prompting"] = {"answer": VS_PROMPTING.get(c["verdict"], "undetermined"), "prompting_kl": m["prompting"][
@@ -1390,49 +1596,72 @@ def dial(
                             "within_margin": ci["hi"] is not None and ci["hi"] < sesoi}  # fmt: skip
     else:
         out["vs_oracle"] = {"within_margin": None, "note": "no oracle arm reached at this budget"}
-    out["answer"] = ("dial: the line sets every held-out level" if pooled == HITS else
-                     f"no dial: {pooled} (see the explanation block)")  # fmt: skip
+    out["answer"] = dial_answer(out["hits_target"]["answer"])
     return out
 
 
 def combine_dial(dials: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Review 8: the dial on each damage axis (primary first); its (a) answers stand only where every axis gives the
-    same one, else AXES_DISAGREE (per level and pooled), as combine_axes does for the verdicts. The primary axis's
-    dial, with "by_axis" answers."""
+    same one, else AXES_DISAGREE (per level and pooled), as combine_axes does for the verdicts; review 9: the same for
+    every twin family's (a) and the calls_left reading. The primary axis's dial, with "by_axis" answers."""
     names = list(dials)
     out = json.loads(io.dumps(dials[names[0]]))  # a copy
     if "hits_target" not in out:
         return out
-    blocks = [(out["hits_target"], [d.get("hits_target", {}) for d in dials.values()])]
-    blocks += [(row, [d.get("hits_target", {}).get("per_level", {}).get(h, {}) for d in dials.values()])
-               for h, row in out["hits_target"]["per_level"].items()]  # fmt: skip
-    for row, rows in blocks:
+
+    def agree(row: dict[str, Any], rows: list[dict[str, Any]]) -> None:
         got = {ax: r.get("answer") for ax, r in zip(names, rows, strict=True)}
         row["by_axis"] = got
         if len(set(got.values())) > 1:
             row.update(axis_answer=row["answer"], answer=AXES_DISAGREE)
-    pooled = out["hits_target"]["answer"]
-    out["answer"] = ("dial: the line sets every held-out level" if pooled == HITS else
-                     f"no dial: {pooled} (see the explanation block)")  # fmt: skip
+
+    def hits(block: dict[str, Any], others: list[dict[str, Any]]) -> None:  # per level first, then pooled
+        for h, row in block.get("per_level", {}).items():
+            agree(row, [o.get("per_level", {}).get(h, {}) for o in others])
+        agree(block, others)
+
+    hits(out["hits_target"], [d.get("hits_target", {}) for d in dials.values()])
+    for f, block in out.get("by_family", {}).items():
+        others = [d.get("by_family", {}).get(f, {}) for d in dials.values()]
+        if "hits_target" in block:
+            hits(block["hits_target"], [o.get("hits_target", {}) for o in others])
+        elif f == "calls_left":
+            hits(block, others)
+    out["answer"] = dial_answer(out["hits_target"]["answer"])
     return out
 
 
 WEAK_EDIT = ("edit too local", "not steerable", "unreached")
 
 
-def explanation(entry: dict[str, Any], dial_answer: str, *, patch_passed: bool, discreteness: str | None) -> dict:
+def explanation(
+    entry: dict[str, Any],
+    dial_answer: str,
+    *,
+    patch_passed: bool,
+    discreteness: str | None,
+    dial: dict[str, Any] | None = None,
+) -> dict:
     """Review 8: the line-vs-curve verdicts (unchanged) recast as the explanation of a miss, read when the dial's (a)
     is not a hit: curvature ("curve better", which already needs the patch test's sufficiency), a switch (no
     in-between target: the level has no behaviour of its own; or the discreteness test reads discrete-like), or a
-    weak edit (WEAK_EDIT); else unexplained. `entry`: analyse_arms' by_budget entry at the dial's budget. A summary
-    line beside the verdicts: it changes none of them."""
+    weak edit (WEAK_EDIT); else unexplained. Review 9, with the `dial` (its hits_target): a weak edit at this damage
+    too when, at every held-out level the line does not hit, the oracle (the true target centroid) does not hit
+    either: the budget truncates every edit form there (in the line world at the anchor, rows from the far source
+    levels stay short of level 2, the oracle's too). `entry`: analyse_arms' by_budget entry at the dial's budget. A
+    summary line beside the verdicts: it changes none of them."""
     c = entry["comparisons"].get("affine_vs_curve") or {}
     v = c.get("verdict", "n/a")
     disc = f" (discreteness: {discreteness})" if discreteness else ""
+    rows = [r for r in ((dial or {}).get("hits_target") or {}).get("per_level", {}).values()
+            if r.get("answer") != HITS and "affine" in r]  # fmt: skip
+    ceiling = bool(rows) and all((r.get("oracle") or {}).get("answer") not in (HIT, None) for r in rows)
     if dial_answer.startswith("dial:"):
         reading = "not needed: the line hits every held-out target"
     elif v in WEAK_EDIT:
         reading = f"weak edit: {v}"
+    elif ceiling:
+        reading = "weak edit at this damage: where the line does not hit, the oracle does not either (dial (a))"
     elif v == "curve better":
         reading = "curvature: the curve beats the line and its off-line part is sufficient (patch test)"
     elif v == "no in-between target":
@@ -1452,7 +1681,8 @@ def explanation(entry: dict[str, Any], dial_answer: str, *, patch_passed: bool, 
         "switch": {"in_between": c.get("in_between"), "discreteness": discreteness},
         "weak_edit": {"precheck": (c.get("precheck") or {}).get("ok"),
                       "oracle_closes": (c.get("oracle_closes") or {}).get("ok"),
-                      "steerable": (c.get("steerability") or {}).get("steerable")},
+                      "steerable": (c.get("steerability") or {}).get("steerable"),
+                      "oracle_misses_where_the_line_does": ceiling if dial else None},
     }  # fmt: skip
 
 
@@ -1499,7 +1729,7 @@ def frontier(res: dict[str, Any], axis: str = "neutral", n_boot: int = 1000, see
 # steer_eval / headline / confirm arrays that are NOT per condition (per row, per twin target, scalars): subset keeps
 # them whole even when the row count happens to equal the condition count
 NOT_PER_CONDITION = ("template", "row", "level", "value0", "cluster", "stratum", "by", "qa_row", "twin",
-                     "twin_target", "sibling", "family", "layer")  # fmt: skip
+                     "twin_target", "sibling", "sibling_target", "family", "layer")  # fmt: skip
 
 
 def subset(res: dict[str, Any], targets: Sequence[float]) -> dict[str, Any]:

@@ -1901,6 +1901,29 @@ def test_a_kcut_row_reads_its_own_level_off_the_harvest_and_forwards_its_budget_
         assert tw.item == f"{it.id}-twin5" and tw.level == 5.0  # the budget rewrite of this very cut
 
 
+def test_a_kcut_rows_sibling_is_the_same_base_cut_to_the_target_read_off_the_harvest():
+    """Review 9: beside its rewrite twin (calls made kept, budget rewritten), a k-family row is scored against its
+    k-cut sibling: the same base and rendering, N kept, cut after N - t calls, read off the harvest (no forward);
+    N-family rows have none."""
+    ctx, h = _kcut_harvest("r", n_cell=2)
+    vals = h.values["p_call"] + 0.01 * np.arange(len(h.rows))  # every row its own readout
+    h = pipeline.Harvest(h.rows, h.neutral, h.layers, h.acts, h.ref, {"p_call": vals}, h.split)
+    rows = [r for r in h.rows if r.level == 3.0]
+    out, info = pipeline.sibling_values(ctx, rows, [3.0, 5.0], h)
+    fam = [ctx.items[r.item].meta["twin_family"] for r in rows]
+    assert {"N", "k"} <= set(fam) and info["n_k_rows"] == fam.count("k") and info["share_with_sibling"]["5"] == 1.0
+    at = {(r.item, r.read, r.read_at): j for j, r in enumerate(h.rows)}
+    for i, (r, f) in enumerate(zip(rows, fam, strict=True)):
+        if f != "k":
+            assert np.isnan(out[:, i]).all()
+            continue
+        assert out[0, i] == vals[at[(r.item, r.read, r.read_at)]]  # at its own level: itself
+        sib = r.item.replace("-cut3", "-cut5")
+        assert sib != r.item and out[1, i] == vals[at[(sib, r.read, r.read_at)]]
+        assert ctx.items[sib].levels["N"] == ctx.items[r.item].levels["N"]  # N kept, the transcript cut
+        assert ctx.items[sib].meta["base"] == ctx.items[r.item].meta["base"]
+
+
 @pytest.mark.parametrize(("norm_gain", "note"), [(0.9, "curve's gain is magnitude"),
                                                  (0.05, "the curve beats the norm-matched line")])  # fmt: skip
 def test_a_curve_verdict_says_whether_the_norm_matched_line_matches_it(norm_gain, note):
