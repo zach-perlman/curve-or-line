@@ -55,9 +55,10 @@ stratum fixed effects and nuisance covariates out of the centroids); pipeline.fi
 the pick fits on the other half of the dev bases, the confirm on every training row of a base it does not steer.
 Review 8: both are two-fold cross-fitted by base (pipeline.crossfit): each half of the steered bases is scored by arms
 fitted on every other training row of the pool (the pick: dev rows; the confirm: params.fit_on), the other half's
-included; summary crossfit gives the sizes per fold, and the reported fit (summary fit, loo_curve) is fold 0's. The
-confirm adds affine_norm (params.affine_norm: affine, then each row's norm scaled toward the target level's; exp13
-reads "curve's gain is magnitude" off it), and a twinned harvest's twins are read off its own rows (twin_values).
+included; summary crossfit gives the sizes per fold; the reported fit (summary fit, loo_curve, discreteness) is fold
+0's. The confirm adds affine_norm (params.affine_norm: affine, then each row's norm scaled toward the target level's;
+exp13 reads "curve's gain is magnitude" off it), and a twinned harvest's twins are read off its own rows
+(twin_values).
 
 Writes self_test.json and, for pick: chosen_layer.json, pick.json, layer_rule.html/.json, summary.json; for confirm /
 explore: frontier.npz (all conditions x rows), per_item.jsonl, neutral_kl.jsonl, table.json, patching.json,
