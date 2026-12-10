@@ -1,18 +1,18 @@
 # Style digest: bridge-jspace (BJ) -> curveline
 
-Sources: bridge-jspace (HEAD 42794188; history to 30 Oct: 386 commits, 302 Danyil, 84 Zach) and curveline. Caveat: most infrastructure (jobq, review, figkit, styles-plot, docs standard) is Dan's; Zach's visible commits are prereg amendments, shell queues and readers.
+Sources: bridge-jspace (HEAD 42794188; history to 30 Oct) and curveline.
 
 ## 1. Style guide
 
 - **Tooling.** uv only (never pip). Python 3.12; torch/transformers pinned, cu128 index on Linux. ruff line 120, `E F I B UP SIM RUF NPY PT`; pyright `basic`; pytest `-m 'not model and not slow'`. pre-commit runs ruff/pyright via `uv run`; whitespace hooks *exclude* `data|results|examples` (they rewrote pinned files: HISTORY.md pitfall 9). `make check` = lint + typecheck + test.
 - **Code.** `from __future__ import annotations`, PEP 604/695 (`def progress[T]`), dataclasses, pathlib, `# fmt: skip` for aligned maths. Library raises `ValueError(f"... got {v!r}")`; scripts `assert cond, msg`.
 - **Logging.** `get_logger` with timestamps; `progress()` = tqdm `mininterval=5` "so tee'd log files stay readable"; shell queues print `=== step HH:MM:SS`.
-- **Docstrings.** First line says what the module is, then its conventions ("Layer l is the output of decoder block l"); returns in words ("(rate, lower, upper) of the Wilson score interval"). Comments say who/why ("Dan, 27 Oct", "amendment 42").
+- **Docstrings.** First line says what the module is, then its conventions ("Layer l is the output of decoder block l"); returns in words ("(rate, lower, upper) of the Wilson score interval"). Comments say who/why ("amendment 42", with a date).
 - **Config.** Part A: YAML + pydantic + dotted overrides (config.py). Part B (Zach): argparse with required `--name` and `--why`; model by env `BJ_TARGET`.
 - **Naming.** `expNN_name`; `results/<exp>/<timestamp>/`; re-analysis in `<run>/analysis-<timestamp>/`; model-prefixed run names.
 - **Experiments.** `manifest.json` before the run (config, git sha + dirty, packages, argv, env); `mkdir(exist_ok=False)` ("runs are written once"); sanity gate first. Prereg (jobs/*.yaml): question, why_it_matters, hypotheses with numeric predictions and a prior, decision_rule, controls, n, seeds. Report (AGENTS.md): `EXP <id> @ <commit> | model | n | seeds`, headline/baseline/control with CI, "Three dumbest ways this could be wrong", "Status: UNVERIFIED".
 - **Numbers.** "Never type a number": each carries `<!-- src: file | key -->`; READMEs generated from templates with 14 marker kinds; `make check-numbers` resolves them.
-- **Figures.** `plotting.finish()`: title asks the question, muted data note, legend below. Later styles-plot (Dan's lib) + `plotstyle.toml` (1,148 lines), `styles-plot check`, contact sheets. Rules: colour = role, grey = control only, hollow = post hoc, Okabe-Ito.
+- **Figures.** `plotting.finish()`: title asks the question, muted data note, legend below. Later styles-plot + `plotstyle.toml` (1,148 lines), `styles-plot check`, contact sheets. Rules: colour = role, grey = control only, hollow = post hoc, Okabe-Ito.
 - **Commits.** One line: `<artifact/id>: <what> (<who/when>)`, e.g. "Hand-check (Zach): 25 random 27B items over four breadth claims, 25/25 agree with the grader". Commit when a figure exists and when verified; push after a human OK.
 - **Agents.** AGENTS.md (agent implements/runs/reports; humans design, pick controls, recompute); `CLAUDE.md` = `@AGENTS.md`.
 - **Verification.** VERIFIED.md card: Claim / Setup / Result ("19/63 = 30% [20-42%]") / Limits (Model, Data, Words, Control, Measure) / Checked ("[x] verification/a1_exp10.py run, numbers match"). verification/*.py: stdlib, raw files, "No code from this repo is imported". Hand-check: seeded sampling line, ids, agree table (docs/HANDCHECK_ZACH_1030.md). Dashboard marks -> `review/marks.jsonl` -> VERIFIED.md. Worked examples: fixed-seed picks per outcome group -> examples.md/HTML.
