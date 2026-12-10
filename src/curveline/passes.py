@@ -20,7 +20,7 @@ import itertools
 import math
 import os
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -374,6 +374,148 @@ def _measure_direct(
             probs = readouts.next_probs(model, tok, [r.ids for r in sub], ros[idx[0]], edits=chunk_edits, bs=bs)
             value[idx] = ros[idx[0]].value(probs)
     return {"value": value, "kl": kl, "acts": acts, "lp": lp_all}
+
+
+def replies(
+    model: Any, tok: Any, rows: Sequence[Row], *, tokens: int, end: Sequence[int], bs: int = 8
+) -> list[list[int]]:
+    """Each row's unsteered greedy reply as token ids, at most `tokens` of them, cut before the first `end` id (EOS
+    and end of turn: readouts.end_ids): the teacher-forced continuation collateral KL is measured on."""
+    from curveline import generate
+
+    out = generate.generate_ids(model, tok, [list(r.ids) for r in rows], max_new_tokens=tokens, end=end, bs=bs)
+    return [r[0] for r in out]
+
+
+def _kl_rows(lp: torch.Tensor, lp0: torch.Tensor) -> np.ndarray:
+    """KL(p || p0) in nats over the last axis, fp64, from log-probs of equal shape."""
+    lp, lp0 = lp.double(), lp0.double()
+    return (lp.exp() * (lp - lp0)).sum(-1).clamp_min(0).cpu().numpy()
+
+
+def _split_kl(kl: np.ndarray) -> tuple[float, float, float]:
+    """(first, rest mean, rest sum) of per-position KL [1 + L]: the readout token, then the continuation's L."""
+    rest = kl[1:]
+    return float(kl[0]), float(rest.mean()) if len(rest) else math.nan, float(rest.sum())
+
+
+def continuation_kl(
+    model: Any,
+    tok: Any,
+    rows: Sequence[Row],
+    conts: Sequence[Sequence[int]],
+    fn_ofs: Sequence[Callable[[int], EditFn | Scope | None]],
+    *,
+    layer: int = 0,
+    bs: int = 8,
+) -> list[dict[str, np.ndarray]]:
+    """Per-token KL(edited || unedited) over a teacher-forced continuation (review 6, collateral damage): each row's
+    prompt plus conts[i] (its unsteered reply: replies), every condition's edit as in measure_many (from the read
+    position on, the continuation's positions included, as in steered generation). Per condition: "first" [n] the KL
+    at the prompt's last position (the readout token), "rest" [n] the mean KL over the L continuation positions (the
+    distributions after each reply token; nan for an empty reply), "rest_sum" [n] their sum. A row a condition leaves
+    unedited has KL 0. Prompt cache: one prefill per row, each condition a suffix of (read position .. end) tokens."""
+    n, C = len(rows), len(fn_ofs)
+    outs = [{k: np.zeros(n) for k in ("first", "rest", "rest_sum")} for _ in range(C)]
+    for o in outs:
+        o["rest"][[i for i in range(n) if not conts[i]]] = math.nan
+    if not n or not C:
+        return outs
+    fns = [[f(i) for i in range(n)] for f in fn_ofs]
+    if not USE_CACHE:
+        return _continuation_kl_direct(model, tok, rows, conts, fns, outs, layer=layer, bs=bs)
+    classes: dict[tuple[int, ...], list[int]] = {}
+    for c in range(C):
+        classes.setdefault(tuple(_need(fns[c][i], rows[i]) for i in range(n)), []).append(c)
+    for need, cs in classes.items():
+        jobs = []
+        for i, r in enumerate(rows):
+            L = len(conts[i])
+            jobs.append(cache.Job(list(r.ids) + list(conts[i]), suffix=need[i] + L, logit_pos=tuple(range(-L - 1, 0))))
+        conds = [_job_edits(layer, fns[c], rows, [[tuple(conts[i])] for i in range(n)], list(range(n)), [0] * n)
+                 for c in cs]  # fmt: skip
+        for ch in cache.run(model, jobs, conds, pad_id=_pad_id(tok), prefill_bs=bs):
+            if not len(ch.conds):
+                continue
+            kl = ch.kl().cpu().numpy()  # [R, C', P]
+            for r, i in enumerate(ch.jobs.tolist()):
+                for b, cc in enumerate(ch.conds.tolist()):
+                    c = cs[cc]
+                    if fns[c][i] is None:
+                        continue
+                    first, rest, total = _split_kl(kl[r, b])
+                    outs[c]["first"][i], outs[c]["rest"][i], outs[c]["rest_sum"][i] = first, rest, total
+    return outs
+
+
+def _continuation_kl_direct(
+    model: Any,
+    tok: Any,
+    rows: Sequence[Row],
+    conts: Sequence[Sequence[int]],
+    fns: list[list[EditFn | Scope | None]],
+    outs: list[dict[str, np.ndarray]],
+    *,
+    layer: int,
+    bs: int,
+) -> list[dict[str, np.ndarray]]:
+    """continuation_kl without the prompt cache: whole sequences through hooks.forward, rows batched by reply length
+    (one logit_pos per batch), KL against an unedited pass of the same batch."""
+    by_len: dict[int, list[int]] = {}
+    for i in range(len(rows)):
+        by_len.setdefault(len(conts[i]), []).append(i)
+    for L, idx in by_len.items():
+        pos = torch.arange(-L - 1, 0)
+        for c0 in range(0, len(idx), bs):
+            at = idx[c0 : c0 + bs]
+            ids, mask = hooks.pad_left([list(rows[i].ids) + list(conts[i]) for i in at], _pad_id(tok))
+            lp0 = hooks.forward(model, ids, mask, logit_pos=pos).logits.log_softmax(-1)
+            for c, per in enumerate(fns):
+                edits = []
+                for j, i in enumerate(at):
+                    for e in _row_edits(layer, per[i], rows[i], L) or []:
+                        edits.append(replace(e, rows=torch.tensor([j])))
+                if not edits:
+                    continue
+                lp = hooks.forward(model, ids, mask, logit_pos=pos, edits=edits).logits.log_softmax(-1)
+                kl = _kl_rows(lp, lp0)
+                for j, i in enumerate(at):
+                    if per[i] is not None:
+                        outs[c]["first"][i], outs[c]["rest"][i], outs[c]["rest_sum"][i] = _split_kl(kl[j])
+    return outs
+
+
+def swap_kl(
+    model: Any,
+    tok: Any,
+    rows: Sequence[Row],
+    alt: Sequence[Row | None],
+    conts: Sequence[Sequence[int]],
+    *,
+    bs: int = 8,
+) -> dict[str, np.ndarray]:
+    """continuation_kl's numbers for a condition that rewrites the prompt instead of editing it (the prompting arm):
+    KL(alt[i] + conts[i] || rows[i] + conts[i]) at the prompt's last position ("first") and over the continuation
+    ("rest", "rest_sum"); nan where alt[i] is None. Whole sequences through hooks.forward, by reply length."""
+    n = len(rows)
+    out = {k: np.full(n, math.nan) for k in ("first", "rest", "rest_sum")}
+    by_len: dict[int, list[int]] = {}
+    for i in range(n):
+        if alt[i] is not None:
+            by_len.setdefault(len(conts[i]), []).append(i)
+    for L, idx in by_len.items():
+        pos = torch.arange(-L - 1, 0)
+        for c0 in range(0, len(idx), bs):
+            at = idx[c0 : c0 + bs]
+            ids0, m0 = hooks.pad_left([list(rows[i].ids) + list(conts[i]) for i in at], _pad_id(tok))
+            alts = [(x, conts[i]) for i in at if (x := alt[i]) is not None]  # every one: `idx` holds alt rows only
+            ids1, m1 = hooks.pad_left([list(x.ids) + list(c) for x, c in alts], _pad_id(tok))
+            lp0 = hooks.forward(model, ids0, m0, logit_pos=pos).logits.log_softmax(-1)
+            lp1 = hooks.forward(model, ids1, m1, logit_pos=pos).logits.log_softmax(-1)
+            kl = _kl_rows(lp1, lp0)
+            for j, i in enumerate(at):
+                out["first"][i], out["rest"][i], out["rest_sum"][i] = _split_kl(kl[j])
+    return out
 
 
 def self_test(model: Any, tok: Any, rows: Sequence[Row], layer: int) -> dict[str, Any]:

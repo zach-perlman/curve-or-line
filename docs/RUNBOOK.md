@@ -418,6 +418,42 @@ ex.geometry(acts[30], ex.levels(rs))  # geometry.analyse, 200 draws: a quick loo
   never copies the run dir. exec output still reaches the VPS: in such a kernel print aggregates, never completions.
   `pull` and `restore` never copy `runs/explore/.kernels/` (connection files).
 
+### Day-1 checks (curveline.day1_checks; review 6: metric)
+Four looks before the first steering run, each a function over the repo's passes (prompt cache, hooks, readouts), run
+in a kernel with the model loaded (cells above: `model, tok, spec`; rows `rs` at one cue, their readouts `ros`,
+harvested `acts` at a candidate layer `L`, unsteered values `vals`). They inform the design and gate nothing; quote
+their numbers on the question's card.
+```python
+import numpy as np
+
+from curveline import analysis, passes, readouts, steer
+from curveline import day1_checks as d1
+
+lv = ex.levels(rs)
+held = [1.0, 4.0, 7.0]  # the spec's held-out levels
+train = sorted(set(lv.tolist()) - set(held))
+mg = analysis.margin(vals, lv, train, 0.5, "behaviour", held)  # the margins X per held-out level
+d1.level_spread(vals, lv, mg["per_level"])  # (a) sd / X per held-out level
+end = readouts.end_ids(tok, spec)
+conts = passes.replies(model, tok, rs[:32], tokens=16, end=end)  # unsteered greedy replies (ids)
+fit = analysis.fit_arms(acts[np.isin(lv, train)], lv[np.isin(lv, train)], None, k_pca=3)
+fn = steer.arm_fn(fit, "affine", 4.0, 0.5)
+d1.kl_share(model, tok, rs[:32], conts, lambda i: fn, layer=L)  # (b) share of KL at the readout token
+shifts = d1.centroid_shifts(acts, lv, 4.0)  # mu(4) - mu(q) per row level q
+goal = float(np.mean(vals[lv == 4.0]))
+d1.patch_sweep(model, tok, rs[:64], ros[:64], shifts, layer=L, positions=8, goal=goal)  # (c) where it is read
+d1.sampled_agreement(model, tok, rs[:48], ros[:48], end=end, n=8, max_new_tokens=32)  # (d) p_call vs 8 samples
+```
+- (a) `error_rise_over_margin`: how much a line biased by two margins raises the old per-row mean |error|, in
+  margins (with sd = 8X it is ~0.2X). Below 1 at a level: the old metric cannot see a full-step bias there.
+- (b) `share_mean` near 1: the readout-position KL is mostly the readout moving; `mean_kl_per_continuation_token`
+  is the collateral damage the confirms now match on (exp12 params.collateral).
+- (c) `best` should be -1 (decision rows) or next to it; a larger change earlier says the read position is late.
+- (d) `rate_first` vs `p_first` is the same quantity (sampling noise only); `rate_any` vs `p_first` (`r_any`,
+  `mean_abs_diff_any`, `same_side`) says whether the first-token proxy tracks the call the model actually makes.
+- Cost (estimates, not measured): (a) none; (b) one 16-token greedy reply per row and one cached suffix pass; (c) 8
+  one-token conditions; (d) 8 sampled replies per row: each a minute or two on 32-64 rows of a 27-31B model.
+
 ## Starting a later session
 The volume keeps the venvs, models, pins, results and `cache/check_cache_*.json`:
 ```bash
