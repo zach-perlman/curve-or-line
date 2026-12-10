@@ -437,13 +437,15 @@ def continuation_kl(
         for ch in cache.run(model, jobs, conds, pad_id=_pad_id(tok), prefill_bs=bs):
             if not len(ch.conds):
                 continue
-            kl = ch.kl().cpu().numpy()  # [R, C', P]
+            lp0 = ch.clean.double().log_softmax(-1)  # [R, P, V]
             for r, i in enumerate(ch.jobs.tolist()):
                 for b, cc in enumerate(ch.conds.tolist()):
                     c = cs[cc]
                     if fns[c][i] is None:
                         continue
-                    first, rest, total = _split_kl(kl[r, b])
+                    # one (job, condition) at a time: an fp64 [R, C, P, V] (Chunk.kl) would outgrow the batch the
+                    # cache sized for P positions of fp32 logits
+                    first, rest, total = _split_kl(_kl_rows(ch.logits[r, b].double().log_softmax(-1), lp0[r]))
                     outs[c]["first"][i], outs[c]["rest"][i], outs[c]["rest_sum"][i] = first, rest, total
     return outs
 
