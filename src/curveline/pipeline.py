@@ -10,9 +10,12 @@ Conventions
   anchor read such as budget's "digit" sits earlier in the same prompt), or the read itself for multi-read raw items
   (linepos), whose prompt is the item's token ids cut after the read. `read_at` counts the read position from the end
   (-1 = last token), so re-padded batches stay right. Every edit runs from the read position onward (Yap 2603.16335).
-- KL is KL(steered || unsteered) of the next-token distribution at the row's last position, in nats: on the task rows
-  and on neutral prompts (tasks/neutral.py, read at their last token, edited there). The frontier's x-axis is the KL on
-  neutral prompts unless params say "task".
+- KL is KL(steered || unsteered) in nats. The next-token KL at the row's last position is measured on the task rows
+  and on neutral prompts (tasks/neutral.py, read at their last token, edited there); collateral KL (params.collateral)
+  is the per-token KL over teacher-forced unsteered replies on task rows (after the readout token), neutral and QA
+  prompts. exp12 reads its budgets on params.kl_axis (default "task": the task rows' readout-position KL; the pick's
+  layer rule, the random arm's calibration, anchor_kl); exp13 reads params.axes instead (collateral primary, task
+  co-primary, each with its own anchor from anchor_kl_axes), its frontier on the primary one.
 - Levels are floats; `level_bin` / `level_range` coarsen and clip them before any split. Held-out levels come from
   tasks.base.split_levels(_extrap); dev/test is a seeded split of items (or templates), stratified by level. Steering
   fits use training-level rows only; held-out and extrapolation rows are checked absent (steer.leakage_check).
@@ -26,7 +29,8 @@ Conventions
   axis of exp13, the task rows' readout-position KL its co-primary.
 - KL budgets are read on each arm's own lambda grid (lam > 0). A budget below the smallest lambda's KL is "unreached":
   no number and no verdict (never interpolated toward the unsteered point). "line enough" also needs the steerability
-  gate: unsteered error minus the better arm's error must exceed the SESOI (lower 95% bound), else "not steerable".
+  gate (analysis.steerability: contrast efficacy over the targets, lower 95% bound above 0; with one target, the error
+  drop above the SESOI), else "not steerable".
 - Bootstrap units: params.cluster names an Item field per row ("template", "id", "meta.base"), resampled within
   params.strata (or unstratified); with fewer than stats.SMALL_G clusters the union of the bootstrap and a t interval
   on cluster means is used (stats.small_g_ci).
@@ -183,7 +187,9 @@ DEFAULTS: dict[str, Any] = {
     # where the reference sits along v, so it may not reach the top KL budget. Calibration keeps only the lambdas that
     # bracket each budget, so a direction runs up to one lambda past the top budget; one still below it at 32 is capped
     "random_lams": [1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0],
-    "kl_axis": "task",  # the damage axis budgets are read on: next-token KL on the task rows ("neutral": neutral prompts)
+    # exp12's KL axis (the pick's layer rule, the random arm's calibration, anchor_kl): next-token KL on the task rows
+    # ("neutral": neutral prompts); exp13 reads its damage axes from its params.axes (collateral primary, task)
+    "kl_axis": "task",
     "scope": None,  # {layers: 5, back: 2}: oracle / affine / curve also at layers L..L+4 x the last 3 tokens (@scope)
     "source": None,  # {harvest: run (glob) of the same items read at the source token, shift}: source_arms
     # A7, first-token proxies (p_refuse, p_abstain): {rows, n, max_new_tokens, temperature, target_field,
@@ -226,7 +232,8 @@ DEFAULTS: dict[str, Any] = {
     # bootstrap units (exp12-13, exp01): an Item field per row ("template", "id", "meta.base"); strata: one too, or None
     "cluster": "template",
     "strata": None,
-    # analysis (exp13, exp01): "anchor" = the prompting arm's KL on neutral prompts
+    # analysis (exp13, exp01): "anchor" = the prompting arm's mean KL at the held-out levels on the axis read (exp13:
+    # each damage axis's own, the steer run's anchor_kl_axes; exp12 and exp01: params.kl_axis)
     "primary_budget": "anchor",
 }
 

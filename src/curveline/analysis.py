@@ -484,7 +484,8 @@ def at_budget(res: dict[str, Any], arm: str, budget: float, axis: str = "neutral
     two lambdas (> 0) whose mean KL brackets the budget. Below the smallest lambda's KL a target is "unreached": nan,
     never interpolated toward the unsteered point (`unreached` lists those targets; comparisons give no verdict).
     Past the largest lambda's KL: the largest lambda ("capped"). Prompting has one point per target, used whatever
-    its KL ("within" or "over" the budget, "unknown" without neutral rows for its prompt); unsteered is lambda 0.
+    its KL ("within" or "over" the budget, "unknown" when it has no finite KL on `axis`); unsteered is lambda 0.
+    `axis`: "collateral" (exp13's primary), "task" (the readout position on the task rows) or "neutral" (_kl_axis).
     `reached`: every target interpolated or within."""
     targets = sorted(set(res["target"].tolist()))
     n = len(res["template"])
@@ -922,7 +923,9 @@ def analyse_arms(
     multiplicity correction here (review 8: one primary comparison per run, so Holm over it changed nothing); exp14
     corrects across rungs x models. `strict` (confirmatory runs): a missing in-between test (a level's None; pooled:
     any level's), edit-scope pre-check or (with checks) review 6 check blocks the result ("undetermined: check
-    missing", gate_verdict)."""
+    missing", gate_verdict). `axis`: the damage axis the budgets are read on (_kl_axis); exp13 runs this once per
+    params.axes entry (collateral KL primary, the task rows' readout-position KL co-primary: combine_axes); the
+    default "task" is the readout-position KL (exp01; the positive control re-read, pipeline.controls_at)."""
     out: dict[str, Any] = {"budgets": budgets, "sesoi": sesoi, "margins": margins or {}, "axis": axis,
                            "in_between": in_between or {}, "strict": strict, "metric": metric_of(res),
                            "by_budget": {}}  # fmt: skip
@@ -2139,7 +2142,8 @@ def guard_correction(ga: dict[str, Any] | None, sampled: dict[str, Any] | None, 
 
 
 def budgets_of(kl_budgets: Sequence[float], anchor: dict | None) -> dict[str, float]:
-    """Named KL budgets: the spec's fixed ones and "anchor" (the prompting arm's mean KL on neutral prompts)."""
+    """Named KL budgets: the spec's fixed ones and "anchor" (the prompting arm's mean KL at the held-out levels on the
+    axis `anchor` was read on: pipeline.anchor_kl; exp13 calls this once per damage axis with that axis's anchor)."""
     out = {f"kl_{b:g}": float(b) for b in kl_budgets}
     if anchor and anchor.get("mean") is not None:
         out["anchor"] = float(anchor["mean"])

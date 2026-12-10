@@ -1,9 +1,13 @@
-"""exp13: generic analysis of an exp12 confirm run (CPU). Is a line enough at each held-out level, or does the curve win?
+"""exp13: generic analysis of an exp12 confirm run (CPU). Does one direction set each held-out level (the dial), and
+where it does not, why: is a line enough there, or does the curve win?
 
 Reads an exp12 confirm (or explore) run (params.steer) and, for the geometry panel, the exp11 run that run's pick used.
-Per arm: the error-vs-KL frontier (KL on the params.kl_axis rows: the task prompts by default; neutral prompts are
-reported beside), errors read at the spec's kl_budgets plus "anchor" (the prompting arm's mean KL on those rows, from
-the steer run), each row's error interpolated between the two lambdas that bracket the budget; a budget below an
+Per arm and damage axis (params.axes, primary first: collateral KL, the per-token KL over teacher-forced replies on
+task rows after the readout token, neutral and QA prompts; then the task rows' readout-position KL, co-primary; the
+frontier on the primary one): errors read at the spec's kl_budgets plus "anchor" (the prompting arm's mean KL on that
+axis at the held-out levels, the steer run's anchor_kl_axes; params.kl_axis only names the positive control's axis
+and the anchor of a steer run without anchor_kl_axes), each row's error interpolated between the two lambdas that
+bracket the budget; a budget below an
 arm's smallest lambda's KL is "unreached"; an arm capped at lambda 1 below the budget is compared "within budget", not
 matched. The primary pair, affine vs curve (one edit form; the curve's span contains the line's direction, so they
 differ only off the line), and its scope / source variants get a verdict PER HELD-OUT LEVEL (margin: half that
