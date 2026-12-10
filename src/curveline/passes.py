@@ -576,14 +576,17 @@ def _calibrate_many(
     *,
     layer: int,
     bs: int = 8,
+    per_row: Callable[[Any], Callable[[int], Any]] | None = None,
 ) -> list[list[float]]:
-    """calibrate for several edit families at once: every family x lambda in one measure_many."""
+    """calibrate for several edit families at once: every family x lambda in one measure_many. `per_row` (review 8:
+    cross-fitted edits): an edit -> its edit per calibration row; default the edit itself on every row."""
     fns = [fn_at(lam) for fn_at in fn_ats for lam in lams]
+    of = per_row or (lambda f: lambda i: f)
     if USE_CACHE:
-        res = measure_many(model, tok, rows, [lambda i, f=f: f for f in fns], layer=layer, kl=True, bs=bs)
+        res = measure_many(model, tok, rows, [of(f) for f in fns], layer=layer, kl=True, bs=bs)
         kls = [float(np.mean(r["kl"])) for r in res]
     else:
-        kls = [float(np.mean(measure(model, tok, rows, layer=layer, fn_of=lambda i, f=f: f, clean=clean, bs=bs)["kl"]))
+        kls = [float(np.mean(measure(model, tok, rows, layer=layer, fn_of=of(f), clean=clean, bs=bs)["kl"]))
                for f in fns]  # fmt: skip
     L = len(lams)
     return [_keep_lams(kls[j * L : (j + 1) * L], lams, budgets) for j in range(len(fn_ats))]
@@ -723,12 +726,22 @@ def _split_edit(fn: Any, src: np.ndarray) -> tuple[Callable[[int], Any], Any]:
     return (lambda i: fn), fn
 
 
+def crossed(edits: Sequence[Any], fold: np.ndarray, src: np.ndarray) -> Any:
+    """Review 8, two-fold cross-fitting: one edit per fold (each an EditFn / Scope or a dict of _split_edit's forms)
+    as one per-row edit {"rows": [...], "other": ...}: task row i takes fold[i]'s edit, the neutral and QA rows (no
+    base to leave out) fold 0's. One fold: that fold's edit, unchanged."""
+    if len(edits) == 1:
+        return edits[0]
+    parts = [_split_edit(e, src) for e in edits]
+    return {"rows": [parts[int(k)][0](i) for i, k in enumerate(fold)], "other": parts[0][1]}
+
+
 def steer_eval(
     model: Any,
     tok: Any,
     *,
     layer: int,
-    fit: steer.Fit,
+    fit: steer.Fit | Sequence[steer.Fit],
     rows: Sequence[Row],
     ros: Sequence[Readout],
     neutral: Sequence[Row],
@@ -753,6 +766,7 @@ def steer_eval(
     collateral: Collateral | None = None,
     seed: int = 0,
     bs: int = 8,
+    fold: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Every arm x lambda x target level on the same rows through the same hook, layer and positions. Returns arrays
     over conditions C (arm, lam, target) and rows n: value [C, n], error [C, n], kl_task [C, n], kl_neutral [C, m]
@@ -771,12 +785,20 @@ def steer_eval(
     With `collateral` (review 6: the damage axis) every condition also gets kl_coll_task [C, n] (nan off its task
     rows), kl_coll_neutral and kl_coll_qa: per-token KL over teacher-forced unsteered replies (continuation_kl; the
     prompting arm: swap_kl, nan on QA); analysis reads them as the "collateral" axis (collateral_axis), and the random
-    directions keep the lambdas bracketing the budgets and the prompting arm's collateral KL too."""
+    directions keep the lambdas bracketing the budgets and the prompting arm's collateral KL too. Review 8: `fit` may be
+    one fit per fold with `fold` [n] naming each task row's fold (two-fold cross-fitting by base: row i is edited by
+    the fit that left its base out; crossed), the neutral and QA rows by fold 0's; `extra` arms come crossed."""
     n = len(rows)
+    fits = [fit] if isinstance(fit, steer.Fit) else list(fit)
+    if len(fits) > 1 and (fold is None or len(fold) != n):
+        raise ValueError(f"{len(fits)} fits need a fold per row ({n} rows)")
     clean = measure(model, tok, rows, ros=ros, keep=True, bs=bs)
     clean_n = measure(model, tok, neutral, keep=True, bs=bs)["lp"]
     src = levels_of(rows)
     extra = extra or {}
+
+    def arm_edit(a: str, h: float, lam: float, rng: int) -> Any:  # one fit, or every fold's crossed (review 8)
+        return crossed([steer.arm_fn(f, a, h, lam, rng=rng) for f in fits], np.asarray(fold), src)
 
     def correct(top1: np.ndarray) -> np.ndarray:
         return np.array([float(int(top1[i]) in qa_gold[i]) for i in range(len(qa))])
@@ -807,7 +829,7 @@ def steer_eval(
             elif arm in LAMBDA_ARMS and arm != "random":
                 chosen = (snap or {}).get(h) if arm == "snap" else None  # the dev rows' neighbour, run as "snap"
                 for part in [chosen] if chosen else PARTS.get(arm, (arm,)):
-                    lam_arm(arm if chosen else part, lambda lam, a=part, h=h: steer.arm_fn(fit, a, h, lam, rng=seed), h)
+                    lam_arm(arm if chosen else part, lambda lam, a=part, h=h: arm_edit(a, h, lam, seed), h)
             elif arm == "prompting" and prompt_rows is not None and h in prompt_rows:
                 p = measure(model, tok, prompt_rows[h], ros=ros, clean=clean["lp"], bs=bs)
                 kn = np.full(len(neutral), math.nan)  # no neutral rows carry this prompt: its KL there is unknown
@@ -831,30 +853,33 @@ def steer_eval(
         hk = [(h, k) for h in targets for k in range(random_dirs)]
         r_lams = sorted({*lams, *random_lams})
 
-        def fn_at(h: float, k: int) -> Callable[[float], EditFn]:
-            return lambda lam: steer.arm_fn(fit, "random", h, lam, rng=seed + k)
+        def fn_at(h: float, k: int) -> Callable[[float], Any]:
+            return lambda lam: arm_edit("random", h, lam, seed + k)
+
+        def at_cal(f: Any) -> Callable[[int], Any]:  # a (crossed) edit on the calibration rows
+            task, other = _split_edit(f, src)
+            return (lambda i: other) if axis == "neutral" else (lambda i: task(int(cal[i])))
 
         uses = (
-            _calibrate_many(
-                model, tok, cal_rows, cal_clean, [fn_at(h, k) for h, k in hk], r_lams, goal, layer=layer, bs=bs
-            )
+            _calibrate_many(model, tok, cal_rows, cal_clean, [fn_at(h, k) for h, k in hk], r_lams, goal, layer=layer,
+                            bs=bs, per_row=at_cal)
             if goal
             else [r_lams] * len(hk)
-        )
+        )  # fmt: skip
         coll_anchor = [prompt_coll[h] for h in anchor_targets if h in prompt_coll and math.isfinite(prompt_coll[h])]
         goal_c = [*budgets, *([float(np.mean(coll_anchor))] if coll_anchor else [])]
         if collateral is not None and goal_c:  # keep the lambdas bracketing the budgets on the collateral axis too
             fns = [fn_at(h, k)(lam) for h, k in hk for lam in r_lams]
-            cr = _collateral(model, tok, rows, neutral, qa, collateral.head(calib_rows), [lambda i, f=f: f for f in fns],
-                             fns, layer=layer, bs=bs)  # fmt: skip
+            parts = [_split_edit(f, src) for f in fns]
+            cr = _collateral(model, tok, rows, neutral, qa, collateral.head(calib_rows), [t for t, _ in parts],
+                             [o for _, o in parts], layer=layer, bs=bs)  # fmt: skip
             kls_c, L = [collateral_axis(x) for x in cr], len(r_lams)
             uses = [
                 sorted({*use, *_keep_lams(kls_c[j * L : (j + 1) * L], r_lams, goal_c)}) for j, use in enumerate(uses)
             ]
         for (h, k), use in zip(hk, uses, strict=True):
             for lam in use:
-                fn = fn_at(h, k)(lam)
-                plan.append(_Cond(f"random_{k}", lam, h, lambda i, fn=fn: fn, fn))
+                plan.append(_Cond(f"random_{k}", lam, h, *_split_edit(fn_at(h, k)(lam), src)))
     conds = [c for c in plan if isinstance(c, _Cond)]
     task = measure_many(model, tok, rows, [c.task for c in conds], ros=ros, layer=layer, kl=True, bs=bs)
     other = [lambda i, o=c.other: o for c in conds]
@@ -906,7 +931,7 @@ def patching(
     tok: Any,
     *,
     layer: int,
-    fit: steer.Fit,
+    fit: steer.Fit | Sequence[steer.Fit],
     rows: Sequence[Row],
     ros: Sequence[Readout],
     targets: Sequence[float],
@@ -926,6 +951,7 @@ def patching(
     nec_by: np.ndarray | None = None,
     nec_clusters: np.ndarray | None = None,
     nec_strata: np.ndarray | None = None,
+    fold: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Is the off-line part the reason (Method tab, measurement 3)? Sufficiency, on every row and target: the
     one-direction edit to the target (affine, lam 1) plus a swap of the off-line coordinates (steer.offline_basis) to
@@ -938,8 +964,14 @@ def patching(
     behaviour drift away?), against the same norm-matched random steps; none given: skipped. beyond_random (the gating
     test): both sufficiency offline-minus-random lower 95% bounds exceed `floor` (readout units; params.patch_floor),
     never merely 0. CIs: bootstrap over `clusters` (default the rows'
-    templates) within `strata`, small-G t check (mean_ci). "line" = unsteered error minus affine's (context)."""
-    off = steer.offline_basis(fit)
+    templates) within `strata`, small-G t check (mean_ci). "line" = unsteered error minus affine's (context).
+    Review 8: `fit` may be one fit per fold with `fold` [rows] naming each row's (two-fold cross-fitting by base):
+    each row's line, off-line basis and random directions come from its fold's fit; necessity (rows outside the
+    evaluated bases) uses fold 0's."""
+    fits = [fit] if isinstance(fit, steer.Fit) else list(fit)
+    fk = np.zeros(len(rows), int) if fold is None else np.asarray(fold, int)
+    offs = [steer.offline_basis(f) for f in fits]
+    off = offs[0]
     if len(off) == 0:
         return {"skipped": "the curve's span has no off-line direction (k = 1)", "floor": floor, "beyond_random": False}
     tmpl = np.array([r.template for r in rows]) if clusters is None else np.asarray(clusters)
@@ -948,42 +980,44 @@ def patching(
     def err(v: np.ndarray, lv: np.ndarray) -> np.ndarray:
         return readouts.target_error(v, lv, table, by, period=period)
 
-    dirs: dict[str, list[np.ndarray]] = {}
+    dirs: dict[str, list[list[np.ndarray]]] = {}  # where -> per fold, the n_random directions
     for where in ("inside", "outside"):
         try:
-            dirs[where] = [steer.random_direction(fit, seed + 1 + s, where) for s in range(n_random)]
+            dirs[where] = [[steer.random_direction(f, seed + 1 + s, where) for s in range(n_random)] for f in fits]
         except ValueError:  # no room for a random direction there (tiny d)
-            dirs[where] = []
-    # every edit of the test first (one measure_many: each row's prompt runs once), then the same arithmetic
-    plan: list[EditFn] = []
+            dirs[where] = [[] for _ in fits]
+    # every edit of the test first (one measure_many: each row's prompt runs once), then the same arithmetic; an edit
+    # is one EditFn per fold, row i taking its fold's
+    plan: list[list[EditFn]] = []
     for h in targets:
-        line, t = steer.arm_fn(fit, "affine", h, 1.0), np.asarray(target_acts[h], float)
-        plan += [line, steer.compose(line, steer.span_fn(off, t, 1.0))]
-        plan += [steer.compose(line, steer.matched_fn(off, t, d)) for w in ("inside", "outside") for d in dirs[w]]
-    done = measure_many(model, tok, rows, [lambda i, f=f: f for f in plan], ros=ros, layer=layer, bs=bs)
+        t = np.asarray(target_acts[h], float)
+        line = [steer.arm_fn(f, "affine", h, 1.0) for f in fits]
+        plan += [line, [steer.compose(x, steer.span_fn(o, t, 1.0)) for x, o in zip(line, offs, strict=True)]]
+        plan += [[steer.compose(line[k], steer.matched_fn(offs[k], t, dirs[w][k][j])) for k in range(len(fits))]
+                 for w in ("inside", "outside") for j in range(len(dirs[w][0]))]  # fmt: skip
+    done = measure_many(model, tok, rows, [lambda i, fs=fs: fs[fk[i]] for fs in plan], ros=ros, layer=layer, bs=bs)
     values = iter([r["value"] for r in done])
 
-    def run(fn: EditFn) -> np.ndarray:
+    def run() -> np.ndarray:
         """The next planned edit's values (planned in exactly this call order)."""
         return next(values)
 
-    def randoms(base: EditFn | None, point: np.ndarray, where: str, lv: np.ndarray) -> np.ndarray:
-        fns = [steer.matched_fn(off, point, d) for d in dirs[where]]
-        if not fns:
+    def randoms(where: str, lv: np.ndarray) -> np.ndarray:
+        if not dirs[where][0]:
             return np.full(len(rows), math.nan)
-        return np.mean([err(run(f if base is None else steer.compose(base, f)), lv) for f in fns], 0)
+        return np.mean([err(run(), lv) for _ in dirs[where][0]], 0)
 
     suff: dict[str, list[np.ndarray]] = {"line": [], "offline": [], "random_inside": [], "random_outside": []}
     for h in targets:
         lv = np.full(len(rows), h)
-        line, t = steer.arm_fn(fit, "affine", h, 1.0), np.asarray(target_acts[h], float)
-        e_line = err(run(line), lv)
+        e_line = err(run(), lv)
         suff["line"].append(err(v0, lv) - e_line)
-        suff["offline"].append(e_line - err(run(steer.compose(line, steer.span_fn(off, t, 1.0))), lv))
+        suff["offline"].append(e_line - err(run(), lv))
         for where in ("inside", "outside"):
-            suff[f"random_{where}"].append(e_line - randoms(line, t, where, lv))
+            suff[f"random_{where}"].append(e_line - randoms(where, lv))
     assert next(values, None) is None, "patching used fewer edits than it planned"
-    nec = _necessity(model, tok, layer, off, fit.mean, dirs, nec_rows, nec_ros, table, nec_by, period, bs)
+    nec = _necessity(model, tok, layer, off, fits[0].mean, {w: d[0] for w, d in dirs.items()}, nec_rows, nec_ros,
+                     table, nec_by, period, bs)  # fmt: skip
     T = len(targets)
     st = None if strata is None else np.asarray(strata)
     out: dict[str, Any] = {
@@ -1207,7 +1241,7 @@ def sample_completions(
     rows: Sequence[Row],
     *,
     layer: int,
-    fn: EditFn | None,
+    fn: EditFn | Sequence[EditFn] | None,
     n: int,
     max_new_tokens: int,
     temperature: float = 1.0,
@@ -1215,13 +1249,18 @@ def sample_completions(
     bs: int = 8,
 ) -> list[list[str]]:
     """n sampled completions per row with edit `fn` at `layer` from each row's read position on, generated tokens
-    included (None: unsteered): the sampled check of a first-token proxy readout (A7)."""
+    included (None: unsteered): the sampled check of a first-token proxy readout (A7). Review 8: `fn` may be one edit
+    per row (cross-fitted edits: rows sharing an edit object are edited in one call)."""
     from curveline import generate
 
     def edits_for(chunk: torch.Tensor) -> list[hooks.Edit]:
         if fn is None:
             return []
-        return [hooks.Edit(layer, fn, start=torch.tensor([rows[int(i)].read_at for i in chunk]))]
+        start = torch.tensor([rows[int(i)].read_at for i in chunk])
+        if callable(fn):
+            return [hooks.Edit(layer, fn, start=start)]
+        per = [fn[int(i)] for i in chunk]
+        return [hooks.Edit(layer, per[js[0]], rows=torch.tensor(js), start=start) for js in _groups(per)]
 
     return generate.generate(model, tok, [list(r.ids) for r in rows], max_new_tokens=max_new_tokens,
                              temperature=temperature, n=n, seed=seed, edits_for=edits_for, bs=bs)  # fmt: skip

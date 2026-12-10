@@ -305,6 +305,53 @@ def test_zero_edits_change_nothing_through_the_steering_pass():
     assert (one["kl_task"][1] > 0).all() and (one["kl_neutral"][1] > 0).all()
 
 
+def test_cross_fitted_arms_edit_each_row_with_its_folds_fit():
+    """Review 8: with one fit per fold and a fold per row, each row reads exactly what its fold's fit alone gives it
+    (lambda arms and an extra arm crossed per fold), the neutral rows read fold 0's; the random arm calibrates on the
+    crossed edits; the patch test and the sampled completions take per-fold / per-row edits."""
+    model, tok = tiny.model("llama"), tiny.tokenizer("qwen")
+    items = _budget_items(6)
+    rows = prompts.make_rows(tok, QWEN, items, read="decision")
+    ros = [readouts.for_item(tok, QWEN, it, "p_call") for it in items]
+    nrows = prompts.neutral_rows(tok, QWEN, prompts.neutral_items(QWEN, 4), positions=1)
+    acts = passes.harvest(model, tok, rows, [1], {})[0][1]
+    lv = np.array([r.level for r in rows])
+    rng = np.random.default_rng(0)
+    fits = [analysis.fit_arms(acts + s * rng.standard_normal(acts.shape), lv, None, k_pca=2) for s in (0.0, 0.3)]
+    assert not np.allclose(fits[0].direction, fits[1].direction)
+    fold = np.arange(len(rows)) % 2
+    table = readouts.behaviour_table(np.ones(len(rows)), lv)
+
+    def extra(f: steer.Fit) -> dict:
+        return {"oracle": lambda t, lam: steer.span_fn(f.pca, acts.mean(0), lam)}
+
+    kw = {"layer": 1, "rows": rows, "ros": ros, "neutral": nrows, "targets": [1.0], "lams": [0.5, 1.0],
+          "table": table, "bs": 3, "arms": ["affine", "curve", "oracle"]}  # fmt: skip
+    both = passes.steer_eval(model, tok, fit=fits, fold=fold, **kw,
+                             extra=pipeline.crossed_arms([extra(f) for f in fits], fold, prompts.levels_of(rows)))  # fmt: skip
+    ones = [passes.steer_eval(model, tok, fit=f, extra=extra(f), **kw) for f in fits]
+    for k, one in enumerate(ones):
+        assert list(one["arm"]) == list(both["arm"])
+        np.testing.assert_allclose(both["value"][:, fold == k], one["value"][:, fold == k], rtol=1e-4, atol=1e-6)
+    np.testing.assert_allclose(both["kl_neutral"], ones[0]["kl_neutral"], rtol=1e-4, atol=1e-7)
+    assert not np.allclose(ones[0]["value"][1:], ones[1]["value"][1:], rtol=1e-3)  # the two fits do differ
+    with pytest.raises(ValueError, match="fold per row"):
+        passes.steer_eval(model, tok, fit=fits, **kw)
+    rand = passes.steer_eval(model, tok, fit=fits, fold=fold, **{**kw, "arms": ["random"]}, random_dirs=1,
+                             random_lams=[2.0], budgets=[0.01], calib_rows=4)  # fmt: skip
+    assert "random_0" in rand["arm"].tolist()
+    pkw = {"layer": 1, "rows": rows, "ros": ros, "targets": [1.0], "target_acts": {1.0: acts.mean(0)}, "table": table,
+           "floor": 0.0, "n_random": 1, "n_boot": 50, "bs": 3}  # fmt: skip
+    same = passes.patching(model, tok, fit=[fits[0], fits[0]], fold=fold, **pkw)
+    assert same["sufficiency"]["offline"] == passes.patching(model, tok, fit=fits[0], **pkw)["sufficiency"]["offline"]
+    assert passes.patching(model, tok, fit=fits, fold=fold, **pkw)["dim"] == 1
+    f0 = steer.arm_fn(fits[0], "affine", 1.0, 1.0)
+    gen = {"layer": 1, "n": 2, "max_new_tokens": 2, "seed": 0, "bs": 4}
+    assert passes.sample_completions(model, tok, rows, fn=[f0] * len(rows), **gen) == passes.sample_completions(
+        model, tok, rows, fn=f0, **gen
+    )
+
+
 def test_params_merge_smoke_and_resolve_runs(tmp_path):
     spec = JobSpec(
         id="x",
@@ -1583,6 +1630,35 @@ def test_twinned_harvest_splits_samples_and_fits_by_base():
     )
     g = pipeline.fe_groups(conf, h.rows[:3], ["meta.cue", "template"])
     assert all(x.startswith("stated|") for x in g) and pipeline.fit_adjust(conf) == (["meta.cue", "template"], None)
+
+
+def test_the_fit_is_two_fold_cross_fitted_by_base():
+    """Review 8: each half of the evaluated bases is scored by arms fitted on the pool minus that half's bases, the
+    other half's training rows included, so the fits grow; no base is in both a fit and the rows it scores; one fold
+    where there is nothing to cross (no evaluated base in the pool: fit_on dev; units at one level)."""
+    ctx, h = _twinned_harvest(n_cell=4)
+    base = pipeline.base_units(ctx, h.rows)
+    train = h.split["train"]
+    idx, _, _ = pipeline._eval_rows(ctx, h, h.split["test"] & train, None, 0)  # every test base, as at the cap
+    fold, masks = pipeline.crossfit(ctx, h, train, idx)
+    ev = [set(base[idx[fold == k]].tolist()) for k in (0, 1)]
+    assert len(masks) == 2 and ev[0] and ev[1] and not ev[0] & ev[1] and len(ev[0]) + len(ev[1]) == len(set(base[idx]))
+    for k in (0, 1):
+        fitted = set(base[masks[k]].tolist())
+        assert not fitted & ev[k] and ev[1 - k] <= fitted  # its own half out, the other half in
+        assert masks[k].sum() == train.sum() - (np.isin(base, list(ev[k])) & train).sum()
+    old = pipeline.fit_mask_without(ctx, h, train, idx)  # review 7: every evaluated base out, here the dev bases only
+    assert set(base[old].tolist()) == set(base[train & h.split["dev"]].tolist())
+    assert all(m.sum() > old.sum() for m in masks)
+    again, _ = pipeline.crossfit(ctx, h, train, idx)
+    assert (again == fold).all()  # a fixed, seeded split
+    one_fold, one_mask = pipeline.crossfit(ctx, h, train & h.split["dev"], idx)  # fit_on dev
+    assert len(one_mask) == 1 and (one_fold == 0).all() and (one_mask[0] == (train & h.split["dev"])).all()
+    s = pipeline.crossfit_summary(ctx, h, idx, fold, masks)
+    assert s["folds"] == 2 and sum(s["n_eval"]) == len(idx) and s["n_fit"] == [int(m.sum()) for m in masks]
+    assert sum(s["n_eval_bases"]) == len(set(base[idx])) and s["n_fit_bases"][0] == len(set(base[masks[0]]))
+    level_one = train & (h.levels == 1.0)  # units at one level (as confidence / refusal items): nothing to cross
+    assert len(pipeline.crossfit(ctx, h, level_one, np.flatnonzero(level_one & h.split["test"]))[1]) == 1
 
 
 def test_twins_of_a_twinned_harvest_are_read_off_its_rows_and_the_oracle_is_adjusted():

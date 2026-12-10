@@ -387,7 +387,10 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   (params.pc_space, switched on if day 1 finds massive activations at the read token). Twins for fitting: the budget
   and lists harvests render each base transcript (budget: built at r = 8, k = 1..4) or instructed list prefix at
   every level with only the budget or the list length rewritten (params.twin_levels); dev / test split by base,
-  evaluation rows are whole bases and the fit never contains an evaluated base. affine_norm (the norm-matched line)
+  evaluation rows are whole bases and the fit never contains an evaluated base (review 8, 11 Dec 2026: two-fold
+  cross-fitted by base, pick and confirm: each half of the evaluated bases is scored by arms fitted on every other
+  training row of the pool, params.fit_on for the confirm, the other half's included; pipeline.crossfit; budget at
+  the cap: 130 fit bases per fold, not 60). affine_norm (the norm-matched line)
   runs beside the arms; affine_norm vs curve is reported beside a curve verdict, never changing it.
 - Decision (review 3, order and line side review 4; metric, damage axis and gates review 6, 10 Dec 2026,
   INTERFACE_NOTES.md "[review 6: metric]"): a verdict per held-out level, margin X = half the behaviour step from
