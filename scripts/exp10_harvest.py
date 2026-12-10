@@ -19,6 +19,12 @@ spec's own rows (decision, p_call) as the "represented but ignored" study.
 Marker reads (linepos, abc) whose token runs past the read character are dropped (prompts.make_rows) and counted
 per item and in total: summary.json and harvest.json dropped_reads.
 
+Levels in params.split.descriptive (budget r = 0, review 6) are harvested and reported (per_level, split
+"descriptive") but never trained on, held out or extrapolated to. A share readout (p_forced: P(CALL) / (P(CALL) +
+P(ANSWER))) also records its label mass per row (meta.npz value_<name>_mass, per_level readout_<name>_mass;
+summary.json label_mass flags rows under LOW_MASS, descriptive). Budget forced-choice rows come in three framings per
+base transcript (budget.FORCED_QUESTIONS), so a level's mean readout is the mean over framings.
+
 Writes items.jsonl, rows.jsonl (token ids per row), neutral_rows.jsonl, acts_L<layer>.npz (acts: task rows, ref:
 neutral rows), meta.npz (levels, split masks, readout values), harvest.json, readout_by_level.html/.json, summary.json.
 """
@@ -47,6 +53,17 @@ def task_params(p: dict) -> dict:
     return tp
 
 
+LOW_MASS = 0.5  # descriptive flag: a share readout whose labels hold under half the next-token probability
+
+
+def label_mass(v: np.ndarray) -> dict:
+    """Quantiles of a share readout's label mass over rows and the rows below LOW_MASS (flagged, never dropped)."""
+    f = v[np.isfinite(v)]
+    q = np.quantile(f, [0.0, 0.05, 0.5]).tolist() if len(f) else [None] * 3
+    return {"min": q[0], "p05": q[1], "median": q[2], "low_threshold": LOW_MASS, "low_rows": int((f < LOW_MASS).sum()),
+            "n": len(f)}  # fmt: skip
+
+
 def main(spec: JobSpec, run_dir: Path) -> None:
     log = get_logger(spec.exp)
     p = pipeline.gate_b_params(pipeline.params_of(spec, pipeline.DEFAULTS, pipeline.SMOKE), steering=False)
@@ -72,7 +89,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "rows": int(at.sum()),
             "items": len(set(h.items[at])),
             "templates": len(set(tmpl[at])),
-            "split": "train" if s["train"][at].any() else "heldout" if s["heldout"][at].any() else "extrap",
+            "split": next(k for k in ("train", "heldout", "extrap", "descriptive") if s[k][at].any()),
             "dev_rows": int((at & s["dev"]).sum()),
             "test_rows": int((at & s["test"]).sum()),
             **{
@@ -131,6 +148,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "dev_items": len(set(h.items[s["dev"]])),
             "test_items": len(set(h.items[s["test"]])),
             "nan_readouts": {k: int(np.isnan(v).sum()) for k, v in h.values.items()},
+            "descriptive_levels": s["descriptive_levels"],  # harvested and reported, never fitted or held out
+            "label_mass": {k: label_mass(v) for k, v in h.values.items() if k.endswith("_mass")},
             "dropped_reads": h.dropped_reads(),
             "gate_b": p.get("gate_b"),  # budget: Gate B's readout and the rows it chose (params.readout_from)
             "binning": binned,  # levels_from: edges, items per level, dropped and merged bins (review 6)

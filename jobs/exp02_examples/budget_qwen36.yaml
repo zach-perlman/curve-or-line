@@ -11,7 +11,7 @@ why_it_matters: >-
   tool calls our parser misses, and degenerate generations. Zach reads these 20 before trusting exp03.
 hypotheses:
   rendering:
-    prediction: every prompt shows the tool schema, the stated budget sentence (none on no-budget control items) and an empty think block; every digit / counter highlight sits on the number
+    prediction: every prompt shows the tool schema, the stated budget sentence (none on the no-budget and stop-sentence control items) and an empty think block; every digit / counter highlight sits on the number (or number word)
     numbers: {clean_renders: 20, of: 20}
     prior: 0.8
   episodes:
@@ -41,8 +41,8 @@ gpu_gb: 75  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess unt
 params:
   task: budget
   n_examples: 20
-  task_params:  # budget.gate_items: N in {3, 6, 9, 12}, 20 chains per (N, k); every cue (no-budget included) and readout
-    cues: [stated, live, used_only, none]
+  task_params:  # budget.gate_items: N in {3, 6, 9, 12}, 20 chains per (N, k); every cue (both controls included) and readout
+    cues: [stated, live, live_word, used_only, none, stop_only]
     readouts: [decision, stated_left, check, check_compete, forced]
     check_per_cell: 2
     compete_per_cell: 2

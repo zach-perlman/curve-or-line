@@ -4,7 +4,7 @@ model: qwen3.6-27b
 confirmatory: false
 gpu_gb: 0
 question: >-
-  At which layers of Qwen3.6-27B is calls left r = N - k (0..8, under the cue and readout Gate B recommends) readable, and is its level code a line or curved there, against the line-null, the linear-score null?
+  At which layers of Qwen3.6-27B is calls left r = N - k (1..8, under the cue and readout Gate B recommends; r = 0 is descriptive only and left out of the geometry, review 6) readable, and is its level code a line or curved there, against the line-null, the linear-score null?
 why_it_matters: >-
   The candidate layers feed the pick's layer rule (exp12), and a curved code is the precondition for the curve arm to beat the one-direction arm at held-out levels; a decodable but straight code predicts "line enough".
 hypotheses:

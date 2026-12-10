@@ -82,17 +82,21 @@ def _second_pass(ro: Readout) -> bool:
     return (ro.max_n is not None and ro.max_n > 9) or ro.follow is not None
 
 
-def _values(logits: torch.Tensor, ros: Sequence[Readout]) -> np.ndarray:
-    """Readout value of each row from its next-token logits (second-pass readouts are left nan for next_probs)."""
+def _values(logits: torch.Tensor, ros: Sequence[Readout]) -> tuple[np.ndarray, np.ndarray]:
+    """Readout value of each row from its next-token logits (second-pass readouts are left nan for next_probs), and
+    the label mass of share readouts (the total probability on their labels, the share's denominator; nan for the
+    rest): a share read off a small mass says little (review 6)."""
     p = logits.softmax(-1)
-    out = np.full(len(ros), math.nan)
+    out, mass = np.full(len(ros), math.nan), np.full(len(ros), math.nan)
     for idx in _groups(ros):
         ro = ros[idx[0]]
         if _second_pass(ro):
             continue
         probs = np.stack([p[idx][:, sorted(set(ids))].sum(-1).double().numpy() for ids in ro.candidates.values()], -1)
         out[idx] = ro.value(probs)
-    return out
+        if probs.shape[1] > 1 and ro.to_level is None:
+            mass[idx] = probs.sum(1)
+    return out, mass
 
 
 def measure(
@@ -194,8 +198,8 @@ def measure_many(
     condition value [n] (ros), kl [n] (KL(edited || unedited) at the last prompt position, against the unedited rows
     of the same batch; exactly 0 where the condition gives the row no edit), acts {layer: [n, d]} at each row's read position, top1 [n] (argmax next token), probe [n, w]
     (probe(log-probs [m, V], row indices [m]) per batch) and lp [n, V] (keep: memory grows with conditions).
-    Second-pass readouts (p_check's tool name, two-digit answers) read the prompt's last position and the appended
-    tokens in one suffix forward. Conditions whose edits start at the same positions share one prefill per row."""
+    Second-pass readouts (p_check's tool-call path, two-digit answers) read the prompt's last position and the appended
+    tokens in one suffix forward (readouts.second_reads). Conditions whose edits start at the same positions share one prefill per row."""
     n, C = len(rows), len(fn_ofs)
     if not USE_CACHE:
         return _many_direct(model, tok, rows, fn_ofs, ros=ros, layer=layer, kl=kl, read_layers=read_layers,
@@ -216,8 +220,9 @@ def measure_many(
         for i, r in enumerate(rows):
             for v, app in enumerate(apps[i]):
                 k = len(app)
-                jobs.append(cache.Job(list(r.ids) + list(app), suffix=need[i] + k,
-                                      logit_pos=(-1 - k, -1) if k else (-1,), read_pos=(r.read_at - k,)))  # fmt: skip
+                pos = (-1 - k, *[q for q, _ in readouts.second_reads(ros[i])]) if k and ros is not None else (-1,)
+                jobs.append(cache.Job(list(r.ids) + list(app), suffix=need[i] + k, logit_pos=pos,
+                                      read_pos=(r.read_at - k,)))  # fmt: skip
                 job_row.append(i)
                 job_var.append(v)
 
@@ -230,7 +235,6 @@ def measure_many(
             vi = np.array([job_var[j] for j in ch.jobs])
             lg0 = ch.logits[:, :, 0]  # the prompt's last position: readout, KL, top1
             p0 = lg0.softmax(-1)
-            p1 = ch.logits[:, :, -1].softmax(-1) if ch.logits.shape[2] > 1 else None
             kls = ch.kl()[:, :, 0].cpu().numpy() if kl else None
             top = lg0.argmax(-1).cpu().numpy()
             lp0 = lg0.log_softmax(-1) if (keep or probe is not None) else None
@@ -262,9 +266,11 @@ def measure_many(
                             for b, c in enumerate(gc):
                                 outs[c]["value"][ri[r]] = vals[a, b]
                         continue
-                    assert p1 is not None
+                    reads = readouts.second_reads(ro)  # logit positions 1.. of the chunk; their probabilities multiply
+                    assert ch.logits.shape[2] == 1 + len(reads)
                     f0 = _cand_sums(p0[idx], ro.candidates)
-                    f1 = _cand_sums(p1[idx], readouts.second_candidates(ro))
+                    f1 = np.prod(np.stack([_cand_sums(ch.logits[idx][:, :, 1 + q].softmax(-1), cands)
+                                           for q, (_, cands) in enumerate(reads)]), 0)  # fmt: skip
                     for a, r in enumerate(idx):
                         for b, c in enumerate(gc):
                             if vi[r] == 0:
@@ -342,6 +348,7 @@ def _measure_direct(
     USE_CACHE is off. KL against the given clean log-probs. Rows are batched in length order (less padding)."""
     n = len(rows)
     value = np.full(n, math.nan) if ros is not None else None
+    mass = np.full(n, math.nan) if ros is not None else None
     kl = np.zeros(n) if clean is not None else None
     acts: dict[int, np.ndarray] = {}
     lp_all: torch.Tensor | None = None
@@ -354,8 +361,8 @@ def _measure_direct(
         read_pos = torch.tensor([[r.read_at] for r in chunk]) if read_layers else None
         out = hooks.forward(model, ids, mask, read_layers=read_layers, read_pos=read_pos, edits=edits)
         lp = out.logits.log_softmax(-1)
-        if value is not None and ros is not None:
-            value[at] = _values(out.logits, [ros[i] for i in at])
+        if value is not None and mass is not None and ros is not None:
+            value[at], mass[at] = _values(out.logits, [ros[i] for i in at])
         if kl is not None and clean is not None:
             kl[at] = (lp.exp() * (lp - clean[torch.as_tensor(at)])).sum(-1).clamp_min(0).double().numpy()
         for layer_, a in out.acts.items():
@@ -373,7 +380,7 @@ def _measure_direct(
 
             probs = readouts.next_probs(model, tok, [r.ids for r in sub], ros[idx[0]], edits=chunk_edits, bs=bs)
             value[idx] = ros[idx[0]].value(probs)
-    return {"value": value, "kl": kl, "acts": acts, "lp": lp_all}
+    return {"value": value, "mass": mass, "kl": kl, "acts": acts, "lp": lp_all}
 
 
 def replies(
@@ -532,12 +539,19 @@ def self_test(model: Any, tok: Any, rows: Sequence[Row], layer: int) -> dict[str
 def harvest(
     model: Any, tok: Any, rows: Sequence[Row], layers: Sequence[int], ros: dict[str, list[Readout]], bs: int = 8
 ) -> tuple[dict[int, np.ndarray], dict[str, np.ndarray]]:
-    """fp32 block outputs at each row's read position ({layer: [n, d]}) and its unsteered readout values per name."""
+    """fp32 block outputs at each row's read position ({layer: [n, d]}) and its unsteered readout values per name,
+    plus "<name>_mass" for a share readout (p_forced, p_end, ...): its label mass per row, from the same forward
+    (review 6: flags rows whose share rests on little probability)."""
     names = list(ros)
     first = measure(model, tok, rows, ros=ros[names[0]] if names else None, read_layers=layers, bs=bs)
-    values = {names[0]: first["value"]} if names else {}
+    outs = {names[0]: first} if names else {}
     for name in names[1:]:
-        values[name] = measure(model, tok, rows, ros=ros[name], bs=bs)["value"]
+        outs[name] = measure(model, tok, rows, ros=ros[name], bs=bs)
+    values = {}
+    for name, o in outs.items():
+        values[name] = o["value"]
+        if o.get("mass") is not None and np.isfinite(o["mass"]).any():
+            values[f"{name}_mass"] = o["mass"]
     return first["acts"], values
 
 

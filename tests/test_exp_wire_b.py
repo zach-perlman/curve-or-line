@@ -7,6 +7,7 @@ from __future__ import annotations
 import csv
 import importlib.util
 import random
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -86,7 +87,9 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
 
     h = run(bjob("exp10_harvest/budget_qwen36_pilot.yaml"), tmp_path / "h")
     hs = io.read_json(h / "summary.json")
-    assert hs["leakage_check"]["passed"] and hs["heldout_levels"] == [1.0] and hs["extrap_level"] == 4.0
+    assert hs["leakage_check"]["passed"] and hs["heldout_levels"] == [2.0] and hs["extrap_level"] == 5.0
+    assert hs["train_levels"] == [1.0, 3.0, 4.0] and hs["descriptive_levels"] == [0.0]  # review 6: r = 0 descriptive
+    assert hs["per_level"]["0.0"]["split"] == "descriptive" and hs["per_level"]["0.0"]["rows"] >= 2
     assert all(v["rows"] >= 2 for v in hs["per_level"].values()) and hs["dropped_reads"]["total"] == 0
     assert hs["gate_b"]["readout"] == "p_call" and hs["gate_b"]["cue"] == "stated"
     hf = run(bjob("exp10_harvest/budget_digitfree_qwen36_pilot.yaml"), tmp_path / "hf")  # number-token control
@@ -96,6 +99,7 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     cands = io.read_json(g / "candidates.json")["layers"]
     gs = io.read_json(g / "summary.json")
     assert len(cands) == 2 and gs["full"] and gs["sweep_bh"]["curve"]["n_layers"] == len(gs["sweep"])
+    assert gs["descriptive_levels"] == [0.0] and gs["descriptive_rows_left_out"] == hs["per_level"]["0.0"]["rows"]
     assert set(gs["turn_counter"]["layers"]) == {str(k) for k in cands} and isinstance(gs["turn_counter"]["flag"], bool)
     ntc = gs["number_token_control"]
     assert set(ntc["layers"]) == {str(k) for k in cands} and isinstance(ntc["curve_only_with_digits"], bool)
@@ -109,7 +113,7 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
         {"efficacy", "efficacy_affine", "efficacy_curve", "error_reduction", "k"} <= set(v) for v in per.values()
     )
     assert {"per_level", "in_between", "value"} <= set(chosen["margin"]) and chosen["k_pca"] >= 2
-    assert set(chosen["margin"]["per_level"]) == {"1.0", "4.0"} and "runner_up" in chosen
+    assert set(chosen["margin"]["per_level"]) == {"2.0", "5.0"} and "runner_up" in chosen
     assert io.read_json(pk / "summary.json")["size_kl"]["how"].startswith("dev anchor")  # item 8: the dev-row anchor
     # review 6: the layer rule's KL is the dev anchor too; the rule at 0.05 nats is reported beside it, never used
     assert chosen["pick_kl"]["how"].startswith("dev anchor") and chosen["pick_kl"]["value"] > 0
@@ -144,12 +148,12 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     pat = io.read_json(c / "patching.json")
     assert 0 < pat["n_rows"] <= cs["n_eval_rows"] and {"line", "offline"} <= set(pat["sufficiency"])  # smoke: n_patch 6
     assert pat["necessity"]["role"] == "descriptive" and pat["necessity"]["n_rows"] > 0  # held-out-level test rows
-    assert cs["snap"] == chosen["snap"] and set(chosen["snap"]) == {"1", "4"}
+    assert cs["snap"] == chosen["snap"] and set(chosen["snap"]) == {"2", "5"}
     assert set(chosen["snap"].values()) <= {"snap_lo", "snap_hi"}
     size = chosen["sizing"]
     assert size["floor"] <= chosen["n_eval"] <= size["cap"] and cs["n_eval"] == chosen["n_eval"]  # params.n_eval null
     power = chosen["power"]  # review 6: UNDERPOWERED in advance, margin < 2.9 predicted SEs at the confirm's size
-    assert set(power["per_level"]) == {"1", "4"} and cs["power"] == power and "2.9" in power["rule"]
+    assert set(power["per_level"]) == {"2", "5"} and cs["power"] == power and "2.9" in power["rule"]
     assert all(v["underpowered"] is (v["ratio"] < 2.9) for v in power["per_level"].values() if v["ratio"] is not None)
     assert cs["bootstrap"]["cluster"] == "meta.base" and cs["discreteness"]["status"] == "ok"
     disc = io.read_json(c / "discreteness.json")
@@ -179,13 +183,13 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert s["primary_budget"] == "anchor" and cmp["affine_vs_curve"]["verdict"] in VERDICTS
     assert "steerability" in cmp["affine_vs_curve"] or cmp["affine_vs_curve"]["verdict"] == "unreached"
     levels = s["heldout"]["by_budget"]["anchor"]["per_level"]
-    assert set(levels) == {"1"} and levels["1"]["affine_vs_curve"]["verdict"] in VERDICTS
+    assert set(levels) == {"2"} and levels["2"]["affine_vs_curve"]["verdict"] in VERDICTS
     assert s["extrapolation"] is not None and s["rows_for_ci_width"]["width"] == pytest.approx(2 * s["sesoi"])
     sup = s["rows_for_superiority"]["affine_vs_curve"]
     assert "note" in sup or (sup["margin"] == s["sesoi"] and sup["n_targets"] == 1)
     assert "shuffled_check" in s["heldout"]["by_budget"]["anchor"] and "label" in cmp["affine_vs_curve"]
     up = s["underpowered"]  # the pick's advance flag, surfaced; the observed margin / SE beside it
-    assert up["advance"] == power["per_level"] and set(up["observed"]) == {"1"} and "k" in up["observed"]["1"]
+    assert up["advance"] == power["per_level"] and set(up["observed"]) == {"2"} and "k" in up["observed"]["2"]
     assert "UNDERPOWERED in advance" in (a / "gate_note.md").read_text()
     html = (a / "explorer.html").read_text()
     assert "Steering frontier" in html and (a / "gate_note.md").read_text().startswith("# Gate note draft")
@@ -684,7 +688,14 @@ def test_the_budget_harvest_follows_gate_b(tmp_path, fake_models, cue, readout, 
     rows = io.read_jsonl(h / "rows.jsonl")
     assert rows and all(items[r["item"]].meta["readout"] == kind and items[r["item"]].meta["cue"] == cue for r in rows)
     hs = io.read_json(h / "summary.json")
-    assert hs["gate_b"]["readout"] == name and hs["nan_readouts"] == {name: 0}
+    mass = {"p_forced_mass": 0} if name == "p_forced" else {}  # a share readout records its label mass (review 6)
+    assert hs["gate_b"]["readout"] == name and hs["nan_readouts"] == {name: 0, **mass}
+    if name == "p_forced":  # review 6: every base transcript in all three framings; the level mean is over framings
+        bases = Counter(items[r["item"]].meta["base"] for r in rows)  # smoke per_level 6 subsamples rows (seeded)
+        assert max(bases.values()) <= 3 < len(rows) and {items[r["item"]].meta["framing"] for r in rows} == {0, 1, 2}
+        lm = hs["label_mass"]["p_forced_mass"]
+        assert lm["n"] == len(rows) and 0 < lm["median"] <= 1 and lm["low_threshold"] == 0.5
+        assert "readout_p_forced_mass" in hs["per_level"]["1.0"]
     # the pick's dev anchor runs the prompting arm (budget.prompt_arm) on these rows: every Gate B row kind takes it
     g = run(job("exp11_geometry/budget_qwen36_pilot.yaml", harvest=str(h), readout_from=gb, number_control=None,
                 turn_counter=None), tmp_path / "g_same")  # fmt: skip

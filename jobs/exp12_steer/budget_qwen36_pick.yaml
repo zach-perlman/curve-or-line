@@ -4,7 +4,7 @@ model: qwen3.6-27b
 confirmatory: false
 gpu_gb: 100  # cached steering batches fill the declared room; leaves <=30 GB + headroom for the small lane
 question: >-
-  Which layer does the pre-registered rule pick for steering calls left r = N - k (0..8, under the cue and readout Gate B recommends) in Qwen3.6-27B, using dev items and training levels only, and what margins, in-between status, curve dimension, confirm size and snap neighbours does it freeze?
+  Which layer does the pre-registered rule pick for steering calls left r = N - k (training levels 1, 3, 4, 6, 7; held out 2 and 5; 8 extrapolation; r = 0 descriptive only; under the cue and readout Gate B recommends) in Qwen3.6-27B, using dev items and training levels only, and what margins, in-between status, curve dimension, confirm size and snap neighbours does it freeze?
 why_it_matters: >-
   The layer, margins, in-between test and curve dimension are frozen here, before any confirm row is steered, so the held-out comparison of line and curve is untuned.
 hypotheses:
@@ -46,6 +46,7 @@ params:
   geometry: results/exp11_geometry/*_geometry_budget_qwen36_pilot
   readout_from: results/exp03_budget_gate/*_budget_gate_qwen36  # Gate B's recommended primary sets the readout; refuses 'none'
   target: behaviour
+  behaviour_by: framing  # p_forced: each framing's own target behaviour (review 6); other readouts: one pooled table
   kl_axis: task
   pick_kl: anchor  # review 6: the dev anchor (the prompting arm's KL on dev rows), else 0.2 nats
   pick_kl_secondary: 0.05  # the rule re-read at 0.05 nats: reported, never used

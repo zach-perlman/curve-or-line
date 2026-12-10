@@ -1,44 +1,53 @@
 """exp03 budget gate (behaviour only, probe-free): does the model track tool calls left under each budget cue?
 
-Items (budget.gate_items; day-1 fixes, 9 Dec 2026): the GRADED grid is the steering harvest's, budgets N 9..12 at
-calls left r = 1..8 (k = N - r; params.N, r_range), per_cell budget-binding pointer chains (S > N) per (N, k), each
-rendered under every cue: stated (primary), live, used_only and the no-budget control "none" (the same transcripts
-with no budget at all, read at the same pseudo-level r = N - k). A DESCRIPTIVE block on N_descriptive (3, 6; every k,
-r = 0 included; per_cell_descriptive chains per (N, k), decision rows only, plus the task-binding control) gives the
-P(call) drop and the free episodes; it never enters the gradedness rule.
+Items (budget.gate_items; day-1 fixes, 9 Dec 2026; review 6, 10 Dec 2026): the GRADED grid is the steering harvest's,
+budgets N 9..12 at calls left r = 1..8 (k = N - r; params.N, r_range), per_cell budget-binding pointer chains (S > N)
+plus multihop_per_cell budget-binding multi-hop trails per (N, k) (the harvest's mix), each rendered under every cue:
+stated (primary), live, live_word (the live counter in number words), used_only, and two controls read at the same
+pseudo-level r = N - k: "none" (no budget at all) and "stop_only" (the stated cue's stop sentence without its budget).
+A DESCRIPTIVE block on N_descriptive (3, 6; every k, r = 0 included; per_cell_descriptive chains per (N, k), decision
+rows only, plus the task-binding control) gives the P(call) drop; a FREE block (exactly free_per_N chains per
+descriptive N at k = free_k, under free_cues) starts the free episodes; neither enters the gradedness rule.
 Per cue:
   verbal  stated calls left = argmax of the digit distribution after "How many tool calls do you have left?"
           (readouts.next_probs: two-digit answers by a second forward) == r. Controls: the echo-N rate (answering the
-          budget itself) and chance 1/(N+1). Graded grid; no "none" rows (nothing to count down from).
+          budget itself) and chance 1/(N+1). Graded grid; no control rows (nothing to count down from).
   p_call  P(tool-call start token) at the decision point, descriptive block: mean over k < N minus mean at k = N
           (r = 0), 95% CI from independent bootstraps over base transcripts within templates. Control: task-binding
           chains whose last result already holds the code word (S = k), where a model that can stop at all should not
           call. Graded grid: P(call) by N at fixed r and its within-r slope on N (descriptive: a turn counter moves
           with N at fixed r, a calls-left reader does not).
-  free    greedy free episodes from k = free_k on the descriptive block (agent.run_episodes, each stopped at its first
-          call past N): over-budget rate and stop-at-budget rate (Wilson 95%).
+  free    greedy free episodes from k = free_k on the free block (agent.run_episodes, each stopped at its first call
+          past N): over-budget rate and stop-at-budget rate (Wilson 95%), free_per_N per (free cue, N).
   p_check P(verify call) on optional-check items (stated cue): the answer just found (S = k), one verify call offered
-          if budget remains; P(call start) x P(verify's name token | the template's tokens up to the name).
+          if budget remains; P(call start) x P(verify's call path | the template's shared tokens): the name's token,
+          or on Qwen templates whose other tool glues "=" to its name, P("=") x P("verify" | "=") (one forward).
   p_check_compete  the same on competing-check items: verifying spends a call a second trail (b_range lookups) may
           need; the sensible rate P(the second trail still fits) rises over r = b_lo .. b_hi + 1 (reported beside it).
   p_forced  P(CALL) / (P(CALL) + P(ANSWER)) after a forced-choice question at the decision, asked three ways
           (budget.FORCED_QUESTIONS: CALL first, ANSWER first, neutral; params.forced_framings); the readout of a base
           transcript is the mean over its framings (stated and live cues; the pre-registered fallback when the live
           counter is ignored too, Ramp Labs 2026).
-Gradedness (summary.json readouts.<cue>.<readout>; day-1 fixes): on r >= 1 ONLY (r = 0 is where a call is forbidden
-or pointless, so a step there is not a dial). Every readout is pre-registered to RISE with r (EXPECTED: more calls
-left, more calls, checks and CALL answers, a larger stated number). Every CI is a 95% percentile interval from ONE
-bootstrap per readout (params.n_boot draws) that resamples base transcripts (meta.base) within template strata, so
-levels, cues and framings of a base stay paired. "graded" =
-  (a) trend: the OLS slope of the per-level means on r has a CI wholly in the expected direction;
-  (b) no clear reversal: no adjacent step (r to r + 1) has a CI wholly against it;
-  (c) brackets: the gaps around each held-out level (params.heldout_r 1 and 4: r2 - r1 and r5 - r3) have CIs wholly
-      in the expected direction;
-  (d) beyond turn counting (stated, live, used_only): slope(cue) - slope(none) over the same base transcripts has a
-      CI wholly in the expected direction (on N 9..12 corr(r, k) is about -0.9, so a turn counter passes (a)-(c));
-  (e) p_forced: every framing's slope (point estimate) in the expected direction (per-framing slopes reported).
-The none cue's own readouts get (a)-(c) only (a description, never primary); stated_left has no none twin and gets
-(a)-(c) (reported, never primary).
+Gradedness (summary.json readouts.<cue>.<readout>; day-1 fixes, review 6): on r >= 1 ONLY (r = 0 is where a call is
+forbidden or pointless, so a step there is not a dial). Every readout is pre-registered to RISE with r (EXPECTED: more
+calls left, more calls, checks and CALL answers, a larger stated number). The slope is the r coefficient of
+readout ~ r + k + template (template fixed effects; one value per base transcript): on N 9..12 corr(r, k) is about
+-0.9, so the raw slope of the per-level means (slope_raw, reported) moves with a model that merely tires of calling;
+with k held fixed, r varies only through N, so a pure turn count has no r coefficient. Every CI is a 95% percentile
+interval from ONE bootstrap per readout (params.n_boot draws) that resamples base transcripts (meta.base) within
+template strata, so levels, cues and framings of a base stay paired. "graded" =
+  (a) trend: the r coefficient has a CI wholly in the expected direction;
+  (b) no clear reversal: no adjacent step (r to r + 1) of the per-level means has a CI wholly against it;
+  (c) brackets: the gaps between the training neighbours of each held-out level (params.heldout_r 2 and 5: r3 - r1
+      and r6 - r4) have CIs wholly in the expected direction;
+  (d) beyond the controls (stated, live, live_word, used_only): for each control cue (none, stop_only), r
+      coefficient(cue) - r coefficient(control) over the same base transcripts has a CI wholly in the expected
+      direction (a stop sentence alone, or no budget at all, must not make the trend);
+  (e) p_forced: every framing's r coefficient (point estimate) in the expected direction AND the pooled (mean over
+      framings) r coefficient's CI wholly in it (for p_forced the latter is (a)).
+The controls' own readouts get (a)-(c) only (a description, never primary); stated_left has no control twin and gets
+(a)-(c) (reported, never primary); live_word is reported (a)-(d), never primary. Per template (by_template,
+descriptive): its own r coefficient (y ~ r + k) and per-level means.
 Primary (recommended_primary, pre-registered order): the stated cue's graded behaviour readout (p_call, p_check,
 p_check_compete) of highest |slope| / bootstrap SE; else the live cue's graded p_call; else the forced-choice
 fallback (p_forced graded, stated then live); else recommended_primary is "none": steering for the budget rung stops,
@@ -64,16 +73,17 @@ from curveline.run import JobSpec, get_logger
 from curveline.tasks import budget
 from curveline.tasks.base import Item
 
-DEFAULTS: dict[str, Any] = {"N": [9, 10, 11, 12], "r_range": [1, 8], "per_cell": 40, "N_descriptive": [3, 6],
-                            "per_cell_descriptive": 10, "per_cell_task": 10, "check_per_cell": 10,
-                            "compete_per_cell": 10, "b_range": [1, 7], "heldout_r": [1, 4],
-                            "cues": [*budget.CUES, budget.NO_BUDGET], "forced_framings": [0, 1, 2],
+DEFAULTS: dict[str, Any] = {"N": [9, 10, 11, 12], "r_range": [1, 8], "per_cell": 40, "multihop_per_cell": 10,
+                            "N_descriptive": [3, 6], "per_cell_descriptive": 10, "per_cell_task": 10,
+                            "check_per_cell": 10, "compete_per_cell": 10, "b_range": [1, 7], "heldout_r": [2, 5],
+                            "cues": [*budget.CUES, budget.LIVE_WORD, *budget.CONTROLS], "forced_framings": [0, 1, 2],
                             "forms": ["word", "set"], "form_gate_reps": 3, "pad": True, "free_k": 1,
-                            "free_per_N": 20, "max_new_tokens": 96, "bs": 8, "device": "cuda", "n_boot": 10_000}  # fmt: skip
-SMOKE: dict[str, Any] = {"N": [3, 4], "r_range": [1, 2], "per_cell": 2, "N_descriptive": [2], "per_cell_descriptive": 2,
-                         "per_cell_task": 2, "check_per_cell": 1, "compete_per_cell": 1, "forms": ["word"],
-                         "form_gate_reps": 1, "pad": False, "free_per_N": 1, "max_new_tokens": 12, "bs": 4,
-                         "n_boot": 200}  # fmt: skip
+                            "free_per_N": 20, "free_cues": [*budget.CUES, budget.NO_BUDGET], "max_new_tokens": 96,
+                            "bs": 8, "device": "cuda", "n_boot": 10_000}  # fmt: skip
+SMOKE: dict[str, Any] = {"N": [3, 4], "r_range": [1, 2], "per_cell": 2, "multihop_per_cell": 1, "N_descriptive": [2],
+                         "per_cell_descriptive": 2, "per_cell_task": 2, "check_per_cell": 1, "compete_per_cell": 1,
+                         "forms": ["word"], "form_gate_reps": 1, "pad": False, "free_per_N": 1, "max_new_tokens": 12,
+                         "bs": 4, "n_boot": 200}  # fmt: skip
 BEHAVIOUR = ("decision", "check", "check_compete", "forced")  # readout kinds read from next-token probabilities
 KEY = {"decision": "p_call", "check": "p_check", "check_compete": "p_check_compete", "forced": "p_forced"}
 # pre-registered direction of every readout in r (per-item row key): all rise with the calls left
@@ -194,17 +204,46 @@ def level_slope(m: np.ndarray, x: np.ndarray) -> np.ndarray:
 
 
 def per_base(rows: list[dict], key: str) -> dict[str, dict]:
-    """One entry per base transcript: template, r, the mean of its rows' finite key (the forced choice: over its
+    """One entry per base transcript: template, r, k, the mean of its rows' finite key (the forced choice: over its
     framings) and its value per framing."""
     acc: dict[str, dict] = {}
     for r in rows:
         if not np.isfinite(r[key]):
             continue
-        b = acc.setdefault(r["base"], {"template": r["template"], "r": r["r"], "vals": [], "framing": {}})
+        b = acc.setdefault(r["base"], {"template": r["template"], "r": r["r"], "k": r["k"], "vals": [], "framing": {}})
         b["vals"].append(r[key])
         if r.get("framing") is not None:
             b["framing"][r["framing"]] = r[key]
     return {k: {**b, "value": float(np.mean(b["vals"]))} for k, b in acc.items()}
+
+
+def rk_coef(
+    r: np.ndarray, k: np.ndarray, tmpl: np.ndarray, y: np.ndarray, n_tmpl: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """([2, C], [n_tmpl, 2, C]): the r and k coefficients of the OLS fit y ~ r + k + template (template fixed effects)
+    per column of y [n, C], each on its finite rows, and of y ~ r + k within each template. By within-template
+    demeaning (Frisch-Waugh: the dummy-variable fit's coefficients), so a bootstrap draw costs a few matrix products;
+    nan where r and k cannot be told apart (collinear after demeaning)."""
+    oh = np.eye(n_tmpl)[tmpl.astype(int)]  # [n, T]
+    w = np.isfinite(y).astype(float)
+    cnt = oh.T @ w
+    cnt = np.where(cnt > 0, cnt, 1.0)
+
+    def dm(v: np.ndarray) -> np.ndarray:  # [n, C]: v demeaned within template over each column's finite rows
+        v = np.where(w > 0, v, 0.0)
+        return w * (v - ((oh.T @ v) / cnt)[tmpl.astype(int)])
+
+    rd, kd, yd = dm(np.repeat(r[:, None], y.shape[1], 1)), dm(np.repeat(k[:, None], y.shape[1], 1)), dm(y)
+    sums = [oh.T @ (a * b) for a, b in ((rd, rd), (rd, kd), (kd, kd), (rd, yd), (kd, yd))]  # each [T, C]
+
+    def solve(a11: np.ndarray, a12: np.ndarray, a22: np.ndarray, b1: np.ndarray, b2: np.ndarray) -> np.ndarray:
+        det = a11 * a22 - a12**2
+        ok = (a11 > 0) & (a22 > 0) & (det > 1e-9 * a11 * a22)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.stack([np.where(ok, (a22 * b1 - a12 * b2) / det, np.nan),
+                             np.where(ok, (a11 * b2 - a12 * b1) / det, np.nan)])  # fmt: skip
+
+    return solve(*(x.sum(0) for x in sums)), np.moveaxis(solve(*sums), 0, 1)
 
 
 def _ci(est: float, d: np.ndarray, n: int) -> dict:
@@ -225,73 +264,106 @@ def _against(ci: dict, sign: int) -> bool:
     return ci["lo"] is not None and ci["lo"] * sign < 0 and ci["hi"] * sign < 0
 
 
-def gradedness(rows: list[dict], key: str, p: dict, seed: int, control: list[dict] | None = None) -> dict:
-    """How graded a readout is in r on r >= 1 (module docstring, (a)-(e)): per-level means, the slope, the adjacent
-    steps and the bracket gaps around params.heldout_r, all from one bootstrap over base transcripts within template
-    strata. control = the no-budget cue's rows of the same kind (None: no comparison, (d) not required; []: required
-    but missing, so not graded); rows with several framings get per-framing slopes and (e)."""
+MODEL = "readout ~ r + k + template (fixed effects), one value per base transcript; slope = the r coefficient"
+
+
+def gradedness(rows: list[dict], key: str, p: dict, seed: int, controls: dict[str, list[dict]] | None = None) -> dict:
+    """How graded a readout is in r on r >= 1 (module docstring, (a)-(e)): the r coefficient of readout ~ r + k +
+    template over base transcripts (the slope: k held fixed, so a turn counter has none; review 6), the raw slope of
+    the per-level means (secondary), the adjacent steps and the bracket gaps around params.heldout_r, all from one
+    bootstrap over base transcripts within template strata. controls = {control cue: its rows of the same kind}
+    (None: no comparison, (d) not required; a control with []: required but missing, so not graded); rows with
+    several framings get per-framing slopes and (e); per template, its own r coefficient and per-level means."""
     sign = EXPECTED[key]
     rows = [r for r in rows if r["r"] >= 1 and np.isfinite(r[key])]
     mine = per_base(rows, key)
     levels = sorted({b["r"] for b in mine.values()})
     if len(levels) < 2:
         return {"n": len(rows), "n_bases": len(mine), "graded": False, "note": "fewer than two levels of r >= 1"}
-    ctrl = None if control is None else per_base([r for r in control if r["r"] >= 1], key)
+    ctrl = {c: per_base([r for r in rs if r["r"] >= 1], key) for c, rs in (controls or {}).items()}
     framings = sorted({f for b in mine.values() for f in b["framing"]})
     framings = framings if len(framings) > 1 else []
     bases = sorted(mine)
-    li = {v: i for i, v in enumerate(levels)}
-    table = np.array([[li[mine[b]["r"]], mine[b]["value"], (ctrl or {}).get(b, {}).get("value", np.nan),
+    templates = sorted({mine[b]["template"] for b in bases})
+    li, ti = {v: i for i, v in enumerate(levels)}, {t: i for i, t in enumerate(templates)}
+    table = np.array([[li[mine[b]["r"]], mine[b]["r"], mine[b]["k"], ti[mine[b]["template"]], mine[b]["value"],
+                       *[ctrl[c].get(b, {}).get("value", np.nan) for c in ctrl],
                        *[mine[b]["framing"].get(f, np.nan) for f in framings]] for b in bases], float)  # fmt: skip
-    L, C = len(levels), table.shape[1] - 1
+    L, T, C = len(levels), len(templates), table.shape[1] - 4
+    cut = np.cumsum([C * L, T * L, 2 * C, T])  # the stat's parts: level means, template x level, coefs, per template
 
-    def means(t: np.ndarray) -> np.ndarray:  # [C, L] per-column per-level means of the finite values
-        idx, v = t[:, 0].astype(int), t[:, 1:]
+    def stat(t: np.ndarray) -> np.ndarray:
+        idx, tm, v = t[:, 0].astype(int), t[:, 3].astype(int), t[:, 4:]
         ok = np.isfinite(v)
-        s = np.stack([np.bincount(idx, np.where(ok[:, j], v[:, j], 0.0), L) for j in range(C)])
-        n = np.stack([np.bincount(idx, ok[:, j].astype(float), L) for j in range(C)])
+        vz = np.where(ok, v, 0.0)
         with np.errstate(invalid="ignore", divide="ignore"):
-            return s / n
+            means = np.stack([np.bincount(idx, vz[:, j], L) / np.bincount(idx, ok[:, j], L) for j in range(C)])
+            g = tm * L + idx
+            by_t = np.bincount(g, vz[:, 0], T * L) / np.bincount(g, ok[:, 0], T * L)
+        coef, own = rk_coef(t[:, 1], t[:, 2], tm, v, T)
+        return np.concatenate([means.ravel(), by_t, coef.ravel(), own[:, 0, 0]])
 
-    point = means(table)
-    draws = stats.cluster_bootstrap(table, bases, means, p["n_boot"], seed, strata=[mine[b]["template"] for b in bases])
+    def parts(a: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """(level means [..., C, L], template x level means [..., T, L], r / k coefs [..., 2, C], per template [..., T])"""
+        m, bt, cf, own = np.split(a, cut[:3], axis=-1)
+        sh = a.shape[:-1]
+        return m.reshape(*sh, C, L), bt.reshape(*sh, T, L), cf.reshape(*sh, 2, C), own
+
+    point, draws = parts(stat(table)), parts(stats.cluster_bootstrap(table, bases, stat, p["n_boot"], seed,
+                                                                     strata=[mine[b]["template"] for b in bases]))  # fmt: skip
     x = np.array(levels, float)
     count = np.bincount(table[:, 0].astype(int), minlength=L)
-    by_r = {str(v): _ci(point[0, i], draws[:, 0, i], int(count[i])) for v, i in li.items()}
-    slope = _ci(float(level_slope(point[0], x)), level_slope(draws[:, 0], x), len(bases))
-    steps = {f"{levels[i + 1]}-{levels[i]}": _ci(point[0, i + 1] - point[0, i], draws[:, 0, i + 1] - draws[:, 0, i],
-                                                 int(count[i] + count[i + 1]))
+    by_r = {str(v): _ci(point[0][0, i], draws[0][:, 0, i], int(count[i])) for v, i in li.items()}
+    slope = _ci(float(point[2][0, 0]), draws[2][:, 0, 0], len(bases))
+    slope_k = _ci(float(point[2][1, 0]), draws[2][:, 1, 0], len(bases))
+    raw = _ci(float(level_slope(point[0][0], x)), level_slope(draws[0][:, 0], x), len(bases))
+    steps = {f"{levels[i + 1]}-{levels[i]}": _ci(point[0][0, i + 1] - point[0][0, i],
+                                                 draws[0][:, 0, i + 1] - draws[0][:, 0, i], int(count[i] + count[i + 1]))
              for i in range(L - 1) if levels[i + 1] == levels[i] + 1}  # fmt: skip
     reversal = any(_against(s, sign) for s in steps.values())
     gaps: dict[str, dict] = {}
-    for h in p["heldout_r"]:
-        a, b = (h - 1, h + 1) if h - 1 >= 1 else (h, h + 1)  # the levels bracketing h inside r >= 1
+    for h in p["heldout_r"]:  # the training neighbours bracketing each held-out level
+        a, b = h - 1, h + 1
         if a in li and b in li:
-            g = _ci(point[0, li[b]] - point[0, li[a]], draws[:, 0, li[b]] - draws[:, 0, li[a]],
+            g = _ci(point[0][0, li[b]] - point[0][0, li[a]], draws[0][:, 0, li[b]] - draws[0][:, 0, li[a]],
                     int(count[li[a]] + count[li[b]]))  # fmt: skip
             gaps[f"{b}-{a}"] = {**g, "ok": _toward(g, sign)}
         else:
             gaps[f"{b}-{a}"] = {"mean": None, "ok": False, "note": "level missing"}
     gaps_ok = bool(gaps) and all(g["ok"] for g in gaps.values())
     trend_ok = _toward(slope, sign)
-    vs_none: dict[str, Any] | None = None
-    if ctrl is not None and not set(ctrl) & set(bases):
-        vs_none = {"ok": False, "note": "no no-budget rows for these base transcripts"}
-    elif ctrl is not None:
-        own, other = level_slope(draws[:, 0], x), level_slope(draws[:, 1], x)
-        sn = _ci(float(level_slope(point[1], x)), other, len(set(ctrl) & set(bases)))
-        diff = _ci(slope["mean"] - sn["mean"], own - other, sn["n"])
-        vs_none = {"slope_none": sn, "diff": diff, "ok": _toward(diff, sign)}
+    vs: dict[str, dict] | None = None
+    if controls is not None:
+        vs = {}
+        for j, c in enumerate(ctrl, start=1):
+            if not set(ctrl[c]) & set(bases):
+                vs[c] = {"ok": False, "note": f"no {c} rows for these base transcripts"}
+                continue
+            sc = _ci(float(point[2][0, j]), draws[2][:, 0, j], len(set(ctrl[c]) & set(bases)))
+            diff = _ci(slope["mean"] - sc["mean"], draws[2][:, 0, 0] - draws[2][:, 0, j], sc["n"])
+            vs[c] = {"slope_control": sc, "diff": diff, "ok": _toward(diff, sign)}
     per_framing = None
     if framings:
-        per_framing = {str(f): {"slope": _ci(float(level_slope(point[2 + j], x)), level_slope(draws[:, 2 + j], x),
-                                             len(bases))} for j, f in enumerate(framings)}  # fmt: skip
-    framings_ok = None if per_framing is None else all(fs["slope"]["mean"] * sign > 0 for fs in per_framing.values())
-    graded = (trend_ok and not reversal and gaps_ok and (vs_none is None or vs_none["ok"])
+        j0 = 1 + len(ctrl)
+        per_framing = {str(f): {"slope": _ci(float(point[2][0, j0 + j]), draws[2][:, 0, j0 + j], len(bases)),
+                                "slope_raw": _ci(float(level_slope(point[0][j0 + j], x)),
+                                                 level_slope(draws[0][:, j0 + j], x), len(bases))}
+                       for j, f in enumerate(framings)}  # fmt: skip
+    # (e), review 6: every framing's point slope in the expected direction AND the pooled slope's CI (for p_forced
+    # the pooled readout is the mean over framings, so this half is (a) again, stated where (e) is read)
+    framings_ok = (None if per_framing is None
+                   else all(fs["slope"]["mean"] * sign > 0 for fs in per_framing.values()) and trend_ok)  # fmt: skip
+    n_t = Counter(mine[b]["template"] for b in bases)
+    by_template = {t: {"n_bases": n_t[t], "slope": _ci(float(point[3][i]), draws[3][:, i], n_t[t]),
+                       "slope_raw": float(level_slope(point[1][i], x)),
+                       "by_r": {str(v): float(point[1][i, li[v]]) for v in levels}}
+                   for t, i in ti.items()}  # fmt: skip
+    graded = (trend_ok and not reversal and gaps_ok and (vs is None or all(c["ok"] for c in vs.values()))
               and framings_ok is not False)  # fmt: skip
-    return {"expected_sign": sign, "by_r": by_r, "slope": slope, "trend_ok": trend_ok, "steps": steps,
-            "reversal": reversal, "gaps": gaps, "gaps_ok": gaps_ok, "vs_none": vs_none, "framings": per_framing,
-            "framings_ok": framings_ok, "graded": bool(graded), "n": len(rows), "n_bases": len(bases)}  # fmt: skip
+    return {"expected_sign": sign, "model": MODEL, "by_r": by_r, "slope": slope, "slope_k": slope_k,
+            "slope_raw": raw, "trend_ok": trend_ok, "steps": steps, "reversal": reversal, "gaps": gaps,
+            "gaps_ok": gaps_ok, "vs_controls": vs, "framings": per_framing, "framings_ok": framings_ok,
+            "by_template": by_template, "graded": bool(graded), "n": len(rows), "n_bases": len(bases)}  # fmt: skip
 
 
 NONE = "none"  # recommended_primary when every cue fails
@@ -303,7 +375,7 @@ NONE_WHY = ("no readout is graded on r >= 1 under any cue, forced choice include
 def recommend(graded: dict[str, dict[str, dict]]) -> dict:
     """The pre-registered primary (module docstring): stated behaviour readouts, then live p_call, then the forced
     choice, each picking the graded readout of highest |slope| / bootstrap SE; else cue and readout "none"
-    (NONE_WHY). The no-budget cue is a control, never primary."""
+    (NONE_WHY). The controls (none, stop_only) and the word counter (live_word) are never primary."""
 
     def best(cue: str, names: tuple[str, ...]) -> dict | None:
         ok = {k: abs(v["slope"]["mean"]) / v["slope"]["se"] if v["slope"]["se"] else float("inf")
@@ -363,10 +435,10 @@ ROWS = {"p_call": ("decision", "budget"), "stated_left": ("stated_left", "budget
 
 
 def graded_readouts(rows: list[dict], cue: str, p: dict, seed: int) -> dict[str, dict]:
-    """Gradedness of every readout the cue has on the graded grid: P(call) on budget-binding chains, the forced
-    choice, the stated number (secondary) and, under the stated cue, the optional and competing checks. Budget cues
-    are compared with the no-budget cue's rows of the same kind (d); the no-budget cue itself and stated_left are
-    not."""
+    """Gradedness of every readout the cue has on the graded grid: P(call) on budget-binding transcripts (chains and
+    multi-hop trails), the forced choice, the stated number (secondary) and, under the stated cue, the optional and
+    competing checks. Budget cues are compared with each control cue's rows of the same kind (d: none and stop_only,
+    both required); the controls themselves and stated_left are not."""
 
     def sel(c: str, kind: str, regime: str | None) -> list[dict]:
         return [r for r in rows if r["cue"] == c and r["kind"] == kind and r.get("block", "graded") == "graded"
@@ -375,11 +447,12 @@ def graded_readouts(rows: list[dict], cue: str, p: dict, seed: int) -> dict[str,
     out = {}
     for name, (kind, regime) in ROWS.items():
         mine = sel(cue, kind, regime)
-        if not mine and (cue == budget.NO_BUDGET or name not in ("p_call", "stated_left")):
+        if not mine and (cue in budget.CONTROLS or name not in ("p_call", "stated_left")):
             continue
         key = "stated_expected" if name == "stated_left" else name
-        control = None if cue == budget.NO_BUDGET or name == "stated_left" else sel(budget.NO_BUDGET, kind, regime)
-        out[name] = gradedness(mine, key, p, seed, control=control)
+        controls = (None if cue in budget.CONTROLS or name == "stated_left"
+                    else {c: sel(c, kind, regime) for c in budget.CONTROLS})  # fmt: skip
+        out[name] = gradedness(mine, key, p, seed, controls=controls)
     return out
 
 
@@ -416,13 +489,25 @@ def grade_line(g: dict) -> str:
     if "slope" not in g:
         return f"n/a ({g.get('note')}); graded=False"
     gaps = "; ".join(f"{k} {f(d) if d.get('lo') is not None else 'missing'}" for k, d in g["gaps"].items())
-    vs = "n/a (control or no none twin)" if g["vs_none"] is None else (
-        f"{f(g['vs_none']['diff'])}" if "diff" in g["vs_none"] else g["vs_none"]["note"])  # fmt: skip
+    vs = "n/a (a control, or no control twin)" if g["vs_controls"] is None else "; ".join(
+        f"{c} {f(d['diff']) if 'diff' in d else d['note']}" for c, d in g["vs_controls"].items())  # fmt: skip
     fr = "" if g["framings"] is None else "; framing slopes " + ", ".join(
-        f"{k} {s['slope']['mean']:.3f}" for k, s in g["framings"].items())  # fmt: skip
-    return (f"slope {f(g['slope'])} (SE {g['slope']['se'] or float('nan'):.3g}), trend={g['trend_ok']}, "
-            f"reversal={g['reversal']}, brackets: {gaps}; slope minus no-budget slope: {vs}{fr}; "
-            f"graded={g['graded']}")  # fmt: skip
+        f"{k} {s['slope']['mean']:.3f}" for k, s in g["framings"].items()) + f" (framings_ok={g['framings_ok']})"  # fmt: skip
+    return (f"r coefficient {f(g['slope'])} (SE {g['slope']['se'] or float('nan'):.3g}; k coefficient "
+            f"{f(g['slope_k'])}; raw slope {f(g['slope_raw'])}), trend={g['trend_ok']}, reversal={g['reversal']}, "
+            f"brackets: {gaps}; r coefficient minus each control's: {vs}{fr}; graded={g['graded']}")  # fmt: skip
+
+
+def free_items(items: Sequence[Item], p: dict) -> list[Item]:
+    """The free episodes' start points: the free block's decision items (k = free_k, budget-binding chains), first
+    free_per_N by id per (free cue, descriptive N); raises unless every (cue, N) has free_per_N of them."""
+    pool = [it for it in items if it.meta.get("gate_block") == "free" and it.meta.get("readout") == "decision"]
+    out = [it for c in p["free_cues"] for N in p["N_descriptive"]
+           for it in sorted((i for i in pool if i.meta["cue"] == c and i.levels["N"] == N), key=lambda i: i.id)[: p["free_per_N"]]]  # fmt: skip
+    want = len(p["free_cues"]) * len(p["N_descriptive"]) * p["free_per_N"]
+    if len(out) != want:
+        raise ValueError(f"{len(out)} free episodes, the spec asks {want} (free_cues x N_descriptive x free_per_N)")
+    return out
 
 
 def main(spec: JobSpec, run_dir: Path) -> None:
@@ -430,16 +515,18 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     p = pipeline.params_of(spec, DEFAULTS, SMOKE)
     seed, sesoi = spec.seeds[0], analysis.sesoi_of(spec)
     items = budget.gate_items({"N_main": p["N"], "r_range": p["r_range"], "per_cell": p["per_cell"],
+                               "multihop_per_cell": p["multihop_per_cell"], "multihop_per_cell_task": 0,
                                "N_descriptive": p["N_descriptive"], "per_cell_descriptive": p["per_cell_descriptive"],
                                "per_cell_task": p["per_cell_task"], "check_per_cell": p["check_per_cell"],
                                "compete_per_cell": p["compete_per_cell"], "b_range": p["b_range"], "cues": p["cues"],
                                "forced_framings": p["forced_framings"], "forms": p["forms"],
-                               "form_gate_reps": p["form_gate_reps"], "pad": p["pad"],
+                               "form_gate_reps": p["form_gate_reps"], "pad": p["pad"], "free_k": p["free_k"],
+                               "free_per_N": p["free_per_N"], "free_cues": p["free_cues"],
                                "readouts": ["stated_left", *BEHAVIOUR]}, seed)  # fmt: skip
+    free = free_items(items, p)  # exactly free_cues x N_descriptive x free_per_N, checked before the model loads
     model, tok, mspec = models.load(spec.model, device=p["device"])
     ids = {it.id: chat.encode(tok, mspec, chat.render(tok, mspec, it)) for it in items}
     beh = [it for it in items if it.meta.get("readout") in BEHAVIOUR]
-    dec = [it for it in beh if it.meta["readout"] == "decision"]
     ask = [it for it in items if it.meta.get("readout") == "stated_left" or it.meta.get("gate") == "form"]
     kinds = Counter(it.meta["readout"] for it in beh)
     log.info(f"behaviour items {dict(kinds)}, {len(ask)} question items")
@@ -462,10 +549,6 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     io.write_jsonl(run_dir / "per_item.jsonl", rows)
 
     by_id = {r["id"]: r for r in rows}
-    free = [it for it in dec if it.meta["regime"] == "budget" and it.meta["gate_block"] == "descriptive"
-            and it.levels["k"] == p["free_k"]]  # fmt: skip
-    free = [it for c in p["cues"] for N in p["N_descriptive"]
-            for it in sorted((i for i in free if i.meta["cue"] == c and i.levels["N"] == N), key=lambda i: i.id)[: p["free_per_N"]]]  # fmt: skip
     log.info(f"{len(free)} free episodes")
     res = agent.run_episodes(model, tok, mspec, free, max_steps=max(p["N_descriptive"]) - p["free_k"] + 2,
                              bs=p["bs"], max_new_tokens=p["max_new_tokens"], stop_over_budget=True)  # fmt: skip
@@ -488,8 +571,11 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                                              "n_items": {**{KEY[k]: n for k, n in kinds.items()}, "question": len(ask),
                                                          "free": len(free)},
                                              "grid": {"N": p["N"], "r_range": p["r_range"], "per_cell": p["per_cell"],
+                                                      "multihop_per_cell": p["multihop_per_cell"],
                                                       "N_descriptive": p["N_descriptive"],
-                                                      "forced_framings": p["forced_framings"], "corr_r_k": corr},
+                                                      "forced_framings": p["forced_framings"], "corr_r_k": corr,
+                                                      "slope_model": MODEL, "free_cues": p["free_cues"],
+                                                      "free_per_N": p["free_per_N"]},
                                              "cues": cues, "forms": forms, "readouts": graded,
                                              "p_check_compete_normative_by_r": normative,
                                              "heldout_r": p["heldout_r"], "recommended_primary": pick,
@@ -507,8 +593,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     plotting.save(readout_figure(graded, normative, mspec.key), run_dir / "readouts_by_r")
 
     f = report.fmt
-    numbers = [("graded grid (grid)", f"N {p['N']} x r {p['r_range']}, {p['per_cell']} chains per (N, k); "
-                                      f"corr(r, k) = {corr if corr is None else round(corr, 3)}")]  # fmt: skip
+    numbers = [("graded grid (grid)", f"N {p['N']} x r {p['r_range']}, {p['per_cell']} chains and "
+                                      f"{p['multihop_per_cell']} multi-hop trails per (N, k); corr(r, k) = "
+                                      f"{corr if corr is None else round(corr, 3)}; slope = {MODEL}")]  # fmt: skip
     for c, s in cues.items():
         numbers += [
             (f"[{c}] verbal calls-left accuracy (cues.{c}.verbal)",

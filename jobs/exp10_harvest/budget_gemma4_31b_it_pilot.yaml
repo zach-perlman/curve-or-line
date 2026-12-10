@@ -29,7 +29,10 @@ decision_rule: >-
   a new spec. Rows and readout (pre-registered, params.by_readout; summary.json gate_b): Gate B's p_call -> decision
   transcripts (budget-binding main grid); p_check -> optional-check transcripts (answer just found, VERIFY offered);
   p_check_compete -> competing-check transcripts (two trails), read as p_check; p_forced -> the forced CALL / ANSWER
-  question on budget-binding main transcripts; each under Gate B's cue. The behaviour_flat hypothesis is read off
+  question on budget-binding main transcripts, asked in all three framings (budget.FORCED_QUESTIONS; three rows per
+  base transcript, so a level's readout is the mean over framings, and a label mass per row, rows under 0.5 flagged
+  in summary.json label_mass; review 6); each under Gate B's cue. Levels: training 1, 3, 4, 6, 7, held out 2 and 5,
+  extrapolation 8; r = 0 harvested and reported only (split.descriptive). The behaviour_flat hypothesis is read off
   per_level.<r>.readout_p_call (95% CIs from the bootstrap over base
   transcripts within templates; with fewer than 30 clusters the wider of that and a t interval on cluster means).
 controls:
@@ -37,17 +40,19 @@ controls:
     at their last token as the ACE "off" class; never analysed as task rows
   - budget-binding regime only (S > N) so stopping is rational only at r = 0; task-binding transcripts excluded
   - transcripts padded to a random approximate length independent of (N, k); len_approx kept as a covariate
-  - the top level (8) set aside as extrapolation first, then every third interior level of 0..7 (1, 4) held out of
-    all fitting, so every held-out level lies strictly inside the training range {0, 2, 3, 5, 6, 7} (audit 4 Dec;
-    holding out 1, 4, 7 before removing 8 made 7 an extrapolation pooled with the interpolation targets)
+  - r = 0 ("no calls left") is a stop switch, not a dial point (fitting through it bent the line next to the old
+    held-out level 1), so it is harvested and reported (per_level, split "descriptive") but never in a fit, a
+    held-out test or the geometry (split.descriptive [0], review 6). Of r = 1..8 the top level (8) is set aside as
+    extrapolation first, then every third interior level of 1..7 (2, 5) is held out of all fitting, so every held-out
+    level lies strictly inside the training range {1, 3, 4, 6, 7} (audit 4 Dec, the extrapolation level goes first)
   - budget N uniform over 9..12 at every r (50 items per N per r), so r is not confounded with N (with N 3..12 the mean
     N rose from about 7.5 at r = 0 to 10.5 at r = 8; budgets below 9 drop out of the harvest, the price of keeping
     nine r levels with one N mix; r = 8 needs N >= 9 because k >= 1 at a decision point)
   - dev (30% of items, per level) and test items split before any fit; leakage check on row ids
 n:
   items_per_level: 200
-  levels: 9
-  rows: 1800
+  levels: 9  # training 1, 3, 4, 6, 7; held out 2, 5; extrapolation 8; descriptive 0 (review 6)
+  rows: 1800  # p_forced: 5400 (three framings per base transcript)
   neutral_prompts: 100
   neutral_positions: 16
   layers: 64
@@ -93,17 +98,17 @@ params:
     p_forced:
       read: question
       where: {meta.regime: budget, meta.readout: forced, meta.grid: main}
-      task_params: {readouts: [forced]}
+      task_params: {readouts: [forced], forced_framings: [0, 1, 2]}  # three rows per base: the mean over framings
   level_key: r
   level_range: [0, 8]
-  per_level: 200
+  per_level: null  # the grid gives 200 base transcripts per r (40 chains + 10 multi-hop trails per (N, r)); p_forced 600 rows
   layers: all
   readouts: [p_call]
-  split: {every: 3, offset: 1, extrap: max, dev_frac: 0.3, dev_by: item}
+  split: {every: 3, offset: 1, extrap: max, descriptive: [0], dev_frac: 0.3, dev_by: item}  # train 1, 3, 4, 6, 7; held out 2, 5; extrap 8; r = 0 descriptive
   cluster: meta.base  # base transcript (every cue / readout rendering of one chain or KB trail)
   strata: template  # 8 templates (5 chain + 3 multi-hop) held fixed in the bootstrap
   neutral_positions: 16
   bs: 8
   smoke_params:
-    task_params: {N_main: [5, 6], per_cell: 4, multihop_per_cell: 0, pad: false}
-    level_range: [0, 4]
+    task_params: {N_main: [6, 7], per_cell: 4, multihop_per_cell: 0, pad: false}  # both N at every r in 0..5
+    level_range: [0, 5]  # smoke: train 1, 3, 4; held out 2; extrap 5; r = 0 descriptive

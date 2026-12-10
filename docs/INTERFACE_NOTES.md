@@ -1528,3 +1528,98 @@ Four problems, each with a CPU test; no GPU run yet, so every cost below is an e
   a 2X bias the old metric calls "line enough"; population bias; metric blind; oracle closes; the collateral axis;
   axis agreement; LOO on planted line / arc; steer_eval's collateral KL on the tiny Qwen3.5; misaimed_level),
   test_day1_checks.py, and the review-6 outputs asserted in test_exp_wire_b.py's budget and confidence chains.
+
+## [review 6: budget] (10 Dec 2026)
+
+Seven budget changes approved by Zach on 10 Dec 2026, before day 1 (no budget run exists yet, so the specs are edited
+in place, as in the day-1 fixes). Letters (a)-(e) are exp03's.
+
+- 10 Dec 2026, levels (prompts.splits descriptive; pipeline DEFAULTS split.descriptive, Harvest.dial, load_harvest;
+  exp10 per_level split "descriptive"; exp11 reads h.dial(); every budget exp10 spec split.descriptive [0]; exp03
+  params.heldout_r [2, 5]). r = 0 ("no calls left") is a stop switch, not a dial point, and fitting through it bent
+  the line next to held-out level 1. Its rows are still harvested and reported (exp10 per_level, the behaviour
+  table) but set aside before the level split, so they are never trained on, held out, extrapolated to (leakage-
+  checked like the held-out ids) or analysed by exp11's geometry (exp11 summary descriptive_levels,
+  descriptive_rows_left_out; the guard harvests the same). Of r = 1..8: extrapolation 8, held out 2 and 5, training
+  1, 3, 4, 6, 7 (was: training 0, 2, 3, 5, 6, 7, held out 1 and 4). Gate B's brackets follow: r3 - r1 and r6 - r4
+  (was r2 - r1 and r5 - r3). Rows per training level: unchanged, 200 base transcripts per r (40 chains + 10 multi-hop
+  trails per (N, r) over N 9..12; k >= 1 gives r = 7 and r = 8 at every N); the harvest specs' per_level 200 became
+  null (a no-op cap for p_call / p_check rows; p_forced has 600 rows per r, below). The no-budget guard is levelled by
+  calls made k = 1..9, where nothing is a stop switch: its levels are unchanged. Smoke specs use level_range [0, 5]
+  (two training levels made the curve the line) and N 6, 7 (both budgets at every smoke r; guards alike). Explore
+  e2 / e4 follow (held-out 2 and 5). Tests: test_pipeline.py::test_splits_hold_out_levels_and_split_items,
+  ::test_harvest_dial_rows_and_behaviour_buckets, ::test_budget_harvest_spec_does_not_confound_r_with_n;
+  test_exp_wire_b.py::test_budget_pilot_chain_exp10_to_exp13.
+- 10 Dec 2026, Gate B slope (exp03 gradedness, rk_coef, MODEL). On N 9..12 corr(r, k) is about -0.9, so a model that
+  tires of calling shows a trend in r. The slope that gates (a), (d), (e) and the pick is now the r coefficient of
+  readout ~ r + k + template (template fixed effects; one value per base transcript; by within-template demeaning, the
+  dummy-variable fit's coefficients), with the same paired cluster bootstrap over meta.base within template strata.
+  With k held fixed r varies only through N, so a pure turn count has no r coefficient and fails (a); the price is
+  precision (about 2x the raw slope's SE on the synthetic grid). The raw slope of the per-level means is reported as
+  slope_raw, the k coefficient as slope_k; steps and gaps stay on the per-level means. summary.json
+  readouts.<cue>.<readout>: slope, slope_k, slope_raw, vs_controls {none, stop_only: {slope_control, diff, ok}}
+  (replaces vs_none), framings {f: {slope, slope_raw}}, by_template {template: {n_bases, slope, slope_raw, by_r}},
+  model; grid.slope_model. Tests: test_exp_wire_a.py::test_gate_b_r_coefficient_is_the_fixed_effects_fit,
+  ::test_gate_b_rule_end_to_end_on_synthetic_items (graded rise passes, flat fails, a pure turn count now FAILS (a)
+  and (d), a trend the stop sentence alone makes fails (d), "tires of calling and reads calls left" passes).
+- 10 Dec 2026, control cues (budget.STOP_ONLY, LIVE_WORD, CONTROLS, COUNTERS, SYSTEM_STOP, STOP_SENTENCE; renders;
+  exp03 params.cues adds live_word and stop_only). stop_only: the stated cue's system message without its budget
+  sentence ("You are an assistant ... When the budget is used up, stop calling tools and give your final answer.";
+  the check notes as under stated), level_key k, every Gate B row kind, no stated_left: (d) now needs the r
+  coefficient to beat this control as well as none, so a stop sentence alone cannot produce the trend. live_word: the
+  live block with number words ("Tool calls used: two, remaining: seven"), the system sentence as under live (digits),
+  so it differs from live only in the counter's number token; decision and stated_left rows; reported with (a)-(d),
+  never primary. Free episodes stay on stated, live, used_only and none (params.free_cues). Tests:
+  test_budget.py::test_stop_sentence_and_word_counter_controls.
+- 10 Dec 2026, forced choice (budget.DEFAULTS forced_framings [0, 1, 2], levels.framing on forced items, digit-free
+  forms in every framing; passes._values / harvest label mass; exp10 label_mass, LOW_MASS; exp12 specs behaviour_by
+  framing; pipeline Harvest.by; exp03 (e)). The harvest reads all three framings (by_readout p_forced
+  forced_framings [0, 1, 2], also the default now): three rows per base transcript, each with its own activations and
+  readout, so a level's mean readout (the behaviour table, exp10 per_level) is the mean over framings; exp12 scores a
+  steered row against its own framing's real behaviour at the target level (behaviour_by framing; Harvest.by gives no
+  buckets when no row has the covariate, so p_call / p_check rows keep one pooled table). Every share readout's
+  harvest records its label mass per row (value_<name>_mass: P(CALL) + P(ANSWER) for p_forced, from the same
+  forward); summary.json label_mass gives min / p05 / median and the rows under 0.5 (flagged, never dropped). Gate B
+  (e): every framing's r coefficient (point) above 0 AND the pooled r coefficient's CI above 0 (for p_forced the
+  pooled readout is the mean over framings, so this half coincides with (a); kept explicit in framings_ok). Gate B
+  does not record label mass (readouts.values_of returns values only and readouts.py is another owner's this round).
+  Cost, only if Gate B falls back to p_forced: that harvest has 5,400 rows instead of 1,800 (about 3x its GPU time
+  and activation disk, and exp11 CPU on it). Smoke runs cap rows per level (per_level 6), which splits a base's
+  framings. Tests: test_budget.py::test_forced_choice_is_asked_three_ways,
+  ::test_forced_choice_items_ask_call_or_answer_on_budget_binding_chains; test_exp_wire_a.py::
+  test_gate_b_reversal_forced_framings_and_the_pick; test_exp_wire_b.py::test_the_budget_harvest_follows_gate_b.
+- 10 Dec 2026, multi-hop rows in Gate B (budget.gate_items, DEFAULTS multihop_per_cell_task; exp03
+  params.multihop_per_cell 10). The graded block now carries 10 budget-binding multi-hop trails per (N, k) beside
+  the 40 chains, the harvest's mix (no multi-hop task-binding transcripts: the task-binding control stays chain-only,
+  descriptive); per-template r coefficients and per-level means are reported (by_template). Tests: test_budget.py::
+  test_gate_items_multihop_rows_and_exactly_free_per_N_free_episodes.
+- 10 Dec 2026, free episodes (budget.gate_items free block, params free_k, free_per_N, free_cues; exp03 free_items).
+  They came out at half the specified n: exp03 took them from the descriptive block's k = free_k chains, which has
+  per_cell_descriptive (10) per (N, k), not free_per_N (20). gate_items now builds a free block (meta.gate_block
+  "free", ids "budget-free-..."): exactly free_per_N budget-binding chains per descriptive N at k = free_k, decision
+  rows under free_cues; exp03 raises before loading the model unless it has free_cues x N_descriptive x free_per_N
+  (4 x 2 x 20 = 160) start points. Tests: test_exp_wire_a.py::test_free_episodes_are_exactly_the_specified_n.
+- 10 Dec 2026, p_check call path (readouts.tool_name_follow, Readout.follow, second_reads, next_probs;
+  passes.measure_many). Qwen3.6's BPE glues the "=" of "<function=" to some tool names ("=read", "_note"; "=open";
+  "=get"; "=search"; "=find"; "=query") but not to verify ("=", "verify"), so the calls parted at "=" and p_check
+  read P("=") on the notebook, lockers, wiki and multi-hop templates but P("verify") on lookup and resolve: two
+  quantities in one readout. A first fix read P("verify" | ... "=") alone, which conditions on the lone-"=" branch
+  and drops the glued tool's mass. Now each call is scored under its own canonical tokenization: follow = (appended,
+  path), path = the call's tokens from where the tools' calls part up to its first name token, appended = the shared
+  tokens then path[:-1]; the value is P(start) x prod_j P(path[j] | ...), every factor from the one forward over
+  prompt + appended (second_reads: logit positions -len(path)..-1; the cache jobs read them too, no extra pass). On
+  Qwen read_note vs verify: P(verify call) = P(start) P("=") P("verify" | "="), P(read_note call) = P(start)
+  P("=read"), disjoint, summing to at most P(start). Where nothing is glued (every Gemma 4 template, Qwen's lookup
+  and resolve) path is the name's one token and the value is bit-identical to the single-token readout. Tests:
+  test_readouts.py::test_p_check_reads_each_call_under_its_own_tokenization (a stand-in tokenizer with the real
+  Qwen3.6 / Gemma 4 splits, checked on the cached Hub tokenizers),
+  ::test_p_check_without_glue_is_the_single_token_readout_and_tools_sum_to_at_most_the_start;
+  test_cache_passes.py::test_one_pass_second_readouts_match_two_forwards,
+  ::test_measure_cached_matches_whole_prompts[qwen3_5-p_check_path].
+- Added rows and GPU time (estimates from the RUNBOOK's day-1 rate, not measured). Gate B per model: 22,525 ->
+  38,405 rows (+15,880: multi-hop trails +7,040, the two control cues on chains +8,320, the descriptive block's two
+  new cues +360, the free block +160), approximate prompt tokens x1.79; free episodes 80 -> 160 (as specified). At
+  the day-1 fixes' rate (~2.1-2.7 GPU-min per 1k rows) plus the doubled episodes and the slower bootstrap with the
+  model loaded: ~+40-60 GPU-min per model (Qwen ~2.0-2.95 GPU-h, Gemma ~2.1-3.15), ~+1.3-2.0 GPU-h on day 1. That is
+  about 1.5x, not 2x, so per_cell stays 40. Gate B's bootstrap CPU: ~0.7 ms per draw (regression + per-template fits),
+  ~7 s per readout at 10,000 draws, a few minutes per run.

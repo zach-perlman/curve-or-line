@@ -164,23 +164,29 @@ def splits(
     every: int = 3,
     offset: int = 1,
     extrap: str | None = None,
+    descriptive: Sequence[float] = (),
     dev_frac: float = 0.3,
     dev_by: str = "item",
     seed: int = 0,
     units: Sequence[str] | np.ndarray | None = None,
 ) -> dict[str, Any]:
-    """Boolean row masks train / heldout / extrap (levels) and dev / test, plus the level lists. Dev/test splits whole
-    units: `units` (cluster_ids of params.split.dev_by: "item", "template" or an Item field such as "meta.base", so all
+    """Boolean row masks train / heldout / extrap / descriptive (levels) and dev / test, plus the level lists.
+    `descriptive` levels are set aside before the split (review 6: budget r = 0, a stop switch rather than a dial
+    point): harvested and reported, never trained on, held out or extrapolated to. Dev/test splits whole units:
+    `units` (cluster_ids of params.split.dev_by: "item", "template" or an Item field such as "meta.base", so all
     renderings of one problem fall on one side), else items or templates by `dev_by`. Units that sit at one level are
     split per level (stratified); units spanning levels form one stratum with at least one unit on each side. Raises
-    if a held-out or extrapolation row id is also a training row id."""
+    if a held-out, extrapolation or descriptive row id is also a training row id."""
     lv = levels_of(rows)
+    desc_lv = sorted({float(x) for x in descriptive} & set(lv.tolist()))
+    dial = lv[~np.isin(lv, desc_lv)]
     if extrap:
-        train_lv, held_lv, ext = base.split_levels_extrap(lv, every, offset, side=extrap)
+        train_lv, held_lv, ext = base.split_levels_extrap(dial, every, offset, side=extrap)
     else:
-        (train_lv, held_lv), ext = base.split_levels(lv, every, offset), None
+        (train_lv, held_lv), ext = base.split_levels(dial, every, offset), None
     train, heldout = np.isin(lv, sorted(train_lv)), np.isin(lv, sorted(held_lv))
     ext_mask = lv == ext if ext is not None else np.zeros(len(rows), bool)
+    desc = np.isin(lv, desc_lv)
     if units is None:
         units = [r.item if dev_by == "item" else r.template for r in rows]
     span: dict[str, set[float]] = {}
@@ -196,16 +202,18 @@ def splits(
         dev_units |= {us[int(i)] for i in rng.permutation(len(us))[:k]}
     dev = np.array([u in dev_units for u in units])
     ids = np.array([r.id for r in rows])
-    steer.leakage_check(ids[train], ids[heldout | ext_mask])
+    steer.leakage_check(ids[train], ids[heldout | ext_mask | desc])
     return {
         "train": train,
         "heldout": heldout,
         "extrap": ext_mask,
+        "descriptive": desc,
         "dev": dev,
         "test": ~dev,
         "train_levels": sorted(train_lv),
         "heldout_levels": sorted(held_lv),
         "extrap_level": ext,
+        "descriptive_levels": desc_lv,
     }
 
 

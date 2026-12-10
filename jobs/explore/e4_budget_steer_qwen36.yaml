@@ -1,5 +1,5 @@
 # E4 (strategy review 3): the headline in miniature. A quick steering sweep on the exploratory budget harvest at its
-# best probe layer: affine vs curve vs 3 random vs prompting, 6 lambdas, held-out r = 1 and 4, 150 rows. Exploratory.
+# best probe layer: affine vs curve vs 3 random vs prompting, 6 lambdas, held-out r = 2 and 5 (review 6), 150 rows. Exploratory.
 id: e4_budget_steer_qwen36
 exp: exp12_steer
 model: qwen3.6-27b
@@ -7,7 +7,7 @@ explore: true
 confirmatory: false
 gpu_gb: 70
 question: >-
-  At the best probe layer of the exploratory budget harvest, does anything steer P(call) toward held-out r = 1 and 4
+  At the best probe layer of the exploratory budget harvest, does anything steer P(call) toward held-out r = 2 and 5
   before the task KL gets large, and is there a visible gap between the affine and the curve arm?
 why_it_matters: >-
   Decides whether the budget headline can run as designed and which KL budgets to pre-register (read off this

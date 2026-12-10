@@ -8,7 +8,8 @@ Conventions
   readout), `suffix` its last tokens, recomputed under every condition (>= 1; the cache holds ids[:-suffix]),
   `logit_pos` the positions (negative, from the end of ids, each >= -suffix) whose logits come back. Examples: decision
   read suffix 1, logit_pos (-1,); last-3-token edit scope suffix 3; an edit at a source token j tokens before the end
-  suffix j; a follow readout ids + appended, suffix 1 + len(appended), logit_pos (-(1 + len(appended)), -1).
+  suffix j; a follow readout ids + appended, suffix 1 + len(appended), logit_pos (-(1 + len(appended)), -len(path),
+  ..., -1).
 - A condition maps a job index to that job's edits (or None: no edit): hooks.Edit with `rows` ignored and an int
   `start` (and optional int `span`) counted from the end of ids, start >= -suffix. Equal fn objects are batched into
   one hook call, so share fn objects across jobs where the edit is the same.

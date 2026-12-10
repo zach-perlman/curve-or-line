@@ -48,9 +48,10 @@ def _p_call() -> Readout:
     return Readout("p_call", {"call": [21, 22, 23]})
 
 
-def _p_check() -> Readout:
-    """p_check's shape: P(start) x P(name | start + the template's tokens up to the name), a follow readout."""
-    return Readout("p_check", {"call": [21, 22, 23]}, follow=((40, 41, 42), (50, 51)))
+def _p_check(path: tuple[int, ...] = (50,)) -> Readout:
+    """p_check's shape: P(start) x P(path | start + the template's shared tokens), a follow readout; the default path
+    is the name's one token, (42, 50) Qwen's glued case ("=", "verify": appended ends in path[:-1])."""
+    return Readout("p_check", {"call": [21, 22, 23]}, follow=((40, 41, 42), path))
 
 
 def _fit(model: Any, rows: list[Row]) -> tuple[steer.Fit, np.ndarray]:
@@ -77,14 +78,15 @@ SLOW = pytest.mark.slow
 
 @pytest.mark.parametrize(
     ("family", "ro_kind"),
-    [("qwen3_5", "p_check"), *[pytest.param(f, r, marks=SLOW) for f, r in
-                               [("qwen3_5", "p_call"), ("qwen3_5", "digits"), ("gemma4", "p_call"),
-                                ("gemma4", "p_check"), ("gemma4", "digits")]]],
+    [("qwen3_5", "p_check"), ("qwen3_5", "p_check_path"),
+     *[pytest.param(f, r, marks=SLOW) for f, r in [("qwen3_5", "p_call"), ("qwen3_5", "digits"), ("gemma4", "p_call"),
+                                                   ("gemma4", "p_check"), ("gemma4", "digits")]]],
 )  # fmt: skip
 def test_measure_cached_matches_whole_prompts(monkeypatch, family, ro_kind):
     model = tiny.model(family)
     rows = _rows()
-    ro = {"p_call": _p_call(), "p_check": _p_check(), "digits": readouts.digit_readout(TOK, 19)}[ro_kind]
+    ro = {"p_call": _p_call(), "p_check": _p_check(), "p_check_path": _p_check((42, 50)),
+          "digits": readouts.digit_readout(TOK, 19)}[ro_kind]  # fmt: skip
     ros = [ro] * len(rows)
     d = model.config.get_text_config().hidden_size
     u = torch.randn(d, generator=torch.Generator().manual_seed(3))
@@ -108,20 +110,24 @@ def test_measure_cached_matches_whole_prompts(monkeypatch, family, ro_kind):
 @pytest.mark.parametrize("family", ["qwen3_5", pytest.param("gemma4", marks=SLOW)])
 def test_one_pass_second_readouts_match_two_forwards(family):
     """next_probs reads the prompt's last position and the appended tokens in one forward: the same as the first
-    forward on the prompt times the second on prompt + appended tokens (the original two-forward computation)."""
+    forward on the prompt times one forward per later read (the original computation): the name token after the
+    appended tokens, a glued path's tokens one by one (review 6), a second digit."""
     model = tiny.model(family)
     seqs = _ids(4, (12, 17, 9, 21))
     d = model.config.get_text_config().hidden_size
     fn = steer.add_fn(np.ones(d) / np.sqrt(d), 3.0)
-    for ro in (_p_check(), readouts.digit_readout(TOK, 19), readouts.digit_readout(TOK, 29)):
+    for ro in (_p_check(), _p_check((42, 50)), readouts.digit_readout(TOK, 19), readouts.digit_readout(TOK, 29)):
         for edits in ((), [hooks.Edit(LAYER, fn, start=-1)], [hooks.Edit(0, fn, start=-3, span=1)]):
             got = readouts.next_probs(model, TOK, seqs, ro, edits=edits, bs=3)
             first = generate.next_token_probs(model, TOK, seqs, ro.candidates, edits=edits, bs=3)
             secs = []
             for app in readouts.appended(TOK, ro):
-                secs.append(generate.next_token_probs(model, TOK, [[*s, *app] for s in seqs],
-                                                      readouts.second_candidates(ro),
-                                                      edits=readouts._appended(edits, len(app)), bs=3))  # fmt: skip
+                sec = np.ones((len(seqs), 1))
+                for q, cands in readouts.second_reads(ro):  # read q: the forward over app cut q + 1 tokens early
+                    cut = len(app) + q + 1
+                    sec = sec * generate.next_token_probs(model, TOK, [[*s, *app[:cut]] for s in seqs], cands,
+                                                          edits=readouts._appended(edits, cut), bs=3)  # fmt: skip
+                secs.append(sec)
             assert np.allclose(got, readouts.combine(ro, first, secs), atol=1e-6)
             assert got.shape == (len(seqs), len(ro.labels))
 

@@ -84,6 +84,35 @@ def test_splits_hold_out_levels_and_split_items():
     clash = replace(few[0], level=1.0)  # the same row id at a training level (0) and a held-out level (1)
     with pytest.raises(ValueError, match="both train and held-out"):
         prompts.splits([*few, clash])
+    # review 6 (budget): r = 0 is a stop switch, set aside before the split: train 1, 3, 4, 6, 7; held out 2, 5; extrap 8
+    d = prompts.splits(rows, extrap="max", descriptive=[0], dev_frac=0.3, seed=0)
+    assert d["train_levels"] == [1.0, 3.0, 4.0, 6.0, 7.0] and d["heldout_levels"] == [2.0, 5.0]
+    assert d["extrap_level"] == 8.0 and d["descriptive_levels"] == [0.0] and d["descriptive"].sum() == 10
+    assert not (d["descriptive"] & (d["train"] | d["heldout"] | d["extrap"])).any()
+    assert (d["descriptive"] | d["train"] | d["heldout"] | d["extrap"]).all() and (d["dev"] ^ d["test"]).all()
+    assert not s["descriptive"].any() and s["descriptive_levels"] == []  # none asked: the old split unchanged
+
+
+def test_harvest_dial_rows_and_behaviour_buckets():
+    """Review 6: Harvest.dial() drops the descriptive-level rows (what exp11's geometry reads); Harvest.by gives no
+    buckets when no row has the covariate (behaviour_by "framing" on non-forced budget rows) and raises when only
+    some rows do."""
+    rows = [prompts.Row(f"r{i}", f"i{i}", "t", "decision", float(i % 4), [1], cov={"framing": float(i % 3)})
+            for i in range(12)]  # fmt: skip
+    split = prompts.splits(rows, descriptive=[0], dev_frac=0.3, seed=0)
+    h = pipeline.Harvest(rows, [], [0], {0: np.arange(24.0).reshape(12, 2)}, {0: np.zeros((1, 2))},
+                         {"p": np.arange(12.0)}, split)  # fmt: skip
+    dial = h.dial()
+    assert len(dial.rows) == 9 and 0.0 not in dial.levels and dial.acts[0].shape == (9, 2)
+    assert dial.values["p"].tolist() == [i for i in range(12) if i % 4] and not dial.split["descriptive"].any()
+    by = h.by("framing")
+    assert dial.split["train_levels"] == split["train_levels"] and by is not None
+    assert by.tolist() == [i % 3 for i in range(12)]
+    assert h.by("nothing") is None and h.by(None) is None
+    some = pipeline.Harvest([replace(r, cov={}) if i else r for i, r in enumerate(rows)], [], [0], h.acts, h.ref,
+                            h.values, split)  # fmt: skip
+    with pytest.raises(ValueError, match="lack it"):
+        some.by("framing")
 
 
 def _res(errors: dict[tuple[str, float], list[float]], kl: dict[tuple[str, float], float]) -> dict:
