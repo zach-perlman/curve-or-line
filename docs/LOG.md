@@ -14,6 +14,7 @@ The steering direction stays unwhitened (steering along a difference of means be
 **Results:** none on a model. Gate and metric power figures in INTERFACE_NOTES are CPU simulations, not results.
 **Open questions:** if a confidence or refusal bin gets merged, only one held-out bin remains; ladder gates still draw 20 samples;
 licences for NQ-Swap, PopQA and CoCoNot to settle in RELEASE.md; review 6's added GPU time is an estimate, not measured.
-**Loose ends:** r7-method worker still running (merge pending); exp13 specs and confirm TEMPLATEs still hold PROPOSED values (the runner refuses them until approved);
+**Merged later that night:** the method changes (review 7, b753771; INTERFACE_NOTES "[review 7: method]"). Open from them: within a twinned base the stated budget and calls left move together (N = k + r), so twins can't tell the two apart; the base-level dev/test split leaves the fit only the dev bases; guard harvests are not twinned.
+**Loose ends:** exp13 specs and confirm TEMPLATEs still hold PROPOSED values (the runner refuses them until approved);
 dry run not done; no GPU box rented; read-only HF token for boxes not made.
 **Next:** 1) zoom out the project before day 1 (four review rounds only added: code +26%, docs +49% since 6 Dec, no model run yet); 2) the dry run; 3) day 1 on Qwen (Gate B plus the day-1 checks).
