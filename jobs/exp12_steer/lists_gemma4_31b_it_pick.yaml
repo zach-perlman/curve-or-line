@@ -15,7 +15,7 @@ hypotheses:
 decision_rule: >-
   Score = max(dev CV R^2, 0) x max(efficacy, 0) per candidate layer, efficacy = the better of the affine and curve
   arms' contrast efficacy (1 - sum (e - e_row)^2 / sum (b - b_row)^2 over dev rows steered to the training levels) at
-  the one lambda where the mean next-token KL on the task rows reaches the dev anchor (review 6: the prompting arm's
+  the one lambda where the mean next-token KL on the task rows reaches the dev anchor (the prompting arm's
   KL on dev rows, pipeline.pick_budget; 0.2 nats without one; the rule at 0.05 nats is reported, never used); chosen = the earliest candidate with
   score >= 0.9 x max (runner-up reported). Frozen in chosen_layer.json before any confirm: the margins (per held-out
   and extrapolation level, half its behaviour step to the nearest training level in unsteered dev behaviour; pooled = their mean), the in-between
@@ -24,9 +24,19 @@ decision_rule: >-
   7), the confirm size (80% superiority power on the dev affine - curve difference, 300 to every test row) and snap's
   neighbour per target on dev rows, both read at the dev anchor budget (the prompting arm's KL on dev rows; 0.2 nats
   without one).
+  The fit (pipeline.fit_kw): the line direction is the least-squares slope of the training centroids on the level (the
+  median split's cosine with it reported); the curve's knots are cross-fitted (basis and coordinates from different
+  halves of the lists); per-base fixed effects on the twinned instructed lists, and items so far e regressed out of
+  the un-twinned exhaustion lists. The dev rows steered are whole lists (meta.base), two-fold cross-fitted by list:
+  each half of the steered lists is scored by arms fitted on every other dev training row, the other half's included,
+  so no list is in both a fit and the rows it scores. Sizing and snap score dev rows by the headline metric (twin:
+  each row against its own twin at the target). The in-between test bootstraps the gap b(hi) - b(lo) in one paired
+  cluster bootstrap over the lists with rows at more than one of the three levels, clusters seen at one level
+  resampled within it (analysis.in_between).
 controls:
   - hooks.self_test before any steering
   - fit on dev training-level rows only; test items and held-out levels never steered here
+  - "read vs write (descriptive): u at the chosen layer against the readout's own unembedding contrast, and ridge probes on dev rows (read_write)"
 n:
   dev_rows: 100
   candidate_layers: 6
@@ -38,17 +48,7 @@ layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
   affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported
 pilot_history: []
-deviations:
-  - date: 2026-12-10
-    note: "Review 6 (metric): a default changed without a spec edit: the pick's confirm sizing and snap choice score dev rows by the headline metric (params.metric null: twin for lists), not the per-row error."
-  - date: 2026-12-10
-    note: "Review 7 (method): defaults changed without a spec edit: the fit's level-slope direction (params.direction slope; the median split reported as a cosine), cross-fitted curve knots (curve_fit crossfit), base fixed effects on the twinned instructed lists and items so far e regressed out of the un-twinned exhaustion lists (fit_fe / fit_nuisance task); the dev rows steered are whole lists (meta.base), never in the fit."
-  - date: 2026-12-10
-    note: "Review 8 (verdict): a default changed without a spec edit: the steering fit is two-fold cross-fitted by base: each half of the steered bases is scored by arms fitted on every other training row of the pool (pick: the dev rows; confirm: params.fit_on), the other half's included, and no base is in both a fit and the rows it scores. (date corrected 2026-12-10)"
-  - date: 2026-12-10
-    note: "Review 9 (controls), written before any confirmatory number: defaults changed without a spec edit: read_write (u at the chosen layer against the readout's own unembedding contrast and ridge probes on dev rows; descriptive)."
-  - date: 2026-12-10
-    note: "Review 9 (verdict): a default changed without a spec edit, written before any confirmatory number: the in-between test's gap b(hi) - b(lo) is bootstrapped in one paired cluster bootstrap where rows are twinned (a cluster with rows at more than one of the three levels), clusters at one level resampled within it; independent per-level bootstraps, as before, where no cluster spans levels (analysis.in_between)."
+deviations: []
 params:
   stage: pick
   harvest: results/exp10_harvest/*_harvest_lists_gemma4_31b_it_pilot
@@ -56,7 +56,7 @@ params:
   readout: p_end
   target: behaviour
   kl_axis: task
-  pick_kl: anchor  # review 6: the dev anchor (the prompting arm's KL on dev rows), else 0.2 nats
+  pick_kl: anchor  # the dev anchor (the prompting arm's KL on dev rows), else 0.2 nats
   pick_kl_secondary: 0.05  # the rule re-read at 0.05 nats: reported, never used
   size_kl: null  # sizing and snap at the dev anchor (the prompting arm's KL on dev rows); PROPOSED fallback 0.2 nats
   rule_frac: 0.9  # PROPOSED: within 90% of the best score

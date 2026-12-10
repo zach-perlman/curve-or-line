@@ -2,8 +2,7 @@
 # The pre-registered budget confirm on Qwen3.6-27B, then its analysis: W2 when Qwen leads; W5 when it is the replica
 # (merged with replication_confirm.yaml). Needs the confirm spec written from its TEMPLATE with the pick's layer,
 # committed (Gate C). Gate A and the Gemma-2-9B line-position run (week1.yaml: exp13's positive control) are
-# descriptive (review 6) and optional for the preflight (review 8). With Gate B "none" both are not_needed
-# (when: gate_b).
+# descriptive and optional for the preflight. With Gate B "none" both are not_needed (when: gate_b).
 #   make lanes PLAN=configs/plans/budget_confirm_qwen36.yaml
 session: session1
 headroom_gb: 6

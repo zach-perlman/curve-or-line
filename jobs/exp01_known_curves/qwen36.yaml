@@ -1,5 +1,5 @@
-# Gate A on the primary model, shrunk (review 3, F2): months is the gating known curve on Qwen3.6, with a planted line
-# and a planted arc in the same real activations. Line position runs on Gemma-2-9B (the Simplex code check).
+# Gate A on the primary model: months is the gating known curve on Qwen3.6, with a planted line and a planted arc in
+# the same real activations. Line position runs on Gemma-2-9B (the Simplex code check).
 id: known_curves_qwen36
 exp: exp01_known_curves
 model: qwen3.6-27b
@@ -11,9 +11,9 @@ question: >-
   beyond norm-matched random steps on top of the one-direction edit, and does the curve arm beat the one-direction
   arm; and in the same real activations, is a planted line called straight and a planted mild arc called curved?
 why_it_matters: >-
-  Every later "line enough" counts only if the test can see a curve that matters (months, re-read at each rung's own
-  primary budget by exp13) and a mild bend (the planted arc); a planted line called curved would make every "curved"
-  verdict suspect.
+  A "line enough" verdict means little unless the test can see a curve that matters (months, re-read by exp13 at the
+  confidence and refusal rungs' own primary budgets) and a mild bend (the planted arc); a planted line called curved
+  would make every "curved" verdict suspect.
 hypotheses:
   months_curved:
     prediction: month index 0..11 is "curved" at the rule-chosen layer (kappa beats the line-null and linear-score null).
@@ -36,6 +36,7 @@ hypotheses:
     numbers: {planted_lines_curved: "0 of 2", planted_arc_curved: "1 of 1"}
     prior: 0.8
 decision_rule: >-
+  Descriptive: summary.json gate_A gates no later job.
   Gate A passes iff months (the only gating task here) has: (1) geometry.analyse verdict "curved" at the rule-chosen
   layer (1000 null draws) and not a line plus an end-level hinge; (2) the patch test beyond random: on every eval row
   and held-out month, error(affine) - error(affine + off-line swap of the real target mean) minus the same with a
@@ -44,7 +45,8 @@ decision_rule: >-
   check); (3) both planted lines (even, log: real activations with rows permuted plus a line code with the real
   between-level variance) neither "curved" nor beyond random; (4) the planted arc (noise-free kappa
   params.arc_kappa = 0.15) "curved". The months positive control (tasks.months.positive_control, affine vs curve at
-  the primary budget) is reported; exp13 re-reads it at each rung's own primary budget (pipeline.controls_at).
+  the primary budget) is reported; exp13 re-reads it, descriptively, at the confidence and refusal rungs' own primary
+  budgets (pipeline.controls_at; budget and lists read the Gemma-2-9B run's line position instead).
 controls:
   - planted even and log lines (negative controls for kappa and the patch test) and a planted mild arc (sensitivity)
   - line-null and linear-score null for kappa (1000 draws at the chosen layer)
@@ -68,10 +70,10 @@ deviations: []
 params:
   layers: {n: 32}
   workers: 12
-  n_null_sweep: 700  # review 6: >= 700 null draws, so the sweep's 95th percentile is stable
+  n_null_sweep: 700  # >= 700 null draws, so the sweep's 95th percentile is stable
   n_null: 1000
   n_candidates: 6
-  pick_kl: anchor  # review 6: the dev anchor (the prompting arm's KL on dev rows), else 0.2 nats
+  pick_kl: anchor  # the dev anchor (the prompting arm's KL on dev rows), else 0.2 nats
   pick_kl_secondary: 0.05  # the rule re-read at 0.05 nats: reported, never used
   kl_axis: task
   planted: [even, log, arc]

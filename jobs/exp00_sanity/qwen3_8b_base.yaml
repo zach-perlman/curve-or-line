@@ -1,4 +1,4 @@
-# exp00 sanity for qwen3-8b-base: line-position control (base checkpoint; replaces the chat Qwen3-8B, review 3).
+# exp00 sanity for qwen3-8b-base: line-position control (base checkpoint).
 id: sanity_qwen3_8b_base
 exp: exp00_sanity
 model: qwen3-8b-base

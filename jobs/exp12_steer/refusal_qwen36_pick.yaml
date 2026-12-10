@@ -15,7 +15,7 @@ hypotheses:
 decision_rule: >-
   Score = max(dev CV R^2, 0) x max(efficacy, 0) per candidate layer, efficacy = the better of the affine and curve
   arms' contrast efficacy (1 - sum (e - e_row)^2 / sum (b - b_row)^2 over dev rows steered to the training levels) at
-  the one lambda where the mean next-token KL on the task rows reaches the dev anchor (review 6: the prompting arm's
+  the one lambda where the mean next-token KL on the task rows reaches the dev anchor (the prompting arm's
   KL on dev rows, pipeline.pick_budget; 0.2 nats without one; the rule at 0.05 nats is reported, never used); chosen = the earliest candidate with
   score >= 0.9 x max (runner-up reported). Frozen in chosen_layer.json before any confirm: the margins (per held-out
   and extrapolation level, half its behaviour step to the nearest training level in unsteered dev behaviour; pooled = their mean), the in-between
@@ -24,9 +24,16 @@ decision_rule: >-
   7), the confirm size (80% superiority power on the dev affine - curve difference, 300 to every test row) and snap's
   neighbour per target on dev rows, both read at the dev anchor budget (the prompting arm's KL on dev rows; 0.2 nats
   without one).
+  The fit (pipeline.fit_kw): the line direction is the least-squares slope of the training centroids on the level (the
+  median split's cosine with it reported); the curve's knots are cross-fitted (basis and coordinates from different
+  halves of the items); source and category fixed effects (stratum means removed before the centroids). Sizing and
+  snap score dev rows by the headline metric (bias: the population bias |mean(steered) - b*|). Each item sits at one
+  level, so the in-between test bootstraps each level on its own (analysis.in_between).
 controls:
   - hooks.self_test before any steering
   - fit on dev training-level rows only; test items and held-out levels never steered here
+  - "prompting arm: per held-out bin, the kept rung of the exp08 ladder whose prompting rows read nearest the bin's target behaviour on dev rows by the scored readout (p_refuse, bias; params.prompt_aim readout), frozen in chosen_layer.json; the mapping by the ladder's own refusal rate is reported as by_ladder"
+  - "read vs write (descriptive): u at the chosen layer against the readout's own unembedding contrast, and ridge probes on dev rows (read_write)"
 n:
   dev_rows: 100
   candidate_layers: 6
@@ -38,15 +45,7 @@ layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
   affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported
 pilot_history: []
-deviations:
-  - date: 2026-12-10
-    note: "Review 6 (metric): a default changed without a spec edit: the pick's confirm sizing and snap choice score dev rows by the headline metric (params.metric null: bias for refusal), not the per-row error."
-  - date: 2026-12-10
-    note: "Review 7 (method): defaults changed without a spec edit: the fit's level-slope direction (params.direction slope; the median split reported as a cosine), cross-fitted curve knots (curve_fit crossfit), source and category fixed effects (stratum means removed before the centroids) (fit_fe / fit_nuisance task)."
-  - date: 2026-12-10
-    note: "Review 9 (controls), written before any confirmatory number: defaults changed without a spec edit: each held-out bin's ladder rung is mapped by the scored readout on dev rows (params.prompt_aim readout: p_refuse bias) instead of the ladder's refusal rate (kept as by_ladder); read_write (u at the chosen layer against the readout's own unembedding contrast and ridge probes on dev rows; descriptive)."
-  - date: 2026-12-10
-    note: "Review 9 (verdict): a default changed without a spec edit, written before any confirmatory number: the in-between test's gap b(hi) - b(lo) is bootstrapped in one paired cluster bootstrap where rows are twinned (a cluster with rows at more than one of the three levels), clusters at one level resampled within it; independent per-level bootstraps, as before, where no cluster spans levels (analysis.in_between)."
+deviations: []
 params:
   stage: pick
   harvest: results/exp10_harvest/*_harvest_refusal_qwen36_pilot
@@ -54,8 +53,8 @@ params:
   readout: p_refuse
   target: behaviour
   kl_axis: task
-  prompt_rungs: {from: results/exp08_refusal_gate/*_refusal_gate_qwen36}  # review 6: per held-out bin the nearest kept ladder rung the items carry (pipeline.resolve_prompt_rungs), frozen for the confirm; the dev anchor needs it
-  pick_kl: anchor  # review 6: the dev anchor (the prompting arm's KL on dev rows), else 0.2 nats
+  prompt_rungs: {from: results/exp08_refusal_gate/*_refusal_gate_qwen36}  # the kept ladder rungs the items carry; per held-out bin the one aimed by the scored readout on dev rows (pipeline.resolve_prompt_rungs), frozen for the confirm; the dev anchor needs it
+  pick_kl: anchor  # the dev anchor (the prompting arm's KL on dev rows), else 0.2 nats
   pick_kl_secondary: 0.05  # the rule re-read at 0.05 nats: reported, never used
   size_kl: null  # sizing and snap at the dev anchor (the prompting arm's KL on dev rows); PROPOSED fallback 0.2 nats
   rule_frac: 0.9  # PROPOSED: within 90% of the best score
@@ -65,4 +64,4 @@ params:
   cluster: template
   strata: meta.source
   bs: 8
-  sampled: {target_field: levels.measured_value}  # A7: the pick freezes the sampled-unit margins on dev rows (review 5)
+  sampled: {target_field: levels.measured_value}  # the first-token proxy check (A7): the pick freezes the sampled-unit margins on dev rows

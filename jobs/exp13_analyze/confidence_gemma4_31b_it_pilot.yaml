@@ -39,7 +39,7 @@ decision_rule: >-
   tested source bin hits, the unsteered rows miss (else "already on it" or undetermined) and snap and the misaimed line,
   both aimed at the neighbouring training level, do not hit (else "dial blind"; one missing: undetermined); "line misses
   the target" iff some source bin misses; else undetermined. Pooled: a dial iff every held-out level hits
-  (intersection-union, no correction). Reported beside it: the share of rows within +-X of b* and the review-8 test
+  (intersection-union, no correction). Reported beside it: the share of rows within +-X of b* and the pooled test
   (one mean over every source bin, descriptive). The same (a) at the primary budget (the damage matched to
   prompting) on each axis, standing where they agree, is reported as (a@matched), beside its reading ("weak edit at
   this damage" when the oracle misses wherever the line does). (b) line vs prompting, at the primary budget (matched
@@ -67,8 +67,9 @@ decision_rule: >-
   discrete-like), weak edit (edit too local, not steerable, unreached, or the oracle missing wherever the line misses),
   else unexplained. The full-strength comparison (lambda 1, KL unmatched) is co-primary for the verdicts and explains (a); a weak edit
   at lambda 1 also when the full oracle edit misses wherever the line does. The positive
-  control (the Gate A run's months comparison re-read at this budget), discreteness, line aim (misaimed vs affine) and
-  affine_norm vs curve are descriptive, never gating. The controls block (summary.json controls: line vs prompting on the same damage rows, the prompting arm's aim,
+  control (the Gate A run's months comparison re-read at this budget; a missing run is reported as missing),
+  discreteness, line aim (misaimed vs affine) and affine_norm vs curve (summary magnitude: "curve's gain is
+  magnitude" when the norm-matched line matches the curve) are descriptive, never gating. The controls block (summary.json controls: line vs prompting on the same damage rows, the prompting arm's aim,
   random_pc beside random, read vs write directions, dial vs switch per item, steered generation, cross-talk) is
   descriptive and changes no verdict. Confirmatory: a missing in-between test, edit-scope pre-check,
   oracle-closes or sensitivity check reads "undetermined: check missing". No Holm here: exp14's Holm across rungs x
@@ -94,22 +95,12 @@ layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
   affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported; frozen from steer_confidence_gemma4_31b_it_pick
 pilot_history: []
-deviations:
-  - date: 2026-12-10
-    note: "Review 7: decision_rule wording corrected to the bootstrap in use, no change to the analysis: clusters only, every row of a drawn cluster (stats.cluster_bootstrap two_stage=False since review 6), and below 30 clusters the union with the t interval (review 5), not the wider of the two."
-  - date: 2026-12-10
-    note: "Review 6 (metric): defaults changed without a spec edit: the headline metric (twin / bias by task), the damage axes [collateral, task] with a verdict only where both agree (params.axes), the positive control descriptive (positive_control.gate false), and the oracle-closes and in-rung sensitivity gates."
-  - date: 2026-12-10
-    note: "Review 7 (method): a default added without a spec edit: beside a curve verdict, affine_norm vs curve (summary magnitude: \"curve's gain is magnitude\" when the norm-matched line matches the curve; descriptive)."
-  - date: 2026-12-10
-    note: "Review 8 (verdict): defaults changed without a spec edit: 'metric blind' gates on snap vs oracle only (misaimed vs affine is reported as line aim, descriptive); summary.json and the gate note lead with the dial (does the line hit each held-out target: TOST of its signed deviation within +-margin, unsteered rows must miss; line vs prompting; line vs oracle), the line-vs-curve verdicts unchanged and read as its explanation; no Holm in this run (params.family accepted and unused; exp14's Holm across rungs and models is the correction); the exp01 positive-control run optional. (date corrected 2026-12-10)"
-  - date: 2026-12-10
-    note: "Review 9 (verdict), written before any confirmatory number: this spec was confirmatory but not yet approved, so question, why_it_matters, hypotheses, decision_rule and controls were rewritten to the code, and params.dial_min_rows added. Changed: the dial is the PRIMARY hypothesis (was line_enough PRIMARY), its roles split by strength (Zach): (a) at lambda 1, (b) line vs prompting at matched damage on every axis, (c) at both, the matched (a) reported as (a@matched); line_enough and curve_better are the explanation (their priors unchanged); dial (a) is a hit test per source bin, three-valued (hit / miss / undetermined; a miss needs a Bonferroni interval outside +-margin), behind the in-between test, with snap and misaimed as known-bad arms ('dial blind') (was one pooled TOST, whose source bins can cancel); damage on collateral KL (primary) with readout-position KL co-primary, each with its own anchor (was 'the anchored budget, the prompting arm's next-token KL on the task rows'); the positive control descriptive (was gating); the oracle-closes and metric-blind gates written in; the sampled check read at the collateral (primary) axis's anchor and applied on that axis only, re-deciding result verdicts behind every gate; the patch test scored by the population bias. New values marked PROPOSED: dial_min_rows 10 and the dial's prior."
+deviations: []
 params:
   steer: results/exp12_steer/*_steer_confidence_gemma4_31b_it_confirm
   positive_control: {source: months, run: results/exp01_known_curves/*_known_curves_gemma4_31b_it}  # Gate A's months; descriptive
   kl_axis: task  # only the positive control's axis and the anchor of a steer run without anchor_kl_axes; damage axes: params.axes (default collateral, task)
   primary_budget: anchor
-  family: [[affine_vs_curve, anchor]]  # this run's primary pair; Holm across rungs and models in exp14
-  dial_min_rows: 10  # PROPOSED (review 9): rows a source bin needs for its own TOST in dial (a); fewer: left out
+  family: [[affine_vs_curve, anchor]]  # accepted and unused (no Holm in this run); exp14's Holm across rungs and models is the correction
+  dial_min_rows: 10  # PROPOSED: rows a source bin needs for its own TOST in dial (a); fewer: left out
   n_boot: 10000

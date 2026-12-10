@@ -4,7 +4,7 @@ model: gemma-4-31b-it
 confirmatory: false
 gpu_gb: 0
 question: >-
-  At which layers of Gemma-4-31B-it is calls left r = N - k (1..8, under the cue and readout Gate B recommends; r = 0 is descriptive only and left out of the geometry, review 6) readable, and is its level code a line or curved there, against the line-null, the linear-score null?
+  At which layers of Gemma-4-31B-it is calls left r = N - k (1..8, under the cue and readout Gate B recommends; r = 0 is descriptive only and left out of the geometry) readable, and is its level code a line or curved there, against the line-null, the linear-score null?
 why_it_matters: >-
   The candidate layers feed the pick's layer rule (exp12), and a curved code is the precondition for the curve arm to beat the one-direction arm at held-out levels; a decodable but straight code predicts "line enough".
 hypotheses:
@@ -23,7 +23,7 @@ decision_rule: >-
   "line" iff its verdict is "line", else "unresolved" / "no structure". The full sweep (700 draws) is exploratory;
   Benjamini-Hochberg at FDR 0.1 over its layers names the exploratory discoveries (sweep_bh). A curve the
   no-budget turn count also shows (turn_counter.flag) is reported as a possible turn counter, not as calls left.
-  Family agreement (review 8, 10 Dec; descriptive, pre-stated; summary.json and candidates.json family_agreement,
+  Family agreement (descriptive, pre-stated; summary.json and candidates.json family_agreement,
   pipeline.family_agreement): at each candidate layer, u_N and u_k are the slope directions of the N-family (budget
   rewritten at fixed calls made) and the k-family (transcript cut at a fixed budget) alone, base fixed effects, on
   training-level rows of dev and test bases. Reported: the raw cosine and the noise-corrected cosine (the mean
@@ -40,12 +40,12 @@ decision_rule: >-
 controls:
   - "line-null and linear-score null for kappa, 1000 draws at the candidates; spike whitener on neutral prompts only"
   - "kappa without each end level (line + hinge rival)"
-  - "number-token control: the digit-free forms (word, set) analysed at these layers (review 9: twinned like this harvest, on its own chain transcripts)"
-  - "turn counter (C5): the no-budget harvest at these layers (review 9: this harvest's k-cut transcripts with no budget, at the pseudo-level r = N - k; was the (N, k) grid at level k); flag if the same curve appears"
+  - "number-token control: the digit-free forms (word, set) analysed at these layers (twinned like this harvest, on this harvest's chain transcripts)"
+  - "turn counter: the no-budget harvest at these layers (this harvest's k-cut transcripts with no budget, at the pseudo-level r = N - k); flag if the same curve appears"
   - "organisation test additive f(N) + g(k) vs one-hot(N - k)"
-  - "nuisance removed inside the analysis (geometry.analyse nuisance = len_approx: a spline fitted jointly with the level means, its estimation error carried into the noise). len_approx is nearly, not exactly, constant within a base and independent of r: within an N-family base it moves by at most 1 approximate token (a two-digit budget N' >= 10 adds a digit: 75 of the 100 N-family bases at seed 0; the review-7 harvest had 150 of 200), within a k-family base by up to about a sentence of background notes (each cut padded to the base's length target in whole sentences; len_approx counts each call's JSON and a calibrated overhead, budget.prompt_length, yet the real token length keeps a model-specific within-base trend, on CPU about 15 tokens per level at most on average over bases (single bases up to about 20): exp10 summary twins.families.k.len_tokens_slope). Review 8: calls made k is no longer a nuisance (review 7 added it): inside a k-cut base k = N - r moves with the level, so a spline in k would leave r only its variation at fixed k, the stated number's"
+  - "nuisance removed inside the analysis (geometry.analyse nuisance = len_approx: a spline fitted jointly with the level means, its estimation error carried into the noise). len_approx is nearly, not exactly, constant within a base and independent of r: within an N-family base it moves by at most 1 approximate token (a two-digit budget N' >= 10 adds a digit: 75 of the 100 N-family bases at seed 0), within a k-family base by up to about a sentence of background notes (each cut padded to the base's length target in whole sentences; len_approx counts each call's JSON and a calibrated overhead, budget.prompt_length, yet the real token length keeps a model-specific within-base trend, on CPU about 15 tokens per level at most on average over bases (single bases up to about 20): exp10 summary twins.families.k.len_tokens_slope). Calls made k is not a nuisance: inside a k-cut base k = N - r moves with the level, so a spline in k would leave r only its variation at fixed k, the stated number's"
 n:
-  n_null_sweep: 700  # review 6: >= 700 null draws, so the sweep's 95th percentile is stable
+  n_null_sweep: 700  # >= 700 null draws, so the sweep's 95th percentile is stable
   n_null: 1000
   candidates: 6
 seeds: [0]
@@ -68,7 +68,7 @@ params:
   n_candidates: 6
   bh_q: 0.1  # PROPOSED: FDR of the exploratory sweep
   organisation: {"additive": ["N", "k"]}
-  nuisance: ["len_approx"]  # review 8: calls made k dropped (review 7 had it): k = N - r inside a k-cut base
+  nuisance: ["len_approx"]  # not calls made k: k = N - r moves with the level inside a k-cut base
   number_control: "results/exp10_harvest/*_harvest_budget_digitfree_gemma4_31b_it_pilot"
   turn_counter: "results/exp10_harvest/*_harvest_budget_nobudget_gemma4_31b_it_pilot"
   readout_from: "results/exp03_budget_gate/*_budget_gate_gemma4_31b_it"  # Gate B: the harvest must have been made under the same choice (checked; runs on 'none')

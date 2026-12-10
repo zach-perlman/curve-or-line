@@ -8,7 +8,7 @@ model: gemma-4-31b-it
 confirmatory: true
 gpu_gb: 105  # cached steering batches fill the declared room; leaves <=30 GB + headroom for the small lane
 question: >-
-  At the frozen layer, how close does each arm bring Gemma-4-31B-it's readout (p_abstain) to the behaviour of real items at the held-out levels (bins 1 and 4 (every third interior bin)), at what next-token KL on the task rows, and does the off-line part pass the patch test?
+  At the frozen layer, how close does each arm bring Gemma-4-31B-it's readout (p_abstain) to the behaviour of real items at the held-out levels (bins 1 and 4 (every third interior bin)), at what damage (collateral KL over teacher-forced replies, and next-token KL on the task rows), and does the off-line part pass the patch test?
 why_it_matters: >-
   These per-row readouts and KLs are what exp13 compares per held-out level. The headline arms share one hook, layer, position rule, lambda grid and edit form; the curve's span contains the line's direction, so the two differ only in the off-line coordinates.
 hypotheses:
@@ -18,16 +18,26 @@ hypotheses:
     prior: 0.7
 decision_rule: >-
   No decision here: exp13 applies the pre-registered rule. The run is usable iff self_test.json passed, the leakage check passed and every condition has finite readouts for >= 99% of rows.
+  The fit (pipeline.fit_kw): the line direction is the least-squares slope of the training centroids on the level (the
+  median split's cosine with it reported); the curve's knots are cross-fitted (basis and coordinates from different
+  halves of the items); source fixed effects (stratum means removed before the centroids). Each item sits at one
+  level, so the evaluated rows stay in the fit pool (pipeline.fit_mask_without). The headline metric is bias (the
+  population bias |mean(steered) - b*|); the patch test's sufficiency and its gate (beyond_random) are scored by it,
+  the per-row metric beside it (patching.json sufficiency_row, never gating).
 controls:
   - unsteered rows (lambda 0) and the prompting arm (the same question at the ladder rung mapped to the target bin (the pick's prompt_rungs))
   - affine and curve (the headline, one projection form; curve span = [u, off-line centroid PCs], k frozen by the pick)
   - oracle (the true held-out centroid in the curve's span), oracle_shift (the full-space centroid shift), chord, snap (dev-chosen neighbour), curve_shuffled (negative)
   - random = median of 10 random directions in affine's form, calibrated to the KL budgets and the anchor
-  - edit-scope variant (params.scope, B2) - affine, curve and oracle at layers L..L+4 on the last 3 tokens
+  - edit-scope variant (params.scope) - affine, curve and oracle at layers L..L+4 on the last 3 tokens
   - the patch test - sufficiency (gating) on every eval row - affine + off-line swap vs affine alone, against norm-matched random steps inside and outside the top PCs; floor = half the pooled margin (PROPOSED); necessity (descriptive) on held-out-level test rows, the real target prompts
   - QA top-1 accuracy (100 held-out prompts) and KL on neutral prompts beside the task KL
-  - Spokes-style discreteness on dev rows in the model's dtype (arc-length grid, span form, Hellinger over the readout's labels + other, random-orthogonal control, occupancy; pre-registered "discrete-like" criterion with PROPOSED thresholds (a sensitivity minimum near >= 75% of the interior knots and that share >= 0.5 above the share at knots shifted by half a level (review 6), contrast >= 2 and >= 2x the random control (the median of 4 random-orthogonal directions, their spread reported), occupancy RMS < 0.5 of the knot spacing); reported beside the curve verdicts, never gating)
-  - "sampled check (A7, first-token proxy) - 100 rows x 8 completions of 32 tokens (the measured target's window) under unsteered, prompting, affine and curve at the primary budget, scored as abstentions; calibrated iff, for affine and curve, the sampled rates' reliability (1 - binomial noise variance / their variance over rows) is >= 0.2, r / sqrt(reliability) >= 0.7 (the correlation over its noise ceiling) and |bias| <= the pooled margin, else the sampled rate decides (exp13)"
+  - Spokes-style discreteness on dev rows in the model's dtype (arc-length grid, span form, Hellinger over the readout's labels + other, random-orthogonal control, occupancy; pre-registered "discrete-like" criterion with PROPOSED thresholds (a sensitivity minimum near >= 75% of the interior knots and that share >= 0.5 above the share at knots shifted by half a level, contrast >= 2 and >= 2x the random control (the median of 4 random-orthogonal directions, their spread reported), occupancy RMS < 0.5 of the knot spacing); reported beside the curve verdicts, never gating)
+  - "sampled check (A7, first-token proxy) - 100 rows x 8 completions of 32 tokens (the measured target's window) under unsteered, prompting, affine and curve at the primary damage axis's anchor (collateral where measured; sampled.json records the axis, budget, lambdas and draws; the task axis is not drawn: it would add 2H draws on 1 + 3H, over the +30% cap), scored as abstentions; calibrated iff, for affine and curve, the sampled rates' reliability (1 - binomial noise variance / their variance over rows) is >= 0.2, r / sqrt(reliability) >= 0.7 (the correlation over its noise ceiling) and |bias| <= the pooled margin, else the sampled rate decides (exp13)"
+  - "misaimed (affine aimed at snap's neighbour: exp13's in-rung sensitivity check) and affine_norm (affine, then each row's norm scaled toward the target level's; descriptive)"
+  - "random_pc (params.random_pc_dirs 10): a random direction in the top 8 activation PCs of the training rows, u projected out, on affine's schedule, read at affine's KL budget; exp13 reports it beside random, never gating. The patch test adds an inside_pc8 null (descriptive, not in beyond_random)"
+  - "collateral KL (params.collateral): per-token KL over 16 teacher-forced tokens of each row's unsteered reply on 32 task rows (after the readout), 32 neutral and 32 QA prompts, with the prompting arm's anchor on every damage axis (summary anchor_kl_axes)"
+  - "confidence to refusal cross-talk (descriptive; params.crosstalk): h +- alpha u on 64 borderline refusal prompts, first-token p_refuse only, no completion"
 n:
   test_rows: "from the pick (chosen_layer.json n_eval)"
   lambdas: 10
@@ -38,20 +48,12 @@ layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
   affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported; frozen from steer_confidence_gemma4_31b_it_pick's chosen_layer.json
 pilot_history: []
-deviations:
-  - date: 2026-12-10
-    note: "Review 6 (metric): defaults changed without a spec edit: the headline metric (params.metric null: bias for confidence), the misaimed arm (params.misaimed true, the in-rung sensitivity check) and collateral KL over teacher-forced replies on task, neutral and QA rows (params.collateral)."
-  - date: 2026-12-10
-    note: "Review 7 (method): defaults changed without a spec edit: the fit's level-slope direction (params.direction slope; the median split reported as a cosine), cross-fitted curve knots (curve_fit crossfit), source fixed effects (stratum means removed before the centroids) (fit_fe / fit_nuisance task); the affine_norm arm (params.affine_norm true, descriptive)."
-  - date: 2026-12-10
-    note: "Review 9 (controls), written before any confirmatory number: defaults changed without a spec edit: the random_pc arm (params.random_pc_dirs 10: a random direction in the top 8 activation PCs of the training rows, u projected out, on affine's schedule, read at affine's KL budget; reported by exp13 controls beside random, never gating) and the patch test's inside_pc8 null (descriptive, not in beyond_random); the confidence to refusal cross-talk (params.crosstalk: h +- alpha u on 64 borderline refusal prompts, first-token p_refuse only, no completion; descriptive)."
-  - date: 2026-12-10
-    note: "Review 9 (verdict): defaults changed without a spec edit, written before any confirmatory number: the patch test's sufficiency and its gate (beyond_random) are scored by the headline metric (twin: each patch row against its own twins; bias: the population bias), the old per-row metric reported beside it (patching.json sufficiency_row, never gating); frontier.npz carries each eval row's twin family and, for the budget's k-family, its k-cut siblings read off the harvest (exp13's dial per family); the sampled check reads affine and curve at the primary damage axis's anchor (collateral where measured, was the task axis's) and records the axis, budget, lambdas and draws it read; the task axis is not drawn (it would add 2H draws on 1 + 3H, over a +30% cap), so the sampled draws and their GPU time are unchanged."
+deviations: []
 params:
   stage: confirm
   pick: results/exp12_steer/*_steer_confidence_gemma4_31b_it_pick
   layer: null  # FILL IN from the pick run's chosen_layer.json (checked against it)
-  prompt_rungs: null  # review 6: the pick's (chosen_layer.json prompt_rungs.mapping); a different mapping here is refused
+  prompt_rungs: null  # the pick's (chosen_layer.json prompt_rungs.mapping); a different mapping here is refused
   readout: p_abstain
   target: behaviour
   kl_axis: task
@@ -69,8 +71,8 @@ params:
   scope: {layers: 5, back: 2}
   cluster: template
   strata: meta.source
-  discreteness: {rows: 16, per_step: 4, n_random: 4}  # review 6: the random control is the median of 4 directions
-  # A7: sampled check of the first-token proxy at the primary budget (review 6: 8 replies of the target's own window,
+  discreteness: {rows: 16, per_step: 4, n_random: 4}  # the random control is the median of 4 directions
+  # A7: sampled check of the first-token proxy at the primary damage axis's anchor (8 replies of the target's own window,
   # 32 tokens = the measure run's max_tokens; noise-aware rule, pipeline.sampled_verdict; thresholds PROPOSED)
   sampled: {rows: 100, bs: 32, n: 8, max_new_tokens: 32, temperature: 1.0, target_field: meta.abstain_rate_score, min_r_corrected: 0.7, min_reliability: 0.2}
   smoke_params: {sampled: {rows: 4, n: 2, max_new_tokens: 4}}

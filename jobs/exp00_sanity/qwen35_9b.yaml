@@ -1,5 +1,5 @@
 # exp00 sanity for qwen3.5-9b: iteration model.
-# PARKED (review 3, 5 Dec): only the parked length/ABC rungs use this model; it is in no session of configs/prefetch.txt.
+# PARKED: only the parked length and ABC rungs use this model; configs/prefetch.txt lists it in no download session.
 id: sanity_qwen35_9b
 exp: exp00_sanity
 model: qwen3.5-9b

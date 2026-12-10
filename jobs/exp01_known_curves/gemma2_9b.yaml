@@ -1,5 +1,6 @@
-# The code check against Simplex (review 3, B1 / F2): line position on Gemma-2-9B base with their corpus rules; not a
-# Gate A gate, but its line-position comparison is the positive control budget and lists exp13 read (review 5). Months runs beside it (raw templates; Gemma 2 has no chat role).
+# The code check against Simplex: line position on Gemma-2-9B base with their corpus rules. Not a Gate A gate, but its
+# line-position comparison is the positive control that budget and lists read in exp13 (pipeline.controls_at,
+# source linepos). Months runs beside it (raw templates; Gemma 2 has no chat role).
 id: known_curves_gemma2_9b
 exp: exp01_known_curves
 model: gemma-2-9b
@@ -67,10 +68,10 @@ params:
   cache_dir: data/raw
   layers: all
   workers: 12
-  n_null_sweep: 700  # review 6: >= 700 null draws, so the sweep's 95th percentile is stable
+  n_null_sweep: 700  # >= 700 null draws, so the sweep's 95th percentile is stable
   n_null: 1000
   n_candidates: 6
-  pick_kl: anchor  # review 6: the dev anchor (the prompting arm's KL on dev rows), else 0.2 nats
+  pick_kl: anchor  # the dev anchor (the prompting arm's KL on dev rows), else 0.2 nats
   pick_kl_secondary: 0.05  # the rule re-read at 0.05 nats: reported, never used
   kl_axis: task
   planted: [even, log, arc]
@@ -89,7 +90,7 @@ params:
       readout: p_newline
       behaviour_by: next_len
       split: {every: 3, offset: 1, extrap: null, dev_frac: 0.3, dev_by: template}
-      arms: [affine, curve, oracle]  # the code check: no full arm grid (review 3, F2)
+      arms: [affine, curve, oracle]  # the code check: no full arm grid
       simplex:
         level_key: c
         level_range: [10, 150]

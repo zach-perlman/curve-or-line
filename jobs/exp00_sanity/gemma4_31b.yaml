@@ -1,5 +1,5 @@
 # exp00 sanity for gemma-4-31b: replication model (base).
-# PARKED (review 3, 5 Dec): only the parked length/ABC rungs use this model; it is in no session of configs/prefetch.txt.
+# PARKED: only the parked length and ABC rungs use this model; configs/prefetch.txt lists it in no download session.
 id: sanity_gemma4_31b
 exp: exp00_sanity
 model: gemma-4-31b

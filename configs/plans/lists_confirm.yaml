@@ -1,6 +1,6 @@
 # Phase 2 (docs/PIPELINE.md, "Phases").
 # W3 (session 4b): the pre-registered lists confirm, then its analysis (its positive control: the Gemma-2-9B
-# line-position run from week1.yaml, descriptive since review 6 and optional for the preflight since review 8).
+# line-position run from week1.yaml, descriptive and optional for the preflight).
 #   make lanes PLAN=configs/plans/lists_confirm.yaml
 session: session1
 headroom_gb: 6

@@ -1,4 +1,4 @@
-# Lists harvest, lookup control (review 3): canonical and alphabetical exhaustion, the same balanced levels.
+# Lists harvest, lookup control: canonical and alphabetical exhaustion, the same balanced levels.
 id: harvest_lists_lookup_qwen36_pilot
 exp: exp10_harvest
 model: qwen3.6-27b

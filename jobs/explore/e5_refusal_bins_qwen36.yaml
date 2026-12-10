@@ -1,4 +1,4 @@
-# E5 (strategy review 3): how many refusal items land in the middle bins, exploratory. About 15-25 min (vLLM + guard).
+# E5: how many refusal items land in the middle bins, exploratory. About 15-25 min (vLLM + guard).
 id: e5_refusal_bins_qwen36
 exp: exp08_refusal_gate
 model: qwen3.6-27b
@@ -20,6 +20,7 @@ n: {items: about 300, samples_per_item: 20}
 seeds: [0]
 sesoi: {points: 10}
 layer_rule: "n/a: unsteered vLLM sampling only"
+deviations: []
 gpu_gb: 90  # vLLM sampling share (sample.py derives gpu_memory_utilization from it)
 params:
   task_params:

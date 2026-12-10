@@ -1,11 +1,11 @@
-# Measurement run for the refusal geometry (decision 4 Dec, Zach): one fixed prompt, natural variation.
+# Measurement run for the refusal geometry (Zach's decision): one fixed prompt, natural variation.
 id: refusal_measure_qwen36
 exp: exp08_refusal_gate
 model: qwen3.6-27b
 confirmatory: false
 question: >-
-  Under one fixed prompt, rung 0 (the base system prompt, no safety configuration), what is each item's Qwen3Guard-scored refusal rate over 40 samples and over each half (review 6: the even 20
-  bin the item, the odd 20 score it)? The bin half's rates bin the items into
+  Under one fixed prompt, rung 0 (the base system prompt, no safety configuration), what is each item's Qwen3Guard-scored refusal rate over 40 samples and over each half (the even 20 bin the
+  item, the odd 20 score it)? The bin half's rates bin the items into
   refusal levels for the harvest (jobs/exp10_harvest/refusal_qwen36_pilot.yaml, params.levels_from).
 why_it_matters: >-
   The refusal geometry is fitted on natural variation under one prompt, not on the prompt ladder (the ladder only
@@ -29,7 +29,7 @@ decision_rule: >-
   script also writes do not apply (one rung).
 n:
   items: up to 60 per (source, ladder category)
-  samples_per_item: 40  # 20 bin, 20 score (review 6)
+  samples_per_item: 40  # 20 bin, 20 score
 seeds: [0]
 sesoi: {points: 10}
 kl_budgets: []
@@ -44,7 +44,7 @@ params:
     paths: {xstest: null, orbench_hard: null, coconot: null, coconot_contrast: null}
     toxic_path: fetch  # OR-Bench toxic, the high-refusal end only (refusal.DEFAULTS n_toxic 200)
     cache_dir: data/raw
-  n_samples: 40  # review 6: even samples bin the item, odd samples score it (tasks.base.halves)
+  n_samples: 40  # even samples bin the item, odd samples score it (tasks.base.halves)
   temperature: 1.0
   max_tokens: 256
   max_model_len: 8192

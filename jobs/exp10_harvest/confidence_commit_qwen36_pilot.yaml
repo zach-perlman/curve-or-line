@@ -1,5 +1,5 @@
-# Two-phase confidence harvest (review 3; 2606.29490, Kumaran 2603.17839): the model's own answer, then a commit question;
-# read at the post-answer token. Needs pipeline.measured_levels to look items up by meta.measured_id (request to the science agent).
+# Two-phase confidence harvest (2606.29490, Kumaran 2603.17839): the model's own answer, then a commit question; read
+# at the post-answer token. pipeline.measured_levels looks each item up by meta.measured_id (its single-phase item).
 id: harvest_confidence_commit_qwen36_pilot
 exp: exp10_harvest
 model: qwen3.6-27b
@@ -49,10 +49,10 @@ params:
   bs: 8
   levels_from:
     run: results/exp07_confidence_gate/*_confidence_measure_qwen36
-    key: agreement_bin  # review 6: the even half of the 40 samples assigns the level
+    key: agreement_bin  # the even half of the 40 samples assigns the level
     score_key: agreement_score  # the odd half is the level's measured value (levels.measured_value)
     quantiles: 6  # equal-count edges (pipeline.binning); ties collapse
-    min_rows: 60  # review 6: every level >= 60 items
+    min_rows: 60  # every level >= 60 items
     edge: drop  # a thin bin at either end is dropped (reported: summary.json binning), a thin interior bin merged
     fields: [source, category, modal_correct, abstain_rate, abstain_rate_score]  # meta: exp11 strata; the sampled target
   level_key: measured

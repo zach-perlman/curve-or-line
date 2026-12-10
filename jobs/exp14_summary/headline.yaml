@@ -5,8 +5,8 @@ confirmatory: true
 gpu_gb: 0
 question: >-
   Across every rung (budget, lists, confidence, refusal) and both models (Qwen3.6-27B primary, Gemma-4-31B-it
-  replication; for budgets the model Gate B chose is the reference), which primary comparisons (affine vs curve, pooled over the held-out levels at each rung's anchored
-  budget) survive Holm, and does each rung's headline replicate on Gemma (Gate D)?
+  replication; for budgets the model Gate B chose is the reference), which primary comparisons (affine vs curve, pooled over the held-out levels at each rung's primary
+  budget, the prompting arm's anchor) survive Holm, and does each rung's headline replicate on Gemma (Gate D)?
 why_it_matters: >-
   A claim that lines are or are not enough "for safety-relevant quantities" is a family claim: it needs a correction
   across rungs and models, and a pre-registered replication rule before the write-up claims it for both models.
@@ -21,13 +21,16 @@ decision_rule: >-
   >= -margin): a run's gated pooled "line enough" counts only with p_equiv_holm < 0.05, "curve better" only with
   p_superior_holm < 0.025 and "line better" only with p_line_better_holm < 0.025, else "undetermined (Holm)"; gated,
   invalid and unreached verdicts stay. The line side is "line enough" or "line better", both gated alike (steerability,
-  line hits target, positive control). Gate D per rung, reference = Qwen3.6-27B except for budgets, where it is the
+  line hits the target). A run whose steer run required the sampled check but has no usable one (exp13 summary
+  sampled.missing) is excluded: outside Holm, its rung "inconclusive" in Gate D. A model whose Gate B recommended
+  "none" has no budget run: its budget rung reads "not steerable (Gate B: no readout)", outside Holm, and Gate D for
+  budgets is "inconclusive". Gate D per rung, reference = Qwen3.6-27B except for budgets, where it is the
   model Gate B chose (the earlier branch of exp03's pre-registered order; a tie keeps Qwen3.6-27B): "replicated" iff
   reference and replica are conclusive on the same side after Holm; "not replicated" iff they are conclusive on
   opposite sides or their estimates have opposite signs with both 95% CIs excluding 0; else "inconclusive". The
   write-up claims a rung's headline for both models only if "replicated".
 controls:
-  - every run's own gates (pre-check, in-between, steerability, line hits target, positive control) come first
+  - "every run's own gates come first (unreached, in-between, edit too local, metric blind, steerability, line hits the target; curve better also needs the patch test's sufficiency); the positive control is descriptive in exp13"
 n:
   runs: 8
 seeds: [0]

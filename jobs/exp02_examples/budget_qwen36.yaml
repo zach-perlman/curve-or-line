@@ -28,7 +28,7 @@ decision_rule: >-
   (summary.json readouts / examples.jsonl "malformed"), exp03 waits until the defect is fixed and this page is
   regenerated; otherwise Zach signs the page off in the gate doc.
 controls:
-  - the 20 items are a fixed-seed random draw (numpy seed = seeds[0]) from the full exp03 gate pool, chosen before any result; not picked by outcome
+  - the 20 items are a fixed-seed random draw (numpy seed = seeds[0]) from budget.gate_items with the task_params below (N 3, 6, 9, 12; 20 chains per (N, k); every cue and readout), chosen before any result; not picked by outcome
   - greedy decoding only; the episode tools are the same deterministic local tools exp03 uses
 n: {examples: 20}
 seeds: [0]

@@ -1,5 +1,5 @@
-# E4 (strategy review 3): the headline in miniature. A quick steering sweep on the exploratory budget harvest at its
-# best probe layer: affine vs curve vs 3 random vs prompting, 6 lambdas, held-out r = 2 and 5 (review 6), 150 rows. Exploratory.
+# E4: the headline in miniature. A quick steering sweep on the exploratory budget harvest at its
+# best probe layer: affine vs curve vs 3 random vs prompting, 6 lambdas, held-out r = 2 and 5, 150 rows. Exploratory.
 id: e4_budget_steer_qwen36
 exp: exp12_steer
 model: qwen3.6-27b
@@ -17,6 +17,7 @@ seeds: [0]
 sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2, 0.5]
 layer_rule: the exp11 candidate with the highest dev CV R^2 (params.layer best)
+deviations: []
 params:
   stage: explore
   harvest: runs/explore/exp10_harvest/*_e2_harvest_budget_qwen36
