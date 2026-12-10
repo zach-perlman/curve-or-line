@@ -55,7 +55,7 @@ def test_gemma4_empty_thought_once_whether_or_not_the_template_writes_it(kind):
 
 
 def test_gemma4_template_block_with_trailing_newline_is_not_doubled():
-    """/tmp/review/gemma_thought.py: a template that writes the block plus a newline got a second block appended."""
+    """A template that writes the block plus a newline gets no second block appended."""
     tok = tiny.tokenizer("gemma4_thought")
     tok.chat_template = tok.chat_template.replace("<channel|>{% endif %}", "<channel|>\n{% endif %}")
     text = chat.render(tok, GEMMA4, chat_item(prefill="Answer:"))
@@ -70,8 +70,8 @@ def test_gemma4_template_block_with_trailing_newline_is_not_doubled():
 
 
 def test_gemma4_hub_template_block_only_where_a_model_turn_opens():
-    """Review 5: Gemma 4's real template (fixture excerpt) opens no model turn after a tool result; render appended
-    the block there anyway, so k >= 1 budget rows ended differently from k = 0 rows."""
+    """Gemma 4's real template (fixture excerpt) opens no model turn after a tool result; render adds no block there,
+    else k >= 1 budget rows would end differently from k = 0 rows."""
     tok = tiny.tokenizer("gemma4_hub")
     k0 = Item(id="k0", task="budget", template="t", messages=base_messages()[:2], tools=TOOLS, prefill="")
     text = chat.render(tok, GEMMA4, k0)
@@ -201,7 +201,7 @@ def test_real_base_tokenizers(key):
 @pytest.mark.model
 @pytest.mark.parametrize("key", ["qwen3.6-27b", "gemma-4-31b-it"])
 def test_real_templates_name_the_verify_call(key):
-    """Round 3: p_check reads verify's first own name token after the template's own call prefix (readouts.py)."""
+    """p_check reads verify's first own name token after the template's own call prefix (readouts.py)."""
     from curveline import readouts
     from curveline.tasks import budget
 
@@ -215,8 +215,8 @@ def test_real_templates_name_the_verify_call(key):
 
 
 def test_qwen3_8b_base_reads_raw_text_without_bos():
-    """Review 3: the line-position control is Qwen/Qwen3-8B-Base (Simplex's checkpoint, use_bos false): raw prose in,
-    no template, no BOS."""
+    """The line-position control is Qwen/Qwen3-8B-Base (Simplex's checkpoint, use_bos false): raw prose in, no
+    template, no BOS."""
     spec = MODELS["qwen3-8b-base"]
     tok = tiny.tokenizer("qwen")
     item = Item(id="r", task="linepos", template="t", text="It was a bright cold day\nin April")

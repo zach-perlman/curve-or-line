@@ -233,9 +233,9 @@ def _renderings(seed: int, signal: float) -> tuple[np.ndarray, np.ndarray, np.nd
 
 
 def test_clusters_nested_in_levels_are_resampled_whole():
-    """Audit 4 Dec (months: each (start, offset) problem rendered 8 times): with the problem as the cluster, split
-    halves, bootstrap and label permutations move whole problems, so problem effects are not level structure; a
-    within-problem shuffle (the old auto scheme for multi-row items) would change nothing and miss real structure."""
+    """Months renders each (start, offset) problem 8 times: with the problem as the cluster, split halves, bootstrap
+    and label permutations move whole problems, so problem effects are not level structure; a within-problem shuffle
+    (the 'within_item' scheme) would change nothing and miss real structure."""
     X, lv, prob = _renderings(0, 0.0)
     assert G._design(lv, prob).nested and not G._design(lv, np.arange(len(lv)) % 7).nested
     assert G.analyse(X, lv, np.arange(len(lv)), seed=0, n_null=99, n_boot=20)["p"]["structure"] < 0.05  # renderings
@@ -356,7 +356,7 @@ def test_vectorised_halves_and_noise_coefficients_match_the_scalar_ones(nested: 
 
 
 def test_line_null_is_not_anticonservative_with_three_items_per_level() -> None:
-    """Review 5: with 3 one-row items per level the line-null that reused the observed noise correction called 14% of
-    planted lines curved (nominal 5%); re-estimating the correction in every replicate fixes that."""
+    """With 3 one-row items per level a line-null that reuses the observed noise correction calls 14% of planted
+    lines curved (nominal 5%); the correction is re-estimated in every replicate."""
     curved = [_fast(_data("line", 7, 3, 16.0, 500 + s), s, n_line_null=100).verdict == "curved" for s in range(80)]
     assert np.mean(curved) <= 0.075

@@ -87,7 +87,7 @@ def test_split_levels_extrap_reports_the_end_level_separately():
 @pytest.mark.parametrize("n", range(4, 16))
 @pytest.mark.parametrize("side", ["max", "min"])
 def test_split_levels_extrap_holds_out_only_interior_levels(n, side):
-    """Audit 4 Dec: holding out first and removing the end level after left a held-out level (7 of 0..8) outside the
+    """Holding out first and removing the end level after would leave a held-out level (7 of 0..8) outside the
     training range [0, 6], an extrapolation pooled with the interpolation targets."""
     train, held, ext = split_levels_extrap(range(n), side=side)
     assert all(min(train) < x < max(train) for x in held)

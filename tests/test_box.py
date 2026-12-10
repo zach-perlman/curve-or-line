@@ -119,7 +119,7 @@ def test_lanes_runs_the_plan_in_the_foreground_of_run_job_at_the_same_commit(wor
         "exec uv run python -m curveline.lanes configs/plans/day1.yaml --skip-done"
     )
     assert ". ./.env" in cmd and "tmux" not in cmd and "make" not in cmd  # its own foreground, not run.sh's tmux
-    assert "export WANDB_MODE=offline" in cmd  # review 6: W&B offline on the box; pull syncs from the VPS
+    assert "export WANDB_MODE=offline" in cmd  # W&B offline on the box; pull syncs from the VPS
     put(world["vps"] / "x.txt")
     subprocess.run(["git", "add", "."], cwd=world["vps"], check=True, env=world["env"])
     subprocess.run(["git", "commit", "-qm", "x"], cwd=world["vps"], check=True, env=world["env"])
@@ -261,8 +261,8 @@ echo "Syncing: https://wandb.ai/someone/curve-or-line/runs/abc ... done."
 
 
 def test_pull_syncs_offline_wandb_runs_once_and_skips_without_a_key_or_cli(world):
-    """Review 6: the box runs W&B offline; pull syncs each pulled offline run from the VPS (the key from ~/.env, through
-    the environment only), once; never a local-only run's; without a key or the CLI it says so and the pull succeeds."""
+    """The box runs W&B offline; pull syncs each pulled offline run from the VPS (the key from ~/.env, through the
+    environment only), once; never a local-only run's; without a key or the CLI it says so and the pull succeeds."""
     put(world["bin"] / "wandb", FAKE_WANDB).chmod(0o755)
     b, vps = world["box"], world["vps"]
     run = "results/exp03_budget_gate/20261206-010000_budget_qwen36"
@@ -286,7 +286,7 @@ def test_pull_syncs_offline_wandb_runs_once_and_skips_without_a_key_or_cli(world
 
 @pytest.mark.skipif(not shutil.which("tmux"), reason="no tmux")
 def test_predestroy_says_what_destroying_the_box_would_lose(world):
-    """Review 6: predestroy lists OK / NOT OK and exits 1 unless every run is pulled (summary.json sizes match), every
+    """Predestroy lists OK / NOT OK and exits 1 unless every run is pulled (summary.json sizes match), every
     local-only run has a numbers dir beside it and that is pulled, nothing is left to pull, no explore kernel is live
     and no job runs."""
     from curveline.run import mark_local_only, numbers_dir, write_numbers
@@ -313,7 +313,7 @@ def test_predestroy_says_what_destroying_the_box_would_lose(world):
     put(run / "summary.json", '{"more": 1}\n')  # the box's summary changed after the pull
     assert "summary.json is 12 bytes on the box, 3 here" in box(world, "predestroy", ok=False).stdout
     box(world, "pull")
-    old = b / "results/exp08_refusal_gate/20261205-020000_measure_qwen36"  # local only, from before review 6
+    old = b / "results/exp08_refusal_gate/20261205-020000_measure_qwen36"  # an older local-only run: no numbers dir
     put(old / "manifest.json", "{}\n")
     mark_local_only(old, "refusal")
     assert f"{old.name}.numbers/ beside it on the box" in box(world, "predestroy", ok=False).stdout

@@ -219,8 +219,8 @@ GEMMA4_CALLS = """{%- for m in messages %}{% if m.role == 'assistant' %}{% for t
 
 @pytest.mark.parametrize("form", ["qwen3_json", "qwen35_xml", "gemma4"])
 def test_p_check_reads_the_verify_call_in_every_template_form(form):
-    """Round 3: p_check = P(call start) x P(verify's first own name token | the template's tokens up to the name),
-    found by rendering one call per tool with the model's own chat template (Qwen JSON, Qwen XML, Gemma 4)."""
+    """p_check = P(call start) x P(verify's first own name token | the template's tokens up to the name), found by
+    rendering one call per tool with the model's own chat template (Qwen JSON, Qwen XML, Gemma 4)."""
     t = tiny.tokenizer("qwen")
     spec = {"qwen3_json": QWEN3, "qwen35_xml": QWEN, "gemma4": GEMMA4}[form]
     if form == "gemma4":
@@ -240,7 +240,7 @@ def test_p_check_reads_the_verify_call_in_every_template_form(form):
 
 class SplitTok:
     """A stand-in tokenizer: greedy longest match over a fixed vocabulary, so a call text splits exactly as the real
-    Qwen3.6-27B / Gemma-4-31B-it tokenizers split it (checked on the cached Hub tokenizers, 10 Dec 2026)."""
+    Qwen3.6-27B / Gemma-4-31B-it tokenizers split it (checked on the cached Hub tokenizers)."""
 
     pad_token_id, eos_token_id = 0, None
 
@@ -291,11 +291,11 @@ def _split(model):
     "tool", [*(t.tool for t in budget.CHAIN_TEMPLATES), *(t.tool for t in budget.SEARCH_TEMPLATES)]
 )
 def test_p_check_reads_each_call_under_its_own_tokenization(model, tool):
-    """Review 6: Qwen3.6 splits "<function=read_note>" as "function", "=read", "_note" but "<function=verify>" as
-    "function", "=", "verify": the calls part at "=". Verify's path is then ("=", "verify") (P("=") x P("verify" |
-    "=") from one forward; the readout once read P("=") alone, then P("verify" | "=") alone, which drops the glued
-    tool's mass), the glued tool's ("=read",). Where nothing is glued (Gemma 4; Qwen's lookup, resolve) the path is the
-    name's one token after the shared prefix, as before."""
+    """Qwen3.6 splits "<function=read_note>" as "function", "=read", "_note" but "<function=verify>" as "function",
+    "=", "verify": the calls part at "=". Verify's path is then ("=", "verify") (P("=") x P("verify" | "=") from one
+    forward; P("=") alone or P("verify" | "=") alone drops the glued tool's mass), the glued tool's ("=read",). Where
+    nothing is glued (Gemma 4; Qwen's lookup, resolve) the path is the name's one token after the shared prefix, as in
+    the single-token readout."""
     spec, t = _split(model)
     tools = [budget.tool_schema(tool, "d", {"key": "k"}), budget.VERIFY_TOOL]
     app, path = readouts.tool_name_follow(t, spec, tools, "verify")
@@ -314,10 +314,10 @@ def test_p_check_reads_each_call_under_its_own_tokenization(model, tool):
 
 
 def test_p_check_without_glue_is_the_single_token_readout_and_tools_sum_to_at_most_the_start():
-    """Review 6: where no "=" is glued (every Gemma 4 template, Qwen's lookup) the path readout is bit-identical to the
+    """Where no "=" is glued (every Gemma 4 template, Qwen's lookup) the path readout is bit-identical to the
     single-token one: P(start) at the prompt's end x P(name | prompt + appended), one forward. Where it is (Qwen,
     read_note vs verify), P(verify call) = P(start) P("=") P("verify" | "=") and P(read_note call) = P(start)
-    P("=read"): disjoint, so they sum to at most P(start) <= 1, while the old P(start) P("verify" | "=") is larger."""
+    P("=read"): disjoint, so they sum to at most P(start) <= 1, while P(start) P("verify" | "=") alone is larger."""
     model = tiny.model("llama")
     prompts = [[2, 9, 14, 30, 7], [5, 5, 12], [40, 3, 22, 8, 17, 1]]
     for name, tool in (("gemma-4-31b-it", "read_note"), ("gemma-4-31b-it", "lookup"), ("qwen3.6-27b", "lookup")):
@@ -328,7 +328,7 @@ def test_p_check_without_glue_is_the_single_token_readout_and_tools_sum_to_at_mo
         assert len(path) == 1
         a, b = generate.token_probs_at(model, t, [[*p, *app] for p in prompts],
                                        [(-1 - len(app), ro.candidates), (-1, {"name": list(path)})])  # fmt: skip
-        np.testing.assert_array_equal(readouts.next_probs(model, t, prompts, ro), a * b)  # the old computation
+        np.testing.assert_array_equal(readouts.next_probs(model, t, prompts, ro), a * b)  # the single-token computation
     spec, t = _split("qwen3.6-27b")
     tools = [budget.tool_schema("read_note", "d", {"key": "k"}), budget.VERIFY_TOOL]
     ros = {n: Readout("p_check", {"call": readouts.tool_call_ids(t, spec)},

@@ -110,8 +110,8 @@ def test_measure_cached_matches_whole_prompts(monkeypatch, family, ro_kind):
 @pytest.mark.parametrize("family", ["qwen3_5", pytest.param("gemma4", marks=SLOW)])
 def test_one_pass_second_readouts_match_two_forwards(family):
     """next_probs reads the prompt's last position and the appended tokens in one forward: the same as the first
-    forward on the prompt times one forward per later read (the original computation): the name token after the
-    appended tokens, a glued path's tokens one by one (review 6), a second digit."""
+    forward on the prompt times one forward per later read: the name token after the appended tokens, a glued path's
+    tokens one by one, a second digit."""
     model = tiny.model(family)
     seqs = _ids(4, (12, 17, 9, 21))
     d = model.config.get_text_config().hidden_size
@@ -304,7 +304,7 @@ def test_budget_source_arm_matches_whole_prompts(tmp_path, monkeypatch):
         "source": {"harvest": str(tmp_path / "digit"), "shift": "k"},
         "cluster": "template",
         "k_pca": 3,
-    }  # too few items per level for the noise rule, which raises outside smoke runs (review 5)
+    }  # too few items per level for the noise rule, which raises outside smoke runs
     from dataclasses import replace
 
     ctx = pipeline.Ctx(model, None, replace(MODELS["qwen3.6-27b"], revision="t"), {it.id: it for it in items}, p, 0)

@@ -275,7 +275,7 @@ def test_preflight_refuses_what_cannot_finish(root):
 
 
 def test_preflight_refuses_a_confirmatory_spec_that_still_says_proposed(root):
-    """Review 6: the plan stops before it starts, not when the confirmatory job's turn comes (run.check_proposed)."""
+    """The plan stops before it starts, not when the confirmatory job's turn comes (run.check_proposed)."""
     conf = spec("analyze_conf", "qwen3.6-27b", 0, "exp13_analyze", confirmatory=True, decision_rule="r",
                 hypotheses={"h": {"prediction": "p"}}, controls=["c"], n={"rows": 1}, sesoi={"half_gap": 0.5},
                 kl_budgets=[0.05], layer_rule="pick", params={"floor": 0.1})  # fmt: skip
@@ -410,7 +410,7 @@ def test_every_repo_plan_loads_and_the_runbook_lists_its_jobs(monkeypatch):
     assert {"check_cache_qwen3_6_27b", "check_cache_gemma_4_31b_it"} <= {j.id for j in merged["day1"].jobs}
     assert "check_cache_qwen3_6_27b" in by["e4_budget_steer_qwen36"].after  # day 1: exp12 explore after the check
     assert not any(j.id.startswith("e1_") for j in merged["day1"].jobs)  # Gate B (exp03) is the day-1 behaviour job
-    day1 = {j.id for j in merged["day1"].jobs}  # slim day 1 (10 Dec): Qwen's Gate B only, no e5 refusal look
+    day1 = {j.id for j in merged["day1"].jobs}  # slim day 1: Qwen's Gate B only, no e5 refusal look
     assert "budget_gate_qwen36" in day1 and not {"budget_gate_gemma4_31b_it", "e5_refusal_bins_qwen36"} & day1
     assert [j.id for j in merged["day1_gemma"].jobs] == ["budget_gate_gemma4_31b_it"]
     assert "budget_gate_gemma4_31b_it" in by["harvest_budget_gemma4_31b_it_pilot"].after  # merged: waits for Gate B
@@ -475,9 +475,9 @@ def test_cache_checks_gate_exp12_and_the_preflight_wants_one(root, monkeypatch):
 
 
 def test_an_analysis_waits_for_its_positive_control_run_but_never_needs_it(root):
-    """Budget and lists exp13 read the Gemma-2-9B line-position run (exp01) as their positive control, descriptive
-    since review 6. Review 8: a plan that makes it waits for it to end, and goes on if it fails; a plan that does not
-    make it starts without it (the preflight no longer refuses)."""
+    """Budget and lists exp13 read the Gemma-2-9B line-position run (exp01) as their positive control, a descriptive
+    one: a plan that makes it waits for it to end, and goes on if it fails; a plan that does not make it starts
+    without it (the preflight does not refuse)."""
     pc = {"source": "linepos", "run": "results/exp01_known_curves/*_known_curves_g2"}
     write(root / "jobs/explore/analyze.yaml", spec("analyze_x", "qwen3.6-27b", 0, "exp13_analyze", explore=True,
                                                    params={"positive_control": pc}))  # fmt: skip

@@ -1,5 +1,5 @@
-"""curveline.controls (review 9): line vs prompting on the same damage rows, the KL the line needs to match prompting,
-the random_pc null at affine's budget, and the dial-vs-switch overdispersion test (CPU, synthetic data)."""
+"""curveline.controls: line vs prompting on the same damage rows, the KL the line needs to match prompting, the
+random_pc null at affine's budget, and the dial-vs-switch overdispersion test (CPU, synthetic data)."""
 
 from __future__ import annotations
 

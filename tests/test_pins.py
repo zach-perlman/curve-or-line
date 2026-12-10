@@ -1,5 +1,5 @@
-"""Reproducibility pins (review 6): every model load passes use_kernels=False (transformers >= 5.25 would fetch Hub
-kernels at load time, code no pin covers), and vLLM's venv is installed from a lock of exact versions."""
+"""Reproducibility pins: every model load passes use_kernels=False (transformers >= 5.25 would fetch Hub kernels at load
+time, code no pin covers), and vLLM's venv is installed from a lock of exact versions."""
 
 from __future__ import annotations
 

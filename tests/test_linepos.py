@@ -53,8 +53,8 @@ def test_build_items():
 
 
 def test_reads_do_not_depend_on_what_follows_them():
-    """Audit 4 Dec: a word is read iff it ends in a letter or digit, so the same words are read at every width,
-    whether a newline or a space follows them."""
+    """A word is read iff it ends in a letter or digit, so the same words are read at every width, whether a newline or
+    a space follows them."""
     para = " ".join(LP.paragraphs(LP.strip_gutenberg(FIX.read_text())))
     words = para.split()
     read_words = set()
@@ -74,8 +74,8 @@ def _word_ends(text: str, words: list[str]) -> list[int]:
 
 
 def test_simplex_corpus_rules_skip_three_lines_and_cap_fifty():
-    """Review 3, after Simplex: reads start on line 3 and stop after line 49; widths 40..100 in steps of 1 reach
-    every r in 0..30 with c >= 10."""
+    """As in Simplex: reads start on line 3 and stop after line 49; widths 40..100 in steps of 1 reach every r in 0..30
+    with c >= 10."""
     assert LP.DEFAULTS["widths"] == list(range(40, 101)) and LP.DEFAULTS["min_line"] == 3
     assert all(w - r >= 10 for w in LP.DEFAULTS["widths"] for r in range(31))
     para = " ".join(LP.paragraphs(LP.strip_gutenberg(FIX.read_text())))

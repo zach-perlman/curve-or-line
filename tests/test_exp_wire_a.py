@@ -53,7 +53,7 @@ def test_job_specs_parse_and_name_their_scripts():
         assert path.parent.name == spec.exp and (ROOT / "scripts" / f"{spec.exp}.py").exists()
         assert spec.question and spec.why_it_matters and spec.hypotheses and spec.decision_rule and spec.controls
         assert spec.n and spec.layer_rule
-        if spec.exp == "exp03_budget_gate":  # Gate B's rule approved as written, 10 Dec 2026 (review 9)
+        if spec.exp == "exp03_budget_gate":  # Gate B's rule is approved as written
             assert proposed_keys(path.read_text()) == []
             assert "approved by Zach as written" in spec.deviations[0].note
         else:
@@ -83,8 +83,7 @@ def test_exp00_sanity(job, tmp_path, fake_load):
 
 
 def test_exp00_known_facts_text_matches_the_rule():
-    """Day-1 fixes: the known-facts check passes at >= 6 of 8 (decision_rule), and every exp00 spec's prediction says
-    so too."""
+    """The known-facts check passes at >= 6 of 8 (decision_rule), and every exp00 spec's prediction says so too."""
     for path in sorted((ROOT / "jobs" / "exp00_sanity").glob("*.yaml")):
         spec = load_spec(path)
         found = re.search(r"known_fact_top1\.k >= (\d+)", spec.decision_rule)
@@ -160,8 +159,8 @@ def test_exp03_budget_gate(tmp_path, fake_load):
 
 
 def test_free_episodes_are_exactly_the_specified_n():
-    """Review 6: exp03's free episodes come from gate_items' free block, free_per_N per (free cue, descriptive N); the
-    descriptive block alone had only per_cell_descriptive (10) chains at k = free_k, half of free_per_N (20)."""
+    """The free episodes of exp03 come from gate_items' free block, free_per_N per (free cue, descriptive N); the
+    descriptive block alone has only per_cell_descriptive (10) chains at k = free_k, half of free_per_N (20)."""
     from curveline.tasks import budget
 
     mod = _exp03()
@@ -226,7 +225,7 @@ RUNG2_PATHS = {
 
 @pytest.mark.parametrize("task", ["confidence", "refusal"])
 def test_exp02_rung2_examples_and_the_local_refusal_page(task, tmp_path, fake_load):
-    """Audit A4: raw-example pages for confidence and refusal; the refusal page is local only (never published)."""
+    """Raw-example pages for confidence and refusal; the refusal page is local only (never published)."""
     spec = load_spec(ROOT / "jobs" / "exp02_examples" / f"{task}_qwen36.yaml")
     tp = {
         **spec.params["task_params"],
@@ -242,7 +241,7 @@ def test_exp02_rung2_examples_and_the_local_refusal_page(task, tmp_path, fake_lo
     local = task == "refusal"
     assert s["publish"] is not local and (run_dir / "LOCAL_ONLY.txt").exists() is local
     assert ("LOCAL ONLY" in page) is local
-    nums = tmp_path / f"{spec.id}.numbers"  # review 6: a local page's ids, levels and readouts go beside it
+    nums = tmp_path / f"{spec.id}.numbers"  # a local page's ids, levels and readouts go beside it
     assert nums.exists() is local
     if local:
         rows, kept = io.read_jsonl(run_dir / "examples.jsonl"), io.read_jsonl(nums / "rows.jsonl")
@@ -254,7 +253,7 @@ PARKED = ("exp05_length_gate/", "exp06_abc_gate/", "exp02_examples/length_", "ex
 
 
 def test_parked_rungs_are_marked_and_out_of_the_run_order():
-    """Decision 4 Dec: length (exp05) and ABC (exp06) are parked; their code stays."""
+    """Length (exp05) and ABC (exp06) are parked; their code stays."""
     runbook = (ROOT / "docs" / "RUNBOOK.md").read_text()
     for path in sorted((ROOT / "jobs").rglob("*.yaml")):
         rel = str(path.relative_to(ROOT / "jobs"))
@@ -305,7 +304,7 @@ def turns(N, k, r, f):  # counts its own calls, ignores the budget
 
 
 def test_gate_b_r_coefficient_is_the_fixed_effects_fit():
-    """Review 6: rk_coef's within-template demeaning gives the r and k coefficients of the dummy-variable OLS fit
+    """The within-template demeaning in rk_coef gives the r and k coefficients of the dummy-variable OLS fit
     y ~ r + k + template, per column on its finite rows, and within each template; nan where r and k are collinear."""
     mod = _exp03()
     rng = np.random.default_rng(0)
@@ -327,12 +326,12 @@ def test_gate_b_r_coefficient_is_the_fixed_effects_fit():
 
 
 def test_gate_b_rule_end_to_end_on_synthetic_items():
-    """Day-1 fixes, review 6: on r >= 1, a readout is graded iff the r coefficient of readout ~ r + k + template has a
-    95% CI in the expected direction (up), no adjacent step's CI lies wholly against it, the brackets r3 - r1 and
-    r6 - r4 (around the held-out r = 2 and 5) are in that direction, and its r coefficient beats both controls' (no
-    budget, the stop sentence alone) over the same base transcripts. A clear rise passes; a flat readout fails; a
-    pure turn count (a function of k alone) has a rising raw slope and brackets on N 9..12 but no r coefficient, so
-    it fails (a) as well as (d); a trend the stop sentence alone produces fails (d); a fall fails."""
+    """On r >= 1, a readout is graded iff the r coefficient of readout ~ r + k + template has a 95% CI in the expected
+    direction (up), no adjacent step's CI lies wholly against it, the brackets r3 - r1 and r6 - r4 (around the
+    held-out r = 2 and 5) are in that direction, and its r coefficient beats both controls' (no budget, the stop
+    sentence alone) over the same base transcripts. A clear rise passes; a flat readout fails; a pure turn count (a
+    function of k alone) has a rising raw slope and brackets on N 9..12 but no r coefficient, so it fails (a) as well
+    as (d); a trend the stop sentence alone produces fails (d); a fall fails."""
     mod = _exp03()
     p = {"n_boot": 1000, "heldout_r": [2, 5]}
 
@@ -353,7 +352,7 @@ def test_gate_b_rule_end_to_end_on_synthetic_items():
     f = grade(flat, flat)
     assert not f["graded"] and not f["trend_ok"] and not f["gaps_ok"]
     t = grade(turns, turns)
-    assert t["slope_raw"]["lo"] > 0.07 and t["gaps_ok"] and not t["reversal"]  # the old rule's (a)-(c) passed it
+    assert t["slope_raw"]["lo"] > 0.07 and t["gaps_ok"] and not t["reversal"]  # (a)-(c) on the raw slope pass it
     assert not t["trend_ok"] and abs(t["slope"]["mean"]) < 0.01 and t["slope_k"]["hi"] < -0.07
     assert not any(c["ok"] for c in t["vs_controls"].values()) and not t["graded"]
     stop = grade(rise, flat, f_stop=rise)  # the stop sentence alone makes the same trend
@@ -370,9 +369,9 @@ def test_gate_b_rule_end_to_end_on_synthetic_items():
 
 
 def test_gate_b_reversal_forced_framings_and_the_pick():
-    """Day-1 fixes, review 6: a clear step against the trend fails (b); p_forced is the mean over its three framings
-    and needs every framing's r coefficient in the expected direction AND the pooled one's CI (e); the primary is the
-    graded readout of highest slope / SE, in the pre-registered order stated -> live -> forced choice -> stop."""
+    """A clear step against the trend fails (b); p_forced is the mean over its three framings and needs every
+    framing's r coefficient in the expected direction AND the pooled one's CI (e); the primary is the graded readout
+    of highest slope / SE, in the pre-registered order stated -> live -> forced choice -> stop."""
     mod = _exp03()
     p = {"n_boot": 500, "heldout_r": [2, 5]}
     dip = mod.graded_readouts(_gate_rows(lambda N, k, r, f: 0.1 + 0.08 * r - 0.3 * (r >= 7), lambda *a: 0.5),
@@ -414,11 +413,11 @@ def test_gate_b_reversal_forced_framings_and_the_pick():
 
 
 def test_gate_b_dial_power_preview():
-    """Review 9, descriptive: X (half the behaviour step at held-out r = 2 and 5: 0.5 x slope on a line) over the
-    predicted SE of the dial's per-source-level test at the confirm's planned size (n_eval 300 over the training
-    levels 1, 3, 4, 6, 7: 60 rows per source level; SE = sqrt(2) x the within-template SD at h / sqrt(60)). A steep
-    readout passes; a weak slope (the likeliest uninterpretable outcome) and a flat one are flagged under 2.9; the
-    forced choice averages its framings' noise; the order is by the smaller X / SE; the pick is never changed."""
+    """Descriptive: X (half the behaviour step at held-out r = 2 and 5: 0.5 x slope on a line) over the predicted SE of
+    the dial's per-source-level test at the confirm's planned size (n_eval 300 over the training levels 1, 3, 4, 6, 7:
+    60 rows per source level; SE = sqrt(2) x the within-template SD at h / sqrt(60)). A steep readout passes; a weak
+    slope (the likeliest uninterpretable outcome) and a flat one are flagged under 2.9; the forced choice averages its
+    framings' noise; the order is by the smaller X / SE; the pick is never changed."""
     mod = _exp03()
     p = {"r_range": [1, 8], "heldout_r": [2, 5]}
     assert mod.dial_train_r(p) == [1, 3, 4, 6, 7]

@@ -47,8 +47,8 @@ def test_box_check_passes_when_both_paths_agree():
 
 
 def test_box_check_runs_the_source_token_digits_and_short_rows():
-    """Review 5: the source-token condition (an edit at an earlier token, span 1: suffix from there), a two-digit
-    readout and short rows, each through both paths."""
+    """The source-token condition (an edit at an earlier token, span 1: suffix from there), a two-digit readout and
+    short rows, each through both paths."""
     mod = _script()
     model = tiny.model("qwen3_5")
     rows = _rows()
@@ -64,8 +64,8 @@ def test_box_check_runs_the_source_token_digits_and_short_rows():
 
 
 def test_box_check_fails_on_a_broken_cache(monkeypatch):
-    """Review 5: the no-edit check could not fail (KL 0 by construction on the cached path, means over rows). A cache
-    that holds the wrong prefix for ONE row of twelve passes every per-condition mean gate but fails the per-row clean
+    """The no-edit check alone cannot fail (KL 0 by construction on the cached path, means over rows). A cache that
+    holds the wrong prefix for ONE row of twelve passes every per-condition mean gate but fails the per-row clean
     check. The tiny random model's outputs barely depend on its input (a wrong prefix moves KL by ~1e-4; the two paths
     agree to ~4e-8), so the clean gate is scaled to it here; the box uses CLEAN_KL_MAX = 1e-3."""
     mod = _script()
@@ -90,11 +90,11 @@ def test_box_check_fails_on_a_broken_cache(monkeypatch):
 
 
 def test_box_check_passes_batch_size_rounding_noise(monkeypatch):
-    """Day-1 fixes: bf16 forwards differ by batch shape alone, so the clean gate is calibrated on the whole-prompt
-    path's own floor (batch size 1 vs bs). Rounding noise on every forward's logits (iid, ~1e-5 nats per row, ten
-    times the scaled CLEAN_KL_MAX) fails a fixed gate but passes the calibrated one; the floor, the thresholds used and
-    the worst row are in the report. Review 6: the per-condition mean |dvalue| gate is calibrated too (2 x the floor's
-    mean |dvalue|), and the per-row thresholds take the floor's p95, not its max."""
+    """bf16 forwards differ by batch shape alone, so the clean gate is calibrated on the whole-prompt path's own
+    floor (batch size 1 vs bs). Rounding noise on every forward's logits (iid, ~1e-5 nats per row, ten times the
+    scaled CLEAN_KL_MAX) fails a fixed gate but passes the calibrated one; the floor, the thresholds used and the
+    worst row are in the report. The per-condition mean |dvalue| gate is calibrated too (2 x the floor's mean
+    |dvalue|), and the per-row thresholds take the floor's p95, not its max."""
     mod = _script()
     monkeypatch.setattr(mod, "CLEAN_KL_MAX", 1e-6)
     monkeypatch.setattr(mod, "VALUE_ABS", 1e-9)  # scaled to the tiny model, as CLEAN_KL_MAX: rounding alone exceeds it
@@ -123,9 +123,9 @@ def test_box_check_passes_batch_size_rounding_noise(monkeypatch):
 
 
 def test_one_outlier_floor_row_cannot_loosen_the_thresholds():
-    """Review 6: the floor's per-row thresholds use its p95 over rows (an observed row, numpy's "lower" method), so
-    one row that rounds badly at batch size 1 leaves them where the other rows put them; a 2 x max rule would have let
-    a broken row through."""
+    """The floor's per-row thresholds use its p95 over rows (an observed row, numpy's "lower" method), so one row
+    that rounds badly at batch size 1 leaves them where the other rows put them; a 2 x max rule would let a broken
+    row through."""
     mod = _script()
     kl, dv = np.full(16, 1e-5), np.full(16, 1e-3)
     kl[3], dv[5] = 0.5, 0.4  # one outlier row each

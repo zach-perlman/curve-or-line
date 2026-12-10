@@ -1,6 +1,6 @@
-"""Every Gemma-4-31B-it job spec mirrors its Qwen3.6-27B twin (docs reorganisation, 10 Dec 2026), so a reader can skip
-the Gemma specs: the two parsed YAMLs must be equal once Gemma's names are written as Qwen's (on both sides: some
-prose names both models), apart from the keys in ALLOWED.
+"""Every Gemma-4-31B-it job spec mirrors its Qwen3.6-27B twin, so a reader can skip the Gemma specs: the two parsed
+YAMLs must be equal once Gemma's names are written as Qwen's (on both sides: some prose names both models), apart
+from the keys in ALLOWED.
 YAML comments are not compared (the parser drops them). A new difference fails here until it is listed in ALLOWED
 with its reason; run `pytest -s tests/test_spec_twins.py` to print the list."""
 

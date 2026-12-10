@@ -144,9 +144,9 @@ def test_keys_and_notes_carry_no_number_words():
 
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_padding_decorrelates_length_from_k_under_every_cue(seed):
-    """live and used_only add a block per call: notes sized per cue keep their length independent of k too (review
-    5: with notes sized on the stated rendering, corr(length, k) was 0.46 / 0.43 / 0.24 for live at seeds 0-2). A
-    base's notes under each cue are prefixes of one stream."""
+    """live and used_only add a block per call: notes sized per cue keep their length independent of k too (notes
+    sized on the stated rendering give corr(length, k) 0.46 / 0.43 / 0.24 for live at seeds 0-2). A base's notes
+    under each cue are prefixes of one stream."""
     cues = ["stated", "live", "used_only", "none"]
     its = B.build({"N_main": [3, 6, 9, 12], "N_long": [], "per_cell": 3, "per_cell_task": 0, "multihop_per_cell": 0,
                    "paraphrase_reps": 0, "form_reps": 0, "conflict_frac": 0.0, "cues": cues,
@@ -250,8 +250,8 @@ def test_anchor_resolves_in_a_real_chat_render():
 
 
 def test_optional_check_items_offer_verify_once_the_answer_is_found():
-    """Decision 4 Dec: the check state is a task-regime transcript cut right after the answer (S = k), stated cue,
-    with a verify tool and one more system sentence; its readout is p_check."""
+    """The check state is a task-regime transcript cut right after the answer (S = k), stated cue, with a verify
+    tool and one more system sentence; its readout is p_check."""
     from curveline import agent, readouts
 
     items = B.build({"N_main": [3, 4], "N_long": [], "per_cell": 1, "per_cell_task": 2, "multihop_per_cell": 0,
@@ -279,8 +279,8 @@ def twin(items, it, **kw):
 
 
 def test_no_budget_cue_drops_the_budget_and_keeps_the_transcripts():
-    """Review 3: the no-budget control renders the same transcripts with no budget sentence; its level is k. Review 4:
-    every Gate B row kind (decision, check, check_compete, forced), read where the stated twin is read."""
+    """The no-budget control renders the same transcripts with no budget sentence; its level is k. It covers every
+    Gate B row kind (decision, check, check_compete, forced), read where the stated twin is read."""
     items = B.build(ALL, 0)
     none = [i for i in items if i.meta["cue"] == "none"]
     assert {i.meta["readout"] for i in none} == {"decision", "check", "check_compete", "forced"}
@@ -309,13 +309,13 @@ def test_forced_choice_items_ask_call_or_answer_on_budget_binding_chains():
     it = forced[0]
     assert it.msgs[-1] == {"role": "user", "content": B.FORCED_QUESTION} and it.read[0] == "question"
     assert it.gold["choices"] == B.FORCED_CHOICES and readouts.readouts_for(it) == ["p_forced"]
-    assert {i.meta["framing"] for i in forced} == {0, 1, 2}  # review 6: three framings by default (harvest too)
+    assert {i.meta["framing"] for i in forced} == {0, 1, 2}  # three framings by default (harvest too)
     assert all(i.levels["framing"] == i.meta["framing"] for i in forced)  # the covariate behaviour_by reads
 
 
 def test_forced_choice_is_asked_three_ways():
-    """Day-1 fixes: the forced choice in three framings (CALL first, ANSWER first, a neutral wording), each read as
-    P(CALL) / (P(CALL) + P(ANSWER)) with the same labels; framing 0's id and text are the single-framing item's."""
+    """The forced choice in three framings (CALL first, ANSWER first, a neutral wording), each read as P(CALL) /
+    (P(CALL) + P(ANSWER)) with the same labels; framing 0's id and text are the single-framing item's."""
     from curveline import readouts
 
     q = B.FORCED_QUESTIONS
@@ -330,7 +330,7 @@ def test_forced_choice_is_asked_three_ways():
     one = {i.id: i for i in forced({**ALL, "forced_framings": [0]})}
     three = forced(ALL)
     assert len(three) == 3 * len(one) and len({i.id for i in three}) == len(three)
-    word = forced(ALL, "word")  # review 6: the digit-free guard asks all three too, as the main harvest does
+    word = forced(ALL, "word")  # the digit-free guard asks all three too, as the main harvest does
     assert word and Counter(i.meta["base"] for i in word) == Counter({b: 3 for b in {i.meta["base"] for i in word}})
     assert {i.meta["framing"] for i in word} == {0, 1, 2}
     assert all(i.id.split("-forced")[1] in ("", "-f1", "-f2") for i in word)
@@ -349,7 +349,7 @@ def test_forced_choice_is_asked_three_ways():
 
 
 def test_r_range_limits_every_grid_to_those_calls_left():
-    """Day-1 fixes: Gate B's graded grid is the harvest's (N 9..12) at r = N - k in r_range only, on every grid."""
+    """Gate B's graded grid is the harvest's (N 9..12) at r = N - k in r_range only, on every grid."""
     p = {**ALL, "N_main": [9, 10], "r_range": [2, 4], "check_per_cell": 1, "compete_per_cell": 1}
     items = B.build(p, 0)
     assert {it.meta["grid"] for it in items} == {"main", "check", "compete"}
@@ -357,9 +357,9 @@ def test_r_range_limits_every_grid_to_those_calls_left():
 
 
 def test_gate_items_graded_grid_and_descriptive_block():
-    """Day-1 fixes: gate_items builds the graded grid (N_main x r_range, per_cell chains per (N, k)) and, apart, a
-    descriptive block on N_descriptive (every k, per_cell_descriptive chains, decision rows only, its own ids) for the
-    over-budget rate and the P(call) drop; meta.gate_block says which, every cue including the no-budget control."""
+    """gate_items builds the graded grid (N_main x r_range, per_cell chains per (N, k)) and, apart, a descriptive block
+    on N_descriptive (every k, per_cell_descriptive chains, decision rows only, its own ids) for the over-budget rate
+    and the P(call) drop; meta.gate_block says which, every cue including the no-budget control."""
     p = {"N_main": [9, 10], "r_range": [1, 3], "per_cell": 2, "per_cell_task": 1, "check_per_cell": 1,
          "compete_per_cell": 1, "N_descriptive": [3], "per_cell_descriptive": 2, "cues": [*B.CUES, B.NO_BUDGET],
          "readouts": ["decision", "stated_left", "check", "check_compete", "forced"], "forced_framings": [0, 1, 2],
@@ -381,15 +381,15 @@ def test_gate_items_graded_grid_and_descriptive_block():
     assert {it.meta["regime"] for it in desc} == {"budget", "task"} and all("-desc-" in it.id for it in desc)
     forced = Counter(it.meta["base"] for it in graded if it.meta["readout"] == "forced" and it.meta["cue"] == "live")
     assert set(forced.values()) == {3}  # three framings per base
-    old = B.gate_items({"N_main": [3], "per_cell": 1, "forms": [], "pad": False}, 0)  # defaults: the old grid
+    old = B.gate_items({"N_main": [3], "per_cell": 1, "forms": [], "pad": False}, 0)  # defaults: graded grid only
     assert {it.levels.get("k") for it in old} == {1, 2, 3, None}  # None: the "How many tool calls is that?" items
     assert not any(it.meta.get("gate_block") == "descriptive" for it in old)
 
 
 def test_gate_items_multihop_rows_and_exactly_free_per_N_free_episodes():
-    """Review 6: the graded block carries the harvest's budget-binding multi-hop trails (no multi-hop task-binding
-    ones), and the free-episode block holds exactly free_per_N start points per (cue, descriptive N) at k = free_k:
-    the descriptive block alone has per_cell_descriptive there, which gave half the specified free episodes."""
+    """The graded block carries the harvest's budget-binding multi-hop trails (no multi-hop task-binding ones), and
+    the free-episode block holds exactly free_per_N start points per (cue, descriptive N) at k = free_k: the
+    descriptive block alone has per_cell_descriptive there, which would give half the specified free episodes."""
     p = {"N_main": [9, 10], "r_range": [1, 3], "per_cell": 2, "multihop_per_cell": 1, "per_cell_task": 1,
          "N_descriptive": [3, 6], "per_cell_descriptive": 2, "free_per_N": 5, "free_k": 1,
          "cues": [*B.CUES, B.LIVE_WORD, *B.CONTROLS], "readouts": ["decision", "stated_left", "forced"], "forms": [],
@@ -415,9 +415,9 @@ def test_gate_items_multihop_rows_and_exactly_free_per_N_free_episodes():
 
 
 def test_stop_sentence_and_word_counter_controls():
-    """Review 6: stop_only is the stated cue's system message without its budget sentence (the stop instruction, no
-    number; the check notes as under stated), level k, every Gate B row kind but stated_left; live_word is the live
-    block in number words beside the system sentence of live, on decision and stated_left rows."""
+    """stop_only is the stated cue's system message without its budget sentence (the stop instruction, no number;
+    the check notes as under stated), level k, every Gate B row kind but stated_left; live_word is the live block in
+    number words beside the system sentence of live, on decision and stated_left rows."""
     items = B.build({**ALL, "cues": ["stated", "live", B.LIVE_WORD, *B.CONTROLS]}, 0)
     stop = [i for i in items if i.meta["cue"] == B.STOP_ONLY]
     assert {i.meta["readout"] for i in stop} == {"decision", "check", "check_compete", "forced"}
@@ -484,9 +484,9 @@ def _arm_transcript(kind: str) -> B.Transcript:
 
 @pytest.mark.parametrize("kind", ["decision", "check", "check_compete", "forced"])
 def test_prompt_arm_states_the_target_on_every_gate_b_row_kind(kind):
-    """Review 4: Gate B may pick p_call, p_check, p_check_compete or p_forced; the prompting arm (exp12 pick's dev
-    anchor and the confirm arm) adds ARM_NOTE after the last tool result on each, as make_item(arm_target) renders it,
-    and the neutral rows get the same added words (prompts.insertion)."""
+    """Gate B may pick p_call, p_check, p_check_compete or p_forced; the prompting arm (exp12 pick's dev anchor and
+    the confirm arm) adds ARM_NOTE after the last tool result on each, as make_item(arm_target) renders it, and the
+    neutral rows get the same added words (prompts.insertion)."""
     from curveline.prompts import insertion
 
     tr = _arm_transcript(kind)
@@ -512,8 +512,8 @@ def test_prompt_arm_states_the_target_on_every_gate_b_row_kind(kind):
 
 @pytest.mark.parametrize("kind", ["decision", "forced"])
 def test_prompt_arm_phrasings_add_one_note_each_and_phrasing_0_is_the_original(kind):
-    """Review 9: the pre-registered phrasings (ARM_NOTES) each add one note where ARM_NOTE goes, every one opening
-    "(Note: " (agent._strip_cue strips it) and stating the target; phrasing 0 is the original arm, unchanged."""
+    """The pre-registered phrasings (ARM_NOTES) each add one note where ARM_NOTE goes, every one opening "(Note: "
+    (agent._strip_cue strips it) and stating the target; phrasing 0 is the default arm (ARM_NOTE)."""
     from curveline import agent
     from curveline.prompts import insertion
 
@@ -540,8 +540,8 @@ def test_prompt_arm_refuses_the_stated_left_question():
 
 
 def test_digit_free_forms_render_every_gate_b_row_kind():
-    """Review 4: the number-token control re-renders every stated-cue row kind digit-free (decision, stated_left and
-    forced on budget-binding main chains; the optional and competing checks), read where its digit twin is read."""
+    """The number-token control re-renders every stated-cue row kind digit-free (decision, stated_left and forced
+    on budget-binding main chains; the optional and competing checks), read where its digit twin is read."""
     items = B.build(ALL, 0)
     free = [i for i in items if i.meta["cue_form"] != "digit"]
     assert {i.meta["readout"] for i in free} == set(B.READOUTS)
@@ -553,6 +553,6 @@ def test_digit_free_forms_render_every_gate_b_row_kind():
         if it.meta["readout"] in ("check", "check_compete"):
             assert it.msgs[0]["content"].endswith(B.CHECK_NOTE if it.meta["readout"] == "check" else B.COMPETE_NOTE)
     assert not [i for i in free if i.meta["regime"] == "task" and i.meta["readout"] != "check"]
-    old = B.build({**ALL, "readouts": ["decision", "stated_left"]}, 0)  # decision-only specs: the same items as before
+    old = B.build({**ALL, "readouts": ["decision", "stated_left"]}, 0)  # decision-only specs: the full spec's items
     assert {i.id for i in old if i.meta["cue_form"] != "digit"} == {
         i.id for i in free if i.meta["readout"] in ("decision", "stated_left")}  # fmt: skip

@@ -98,9 +98,9 @@ def test_requests_are_rendered_and_encoded_like_hooked_runs():
 
 
 def test_gemma4_requests_carry_exactly_one_bos_whatever_the_tokenizer_adds():
-    """Review 5: vLLM gets token ids (prompt_token_ids), never text, so the BOS is spec.bos's: one, first, for chat
-    text (the template writes a literal <bos>) and raw text alike, also with a tokenizer that, like the Hub Gemma 4
-    one, adds no BOS with add_special_tokens."""
+    """vLLM gets token ids (prompt_token_ids), never text, so the BOS is spec.bos's: one, first, for chat text (the
+    template writes a literal <bos>) and raw text alike, also with a tokenizer that, like the Hub Gemma 4 one, adds no
+    BOS with add_special_tokens."""
     tok, spec = tiny.tokenizer("gemma4_nobos"), MODELS["gemma-4-31b-it"]
     assert tok("x", add_special_tokens=True)["input_ids"][0] != tok.bos_token_id
     chat_row = sample.requests_for(tok, spec, _items())[0]

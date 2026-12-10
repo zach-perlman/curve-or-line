@@ -1,6 +1,6 @@
-"""Day-1 check helpers (review 6) on tiny random models: the folded-normal arithmetic behind the metric change, the
-KL share at the readout token against a teacher-forced continuation (and the continuation KL itself on both paths),
-the one-position patch sweep and the sampled vs first-token agreement."""
+"""Day-1 check helpers on tiny random models: the folded-normal arithmetic (a large spread hides a line's bias from the
+mean per-row |error|), the KL share at the readout token against a teacher-forced continuation (and the continuation
+KL itself on both paths), the one-position patch sweep and the sampled vs first-token agreement."""
 
 from __future__ import annotations
 
@@ -28,8 +28,8 @@ def _rows(n: int = 8) -> list[Row]:
 
 
 def test_a_large_spread_hides_a_biased_line_from_the_mean_absolute_error():
-    """Review 6's arithmetic: with within-level SD 8X, a line biased by 2X raises the mean per-row |error| by only
-    ~0.2X (folded normal), checked against readouts.target_error on simulated rows."""
+    """With within-level SD 8X, a line biased by 2X raises the mean per-row |error| by only ~0.2X (folded normal),
+    checked against readouts.target_error on simulated rows."""
     X = 1.0
     rise = day1_checks.mean_error_inflation(2 * X, 8 * X)
     assert 0.19 < rise < 0.21
@@ -136,7 +136,7 @@ def test_generate_ids_match_the_decoded_text():
 
 
 def test_massive_activations_flag_a_dimension_hundreds_of_times_the_median():
-    """Review 7 (e): a dimension with |value| ~500x the median at the read token is the top dimension and flags
+    """Check (e): a dimension with |value| ~500x the median at the read token is the top dimension and flags
     "massive"; the reference rows carry the same spike, which spike_whitener counts. A plain layer flags nothing."""
     rng = np.random.default_rng(0)
     plain = rng.normal(size=(200, 64))

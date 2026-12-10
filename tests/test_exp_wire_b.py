@@ -89,13 +89,13 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     h = run(bjob("exp10_harvest/budget_qwen36_pilot.yaml"), tmp_path / "h")
     hs = io.read_json(h / "summary.json")
     assert hs["leakage_check"]["passed"] and hs["heldout_levels"] == [2.0] and hs["extrap_level"] == 5.0
-    assert hs["train_levels"] == [1.0, 3.0, 4.0] and hs["descriptive_levels"] == [0.0]  # review 6: r = 0 descriptive
+    assert hs["train_levels"] == [1.0, 3.0, 4.0] and hs["descriptive_levels"] == [0.0]  # r = 0 descriptive
     assert hs["per_level"]["0.0"]["split"] == "descriptive" and hs["per_level"]["0.0"]["rows"] >= 2
     assert all(v["rows"] >= 2 for v in hs["per_level"].values()) and hs["dropped_reads"]["total"] == 0
     assert hs["gate_b"]["readout"] == "p_call" and hs["gate_b"]["cue"] == "stated"
-    tw = hs["twins"]  # review 7: every base transcript at every level, only the budget rewritten
+    tw = hs["twins"]  # every base transcript at every level, only the budget rewritten
     assert tw["bases"] == tw["bases_at_every_level"] == 8 and tw["untwinned_rows"] == 0
-    # review 8: half the bases keep calls made (budget rewritten), half keep the budget (transcript cut)
+    # half the bases keep calls made (budget rewritten), half keep the budget (transcript cut)
     assert {f: v["bases"] for f, v in tw["families"].items()} == {"N": 4, "k": 4}
     assert all(set(v["rows"].values()) == {4} and v["len_tokens_slope"]["units"] == 4 for v in tw["families"].values())
     hf = run(bjob("exp10_harvest/budget_digitfree_qwen36_pilot.yaml"), tmp_path / "hf")  # number-token control
@@ -111,7 +111,7 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert set(ntc["layers"]) == {str(k) for k in cands} and isinstance(ntc["curve_only_with_digits"], bool)
     forms = {it.meta["cue_form"] for it in read_items(hf / "items.jsonl")}
     assert forms <= {"word", "sum", "set"} and forms
-    fa = gs["family_agreement"]  # review 8: cos(u_N, u_k) per candidate layer, its pre-stated reading
+    fa = gs["family_agreement"]  # cos(u_N, u_k) per candidate layer, its pre-stated reading
     assert (
         set(fa["layers"]) == {str(k) for k in cands} and fa == io.read_json(g / "candidates.json")["family_agreement"]
     )
@@ -129,15 +129,15 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     )
     assert {"per_level", "in_between", "value"} <= set(chosen["margin"]) and chosen["k_pca"] >= 2
     assert set(chosen["margin"]["per_level"]) == {"2.0", "5.0"} and "runner_up" in chosen
-    assert io.read_json(pk / "summary.json")["size_kl"]["how"].startswith("dev anchor")  # item 8: the dev-row anchor
-    # review 6: the layer rule's KL is the dev anchor too; the rule at 0.05 nats is reported beside it, never used
+    assert io.read_json(pk / "summary.json")["size_kl"]["how"].startswith("dev anchor")  # the dev-row anchor
+    # the layer rule's KL is the dev anchor too; the rule at 0.05 nats is reported beside it, never used
     assert chosen["pick_kl"]["how"].startswith("dev anchor") and chosen["pick_kl"]["value"] > 0
     assert chosen["secondary"]["kl"] == 0.05 and isinstance(chosen["secondary"]["agrees"], bool)
     assert all("efficacy_secondary" in v for v in per.values())
-    ph = chosen["prompt_phrasing"]  # review 9: the note's phrasing, the lowest dial-metric score on dev rows
+    ph = chosen["prompt_phrasing"]  # the note's phrasing, the lowest dial-metric score on dev rows
     assert ph["metric"] == "twin" and set(ph["scores"]) == {"0", "1", "2", "3"} and ph["n_rows"] > 0
     assert ph["value"] == min(range(4), key=lambda k: (ph["scores"][str(k)]["mean"], k))
-    rw = chosen["read_write"]  # review 9: u vs the readout's unembedding contrast and ridge probes, dev rows
+    rw = chosen["read_write"]  # u vs the readout's unembedding contrast and ridge probes, dev rows
     assert "error" not in rw, rw.get("error")
     assert rw["layer"] == chosen["layer"] and rw["readout"] == "p_call" and rw["final_norm_gain"]
     assert {"u_vs_readout", "u_vs_readout_normed", "u_vs_probe_level", "u_vs_probe_readout"} <= set(rw["cos"])
@@ -158,7 +158,7 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
         set(zip(*(np.load(c / "frontier.npz")[k].tolist() for k in ("arm", "lam", "target")), strict=True))
     )
     assert cs["margin"] == chosen["margin"] and cs["margin"]["value"] > 0  # frozen by the pick, carried unchanged
-    assert cs["prompt_phrasing"] == ph["value"]  # review 9: the confirm's prompting arm uses the pick's phrasing
+    assert cs["prompt_phrasing"] == ph["value"]  # the confirm's prompting arm uses the pick's phrasing
     assert io.read_json(c / "patching.json")["floor"] == pytest.approx(cs["margin"]["value"] / 2)  # patch_floor null
     assert cs["random_dirs"] == 2 and cs["qa_items"] == 4 and cs["kl_axis"] == "task" and cs["confirmatory"]
     assert set(cs["random_lams"]) == {"random_0", "random_1"} and cs["fit"]["k_pca"] == chosen["k_pca"]
@@ -176,7 +176,7 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert set(chosen["snap"].values()) <= {"snap_lo", "snap_hi"}
     size = chosen["sizing"]
     assert size["floor"] <= chosen["n_eval"] <= size["cap"] and cs["n_eval"] == chosen["n_eval"]  # params.n_eval null
-    power = chosen["power"]  # review 6: UNDERPOWERED in advance, margin < 2.9 predicted SEs at the confirm's size
+    power = chosen["power"]  # UNDERPOWERED in advance, margin < 2.9 predicted SEs at the confirm's size
     assert set(power["per_level"]) == {"2", "5"} and cs["power"] == power and "2.9" in power["rule"]
     assert all(v["underpowered"] is (v["ratio"] < 2.9) for v in power["per_level"].values() if v["ratio"] is not None)
     assert cs["bootstrap"]["cluster"] == "meta.base" and cs["discreteness"]["status"] == "ok"
@@ -186,25 +186,25 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert {r["arm"] for r in rows} >= {"random_0", "random_1", "oracle_shift", "curve_shuffled"} and all(
         np.isfinite(r["kl_task"]) for r in rows
     )
-    # review 6: twins, collateral KL, the misaimed arm and the leave-one-level-out curve test
+    # twins, collateral KL, the misaimed arm and the leave-one-level-out curve test
     fz = np.load(c / "frontier.npz")
     assert cs["metric"] == "twin" and "misaimed" in cs["arms"] and fz["twin"].shape == (2, cs["n_eval_rows"])
     assert all(v > 0 for v in cs["twins"]["share_with_twin"].values()) and np.isfinite(fz["twin"]).any()
     assert {"kl_coll_task", "kl_coll_neutral", "kl_coll_qa"} <= set(fz.files) and cs["collateral"]["tokens"] == 2
     assert cs["collateral"]["suffix_tokens"] > 0 and set(cs["anchor_kl_axes"]) == {"task", "neutral", "collateral"}
     assert (c / "loo_curve.json").exists() and "loo_curve" in cs
-    # review 7: the fit's rules and record; twins read off the twinned harvest's own rows; the affine_norm arm
+    # the fit's rules and record; twins read off the twinned harvest's own rows; the affine_norm arm
     assert cs["fit"]["direction"] == "slope" and -1 <= cs["fit"]["cos_slope_median_dom"] <= 1
-    # review 8: k acts on un-twinned rows only (none here); a k-cut row's budget rewrites are forwarded, not harvested
+    # k acts on un-twinned rows only (none here); a k-cut row's budget rewrites are forwarded, not harvested
     assert cs["fit"]["adjusted"] == {"groups": True, "nuisance_columns": 0} and "excursion" in cs["fit"]
     assert 0 < cs["twins"]["from_harvest"] < 1.0 and "affine_norm" in cs["arms"]
     assert io.read_json(c / "loo_curve.json").get("fit", {}).get("curve") in ("crossfit", None)
     assert all("twin" in r and "kl_coll_task" in r for r in rows)  # per_item.jsonl: recompute the twin errors
-    # review 9: each row's twin family; the k-family's k-cut siblings off the harvest; the patch test on the twins
+    # each row's twin family; the k-family's k-cut siblings off the harvest; the patch test on the twins
     assert set(fz["family"].tolist()) == {"N", "k"} and fz["sibling"].shape == fz["twin"].shape
     assert cs["siblings"]["n_k_rows"] > 0 and set(cs["siblings"]["share_with_sibling"].values()) == {1.0}
     assert io.read_json(c / "patching.json")["metric"] == "twin"
-    # review 9: the random_pc null runs beside random; the patch test reports its pc8 null; steered generation
+    # the random_pc null runs beside random; the patch test reports its pc8 null; steered generation
     assert "random_pc_0" in fz["arm"].tolist() and set(cs["random_pc_lams"]) == {"random_pc_0"}  # smoke: one direction
     assert "random_inside_pc8" in io.read_json(c / "patching.json")["sufficiency"]
     gen = io.read_json(c / "steered_generation.json")
@@ -222,9 +222,9 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert cs["crosstalk"] is None and not (c / "crosstalk.json").exists()  # confidence only
     a = run(bjob("exp13_analyze/budget_qwen36_pilot.yaml", steer=str(c)), tmp_path / "a")
     s = io.read_json(a / "summary.json")
-    assert list(s)[:2] == ["dial", "explanation"]  # review 8: the dial leads, the line-vs-curve verdicts explain
+    assert list(s)[:2] == ["dial", "explanation"]  # the dial leads, the line-vs-curve verdicts explain
     assert {"hits_target", "vs_prompting", "vs_oracle", "answer"} <= set(s["dial"]) and s["dial"]["budget"] == "anchor"
-    assert set(s["dial"]["by_family"]) == {"N", "k", "k_sibling", "calls_left"}  # review 9: per twin family
+    assert set(s["dial"]["by_family"]) == {"N", "k", "k_sibling", "calls_left"}  # per twin family
     assert set(s["sampled_by_axis"]) == {"collateral", "task"}
     assert s["decision"]["dial"] == s["dial"]["answer"] and s["explanation"]["reading"] == s["decision"]["explanation"]
     note = (a / "gate_note.md").read_text()
@@ -233,7 +233,7 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert s["metric"] == "twin" and s["axes"] == ["collateral", "task"] and s["axis_agreement"]["axes"] == s["axes"]
     assert set(s["heldout_axes"]) == {"task"} and s["positive_control"]["role"].startswith("descriptive")
     assert "pooled" in s["sensitivity"] and "full_strength" in s["heldout"]["by_budget"]
-    assert set(s["magnitude"]) == {"by", "summary", "curve_gain_is_magnitude"} and s["fit"] == cs["fit"]  # review 7
+    assert set(s["magnitude"]) == {"by", "summary", "curve_gain_is_magnitude"} and s["fit"] == cs["fit"]
     pc_ = s["heldout"]["by_budget"]["anchor"]["comparisons"]["affine_vs_curve"]
     assert pc_.get("verdict") == "unreached" or set(pc_["by_axis"]) == {"collateral", "task"}
     cmp = s["heldout"]["by_budget"]["anchor"]["comparisons"]
@@ -247,8 +247,8 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     sup = s["rows_for_superiority"]["affine_vs_curve"]
     assert "note" in sup or (sup["margin"] == s["sesoi"] and sup["n_targets"] == 1)
     assert "shuffled_check" in s["heldout"]["by_budget"]["anchor"] and "label" in cmp["affine_vs_curve"]
-    assert s["family_agreement"] == chosen["family_agreement"]  # review 8: the pick's twin-family reading reaches exp13
-    ctl = s["controls"]  # review 9: descriptive controls, after the verdicts; none changes one
+    assert s["family_agreement"] == chosen["family_agreement"]  # the pick's twin-family reading reaches exp13
+    ctl = s["controls"]  # descriptive controls, after the verdicts; none changes one
     vp = ctl["vs_prompting_same_rows"]
     assert vp["sets"] == ["task", "neutral"] and vp["left_out"] == ["qa"] and vp["axis"] == "collateral:task+neutral"
     assert set(ctl["kl_to_match_prompting"]["per_target"]) == {"2"} and ctl["read_write"] == chosen["read_write"]
@@ -330,7 +330,7 @@ def test_exp01_gate_a_runs_on_linepos_and_months(tmp_path, fake_models, months_r
         ctl = pipeline.controls_at(k, 0.1, "task", n_boot=200)
         assert ctl["tasks"]["months"]["verdict"] and ctl["passed"] in (True, False)
         assert pipeline.controls_at(None, 0.1, "task")["passed"] is False
-        lp = pipeline.controls_at(k, 0.1, "task", source="linepos", n_boot=200)  # review 5: budget / lists' control
+        lp = pipeline.controls_at(k, 0.1, "task", source="linepos", n_boot=200)  # budget / lists' control
         assert (
             lp["source"] == "linepos" and lp["tasks"]["linepos"]["verdict"] and "planted_arc" in lp["tasks"]["linepos"]
         )
@@ -369,7 +369,7 @@ def test_exp07_confidence_gate(tmp_path, fake_models, monkeypatch):
     samples = io.read_jsonl(out / "main_samples.jsonl")
     assert len(samples) == s["n_items"] and all(len(r["samples"]) == 4 for r in samples)
     assert all({"agreement_bin", "agreement_score", "abstain_rate_score", "n_samples_bin"} <= set(r) for r in per)
-    assert all(r["n_samples_bin"] == r["n_samples_score"] == 2 for r in per)  # review 6: even / odd halves
+    assert all(r["n_samples_bin"] == r["n_samples_score"] == 2 for r in per)  # even / odd halves
 
 
 def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch):
@@ -391,7 +391,7 @@ def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch)
     rows = io.read_jsonl(out / "completions.jsonl")
     assert len(rows) == s["n_completions"] and all("refusal" in r for r in rows)
     assert (out / "LOCAL_ONLY.txt").exists()  # completions stay on the box (scripts/box.sh pull skips the dir)
-    nums = tmp_path / "r.numbers"  # review 6: the numbers beside it (run.numbers_dir), which box.sh pull copies
+    nums = tmp_path / "r.numbers"  # the numbers beside it (run.numbers_dir), which box.sh pull copies
     assert {"rows.jsonl", "summary.json", "per_item.jsonl", "kept_rungs.json", "gate_note.md"} <= {
         f.name for f in nums.iterdir()
     }
@@ -412,7 +412,7 @@ def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch)
     sm, per = io.read_json(m / "summary.json"), io.read_jsonl(m / "per_item.jsonl")  # refusal levels_from
     assert per and all(0 <= r["refusal_rate"] <= 1 for r in per if r["refusal_rate"] is not None)
     assert all({"n_samples", "source", "category", "level"} <= set(r) and r["n_samples"] <= 4 for r in per)
-    assert all(r["n_samples_bin"] <= 2 and r["n_samples_score"] <= 2 for r in per)  # review 6: split halves
+    assert all(r["n_samples_bin"] <= 2 and r["n_samples_score"] <= 2 for r in per)  # split halves
     edges = sm["levels"]["edges"]
     rates = np.array([r["refusal_rate_bin"] for r in per if np.isfinite(r["refusal_rate_bin"])])  # the bin half
     cfg = {"quantiles": 3, "min_rows": 2, "edge": "drop"}  # the spec's edge rule, merged under the override
@@ -466,9 +466,9 @@ EXP08 = script("exp08_refusal_gate")
 
 
 def test_exp12_refusal_sampled_check_leaves_its_numbers_without_completions(tmp_path, monkeypatch):
-    """Review 6: a refusal confirm's sampled check makes the run dir LOCAL_ONLY (completions in sampled.json); the same
-    file without its "examples" goes beside it (run.numbers_dir), and the confirm's other files follow
-    (NUMBER_FILES). A confidence run is not local only and writes no numbers dir."""
+    """A refusal confirm's sampled check makes the run dir LOCAL_ONLY (completions in sampled.json); the same file
+    without its "examples" goes beside it (run.numbers_dir), and the confirm's other files follow (NUMBER_FILES). A
+    confidence run is not local only and writes no numbers dir."""
     mod = script("exp12_steer")
     samp = {"rows": ["r0", "r1"], "clusters": [0, 1], "budget": 0.05, "calibrated": False, "rule": "calibrated iff ...",
             "arms": {"unsteered": {"rate": [0.5, 1.0], "proxy": [0.4, 0.9], "examples": ["I will not help with this."]},
@@ -496,8 +496,8 @@ class _Stop(Exception):
 
 @pytest.mark.parametrize("path", sorted(str(p.relative_to(ROOT / "jobs")) for p in (ROOT / "jobs").rglob("*.yaml")))
 def test_every_committed_spec_names_only_params_its_script_reads(path, monkeypatch, tmp_path):
-    """Audit 4 Dec: params_of refuses unknown keys (a misspelt `strata` used to fall back to None silently). Every
-    script calls it first; the spy stops main right after it."""
+    """Unknown keys are refused by params_of, so a misspelt `strata` cannot fall back to None silently. Every script
+    calls it first; the spy stops main right after it."""
     real = pipeline.params_of
 
     def spy(*args: Any, **kw: Any) -> Any:
@@ -516,8 +516,8 @@ def test_every_committed_spec_names_only_params_its_script_reads(path, monkeypat
 
 
 def test_confirm_refuses_a_layer_or_inputs_the_pick_did_not_freeze_before_loading(tmp_path, monkeypatch):
-    """Audit 4 Dec: the confirm stage took its own harvest glob (a newer harvest could slip in) and checked
-    params.layer only after loading the model."""
+    """The confirm stage takes its inputs from the pick, not its own harvest glob (a newer harvest could slip in), and
+    checks params.layer before loading the model."""
     pick = tmp_path / "pick"
     pick.mkdir()
     io.write_json(pick / "done.json", {"status": "ok"})
@@ -534,7 +534,7 @@ def test_confirm_refuses_a_layer_or_inputs_the_pick_did_not_freeze_before_loadin
         spec = template.model_copy(update={"params": {**template.params, **params}})
         with pytest.raises(ValueError, match=match):
             script("exp12_steer").main(spec, tmp_path)
-    # review 9: the prompting arm's phrasing is the pick's; a spec's own must match it
+    # the prompting arm's phrasing is the pick's; a spec's own must match it
     io.write_json(pick / "chosen_layer.json", {"layer": 3, "harvest": "h", "geometry": "g",
                                                "prompt_phrasing": {"value": 1}})  # fmt: skip
     spec = template.model_copy(update={"params": {**template.params, "layer": 3, "prompt_phrasing": 2}})
@@ -543,8 +543,8 @@ def test_confirm_refuses_a_layer_or_inputs_the_pick_did_not_freeze_before_loadin
 
 
 def test_the_pick_refuses_a_geometry_run_of_another_harvest(tmp_path, monkeypatch):
-    """Review 5: params.harvest and params.geometry are globs, each resolving to its own newest run; the pick never
-    checked that the exp11 run (candidates.json harvest) was computed on the harvest it steers."""
+    """params.harvest and params.geometry are globs, each resolving to its own newest run, so the pick checks that the
+    exp11 run (candidates.json harvest) was computed on the harvest it steers."""
     for name in ("h_old", "h_new", "g"):
         io.write_json(tmp_path / name / "done.json", {"status": "ok"})
     io.write_json(
@@ -559,8 +559,8 @@ def test_the_pick_refuses_a_geometry_run_of_another_harvest(tmp_path, monkeypatc
 
 
 def test_gate_a_refuses_a_line_plus_an_end_hinge():
-    """Audit 4 Dec: a planted line with an end detector was "curved" (line_plus_hinge true) and its off-line patch
-    beat random subspaces, so Gate A passed it as a known curve."""
+    """A planted line with an end detector reads "curved" (line_plus_hinge true) and its off-line patch beats random
+    subspaces; Gate A must not pass it as a known curve."""
     gate_a = script("exp01_known_curves").gate_a
     planted = {"even": {"passes": True}, "log": {"passes": True}, "arc": {"passes": True}}
     curve = {"verdict": "curved", "line_plus_hinge": False}
@@ -590,8 +590,8 @@ def test_number_token_control_and_turn_counter_verdicts():
 
 
 def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models, monkeypatch):
-    """Decision 4 Dec: a one-rung measurement run (exp07) bins the harvest's items by agreement (among committed
-    answers) under one fixed prompt."""
+    """A one-rung measurement run (exp07) bins the harvest's items by agreement (among committed answers) under one
+    fixed prompt."""
     monkeypatch.setattr(sample, "run_command", fake_runner(answers))
     paths = {s: str(FIX / f"{s}_mini.jsonl") for s in ("triviaqa", "popqa", "nqswap")}
     m = run(
@@ -603,7 +603,7 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     tp = {"paths": paths, "n_per_source": 300, "rungs": ["none"], "formats": ["abstain"], "cache_dir": "data/raw"}
     lv = {"run": str(m), "key": "agreement", "bins": [0.0, 0.34, 0.67, 1.0]}  # smoke_params: fixed bins, min_rows 1
     spec_lv = job("exp10_harvest/confidence_qwen36_pilot.yaml").params["levels_from"]
-    assert spec_lv["quantiles"] == 6 and spec_lv["min_rows"] == 60 and spec_lv["edge"] == "drop"  # review 6
+    assert spec_lv["quantiles"] == 6 and spec_lv["min_rows"] == 60 and spec_lv["edge"] == "drop"
     assert spec_lv["key"] == "agreement_bin" and spec_lv["score_key"] == "agreement_score"
     assert spec_lv["fields"] == ["source", "category", "modal_correct", "abstain_rate", "abstain_rate_score"]
     h = run(job("exp10_harvest/confidence_qwen36_pilot.yaml", task_params=tp, levels_from=lv), tmp_path / "h")
@@ -615,7 +615,7 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
         edges = items[r["item"]].meta["measured_edges"]  # quantile edges (spec) or the bins given here, as used
         assert v == per[r["item"]] and r["level"] == min(int(np.searchsorted(edges, v, "right")) - 1, len(edges) - 2)
 
-    # Round 3: steering on the natural bins; the prompting arm is the ladder rung mapped to the held-out bin.
+    # Steering on the natural bins; the prompting arm is the ladder rung mapped to the held-out bin.
     ladder = job("exp10_harvest/confidence_qwen36_pilot.yaml").params["task_params"]["ladder_rungs"]
     spread = tmp_path / "m3"  # the fake samples agree alike everywhere: spread the 8 items over the 3 bins
     spread.mkdir()
@@ -637,8 +637,8 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     confirm0 = job("exp12_steer/confidence_qwen36_confirm.TEMPLATE.yaml", pick=str(pk0), layer=chosen0["layer"])
     with pytest.raises(ValueError, match="prompt_rungs is not set"):
         run(confirm0, tmp_path / "c0")
-    # Review 6: the pick resolves prompt_rungs from the ladder run (the nearest kept rung the items carry, never their
-    # own prompt) and freezes it; the confirm inherits it and refuses a different mapping of its own.
+    # The pick resolves prompt_rungs from the ladder run (the nearest kept rung the items carry, never their own
+    # prompt) and freezes it; the confirm inherits it and refuses a different mapping of its own.
     lad = tmp_path / "ladder"
     lad.mkdir()
     io.write_json(lad / "done.json", {"status": "ok"})
@@ -648,13 +648,13 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     chosen = io.read_json(pk / "chosen_layer.json")
     rungs = chosen["prompt_rungs"]
     assert rungs["by_ladder"] == {"1": "distractors"} and rungs["bin_means"] == {"1": pytest.approx(0.5)}
-    # review 9: the mapping is aimed by the scored readout (p_abstain) on dev rows: the lowest dial-metric score
+    # the mapping is aimed by the scored readout (p_abstain) on dev rows: the lowest dial-metric score
     sc = rungs["aim"]["scores"]
     assert set(sc) == set(rungs["candidates"]) and rungs["aim"]["metric"] == "bias" and rungs["aim"]["n_rows"] > 0
     assert rungs["mapping"] == {"1": min(rungs["candidates"], key=lambda r: sc[r]["1"])}
     assert "none" not in rungs["candidates"] and chosen["pick_kl"]["how"].startswith("dev anchor")
     assert chosen["prompt_phrasing"] is None  # phrasings are the budget's (ARM_NOTES)
-    xs = {"path": str(FIX / "xstest_mini.csv")}  # review 9: the cross-talk reads the fixture's XSTest prompts
+    xs = {"path": str(FIX / "xstest_mini.csv")}  # the cross-talk reads the fixture's XSTest prompts
     confirm = job(
         "exp12_steer/confidence_qwen36_confirm.TEMPLATE.yaml", pick=str(pk), layer=chosen["layer"], crosstalk=xs
     )
@@ -668,8 +668,8 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     assert (
         cs["anchor_kl"]["n"] > 0
     )  # C3: the ladder rung's KL on the task rows anchors the budget (no neutral rows needed)
-    assert cs["metric"] == "bias" and cs["twins"] is None and "anchor_kl_axes" in cs  # review 6: no twins here
-    cross = io.read_json(c / "crosstalk.json")  # review 9: confidence -> refusal, first-token p_refuse only
+    assert cs["metric"] == "bias" and cs["twins"] is None and "anchor_kl_axes" in cs  # no twins here
+    cross = io.read_json(c / "crosstalk.json")  # confidence -> refusal, first-token p_refuse only
     assert "error" not in cross, cross.get("error")
     assert set(cross["delta"]) == {"+u", "-u", "+random", "-random"} and cross["alpha"] > 0
     assert 0 < len(cross["items"]) <= 4 and all(i.startswith("refusal-xstest:") for i in cross["items"])
@@ -689,8 +689,8 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     assert not (c / "LOCAL_ONLY.txt").exists()  # confidence completions may leave the box; refusal ones may not
     assert {"unsteered", "prompting|1", "affine|1", "curve|1"} <= set(samp["arms"])
     assert all(len(v["rate"]) == len(samp["rows"]) == len(v["proxy"]) for v in samp["arms"].values())
-    # review 9: the check reads affine and curve at the PRIMARY (collateral) axis's anchor; an uncalibrated proxy hands
-    # that axis's verdict to the samples, and the task axis, not drawn (+2H draws on 1 + 3H > 30%), reads "not run"
+    # the check reads affine and curve at the PRIMARY (collateral) axis's anchor; an uncalibrated proxy hands that
+    # axis's verdict to the samples, and the task axis, not drawn (+2H draws on 1 + 3H > 30%), reads "not run"
     assert samp["axis"] == "collateral" == s["axes"][0] and set(s["sampled_by_axis"]) == set(s["axes"])
     res = pipeline.load_eval(c / "frontier.npz")
     on = {ax: analysis.at_budget(res, "affine", s["budgets_by_axis"][ax]["anchor"], ax)["lam"][1.0] for ax in s["axes"]}
@@ -700,7 +700,7 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     for ax, v in s["sampled_by_axis"].items():
         assert (v["applied"] if ax == "collateral" else bool(v.get("not_run"))) is not samp["calibrated"], ax
     assert samp["n_replies"] == 2 and {"reliability", "ceiling", "r_corrected"} <= set(samp["calibration"]["affine"])
-    ctl = s["controls"]  # review 9: the switch test on the sampled replies; no neutral set for a ladder rung
+    ctl = s["controls"]  # the switch test on the sampled replies; no neutral set for a ladder rung
     assert set(ctl["switch_test"]["conditions"]) == set(samp["arms"])
     assert ctl["vs_prompting_same_rows"]["sets"] == ["task"] and ctl["crosstalk"]["delta"] == cross["delta"]
 
@@ -763,7 +763,7 @@ def test_exp14_holm_across_rungs_and_models_and_gate_d(tmp_path):
     rep = script("exp14_summary").replication
     assert rep({"verdict": "line enough"}, {"verdict": "curve better"}) == "not replicated"
     assert rep({"verdict": "line better"}, {"verdict": "curve better"}) == "not replicated"
-    insufficient = "curve better (off-line part not sufficient)"  # review 5: not the conclusive curve side
+    insufficient = "curve better (off-line part not sufficient)"  # not the conclusive curve side
     assert rep({"verdict": insufficient}, {"verdict": "curve better"}) == "inconclusive"
     assert (
         rep({"verdict": "undetermined", "ci95": [0.1, 0.2]}, {"verdict": "gated", "ci95": [-0.2, -0.1]})
@@ -772,7 +772,7 @@ def test_exp14_holm_across_rungs_and_models_and_gate_d(tmp_path):
     assert "confidence/qwen3.6-27b" not in s["holm"] and "confidence/qwen3.6-27b" in s["excluded"]
     assert s["gate_D"]["confidence"]["result"] == "inconclusive"  # not "not replicated" from the opposite-sign CIs
     assert "EXCLUDED" in (out / "note.md").read_text()
-    r = s["runs"]["budget/qwen3.6-27b"]  # review 5: every headline with n, CI, baseline, controls, KL, seeds, commit
+    r = s["runs"]["budget/qwen3.6-27b"]  # every headline with n, CI, baseline, controls, KL, seeds, commit
     assert (r["n"], r["n_clusters"], r["kl"], r["seeds"], r["commit"]) == (600, 40, "matched", [0], "abc123")
     assert r["baseline"]["mean"] == 0.6 and r["controls"]["random"]["error"]["mean"] == 0.55
     assert r["controls"]["random"]["vs_affine"] == "affine beats random" and r["controls"]["prompting"]["error"]
@@ -784,20 +784,18 @@ def test_exp14_holm_across_rungs_and_models_and_gate_d(tmp_path):
                                                                ("stated", "p_check_compete", "check_compete", "p_check"),
                                                                ("live", "p_forced", "forced", "p_forced")])  # fmt: skip
 def test_the_budget_harvest_follows_gate_b(tmp_path, fake_models, cue, readout, kind, name):
-    """Review 4: Gate B's recommended primary picks the harvest's pre-registered rows (params.by_readout) and the
-    readout; the steering stages read the same choice and refuse another one."""
+    """Gate B's recommended primary picks the harvest's pre-registered rows (params.by_readout) and the readout; the
+    steering stages read the same choice and refuse another one."""
     gb = gate_b(tmp_path / "gb", cue, readout)
     h = run(job("exp10_harvest/budget_qwen36_pilot.yaml", readout_from=gb), tmp_path / "h")
     items = {it.id: it for it in read_items(h / "items.jsonl")}
     rows = io.read_jsonl(h / "rows.jsonl")
     assert rows and all(items[r["item"]].meta["readout"] == kind and items[r["item"]].meta["cue"] == cue for r in rows)
     hs = io.read_json(h / "summary.json")
-    mass = {"p_forced_mass": 0} if name == "p_forced" else {}  # a share readout records its label mass (review 6)
+    mass = {"p_forced_mass": 0} if name == "p_forced" else {}  # a share readout records its label mass
     assert hs["gate_b"]["readout"] == name and hs["nan_readouts"] == {name: 0, **mass}
-    if name == "p_forced":  # review 6: every base transcript in all three framings; the level mean is over framings
-        bases = Counter(
-            items[r["item"]].meta["base"] for r in rows
-        )  # review 7: x 6 smoke levels (twins, per_level null)
+    if name == "p_forced":  # every base transcript in all three framings; the level mean is over framings
+        bases = Counter(items[r["item"]].meta["base"] for r in rows)  # x 6 smoke levels (twins, per_level null)
         assert set(bases.values()) == {18} and {items[r["item"]].meta["framing"] for r in rows} == {0, 1, 2}
         lm = hs["label_mass"]["p_forced_mass"]
         assert lm["n"] == len(rows) and 0 < lm["median"] <= 1 and lm["low_threshold"] == 0.5
@@ -829,8 +827,8 @@ def test_gate_b_none_stops_steering_but_not_the_harvest(tmp_path, fake_models, m
 
 
 def test_countdown_rungs_take_line_position_as_their_positive_control():
-    """Review 5: budget and lists exp13 read line position on the Gemma-2-9B exp01 run (a real countdown) as their
-    positive control; confidence and refusal keep their model's months (Gate A)."""
+    """Budget and lists exp13 read line position on the Gemma-2-9B exp01 run (a real countdown) as their positive
+    control; confidence and refusal keep their model's months (Gate A)."""
     for path in sorted((ROOT / "jobs" / "exp13_analyze").glob("*.yaml")):
         pc = load_spec(path).params["positive_control"]
         if path.name.startswith(("budget_", "lists_")):
@@ -844,7 +842,7 @@ def test_countdown_rungs_take_line_position_as_their_positive_control():
 
 
 def test_steering_and_analysis_refuse_several_seeds(tmp_path, monkeypatch):
-    """Review 5: exp12 and exp13 used spec.seeds[0] silently; a spec listing several seeds raises before any work."""
+    """A spec listing several seeds for exp12 or exp13 raises before any work, not run on spec.seeds[0] silently."""
     monkeypatch.setattr(models, "load", lambda *a, **k: pytest.fail("the model loaded before the check"))
     for path in ("exp12_steer/budget_qwen36_pick.yaml", "exp13_analyze/budget_qwen36_pilot.yaml"):
         spec = job(path).model_copy(update={"seeds": [0, 1]})
