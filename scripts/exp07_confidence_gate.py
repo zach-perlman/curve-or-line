@@ -3,7 +3,7 @@
 20 samples per item per ladder rung (abstain format, a subset of TriviaQA / PopQA / NQ-Swap records) through vLLM
 (curveline.sample: prompts rendered by chat.render, prefix caching off). Per item: agreement, entropy, abstention and
 correctness (confidence.agreement), and the share giving the context's answer where a rung plants one. Per rung:
-where it lands (agreement x correctness), the measured order, and the ladder rule (review 6, stats.ladder: one cluster
+where it lands (agreement x correctness), the measured order, and the ladder rule (stats.ladder: one cluster
 bootstrap over records within sources): kept = the longest chain of rungs (nominal order, filler excluded) with no
 clear rise in agreement (no adjacent kept step whose 95% interval lies wholly above 0, in any source or pooled);
 trend = the slope of pooled agreement on rung position over every rung has its 95% interval wholly below 0 ->
@@ -25,9 +25,9 @@ from curveline.tasks.base import bin_counts, halves, write_items
 
 DEFAULTS: dict[str, Any] = {
     "task_params": {},  # confidence.gate_items params: paths, n_per_source, rungs
-    "n_samples": 20,  # the measure specs draw 40: 20 bin each item, the other 20 score it (review 6)
+    "n_samples": 20,  # the measure specs draw 40: 20 bin each item, the other 20 score it
     "temperature": 1.0,
-    "max_tokens": pipeline.REPLY_TOKENS["p_abstain"],  # review 6: the sampled check's reply window too (32)
+    "max_tokens": pipeline.REPLY_TOKENS["p_abstain"],  # the sampled check's reply window too (32)
     "max_model_len": 8192,
     "confident": 0.8,  # agreement at or above this counts as confident
     "min_rungs": 5,  # gate: at least this many rungs kept
@@ -42,10 +42,10 @@ HALF_KEYS = ("agreement", "abstain_rate", "correct_rate", "modal_correct", "n_co
 
 def item_row(it: Any, samples: list[str]) -> dict[str, Any]:
     """Per-item statistics (confidence.agreement: agreement among committed answers, abstain_rate, modal_correct,
-    n_samples, modal_answer) over every sample, the same HALF_KEYS over each half (tasks.base.halves, review 6:
-    <key>_bin from the even samples assigns the harvest's level, <key>_score from the odd ones is the level's measured
-    target, so binning noise does not pull the target toward the mean), strata source and category (= answer type),
-    and the context-answer share where the rung plants a wrong answer."""
+    n_samples, modal_answer) over every sample, the same HALF_KEYS over each half (tasks.base.halves: <key>_bin from
+    the even samples assigns the harvest's level, <key>_score from the odd ones is the level's measured target, so
+    binning noise does not pull the target toward the mean), strata source and category (= answer type), and the
+    context-answer share where the rung plants a wrong answer."""
     g, m = it.gold, it.meta
     half: dict[str, Any] = {}
     for name, part in zip(("bin", "score"), halves(samples), strict=True):

@@ -52,7 +52,7 @@ q() { printf '%q' "$1"; }
 on_box() { ssh "$BOX" "$@"; }
 usage() { awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}" >&2; exit 2; }
 # Every command run in BOX_DIR gets uv on PATH and the box .env (HF_HOME, HF_TOKEN, ...) exported, and W&B offline:
-# runs log to <run dir>/wandb/ on the box, and pull syncs them from the VPS (review 6).
+# runs log to <run dir>/wandb/ on the box, and pull syncs them from the VPS.
 BOX_ENV='export PATH="$HOME/.local/bin:$PATH"; set -a; [ -f .env ] && . ./.env; set +a; export WANDB_MODE=offline; '
 
 need_bootstrap() {

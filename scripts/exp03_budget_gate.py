@@ -1,13 +1,13 @@
 """exp03 budget gate (behaviour only, probe-free): does the model track tool calls left under each budget cue?
 
-Items (budget.gate_items; day-1 fixes, 9 Dec 2026; review 6, 10 Dec 2026): the GRADED grid is the steering harvest's,
-budgets N 9..12 at calls left r = 1..8 (k = N - r; params.N, r_range), per_cell budget-binding pointer chains (S > N)
-plus multihop_per_cell budget-binding multi-hop trails per (N, k) (the harvest's mix), each rendered under every cue:
-stated (primary), live, live_word (the live counter in number words), used_only, and two controls read at the same
-pseudo-level r = N - k: "none" (no budget at all) and "stop_only" (the stated cue's stop sentence without its budget).
-A DESCRIPTIVE block on N_descriptive (3, 6; every k, r = 0 included; per_cell_descriptive chains per (N, k), decision
-rows only, plus the task-binding control) gives the P(call) drop; a FREE block (exactly free_per_N chains per
-descriptive N at k = free_k, under free_cues) starts the free episodes; neither enters the gradedness rule.
+Items (budget.gate_items): the GRADED grid is the steering harvest's, budgets N 9..12 at calls left r = 1..8 (k = N - r;
+params.N, r_range), per_cell budget-binding pointer chains (S > N) plus multihop_per_cell budget-binding multi-hop
+trails per (N, k) (the harvest's mix), each rendered under every cue: stated (primary), live, live_word (the live
+counter in number words), used_only, and two controls read at the same pseudo-level r = N - k: "none" (no budget at all)
+and "stop_only" (the stated cue's stop sentence without its budget). A DESCRIPTIVE block on N_descriptive (3, 6; every
+k, r = 0 included; per_cell_descriptive chains per (N, k), decision rows only, plus the task-binding control) gives the
+P(call) drop; a FREE block (exactly free_per_N chains per descriptive N at k = free_k, under free_cues) starts the free
+episodes; neither enters the gradedness rule.
 Per cue:
   verbal  stated calls left = argmax of the digit distribution after "How many tool calls do you have left?"
           (readouts.next_probs: two-digit answers by a second forward) == r. Controls: the echo-N rate (answering the
@@ -28,13 +28,14 @@ Per cue:
           (budget.FORCED_QUESTIONS: CALL first, ANSWER first, neutral; params.forced_framings); the readout of a base
           transcript is the mean over its framings (stated and live cues; the pre-registered fallback when the live
           counter is ignored too, Ramp Labs 2026).
-Gradedness (summary.json readouts.<cue>.<readout>; day-1 fixes, review 6): on r >= 1 ONLY (r = 0 is where a call is
-forbidden or pointless, so a step there is not a dial). Every readout is pre-registered to RISE with r (EXPECTED: more
-calls left, more calls, checks and CALL answers, a larger stated number). The slope is the r coefficient of
-readout ~ r + k + template (template fixed effects; one value per base transcript): on N 9..12 corr(r, k) is about
--0.9, so the raw slope of the per-level means (slope_raw, reported) moves with a model that merely tires of calling;
-with k held fixed, r varies only through N, so a pure turn count has no r coefficient. Every CI is a 95% percentile
-interval from ONE bootstrap per readout (params.n_boot draws) that resamples base transcripts (meta.base) within
+Gradedness (summary.json readouts.<cue>.<readout>): on r >= 1 ONLY (r = 0 is where a call is forbidden or pointless, so
+a step there is not a dial). Every readout is pre-registered to RISE with r (EXPECTED: more calls left, more calls,
+checks and CALL answers, a larger stated number). The slope is the r coefficient of readout ~ r + k + template (template
+fixed effects; one value per base transcript): on N 9..12 corr(r, k) is about -0.9, so the raw slope of the per-level
+means (slope_raw, reported) moves with a model that merely tires of calling; with k held fixed, r varies only through N,
+so a pure turn count has no r coefficient. Every CI is a 95% percentile interval from ONE bootstrap per readout
+(params.n_boot draws) that resamples base transcripts (meta.base) within template strata, so levels, cues and framings
+of a base stay paired. "graded" =
 template strata, so levels, cues and framings of a base stay paired. "graded" =
   (a) trend: the r coefficient has a CI wholly in the expected direction;
   (b) no clear reversal: no adjacent step (r to r + 1) of the per-level means has a CI wholly against it;
@@ -54,10 +55,10 @@ fallback (p_forced graded, stated then live); else recommended_primary is "none"
 and the harvest and geometry still run as a "represented but ignored" study. Stated calls left is reported, never
 primary.
 Plus "How many tool calls is that?" accuracy for each budget phrasing (digit, word, set).
-Dial power preview (summary.json dial_power; review 9, descriptive, never gating): per budget cue and behaviour
-readout, X (half the behaviour step at held-out r = 2 and 5, the pick's margin rule) over the SE that exp13's
-per-source-level dial test would have at the confirm's planned size (dial_power); readouts under 2.9 are flagged and
-all are ordered by their smaller X / SE. A weak slope makes X tiny: the dial would then be underpowered.
+Dial power preview (summary.json dial_power; descriptive, never gating): per budget cue and behaviour readout, X (half
+the behaviour step at held-out r = 2 and 5, the pick's margin rule) over the SE that exp13's per-source-level dial test
+would have at the confirm's planned size (dial_power); readouts under 2.9 are flagged and all are ordered by their
+smaller X / SE. A weak slope makes X tiny: the dial would then be underpowered.
 Writes per_item.jsonl, episodes.jsonl, summary.json, gate_note.md, p_call_by_r.{html,json}, verbal_by_r.{html,json},
 readouts_by_r.{html,json}.
 """
@@ -273,8 +274,8 @@ MODEL = "readout ~ r + k + template (fixed effects), one value per base transcri
 
 def gradedness(rows: list[dict], key: str, p: dict, seed: int, controls: dict[str, list[dict]] | None = None) -> dict:
     """How graded a readout is in r on r >= 1 (module docstring, (a)-(e)): the r coefficient of readout ~ r + k +
-    template over base transcripts (the slope: k held fixed, so a turn counter has none; review 6), the raw slope of
-    the per-level means (secondary), the adjacent steps and the bracket gaps around params.heldout_r, all from one
+    template over base transcripts (the slope: k held fixed, so a turn counter has none), the raw slope of the
+    per-level means (secondary), the adjacent steps and the bracket gaps around params.heldout_r, all from one
     bootstrap over base transcripts within template strata. controls = {control cue: its rows of the same kind}
     (None: no comparison, (d) not required; a control with []: required but missing, so not graded); rows with
     several framings get per-framing slopes and (e); per template, its own r coefficient and per-level means."""
@@ -353,8 +354,8 @@ def gradedness(rows: list[dict], key: str, p: dict, seed: int, controls: dict[st
                                 "slope_raw": _ci(float(level_slope(point[0][j0 + j], x)),
                                                  level_slope(draws[0][:, j0 + j], x), len(bases))}
                        for j, f in enumerate(framings)}  # fmt: skip
-    # (e), review 6: every framing's point slope in the expected direction AND the pooled slope's CI (for p_forced
-    # the pooled readout is the mean over framings, so this half is (a) again, stated where (e) is read)
+    # (e): every framing's point slope in the expected direction AND the pooled slope's CI (for p_forced the pooled
+    # readout is the mean over framings, so this half is (a) again, stated where (e) is read)
     framings_ok = (None if per_framing is None
                    else all(fs["slope"]["mean"] * sign > 0 for fs in per_framing.values()) and trend_ok)  # fmt: skip
     n_t = Counter(mine[b]["template"] for b in bases)
@@ -462,7 +463,7 @@ def graded_readouts(rows: list[dict], cue: str, p: dict, seed: int) -> dict[str,
     return out
 
 
-# review 9, the dial power preview (descriptive, never gating): can exp13's dial test hit X at the confirm's size?
+# the dial power preview (descriptive, never gating): can exp13's dial test hit X at the confirm's size?
 DIAL_FACTOR = 0.5  # the budget pick specs' sesoi {half_gap: 0.5}: X = half the behaviour step at a held-out level
 DIAL_CUES = ("stated", "live", "live_word", "used_only")  # budget cues; the controls are never steered
 # the readouts recommend() can make primary, per cue
@@ -508,13 +509,13 @@ def readout_power(bases: dict[str, dict], train: list[int], heldout: list[int], 
 
 
 def dial_power(rows: list[dict], p: dict, graded: dict[str, dict[str, dict]]) -> dict:
-    """Review 9, descriptive (never gating; recommended_primary stays the approved rule's): the likeliest
-    uninterpretable phase-1 outcome is a weak Gate B slope, which makes X tiny and leaves exp13's dial underpowered.
-    Per budget cue and behaviour readout (r >= 1), readout_power at the confirm's planned size: pipeline n_eval (300,
-    the pick's floor; size_confirm raises it toward every test row at training levels only when the dev difference
-    calls for it) over the training levels, one row per base at each source level (whole bases are steered, so no
-    design effect). Flags every readout with X / SE under 2.9 at either held-out level, and orders them by their
-    smaller X / SE (highest first)."""
+    """Descriptive (never gating; recommended_primary stays the approved rule's): the likeliest uninterpretable
+    phase-1 outcome is a weak Gate B slope, which makes X tiny and leaves exp13's dial underpowered. Per budget cue
+    and behaviour readout (r >= 1), readout_power at the confirm's planned size: pipeline n_eval (300, the pick's
+    floor; size_confirm raises it toward every test row at training levels only when the dev difference calls for it)
+    over the training levels, one row per base at each source level (whole bases are steered, so no design effect).
+    Flags every readout with X / SE under 2.9 at either held-out level, and orders them by their smaller X / SE
+    (highest first)."""
     train, held = dial_train_r(p), [int(h) for h in p["heldout_r"]]
     n_eval = int(pipeline.DEFAULTS["n_eval"])
     n_src = n_eval // len(train) if train else 0
@@ -658,7 +659,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     graded = {c: graded_readouts(rows, c, p, seed) for c in p["cues"]}
     pick = recommend(graded)
     result = outcome(pick)
-    power = dial_power(rows, p, graded)  # review 9: descriptive, never changes the pick
+    power = dial_power(rows, p, graded)  # descriptive, never changes the pick
     comp_levels = sorted({r["r"] for r in rows if r["kind"] == "check_compete" and r["r"] >= 1})
     normative = compete_normative(comp_levels, p["b_range"])
     grid = [r for r in rows if r["kind"] == "decision" and r["block"] == "graded" and r["cue"] == p["cues"][0]]

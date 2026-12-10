@@ -1,7 +1,7 @@
 """exp11: generic geometry by layer (CPU). Is the level code curved, and at which layers is it readable?
 
 Reads an exp10 harvest (params.harvest: a run dir or a glob; the newest finished match is used and recorded), without
-its descriptive-level rows (split.descriptive: budget r = 0, a stop switch rather than a dial point; review 6).
+its descriptive-level rows (split.descriptive: budget r = 0, a stop switch rather than a dial point).
 geometry.analyse at every harvested layer with reduced nulls (params n_null_sweep / n_boot_sweep), whitened with the
 neutral reference reads; dev-split CV R^2 of a linear readout of the level (training levels, dev items) per layer;
 candidate layers = the params.n_candidates best by that R^2, re-analysed with full nulls (n_null / n_boot_geometry)
@@ -11,16 +11,16 @@ names the discoveries (the smallest attainable p is 1 / (n_null_sweep + 1)); the
 
 Controls on other harvests, analysed at THIS run's candidate layers with full nulls (summary.json):
 - params.number_control (a digit-free budget harvest, jobs/exp10_harvest/budget_digitfree_*): number_token_control
-  {layers: {L: verdict and kappa with digits / without}, curve_only_with_digits} (decision 4 Dec, Zach).
-- params.turn_counter (the no-budget harvest; review 9: the main harvest's k-cut transcripts without a budget, at the
+  {layers: {L: verdict and kappa with digits / without}, curve_only_with_digits}.
+- params.turn_counter (the no-budget harvest: the main harvest's k-cut transcripts without a budget, at the
   pseudo-level r = N - k, so within a base only calls made move): turn_counter {layers: {L: verdicts and kappas},
   flag}; flag = at some candidate layer both are "curved" and the no-budget kappa reaches this run's kappa CI: the
   curve may count tool turns rather than calls left.
-Both budget guards are twinned like the main harvest (review 9), so neither needs calls made k as a nuisance.
+Both budget guards are twinned like the main harvest, so neither needs calls made k as a nuisance.
 - Under Gate B (params.readout_from) each guard must have been harvested under the same Gate B readout (same row kind
   and read position, guard_rows); otherwise, and for the digit-free guard under a live-cue Gate B (no digit-free
   forms there), the guard reports {harvest, note: "n/a ..."} instead of a comparison.
-Family agreement (review 8, budget; pipeline.family_agreement, descriptive, pre-stated in the budget specs): at each
+Family agreement (budget; pipeline.family_agreement, descriptive, pre-stated in the budget specs): at each
 candidate layer, cos(u_N, u_k) of the directions fitted on the N-family (budget rewritten at fixed k) and the k-family
 (transcript cut at fixed N) of the twinned harvest alone, base fixed effects on training-level rows, with a 95%
 interval from resampling bases within each family, and its reading (steer.AGREE_RULE): summary.json and
@@ -30,8 +30,8 @@ bins} to bucket a numeric one such as meta.abstain_rate): per field,
 the stratum mix per level, kappa within each stratum (its rows, levels with >= params.min_stratum_items items, at least
 3 levels) and kappa with stratum-reweighted centroids (geometry.stratum_weights: every level gets the overall mix; the
 line-null only); curved_after_strata = "curved" in the full analysis AND with reweighted centroids for every field.
-(The nuisance-ladder floor is gone: kappa is a scale-free ratio, so a paired ladder of bland prefixes sits at
-0.78-0.80 whatever the model does, and no real curve could beat it; review 3.)
+(There is no nuisance-ladder floor: kappa is a scale-free ratio, so a paired ladder of bland prefixes sits at
+0.78-0.80 whatever the model does, and no real curve could beat it.)
 params.workers > 1 runs the per-layer analyses in worker processes (pipeline.Pool).
 
 Writes geometry.json, candidates.json (layers + R^2, read by exp12 pick), geometry_panel.json (explorer panel),
@@ -194,7 +194,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     p = pipeline.gate_b_params(p, steering=False)  # budget: the harvest must follow the same Gate B choice
     pipeline.check_gate_b(p, hdir, "harvest")
     full_h = pipeline.load_harvest(hdir)
-    h = full_h.dial()  # descriptive levels (budget r = 0, review 6) stay out of every geometry analysis
+    h = full_h.dial()  # descriptive levels (budget r = 0) stay out of every geometry analysis
     log.info(f"harvest {hdir}: {len(h.rows)} rows ({len(full_h.rows) - len(h.rows)} descriptive-level rows left out), "
              f"layers {h.layers}")  # fmt: skip
     items = {it.id: it for it in read_items(hdir / "items.jsonl")}
@@ -237,7 +237,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             for k in cands
         }
     pool.close()
-    agree = pipeline.family_agreement(h, items, cands, p, seed)  # review 8: None for other tasks
+    agree = pipeline.family_agreement(h, items, cands, p, seed)  # None for other tasks
     if agree is not None:
         controls["family_agreement"] = agree
     io.write_json(run_dir / "geometry.json", {"sweep": geo, "candidates": full, "organisation": org})
@@ -258,7 +258,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         run_dir / "summary.json",
         {
             "harvest": str(hdir),
-            "descriptive_levels": full_h.split["descriptive_levels"],  # left out of the geometry (review 6)
+            "descriptive_levels": full_h.split["descriptive_levels"],  # left out of the geometry
             "descriptive_rows_left_out": len(full_h.rows) - len(h.rows),
             "candidates": cands,
             "dev_r2_rows": int((h.split["dev"] & h.split["train"]).sum()),
@@ -273,7 +273,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         },
     )
     log.info(f"candidates {cands}: " + ", ".join(f"L{k} {full[k]['verdict']}" for k in cands))
-    if agree is not None:  # review 8
+    if agree is not None:
         log.info("family agreement, noise-corrected cos(u_N, u_k) [95% CI]: " + (", ".join(
             f"L{k} {v['cos_corrected']} {v['ci_corrected']} {v['reading']}"
             for k, v in agree["layers"].items()) or agree["note"]))  # fmt: skip

@@ -8,7 +8,7 @@ export
 export PATH := $(HOME)/.local/bin:$(PATH)
 
 VLLM_VERSION ?= 0.34.0
-# vllm and every dependency at an exact version (make lock-vllm writes it; review 6)
+# vllm and every dependency at an exact version (make lock-vllm writes it)
 VLLM_LOCK := configs/vllm.lock.txt
 
 install:            ## env + git hooks
