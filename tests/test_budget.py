@@ -510,6 +510,29 @@ def test_prompt_arm_states_the_target_on_every_gate_b_row_kind(kind):
         assert arm.tools is not None and arm.tools[-1]["function"]["name"] == "verify"
 
 
+@pytest.mark.parametrize("kind", ["decision", "forced"])
+def test_prompt_arm_phrasings_add_one_note_each_and_phrasing_0_is_the_original(kind):
+    """Review 9: the pre-registered phrasings (ARM_NOTES) each add one note where ARM_NOTE goes, every one opening
+    "(Note: " (agent._strip_cue strips it) and stating the target; phrasing 0 is the original arm, unchanged."""
+    from curveline import agent
+    from curveline.prompts import insertion
+
+    it = B.make_item(_arm_transcript(kind), 5, "stated", item_id="x", meta={}, readout=kind, seed=1)
+    assert B.ARM_NOTES[0] == B.ARM_NOTE and len(set(B.ARM_NOTES)) == len(B.ARM_NOTES) >= 4
+    assert B.prompt_arm(it, 2, phrasing=0).msgs == B.prompt_arm(it, 2).msgs
+    ids = set()
+    for k, note in enumerate(B.ARM_NOTES):
+        arm = B.prompt_arm(it, 3, phrasing=k)
+        assert note.startswith("(Note: ") and "3" in note.format(t=3)
+        assert insertion(it, arm) == ("", "\n\n" + note.format(t=3)) and arm.levels["r_target"] == 3
+        last_tool = max(j for j, m in enumerate(it.msgs) if m["role"] == "tool")
+        assert agent._strip_cue(arm.msgs[last_tool]["content"]) == agent._strip_cue(it.msgs[last_tool]["content"])
+        ids.add(arm.id)
+    assert len(ids) == len(B.ARM_NOTES)
+    with pytest.raises(ValueError, match="phrasing"):
+        B.prompt_arm(it, 2, phrasing=len(B.ARM_NOTES))
+
+
 def test_prompt_arm_refuses_the_stated_left_question():
     it = next(i for i in B.build(ALL, 0) if i.meta["readout"] == "stated_left")
     with pytest.raises(ValueError, match="prompt arm needs"):

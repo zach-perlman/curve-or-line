@@ -15,8 +15,9 @@ because the code that wrote it says so.
   the card's *Checked* list.
 - **Print, don't judge.** Print each recomputed number next to the name the report uses, plus a few raw rows (fixed
   seed, stated as such). Zach compares them with the report and ticks the card.
-- Bootstrap intervals use `random.Random(seed)` with the spec's seed and resample templates, then items within them,
-  as the analysis does; small differences from numpy's draws are expected, so compare to the stated precision.
+- Bootstrap intervals use `random.Random(seed)` with the spec's seed and resample whole clusters (the spec's cluster
+  unit, e.g. `meta.base`) within strata (templates), as the analysis does; small differences from numpy's draws are
+  expected, so compare to the stated precision.
 - Agents may draft a script from the job spec; only Zach runs it and edits the card. Scripts are not changed after a
   card cites them: a fix is a new script.
 

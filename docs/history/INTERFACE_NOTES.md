@@ -1,4 +1,4 @@
-> **History, frozen on 11 Dec 2026:** the patch-by-patch record of interface changes and reviews (3-10 Dec), kept as written; do not edit.
+> **History, frozen on 10 Dec 2026:** the patch-by-patch record of interface changes and reviews (3-10 Dec), kept as written; do not edit.
 > The current state lives in [SPEC.md](../SPEC.md) and [PIPELINE.md](../PIPELINE.md); where they differ from this file, they win.
 
 # Interface notes

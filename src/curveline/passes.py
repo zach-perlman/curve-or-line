@@ -33,6 +33,10 @@ from curveline.readouts import Readout
 
 EditFn = Callable[[Any], Any]
 USE_CACHE = os.environ.get("CURVELINE_NO_CACHE", "").strip().lower() not in ("1", "true", "yes")
+RANDOM_PC_SEED = 1000  # review 9: random_pc direction k is seeded seed + 1000 + k (random's are seed + k)
+# the patch test's norm-matched nulls (steer.random_direction): the first two gate beyond_random; review 9's
+# inside_pc8 (the random_pc arm's space, the top PCs only) is descriptive
+PATCH_NULLS = ("inside", "outside", "inside_pc8")
 
 
 @dataclass(frozen=True, eq=False)
@@ -767,6 +771,7 @@ def steer_eval(
     seed: int = 0,
     bs: int = 8,
     fold: np.ndarray | None = None,
+    random_pc_dirs: int = 0,
 ) -> dict[str, Any]:
     """Every arm x lambda x target level on the same rows through the same hook, layer and positions. Returns arrays
     over conditions C (arm, lam, target) and rows n: value [C, n], error [C, n], kl_task [C, n], kl_neutral [C, m]
@@ -779,7 +784,10 @@ def steer_eval(
     random_0 .. random_{random_dirs - 1} (seeds seed + k; analysis takes the median direction), each direction at each
     target only at the lambdas `calibrate` keeps for `budgets` plus the anchor (the prompting arm's mean KL on the
     `axis` rows at `anchor_targets`) on `calib_rows` rows of the `axis` (every lambda when no budget is given); its grid
-    is `lams` plus `random_lams` (pipeline: past 1, so a direction can reach the top budget).
+    is `lams` plus `random_lams` (pipeline: past 1, so a direction can reach the top budget). Review 9: "random_pc" in
+    `arms` runs the same way as random_pc_0 .. random_pc_{random_pc_dirs - 1} (steer.arm_fn "random_pc": a random
+    direction in the top activation PCs, u projected out; seeds seed + RANDOM_PC_SEED + k), calibrated to the same
+    budgets and anchor, so analysis reads it at affine's KL (KL-matched).
     Every steering condition is planned first, then the task, neutral and QA rows each run all of them in one
     measure_many (the prompt cache); the unsteered rows and the prompting arm's own prompts run whole.
     With `collateral` (review 6: the damage axis) every condition also gets kl_coll_task [C, n] (nan off its task
@@ -844,24 +852,25 @@ def steer_eval(
                                               (neutral_prompt_rows or {}).get(h), bs=bs)  # fmt: skip
                     prompt_coll[h] = collateral_axis(coll)
                 plan.append((arm, math.nan, h, p["value"], p["kl"], kn, np.full(len(qa), math.nan), coll))
-    if "random" in arms:
+    families = [(a, nd) for a, nd in (("random", random_dirs), (steer.RANDOM_PC, random_pc_dirs)) if a in arms and nd]
+    if families:  # random, and review 9's random_pc: each direction calibrated alike
         anchor = [prompt_kl[h] for h in anchor_targets if h in prompt_kl]
         goal = [*budgets, *([float(np.mean(anchor))] if anchor else [])]
         cal = np.unique(np.linspace(0, (len(neutral) if axis == "neutral" else n) - 1, calib_rows).astype(int))
         cal_rows = [(neutral if axis == "neutral" else rows)[i] for i in cal]
         cal_clean = (clean_n if axis == "neutral" else clean["lp"])[torch.as_tensor(cal)]
-        hk = [(h, k) for h in targets for k in range(random_dirs)]
+        hk = [(a, h, k) for a, nd in families for h in targets for k in range(nd)]
         r_lams = sorted({*lams, *random_lams})
 
-        def fn_at(h: float, k: int) -> Callable[[float], Any]:
-            return lambda lam: arm_edit("random", h, lam, seed + k)
+        def fn_at(a: str, h: float, k: int) -> Callable[[float], Any]:
+            return lambda lam: arm_edit(a, h, lam, seed + k + (RANDOM_PC_SEED if a == steer.RANDOM_PC else 0))
 
         def at_cal(f: Any) -> Callable[[int], Any]:  # a (crossed) edit on the calibration rows
             task, other = _split_edit(f, src)
             return (lambda i: other) if axis == "neutral" else (lambda i: task(int(cal[i])))
 
         uses = (
-            _calibrate_many(model, tok, cal_rows, cal_clean, [fn_at(h, k) for h, k in hk], r_lams, goal, layer=layer,
+            _calibrate_many(model, tok, cal_rows, cal_clean, [fn_at(*x) for x in hk], r_lams, goal, layer=layer,
                             bs=bs, per_row=at_cal)
             if goal
             else [r_lams] * len(hk)
@@ -869,7 +878,7 @@ def steer_eval(
         coll_anchor = [prompt_coll[h] for h in anchor_targets if h in prompt_coll and math.isfinite(prompt_coll[h])]
         goal_c = [*budgets, *([float(np.mean(coll_anchor))] if coll_anchor else [])]
         if collateral is not None and goal_c:  # keep the lambdas bracketing the budgets on the collateral axis too
-            fns = [fn_at(h, k)(lam) for h, k in hk for lam in r_lams]
+            fns = [fn_at(*x)(lam) for x in hk for lam in r_lams]
             parts = [_split_edit(f, src) for f in fns]
             cr = _collateral(model, tok, rows, neutral, qa, collateral.head(calib_rows), [t for t, _ in parts],
                              [o for _, o in parts], layer=layer, bs=bs)  # fmt: skip
@@ -877,9 +886,9 @@ def steer_eval(
             uses = [
                 sorted({*use, *_keep_lams(kls_c[j * L : (j + 1) * L], r_lams, goal_c)}) for j, use in enumerate(uses)
             ]
-        for (h, k), use in zip(hk, uses, strict=True):
+        for (a, h, k), use in zip(hk, uses, strict=True):
             for lam in use:
-                plan.append(_Cond(f"random_{k}", lam, h, *_split_edit(fn_at(h, k)(lam), src)))
+                plan.append(_Cond(f"{a}_{k}", lam, h, *_split_edit(fn_at(a, h, k)(lam), src)))
     conds = [c for c in plan if isinstance(c, _Cond)]
     task = measure_many(model, tok, rows, [c.task for c in conds], ros=ros, layer=layer, kl=True, bs=bs)
     other = [lambda i, o=c.other: o for c in conds]
@@ -952,6 +961,7 @@ def patching(
     nec_clusters: np.ndarray | None = None,
     nec_strata: np.ndarray | None = None,
     fold: np.ndarray | None = None,
+    nec_fold: np.ndarray | None = None,
     metric: str = "row",
     goal: np.ndarray | None = None,
 ) -> dict[str, Any]:
@@ -960,7 +970,8 @@ def patching(
     those of the real target-level mean (target_acts), against the one-direction edit alone; effect = error(affine) -
     error(affine + swap), positive = the off-line part moves behaviour toward the target beyond what the line does.
     Control: the same affine edit plus a step of the same size per row along a random direction off the curve's and the
-    centroids' span (steer.matched_fn, n_random seeds), inside and outside the top activation PCs. Necessity
+    centroids' span (steer.matched_fn, n_random seeds), inside and outside the top activation PCs (review 9: and
+    inside the top PC_NULL_K only, "inside_pc8", descriptive: PATCH_NULLS). Necessity
     (descriptive, never gating), on `nec_rows`: real prompts AT the held-out levels (test items), each scored against
     its own level's behaviour: the off-line coordinates set to the training mean, effect = error after - before (does
     behaviour drift away?), against the same norm-matched random steps; none given: skipped. beyond_random (the gating
@@ -968,13 +979,14 @@ def patching(
     never merely 0. CIs: bootstrap over `clusters` (default the rows'
     templates) within `strata`, small-G t check (mean_ci). "line" = unsteered error minus affine's (context).
     Review 8: `fit` may be one fit per fold with `fold` [rows] naming each row's (two-fold cross-fitting by base):
-    each row's line, off-line basis and random directions come from its fold's fit; necessity (rows outside the
-    evaluated bases) uses fold 0's. Review 9: sufficiency (and beyond_random) is scored by the run's headline
-    `metric` (analysis.headline): "twin" = per row |readout - its twin's unsteered readout at the target| (`goal`
-    [targets, rows], the confirm's twin readouts), "bias" = the population bias |mean(readout - b*)| per target
-    (_bias_sufficiency: differences of that statistic, cluster bootstrap), "row" (exp01) = the old per-row |readout -
-    mean real readout at the target|; with another metric the old one is reported beside it as "sufficiency_row"
-    (secondary, never gating). Necessity stays on the per-row metric (descriptive)."""
+    each row's line, off-line basis and random directions come from its fold's fit. Review 9: so do the necessity
+    rows', by `nec_fold` [nec_rows] (None: fold 0's fit for every one); the caller gives each fold only held-out rows
+    of bases outside that fold's fit (pipeline.necessity_rows). Review 9: sufficiency (and beyond_random) is scored by
+    the run's headline `metric` (analysis.headline): "twin" = per row |readout - its twin's unsteered readout at the
+    target| (`goal` [targets, rows], the confirm's twin readouts), "bias" = the population bias |mean(readout - b*)|
+    per target (_bias_sufficiency: differences of that statistic, cluster bootstrap), "row" (exp01) = the old per-row
+    |readout - mean real readout at the target|; with another metric the old one is reported beside it as
+    "sufficiency_row" (secondary, never gating). Necessity stays on the per-row metric (descriptive)."""
     if metric not in ("row", "twin", "bias"):
         raise ValueError(f"metric must be 'row', 'twin' or 'bias', got {metric!r}")
     if metric == "twin" and (goal is None or np.shape(goal) != (len(targets), len(rows))):
@@ -988,7 +1000,7 @@ def patching(
     tmpl = np.array([r.template for r in rows]) if clusters is None else np.asarray(clusters)
     v0 = measure(model, tok, rows, ros=ros, bs=bs)["value"]
     dirs: dict[str, list[list[np.ndarray]]] = {}  # where -> per fold, the n_random directions
-    for where in ("inside", "outside"):
+    for where in PATCH_NULLS:
         try:
             dirs[where] = [[steer.random_direction(f, seed + 1 + s, where) for s in range(n_random)] for f in fits]
         except ValueError:  # no room for a random direction there (tiny d)
@@ -1001,7 +1013,7 @@ def patching(
         line = [steer.arm_fn(f, "affine", h, 1.0) for f in fits]
         plan += [line, [steer.compose(x, steer.span_fn(o, t, 1.0)) for x, o in zip(line, offs, strict=True)]]
         plan += [[steer.compose(line[k], steer.matched_fn(offs[k], t, dirs[w][k][j])) for k in range(len(fits))]
-                 for w in ("inside", "outside") for j in range(len(dirs[w][0]))]  # fmt: skip
+                 for w in PATCH_NULLS for j in range(len(dirs[w][0]))]  # fmt: skip
     done = measure_many(model, tok, rows, [lambda i, fs=fs: fs[fk[i]] for fs in plan], ros=ros, layer=layer, bs=bs)
     values = iter([r["value"] for r in done])
 
@@ -1009,28 +1021,29 @@ def patching(
         """The next planned edit's values (planned in exactly this call order)."""
         return next(values)
 
-    # the planned edits' readouts per target, in plan order: the line, the line + swap, the random steps per side
+    # the planned edits' readouts per target, in plan order: the line, the line + swap, the random steps per null
     got: list[dict[str, Any]] = []
     for _ in targets:
-        got.append({"line": run(), "swap": run(), **{w: [run() for _ in dirs[w][0]] for w in ("inside", "outside")}})
+        got.append({"line": run(), "swap": run(), **{w: [run() for _ in dirs[w][0]] for w in PATCH_NULLS}})
     assert next(values, None) is None, "patching used fewer edits than it planned"
 
     def per_row(e: Callable[[np.ndarray, int], np.ndarray]) -> dict[str, np.ndarray]:
         """Per (target, row) sufficiency terms under a per-row error e(values, target index)."""
-        suff: dict[str, list[np.ndarray]] = {"line": [], "offline": [], "random_inside": [], "random_outside": []}
+        suff: dict[str, list[np.ndarray]] = {"line": [], "offline": [], **{f"random_{w}": [] for w in PATCH_NULLS}}
         for k, g in enumerate(got):
             e_line = e(g["line"], k)
             suff["line"].append(e(v0, k) - e_line)
             suff["offline"].append(e_line - e(g["swap"], k))
-            for where in ("inside", "outside"):
+            for where in PATCH_NULLS:
                 rnd = np.mean([e(v, k) for v in g[where]], 0) if g[where] else np.full(len(rows), math.nan)
                 suff[f"random_{where}"].append(e_line - rnd)
         return {k: np.concatenate(v) for k, v in suff.items()}
 
     T = len(targets)
     lvs = [np.full(len(rows), h) for h in targets]
-    nec = _necessity(model, tok, layer, off, fits[0].mean, {w: d[0] for w, d in dirs.items()}, nec_rows, nec_ros,
-                     table, nec_by, period, bs)  # fmt: skip
+    nk = np.zeros(len(nec_rows), int) if nec_fold is None else np.asarray(nec_fold, int)
+    nec = _necessity(model, tok, layer, offs, [f.mean for f in fits], dirs, nec_rows, nec_ros, table, nec_by, period,
+                     bs, nk)  # fmt: skip
     st = None if strata is None else np.asarray(strata)
     cl_s, st_s = np.tile(tmpl, T), None if st is None else np.tile(st, T)
     out: dict[str, Any] = {
@@ -1041,9 +1054,10 @@ def patching(
         "metric": metric,
         "control": "norm-matched random directions off the span",
         "sufficiency": {"role": "gating (beyond_random)", "metric": PATCH_METRIC[metric]},
-        "necessity": {"role": "descriptive", "rows": "held-out-level test rows (real target prompts)",
-                      "n_rows": len(nec_rows), "metric": PATCH_METRIC["row"]} if nec else
-                     {"role": "descriptive", "skipped": "no held-out-level rows"},
+        "necessity": {"role": "descriptive", "rows": "held-out-level test rows (real target prompts) of bases outside "
+                      "their fold's fit, each edited by that fold's fit", "n_rows": len(nec_rows),
+                      "n_rows_per_fold": np.bincount(nk, minlength=len(fits)).tolist(), "metric": PATCH_METRIC["row"]}
+        if nec else {"role": "descriptive", "skipped": "no held-out-level rows"},
     }  # fmt: skip
 
     def row_error(v: np.ndarray, k: int) -> np.ndarray:  # the old per-row metric
@@ -1062,7 +1076,7 @@ def patching(
     if metric == "bias":
         bstar = [target_values(table, lv, by) for lv in lvs]
         dev = [{"s0": wrap(v0 - b), **{k: wrap(g[k] - b) for k in ("line", "swap")},
-                **{w: [wrap(v - b) for v in g[w]] for w in ("inside", "outside")}} for g, b in zip(got, bstar, strict=True)]  # fmt: skip
+                **{w: [wrap(v - b) for v in g[w]] for w in PATCH_NULLS}} for g, b in zip(got, bstar, strict=True)]  # fmt: skip
         out["sufficiency"].update(_bias_sufficiency(dev, cl_s, st_s, n_boot=n_boot, seed=seed))
     else:
         groups.append(("sufficiency", per_row(row_error if metric == "row" else twin_error), cl_s, st_s))
@@ -1075,17 +1089,21 @@ def patching(
     for kind, d, cl, sa in groups:
         for name, v in d.items():
             out[kind][name] = mean_ci(v, cl, strata=sa, n_boot=n_boot, seed=seed)
-        for where in ("inside", "outside"):
+        for where in PATCH_NULLS:
+            if f"random_{where}" not in d:  # necessity: the gating nulls only
+                continue
             diff = d["offline"] - d[f"random_{where}"]
             if np.isfinite(diff).sum() >= 2:
                 out[kind][f"offline_minus_random_{where}"] = mean_ci(diff, cl, strata=sa, n_boot=n_boot, seed=seed)
+    out["descriptive_nulls"] = {w: "review 9: random steps in the top PC_NULL_K activation PCs (the random_pc arm's "
+                                "space) off the span; reported, never in beyond_random" for w in PATCH_NULLS[2:]}  # fmt: skip
     for kind in ("sufficiency", "sufficiency_row"):
         if kind not in out:
             continue
-        diffs = [out[kind].get(f"offline_minus_random_{w}") for w in ("inside", "outside")]
+        diffs = [out[kind].get(f"offline_minus_random_{w}") for w in PATCH_NULLS[:2]]
         passed = all(d is not None and d["lo"] is not None and d["lo"] > floor for d in diffs)
         if kind == "sufficiency":
-            out["beyond_random"] = passed  # the gate: the headline metric's
+            out["beyond_random"] = passed  # the gate: the headline metric's, the gating nulls only
         else:
             out[kind]["beyond_random"] = passed  # the old metric's, reported only
     return out
@@ -1103,18 +1121,19 @@ def _bias_sufficiency(
     dev: list[dict[str, Any]], clusters: np.ndarray, strata: np.ndarray | None, *, n_boot: int, seed: int
 ) -> dict[str, Any]:
     """patching's sufficiency under the population-bias metric. `dev`: per target, each edit's per-row signed
-    deviation from b* (s0 unsteered, line, swap, the random steps per side); B(x) = |mean over rows of x| at a target.
-    Statistics, each the mean over targets: line = B(s0) - B(line); offline = B(line) - B(swap); random_<side> =
-    B(line) - mean over directions of B(random); offline_minus_random_<side> = mean B(random) - B(swap); one cluster
-    bootstrap (clusters within strata) for all of them (paired draws), percentile 95% intervals."""
-    J = {w: len(dev[0][w]) for w in ("inside", "outside")}
+    deviation from b* (s0 unsteered, line, swap, the random steps per null, PATCH_NULLS); B(x) = |mean over rows of
+    x| at a target. Statistics, each the mean over targets: line = B(s0) - B(line); offline = B(line) - B(swap);
+    random_<null> = B(line) - mean over directions of B(random); offline_minus_random_<null> = mean B(random) -
+    B(swap); one cluster bootstrap (clusters within strata) for all of them (paired draws), percentile 95%
+    intervals."""
+    J = {w: len(dev[0][w]) for w in PATCH_NULLS}
     cols = [np.concatenate([d["s0"] for d in dev]), np.concatenate([d["line"] for d in dev]),
             np.concatenate([d["swap"] for d in dev])]  # fmt: skip
-    cols += [np.concatenate([d[w][j] for d in dev]) for w in ("inside", "outside") for j in range(J[w])]
+    cols += [np.concatenate([d[w][j] for d in dev]) for w in PATCH_NULLS for j in range(J[w])]
     n = len(dev[0]["s0"])
     rows = np.stack([*cols, np.repeat(np.arange(len(dev)), n)], 1)
-    names = ["line", "offline", "random_inside", "random_outside", "offline_minus_random_inside",
-             "offline_minus_random_outside"]  # fmt: skip
+    names = ["line", "offline", *[f"random_{w}" for w in PATCH_NULLS],
+             *[f"offline_minus_random_{w}" for w in PATCH_NULLS]]  # fmt: skip
 
     def bias(x: np.ndarray) -> float:
         x = x[np.isfinite(x)]
@@ -1126,11 +1145,10 @@ def _bias_sufficiency(
             s = a[a[:, -1] == t]
             b0, bl, bs = bias(s[:, 0]), bias(s[:, 1]), bias(s[:, 2])
             rnd, k = {}, 3
-            for w in ("inside", "outside"):
+            for w in PATCH_NULLS:
                 rnd[w] = float(np.mean([bias(s[:, k + j]) for j in range(J[w])])) if J[w] else math.nan
                 k += J[w]
-            per.append([b0 - bl, bl - bs, bl - rnd["inside"], bl - rnd["outside"], rnd["inside"] - bs,
-                        rnd["outside"] - bs])  # fmt: skip
+            per.append([b0 - bl, bl - bs, *[bl - rnd[w] for w in PATCH_NULLS], *[rnd[w] - bs for w in PATCH_NULLS]])
         return np.mean(np.asarray(per, float), 0)
 
     est = stat(rows)
@@ -1151,30 +1169,33 @@ def _necessity(
     model: Any,
     tok: Any,
     layer: int,
-    off: np.ndarray,
-    mean: np.ndarray,
-    dirs: dict[str, list[np.ndarray]],
+    offs: Sequence[np.ndarray],
+    means: Sequence[np.ndarray],
+    dirs: dict[str, list[list[np.ndarray]]],
     rows: Sequence[Row],
     ros: Sequence[Readout],
     table: dict,
     by: np.ndarray | None,
     period: float | None,
     bs: int,
+    fold: np.ndarray,
 ) -> dict[str, np.ndarray]:
     """patching's necessity on `rows` (real prompts at the held-out levels): per row, error at its own level after
     the off-line coordinates are set to the training mean (and after norm-matched random steps, averaged per side)
-    minus the error before; {} without rows."""
+    minus the error before; each row's off-line basis, mean and random directions from its fold's fit (fold [rows],
+    per fold offs / means / dirs[where]); {} without rows."""
     if not rows:
         return {}
     lv = levels_of(rows)
-    plan = [steer.span_fn(off, mean, 1.0)] + [steer.matched_fn(off, mean, d) for w in ("inside", "outside") for d in dirs[w]]  # fmt: skip
-    fn_ofs = [lambda i: None, *[lambda i, f=f: f for f in plan]]
+    plans = [[steer.span_fn(o, m, 1.0)] + [steer.matched_fn(o, m, d) for w in ("inside", "outside") for d in dirs[w][j]]
+             for j, (o, m) in enumerate(zip(offs, means, strict=True))]  # fmt: skip
+    fn_ofs = [lambda i: None, *[lambda i, j=j: plans[fold[i]][j] for j in range(len(plans[0]))]]
     done = measure_many(model, tok, rows, fn_ofs, ros=ros, layer=layer, bs=bs)
     e = [readouts.target_error(r["value"], lv, table, by, period=period) for r in done]
     out = {"offline": e[1] - e[0]}
     k = 2
     for where in ("inside", "outside"):
-        n = len(dirs[where])
+        n = len(dirs[where][0])
         out[f"random_{where}"] = np.mean(e[k : k + n], 0) - e[0] if n else np.full(len(rows), math.nan)
         k += n
     return out

@@ -208,7 +208,8 @@ def _patch(monkeypatch, metric: str, line_shift: float, seed: int = 0) -> dict:
         return {"value": 5.0 + o}
 
     def measure_many(model: Any, tok: Any, rows: Any, fn_ofs: Any, **_: Any) -> list[dict[str, np.ndarray]]:
-        per = [twin + line_shift, twin] + [twin + line_shift + 0.01 * rng.standard_normal(n) for _ in range(2 * J)]
+        nulls = len(passes.PATCH_NULLS) * J  # the random steps of every null (the gating two and inside_pc8)
+        per = [twin + line_shift, twin] + [twin + line_shift + 0.01 * rng.standard_normal(n) for _ in range(nulls)]
         assert len(fn_ofs) == len(per)
         return [{"value": v} for v in per]
 

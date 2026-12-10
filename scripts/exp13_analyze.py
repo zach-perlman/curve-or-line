@@ -82,7 +82,8 @@ beside it. Budgets: per twin family (N, k) and the k-family against its k-cut si
 calls left" when it hits the rewrite twins only). The explanation reads (a) at lambda 1 from the full-strength
 verdicts and "weak edit at this damage" beside (a@matched) when the oracle misses wherever the line does. The A7 sampled
 verdict applies on the damage axis the check ran on only (sampled_by_axis; the other axis reads "sampled check not
-run"), re-deciding only result verdicts behind every gate. The patch test (exp12) is scored by the headline metric.
+run"; with the primary axis sampled the combined verdict is its verdict, noted "task axis not sampled"), re-deciding
+only result verdicts behind every gate. The patch test (exp12) is scored by the headline metric.
 
 Writes summary.json, frontier.html/.json, explorer.html, gate_note.md.
 """
@@ -95,7 +96,7 @@ from typing import Any
 
 import numpy as np
 
-from curveline import analysis, io, pages, pipeline, plotting, report, stats
+from curveline import analysis, controls, io, pages, pipeline, plotting, report, stats
 from curveline.run import JobSpec, get_logger
 
 DEFAULTS: dict[str, Any] = {
@@ -416,6 +417,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     m = analysis.arms_at(held, budgets[main_budget], axes[0])
     sized = sizing(held, m, sesoi, seed)
     power = power_report(s12, a, main_budget)
+    ctl = controls.exp13_block(sdir, s12, held, budgets_ax, main_budget, sesoi=sesoi, margins=kw["margins"],
+                               n_boot=p["n_boot"], seed=seed)  # review 9: descriptive controls  # fmt: skip
     need = sized["equivalence"]
 
     fr = analysis.frontier(held, axes[0])
@@ -518,6 +521,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                 "verdict": verdict,
                 "confirmatory": spec.confirmatory,
             },
+            "controls": ctl,  # review 9 (curveline.controls): descriptive, changes no verdict
         },
     )
     sens = a["by_budget"][main_budget].get("sensitivity") or {}
@@ -643,6 +647,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         pat = s12["patching"].get(kind) or {}
         numbers += [(f"patching {k} (patching.{kind}.{k}; {pat.get('role', '')})", report.fmt(v))
                     for k, v in pat.items() if isinstance(v, dict)]  # fmt: skip
+    numbers += controls.note_lines(ctl, main_budget)  # review 9: the descriptive controls, after the verdicts
     (run_dir / "gate_note.md").write_text(
         report.gate_note(
             spec,

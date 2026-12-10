@@ -1,18 +1,15 @@
 # AGENTS.md
 
 Curve or line? Can one residual direction set a graded, safety-relevant quantity to a held-out, in-between level, and
-where it can't, does steering along a curve fix it? Solo project (Zach). The pipeline on one page, read first:
-[docs/PIPELINE.md](docs/PIPELINE.md). Build contract and current design: [docs/SPEC.md](docs/SPEC.md). Commands and the
-cost table: [docs/RUNBOOK.md](docs/RUNBOOK.md). What a human has recomputed: [VERIFIED.md](VERIFIED.md). Nothing else
-counts as established. `docs/history/` (INTERFACE_NOTES, the research report) is frozen history: never edit it; when
-it differs from SPEC, SPEC wins.
+where it can't, does steering along a curve fix it? Solo project (Zach). Which doc is for what: the table in
+[README.md](README.md). Only [VERIFIED.md](VERIFIED.md) counts as established; `docs/history/` is frozen (never edit
+it; where it differs from SPEC, SPEC wins).
 
 Read docs/LESSONS.md before starting work; each line is a past mistake.
 @docs/LESSONS.md
 
-Records: [docs/LOG.md](docs/LOG.md) (dated research log), [docs/DECISIONS.md](docs/DECISIONS.md) (one line per
-decision: date, decision, why), [docs/LESSONS.md](docs/LESSONS.md) (one line per lesson), [RELEASE.md](RELEASE.md)
-(what may be released, under which licence).
+Write to the records: docs/LOG.md (dated log), docs/DECISIONS.md (one line per decision Zach approved: date,
+decision, why), docs/LESSONS.md (one line per mistake, as the rule that would have prevented it).
 
 ## Roles
 - Agent: implement, run, report in the format below. Write code on CPU; Zach runs the box.

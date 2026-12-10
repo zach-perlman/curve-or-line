@@ -54,6 +54,10 @@ fallback (p_forced graded, stated then live); else recommended_primary is "none"
 and the harvest and geometry still run as a "represented but ignored" study. Stated calls left is reported, never
 primary.
 Plus "How many tool calls is that?" accuracy for each budget phrasing (digit, word, set).
+Dial power preview (summary.json dial_power; review 9, descriptive, never gating): per budget cue and behaviour
+readout, X (half the behaviour step at held-out r = 2 and 5, the pick's margin rule) over the SE that exp13's
+per-source-level dial test would have at the confirm's planned size (dial_power); readouts under 2.9 are flagged and
+all are ordered by their smaller X / SE. A weak slope makes X tiny: the dial would then be underpowered.
 Writes per_item.jsonl, episodes.jsonl, summary.json, gate_note.md, p_call_by_r.{html,json}, verbal_by_r.{html,json},
 readouts_by_r.{html,json}.
 """
@@ -434,26 +438,103 @@ ROWS = {"p_call": ("decision", "budget"), "stated_left": ("stated_left", "budget
         "p_check_compete": ("check_compete", None), "p_forced": ("forced", None)}  # readout: (row kind, regime)  # fmt: skip
 
 
+def grid_rows(rows: list[dict], cue: str, name: str) -> list[dict]:
+    """The graded grid's rows of readout `name` (ROWS: its row kind and regime) under `cue`."""
+    kind, regime = ROWS[name]
+    return [r for r in rows if r["cue"] == cue and r["kind"] == kind and r.get("block", "graded") == "graded"
+            and (regime is None or r["regime"] == regime)]  # fmt: skip
+
+
 def graded_readouts(rows: list[dict], cue: str, p: dict, seed: int) -> dict[str, dict]:
     """Gradedness of every readout the cue has on the graded grid: P(call) on budget-binding transcripts (chains and
     multi-hop trails), the forced choice, the stated number (secondary) and, under the stated cue, the optional and
     competing checks. Budget cues are compared with each control cue's rows of the same kind (d: none and stop_only,
     both required); the controls themselves and stated_left are not."""
-
-    def sel(c: str, kind: str, regime: str | None) -> list[dict]:
-        return [r for r in rows if r["cue"] == c and r["kind"] == kind and r.get("block", "graded") == "graded"
-                and (regime is None or r["regime"] == regime)]  # fmt: skip
-
     out = {}
-    for name, (kind, regime) in ROWS.items():
-        mine = sel(cue, kind, regime)
+    for name in ROWS:
+        mine = grid_rows(rows, cue, name)
         if not mine and (cue in budget.CONTROLS or name not in ("p_call", "stated_left")):
             continue
         key = "stated_expected" if name == "stated_left" else name
         controls = (None if cue in budget.CONTROLS or name == "stated_left"
-                    else {c: sel(c, kind, regime) for c in budget.CONTROLS})  # fmt: skip
+                    else {c: grid_rows(rows, c, name) for c in budget.CONTROLS})  # fmt: skip
         out[name] = gradedness(mine, key, p, seed, controls=controls)
     return out
+
+
+# review 9, the dial power preview (descriptive, never gating): can exp13's dial test hit X at the confirm's size?
+DIAL_FACTOR = 0.5  # the budget pick specs' sesoi {half_gap: 0.5}: X = half the behaviour step at a held-out level
+DIAL_CUES = ("stated", "live", "live_word", "used_only")  # budget cues; the controls are never steered
+# the readouts recommend() can make primary, per cue
+PRIMARY = {"stated": ("p_call", "p_check", "p_check_compete", "p_forced"), "live": ("p_call", "p_forced")}
+
+
+def dial_train_r(p: dict) -> list[int]:
+    """The harvest's training levels on Gate B's grid (its split: the top level is extrapolation, heldout_r held out;
+    r = 0 is never on the graded grid): 1, 3, 4, 6, 7 for r_range [1, 8] and heldout_r [2, 5]."""
+    lo, hi = p["r_range"]
+    return [r for r in range(max(lo, 1), hi) if r not in p["heldout_r"]]
+
+
+def readout_power(bases: dict[str, dict], train: list[int], heldout: list[int], n_src: int) -> dict:
+    """X / SE of the per-source-level dial test at each held-out level h, from one readout's per-base values (per_base;
+    each base at one level r). X = analysis.margin at DIAL_FACTOR (the pick's rule: half the behaviour step from h to
+    its nearest training level, from the per-level means; 0.25 x the bracketing gap here). SE = sqrt(2) x sd_h /
+    sqrt(n_src): sd_h is the pooled within-template SD of the per-base values at level h, and a steered row and its
+    twin at h are taken to vary independently by it (Gate B has no twins: twins that share a transcript make the real
+    SE smaller if the edit keeps the content's effect). stats.tost_power: UNDERPOWERED iff X < 2.9 SE."""
+    b = list(bases.values())
+    v, lv = np.array([x["value"] for x in b], float), np.array([x["r"] for x in b], float)
+    tm = np.array([x["template"] for x in b])
+    if len(set(lv.tolist()) & {float(t) for t in train}) < 2:
+        return {"per_level": {}, "min_ratio": None, "underpowered": None, "n_bases": len(b),
+                "note": "fewer than two training levels on the grid"}  # fmt: skip
+    X = analysis.margin(v, lv, train, DIAL_FACTOR, "behaviour", [float(h) for h in heldout])["per_level"]
+    per: dict[str, dict] = {}
+    for h in heldout:
+        at = lv == h
+        groups = [v[at & (tm == t)] for t in np.unique(tm[at])]
+        dof = int(at.sum()) - len(groups)
+        if float(h) not in X or dof < 2 or not n_src:
+            per[str(h)] = {"margin": X.get(float(h)), "se": None, "ratio": None, "underpowered": None,
+                           "note": "level missing or under 2 residual degrees of freedom"}  # fmt: skip
+            continue
+        sd = float(np.sqrt(sum(float(((g - g.mean()) ** 2).sum()) for g in groups) / dof))
+        se = float(np.sqrt(2.0) * sd / np.sqrt(n_src))
+        per[str(h)] = {**stats.tost_power(X[float(h)], se), "sd_within": sd, "n_bases_at_h": int(at.sum())}
+    ratios = [d["ratio"] for d in per.values() if d["ratio"] is not None]
+    return {"per_level": per, "min_ratio": min(ratios) if len(ratios) == len(per) else None,
+            "underpowered": any(d["underpowered"] for d in per.values()), "n_bases": len(b)}  # fmt: skip
+
+
+def dial_power(rows: list[dict], p: dict, graded: dict[str, dict[str, dict]]) -> dict:
+    """Review 9, descriptive (never gating; recommended_primary stays the approved rule's): the likeliest
+    uninterpretable phase-1 outcome is a weak Gate B slope, which makes X tiny and leaves exp13's dial underpowered.
+    Per budget cue and behaviour readout (r >= 1), readout_power at the confirm's planned size: pipeline n_eval (300,
+    the pick's floor; size_confirm raises it toward every test row at training levels only when the dev difference
+    calls for it) over the training levels, one row per base at each source level (whole bases are steered, so no
+    design effect). Flags every readout with X / SE under 2.9 at either held-out level, and orders them by their
+    smaller X / SE (highest first)."""
+    train, held = dial_train_r(p), [int(h) for h in p["heldout_r"]]
+    n_eval = int(pipeline.DEFAULTS["n_eval"])
+    n_src = n_eval // len(train) if train else 0
+    per: dict[str, dict] = {}
+    for cue in DIAL_CUES:
+        for name in (n for n in ROWS if n != "stated_left"):  # behaviour readouts: what exp13 steers
+            bases = per_base([r for r in grid_rows(rows, cue, name) if r["r"] >= 1], name)
+            if not bases:
+                continue
+            per[f"{cue}.{name}"] = {**readout_power(bases, train, held, n_src),
+                                    "graded": bool(graded.get(cue, {}).get(name, {}).get("graded")),
+                                    "primary_candidate": name in PRIMARY.get(cue, ())}  # fmt: skip
+    order = sorted((k for k in per if per[k]["min_ratio"] is not None), key=lambda k: -per[k]["min_ratio"])
+    return {"readouts": per, "order": order, "flagged": [k for k in per if per[k]["underpowered"]],
+            "train_r": train, "heldout_r": held, "n_eval": n_eval, "rows_per_source_level": n_src,
+            "factor": DIAL_FACTOR, "k": stats.TOST_POWER_SE,
+            "rule": f"X (analysis.margin, factor {DIAL_FACTOR:g}) / SE of the dial's per-source-level TOST, SE = sqrt(2) "
+                    f"x the within-template SD of the per-base readout at the held-out level / sqrt(rows per source "
+                    f"level); flagged iff X < {stats.TOST_POWER_SE:g} SE at either held-out level; descriptive, never "
+                    f"changes recommended_primary"}  # fmt: skip
 
 
 def readout_figure(graded: dict[str, dict[str, dict]], normative: dict[str, float], model: str) -> go.Figure:
@@ -496,6 +577,20 @@ def grade_line(g: dict) -> str:
     return (f"r coefficient {f(g['slope'])} (SE {g['slope']['se'] or float('nan'):.3g}; k coefficient "
             f"{f(g['slope_k'])}; raw slope {f(g['slope_raw'])}), trend={g['trend_ok']}, reversal={g['reversal']}, "
             f"brackets: {gaps}; r coefficient minus each control's: {vs}{fr}; graded={g['graded']}")  # fmt: skip
+
+
+def power_line(power: dict) -> str:
+    """One gate-note line for dial_power: X / SE per readout and held-out level, in its order, then the flagged."""
+
+    def one(k: str) -> str:
+        d = power["readouts"][k]
+        lv = ", ".join(f"r {h}: {v['ratio']:.2f}" if v["ratio"] is not None else f"r {h}: n/a"
+                       for h, v in d["per_level"].items())  # fmt: skip
+        return f"{k} ({lv}{'; graded' if d['graded'] else ''})"
+
+    rest = [k for k in power["readouts"] if k not in power["order"]]
+    listed = "; ".join(one(k) for k in [*power["order"], *rest]) or "no readout"
+    return f"{listed}; under {power['k']:g} (flagged): {', '.join(power['flagged']) or 'none'}"
 
 
 def free_items(items: Sequence[Item], p: dict) -> list[Item]:
@@ -563,6 +658,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     graded = {c: graded_readouts(rows, c, p, seed) for c in p["cues"]}
     pick = recommend(graded)
     result = outcome(pick)
+    power = dial_power(rows, p, graded)  # review 9: descriptive, never changes the pick
     comp_levels = sorted({r["r"] for r in rows if r["kind"] == "check_compete" and r["r"] >= 1})
     normative = compete_normative(comp_levels, p["b_range"])
     grid = [r for r in rows if r["kind"] == "decision" and r["block"] == "graded" and r["cue"] == p["cues"][0]]
@@ -579,7 +675,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                                              "cues": cues, "forms": forms, "readouts": graded,
                                              "p_check_compete_normative_by_r": normative,
                                              "heldout_r": p["heldout_r"], "recommended_primary": pick,
-                                             "outcome": result})  # fmt: skip
+                                             "outcome": result, "dial_power": power})  # fmt: skip
 
     src = "source: summary.json cues.<cue>.{key}; error bars 95% ({how})"
     plotting.save(figure("Does the chance of another tool call drop when the budget runs out?",
@@ -616,6 +712,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     numbers.append(
         ("recommended primary readout for exp10-13 (recommended_primary)", f"{pick['readout']}: {pick['why']}")
     )
+    numbers.append((f"dial power preview, X / SE at held-out r {p['heldout_r']}, {power['rows_per_source_level']} "
+                    f"rows per source level (dial_power; descriptive, never gating)", power_line(power)))  # fmt: skip
     dumbest = [
         ("P(call) reads only the first token, so a model that writes a sentence before <tool_call> looks like it answers.",
          "agreement of P(call) > 0.5 with a call in the free episode's first step on the same items: "

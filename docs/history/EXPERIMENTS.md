@@ -1,3 +1,6 @@
+> **History, frozen on 10 Dec 2026:** the wiring spec the experiment scripts were built from (3-10 Dec), kept as written; do not edit.
+> Current interfaces: SPEC.md; stage outputs: PIPELINE.md. Stale here: exp13 has no Holm since review 8, and tests/test_exp_smoke.py never existed (tests/test_exp_wire_a.py, test_exp_wire_b.py).
+
 # Experiments: wiring spec
 
 The library (models, chat, hooks, generate, cache, run, lanes, gpu, pages, plotting, io, geometry, steer, stats,

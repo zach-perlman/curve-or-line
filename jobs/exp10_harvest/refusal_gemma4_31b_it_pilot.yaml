@@ -50,5 +50,4 @@ params:
     fields: [source, category]  # per-item columns copied to meta: exp11 strata
   level_key: measured
   smoke_params:
-    task_params: {per_cell: 4}
     levels_from: {quantiles: null, bins: [0.0, 0.34, 0.67, 1.0], min_rows: 1}  # fixed bins on the tiny smoke pool (merged into levels_from)

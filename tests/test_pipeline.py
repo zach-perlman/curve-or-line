@@ -344,7 +344,20 @@ def test_cross_fitted_arms_edit_each_row_with_its_folds_fit():
            "floor": 0.0, "n_random": 1, "n_boot": 50, "bs": 3}  # fmt: skip
     same = passes.patching(model, tok, fit=[fits[0], fits[0]], fold=fold, **pkw)
     assert same["sufficiency"]["offline"] == passes.patching(model, tok, fit=fits[0], **pkw)["sufficiency"]["offline"]
-    assert passes.patching(model, tok, fit=fits, fold=fold, **pkw)["dim"] == 1
+    crossed = passes.patching(model, tok, fit=fits, fold=fold, nec_rows=rows, nec_ros=ros, nec_fold=fold, **pkw)
+    assert crossed["dim"] == 1 and crossed["necessity"]["n_rows_per_fold"] == [3, 3]
+    # review 9: each necessity row is edited by its own fold's fit (off-line basis, mean and random directions)
+    offs = [steer.offline_basis(f) for f in fits]
+    dirs = {"inside": [[], []], "outside": [[steer.random_direction(f, 1, "outside")] for f in fits]}  # tiny d
+    nec = (rows, ros, table, None, None, 3)
+    both = passes._necessity(model, tok, 1, offs, [f.mean for f in fits], dirs, *nec, fold)
+    for k in (0, 1):
+        one = passes._necessity(model, tok, 1, [offs[k]], [fits[k].mean], {w: [d[k]] for w, d in dirs.items()}, *nec,
+                                np.zeros(len(rows), int))  # fmt: skip
+        for key, v in one.items():
+            np.testing.assert_allclose(both[key][fold == k], v[fold == k], rtol=1e-4, atol=1e-6)
+        if k == 0:  # fold 0's fit everywhere (the old necessity) edits fold 1's rows differently
+            assert not np.allclose(both["offline"][fold == 1], one["offline"][fold == 1], rtol=1e-3, atol=1e-6)
     f0 = steer.arm_fn(fits[0], "affine", 1.0, 1.0)
     gen = {"layer": 1, "n": 2, "max_new_tokens": 2, "seed": 0, "bs": 4}
     assert passes.sample_completions(model, tok, rows, fn=[f0] * len(rows), **gen) == passes.sample_completions(
@@ -857,6 +870,77 @@ def test_random_arm_is_calibrated_per_direction_and_target():
             assert not np.allclose(res["value"][top[0]], res["value"][top[1]])  # a different edit per level
 
 
+def test_random_pc_runs_beside_random_calibrated_alike_and_the_patch_test_reports_its_null():
+    """Review 9: random_pc runs as random_pc_0 .. with its own seeds, at the calibrated lambdas like random; random's
+    directions stay random_0 ..; the patch test reports the inside_pc8 null, outside beyond_random."""
+    from curveline import controls
+
+    model, tok = tiny.model("llama"), tiny.tokenizer("qwen")
+    items = _budget_items(6)
+    rows = prompts.make_rows(tok, QWEN, items, read="decision")
+    ros = [readouts.for_item(tok, QWEN, it, "p_call") for it in items]
+    nrows = prompts.neutral_rows(tok, QWEN, prompts.neutral_items(QWEN, 4), positions=1)
+    acts = passes.harvest(model, tok, rows, [1], {})[0][1]
+    fit = analysis.fit_arms(acts, prompts.levels_of(rows), None, k_pca=2)
+    table = readouts.behaviour_table(np.linspace(0, 1, len(rows)), prompts.levels_of(rows))
+    lams = [0.001, 0.01, 0.1, 0.5, 1.0]
+    res = passes.steer_eval(model, tok, layer=1, fit=fit, rows=rows, ros=ros, neutral=nrows, targets=[1.0],
+                            arms=["random", "random_pc", "affine"], lams=lams, table=table, random_dirs=1,
+                            random_pc_dirs=2, budgets=[1e-3], calib_rows=3, bs=4)  # fmt: skip
+    assert analysis.random_dirs(res) == ["random_0"] and controls.pc_dirs(res) == ["random_pc_0", "random_pc_1"]
+    for d in ("random_pc_0", "random_pc_1"):
+        assert 0 < ((res["arm"] == d) & (res["target"] == 1.0)).sum() < len(lams)  # only the calibrated lambdas
+    top = [(res["arm"] == d) & (res["lam"] == 1.0) for d in ("random_pc_0", "random_pc_1")]
+    if all(x.any() for x in top):
+        assert not np.allclose(res["value"][top[0]], res["value"][top[1]])  # two directions
+    pat = passes.patching(model, tok, layer=1, fit=fit, rows=rows, ros=ros, targets=[1.0],
+                          target_acts={1.0: acts.mean(0)}, table=table, floor=0.0, n_random=1, n_boot=50, bs=3)  # fmt: skip
+    assert "random_inside_pc8" in pat["sufficiency"] and set(pat["descriptive_nulls"]) == {"inside_pc8"}
+
+
+def test_read_directions_unembedding_contrast_norm_gain_and_a_ridge_probe_that_recovers_a_planted_direction():
+    """Review 9 (read vs write): the readout direction is the label tokens' mean unembedding row minus the others'
+    (one label: minus the vocabulary mean), times the final norm's gain; moving the final residual along it raises
+    that label's logit contrast. A ridge probe recovers a planted level direction, and removing group means keeps a
+    group offset along another direction out of it."""
+    import copy
+
+    model = copy.deepcopy(tiny.model("llama"))  # tiny.model is cached per session: never change the shared one
+    g = torch.Generator().manual_seed(0)
+    with torch.no_grad():
+        model.model.norm.weight.copy_(0.5 + torch.rand(model.model.norm.weight.shape, generator=g))
+    gain = pipeline.final_norm_gain(model)
+    assert gain is not None
+    np.testing.assert_allclose(gain, model.model.norm.weight.detach().numpy(), rtol=1e-4)
+    W = model.get_output_embeddings().weight.detach().numpy().astype(float)
+    two = readouts.Readout("p_forced", {"call": [5, 6], "answer": [7]})
+    rd = pipeline.readout_direction(model, two)
+    np.testing.assert_allclose(rd["raw"], W[[5, 6]].mean(0) - W[7], rtol=1e-5, atol=1e-7)
+    np.testing.assert_allclose(rd["normed"], rd["raw"] * gain, rtol=1e-5, atol=1e-7)
+    one = pipeline.readout_direction(model, readouts.Readout("p_call", {"call": [9]}))
+    np.testing.assert_allclose(one["raw"], W[9] - W.mean(0), rtol=1e-5, atol=1e-7)
+    assert one["contrast"] == "call - the vocabulary mean" and rd["contrast"] == "call - answer"
+    h = np.random.default_rng(1).normal(size=32)  # the final norm's input: its logit contrast rises along rd
+    with torch.no_grad():
+
+        def contrast(x: np.ndarray) -> float:
+            y = model.model.norm(torch.as_tensor(x, dtype=torch.float32)[None, None])[0, 0].numpy().astype(float)
+            z = W @ y
+            return float(z[[5, 6]].mean() - z[7])
+
+        assert contrast(h + 0.05 * rd["normed"] / np.linalg.norm(rd["normed"])) > contrast(h)
+    rng = np.random.default_rng(0)
+    w_true, w_grp = np.eye(64)[0], np.eye(64)[1]
+    y = rng.normal(size=300)
+    grp = np.repeat(np.arange(30), 10)
+    X = rng.normal(size=(300, 64)) * 0.5 + np.outer(y, w_true) + np.outer(grp, w_grp)  # group offsets along w_grp
+    y_obs = y + 0.5 * grp  # and the level shifts with the group too
+    p = pipeline.ridge_direction(X, y_obs, grp.astype(str))
+    assert abs(p["direction"] @ w_true) > 0.8 and abs(p["direction"] @ w_grp) < 0.1 and p["n_rows"] == 300
+    pooled = pipeline.ridge_direction(X, y_obs, None)
+    assert abs(pooled["direction"] @ w_grp) > abs(p["direction"] @ w_grp)  # without the groups it leaks
+
+
 def test_headline_bounds_take_the_curves_projection_form():
     """Round 3: oracle (the true held-out centroid) and curve_shuffled (a curve fitted on shuffled labels) move only
     the coordinates of their fit's PCA span, like the headline curve."""
@@ -1239,11 +1323,41 @@ def test_an_uncalibrated_proxy_cannot_overturn_a_gate_or_copy_its_verdict_to_ano
     assert coll["comparisons"]["affine_vs_curve"]["proxy_verdict"] == "curve better"
     assert by_axis["task"]["by_budget"]["anchor"]["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
     analysis.combine_axes(by_axis["collateral"], by_axis["task"])
-    pooled = coll["comparisons"]["affine_vs_curve"]
+    pooled = coll["comparisons"]["affine_vs_curve"]  # an old run: the primary axis not sampled stays undetermined
     assert pooled["verdict"] == analysis.SAMPLED_NOT_RUN and pooled["by_axis"]["task"] == "line enough"
     other = analysed(*(entry("curve better", True, True) for _ in range(3)))  # same axis, another budget
     assert analysis.sampled_override(other, {**on_task, "budget_name": "kl_0.2"}, "anchor", n_boot=300, seed=0,
                                      axis="task")["not_run"]  # fmt: skip
+
+
+def test_the_primary_axis_verdict_stands_when_the_task_axis_was_not_sampled():
+    """Review 9 (Zach): the sampled check is drawn on the primary (collateral) axis only, so with an uncalibrated
+    proxy the co-primary task axis has no sampled verdict; the combined verdict is then the collateral axis's sampled
+    verdict with the note "task axis not sampled", no longer "sampled check not run" (per level and pooled)."""
+    n = 60
+    same = list(0.5 + 0.01 * np.random.default_rng(0).standard_normal(n))  # affine and curve sample alike
+    smp = {"calibrated": False, "rows": [f"r{i}" for i in range(n)], "clusters": [f"c{i}" for i in range(n)],
+           "target": {"1.0": 0.5}, "margins": {"1.0": 0.1}, "margin": 0.1, "axis": "collateral",
+           "budget_name": "anchor", "arms": {f"{a}|1": {"rate": same} for a in ("affine", "curve")}}  # fmt: skip
+
+    def analysed() -> dict:
+        c = {"verdict": "curve better", "precheck": {"ok": True}, "in_between": True,
+             "steerability": {"steerable": True}, "hits_target": {"ok": True}}  # fmt: skip
+        return {"metric": "bias", "strict": True, "by_budget": {"anchor": {
+            "comparisons": {"affine_vs_curve": dict(c)}, "per_level": {"1": {"affine_vs_curve": dict(c)}},
+            "shuffled_check": {"ok": True}}}}  # fmt: skip
+
+    coll, task = analysed(), analysed()
+    assert analysis.sampled_override(coll, smp, "anchor", n_boot=300, seed=0, axis="collateral")["applied"]
+    assert analysis.sampled_override(task, smp, "anchor", n_boot=300, seed=0, axis="task")["not_run"]
+    counts = analysis.combine_axes(coll, task)
+    for c in (coll["by_budget"]["anchor"]["comparisons"]["affine_vs_curve"],
+              coll["by_budget"]["anchor"]["per_level"]["1"]["affine_vs_curve"]):  # fmt: skip
+        assert (
+            c["verdict"] == "line enough" and c["decided_by"] == "sampled" and c["axis_note"] == "task axis not sampled"
+        )
+        assert c["by_axis"] == {"collateral": "line enough", "task": analysis.SAMPLED_NOT_RUN}
+    assert counts == {"axes": ["collateral", "task"], "agree": 0, "disagree": 0, "primary_only": 2}
 
 
 def _replies(p: np.ndarray, n: int, seed: int) -> np.ndarray:
@@ -1511,6 +1625,30 @@ def test_span_k_raises_outside_smoke_and_flags_a_forced_off_line_pc():
     assert k["n_above"] == 0 and k["k"] == 2 and k["k_forced"] is True
 
 
+def test_each_pick_fold_sizes_its_curve_on_its_own_fit_rows():
+    """Review 9: with k_pca auto, a pick fold's curve dimension (fit_k) comes from that fold's fit rows only: a bend
+    planted in the dev bases the fold steers and scores (outside its fit) moves curve_k's noise rule (every dev
+    training-level row: what the pick reports and freezes for the confirm) but leaves that fold's k exactly as it
+    was; _fit with own_k uses it; a fixed params.k_pca is used as is."""
+    ctx, h = _twinned_harvest(n_cell=20)
+    base = pipeline.base_units(ctx, h.rows)
+    dev_train = h.split["dev"] & h.split["train"]
+    idx, _, _ = pipeline._eval_rows(ctx, h, dev_train, None, 0, max_share=0.5)
+    fold, masks = pipeline.crossfit(ctx, h, dev_train, idx)
+    scored = np.isin(base, base[idx[fold == 0]])  # the bases fold 0 steers and scores
+    assert not (scored & masks[0]).any()
+    X = h.acts[0].copy()
+    X[scored, 1] += 40.0 * (h.levels[scored] - 2.5) ** 2  # a bend in those bases alone
+    bent = pipeline.Harvest(h.rows, [], [0], {0: X}, h.ref, h.values, h.split)
+    before = pipeline.Ctx(None, ctx.tok, QWEN, ctx.items, ctx.p, 0)
+    own, own_before = pipeline.fit_k(ctx, bent, 0, masks[0]), pipeline.fit_k(before, h, 0, masks[0])
+    assert own == own_before  # blind to the bases it scores
+    assert pipeline.curve_k(ctx, bent, 0)["signal"] != pipeline.curve_k(before, h, 0)["signal"]  # curve_k is not
+    assert len(pipeline._fit(ctx, bent, 0, masks[0], own_k=True).pca) == own["k"]
+    fixed = pipeline.Ctx(None, ctx.tok, QWEN, ctx.items, {**ctx.p, "k_pca": 4}, 0)
+    assert pipeline.fit_k(fixed, bent, 0, masks[0])["k"] == 4
+
+
 def test_source_arm_steers_the_stated_budget_at_the_digit(tmp_path):
     """Budget source arm: the digit precedes the transcript, so its state codes N only. Planted: an N-curve at the
     digit (cos / sin in N), r = N - k at the decision row. The arm fits N on the digit rows of the main fit's items and
@@ -1774,6 +1912,30 @@ def test_the_fit_is_two_fold_cross_fitted_by_base():
     assert sum(s["n_eval_bases"]) == len(set(base[idx])) and s["n_fit_bases"][0] == len(set(base[masks[0]]))
     level_one = train & (h.levels == 1.0)  # units at one level (as confidence / refusal items): nothing to cross
     assert len(pipeline.crossfit(ctx, h, level_one, np.flatnonzero(level_one & h.split["test"]))[1]) == 1
+
+
+def test_necessity_rows_come_from_bases_outside_their_folds_fit():
+    """Review 9: the patch test's necessity rows (real prompts at the held-out levels) are edited per fold, and each
+    fold gets only held-out rows of bases outside its fit: with fit_on "all" those are the bases it scores, and a test
+    base not evaluated (in both fits) is left out; every test held-out row, as before, would have put fold 0's fit on
+    the other half's bases, whose training rows it was fitted on. With one fit over the dev bases (fit_on "dev")
+    every test base stays, in fold 0."""
+    ctx, h = _twinned_harvest(n_cell=4)
+    base = pipeline.base_units(ctx, h.rows)
+    train, held = h.split["train"], h.split["test"] & h.split["heldout"]
+    tests = sorted(set(base[h.split["test"] & train].tolist()))
+    idx = np.flatnonzero(np.isin(base, tests[: len(tests) - 2]) & h.split["test"] & train)  # two test bases unscored
+    fold, masks = pipeline.crossfit(ctx, h, train, idx)
+    nec = pipeline.necessity_rows(ctx, h, None, masks)
+    nb = pipeline.base_units(ctx, nec["nec_rows"])
+    assert set(prompts.levels_of(nec["nec_rows"]).tolist()) == set(h.levels[held].tolist())
+    for k in (0, 1):
+        mine = set(nb[nec["nec_fold"] == k].tolist())
+        assert mine == set(base[idx[fold == k]].tolist()) and not mine & set(base[masks[k]].tolist())
+    every = set(base[held].tolist())
+    assert set(nb.tolist()) == every - set(tests[-2:]) and every & set(base[masks[0]].tolist())  # the old leak
+    one = pipeline.necessity_rows(ctx, h, None, [train & h.split["dev"]])
+    assert set(pipeline.base_units(ctx, one["nec_rows"]).tolist()) == every and not one["nec_fold"].any()
 
 
 def test_twins_of_a_twinned_harvest_are_read_off_its_rows_and_the_oracle_is_adjusted():

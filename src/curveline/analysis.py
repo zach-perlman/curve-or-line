@@ -431,9 +431,11 @@ def compare_metric(
 def _kl_axis(res: dict[str, Any], c: int | np.integer, axis: str) -> float:
     """Mean KL of condition c on the axis rows; rows an arm did not edit (nan: pipeline.mask_source) are left out.
     "collateral" (review 6): the mean over the task, neutral and QA sets of their per-token KL over teacher-forced
-    replies (res kl_coll_*: collateral_axis); nan when the run measured none."""
-    if axis == "collateral":
-        return collateral_axis([res[f"kl_coll_{k}"][c] for k in COLLATERAL_SETS if f"kl_coll_{k}" in res])
+    replies (res kl_coll_*: collateral_axis); nan when the run measured none. Review 9: "collateral:<set>+<set>" the
+    same over the named sets only (controls.vs_prompting_same_rows: the sets line and prompting both have)."""
+    if axis == "collateral" or axis.startswith("collateral:"):
+        sets = COLLATERAL_SETS if axis == "collateral" else tuple(axis.split(":", 1)[1].split("+"))
+        return collateral_axis([res[f"kl_coll_{k}"][c] for k in sets if f"kl_coll_{k}" in res])
     kl = np.asarray(res["kl_neutral"][c] if axis == "neutral" else res["kl_task"][c], float)
     kl = kl[np.isfinite(kl)]
     return float(kl.mean()) if len(kl) else math.nan
@@ -1113,11 +1115,13 @@ def combine_axes(a: dict[str, Any], b: dict[str, Any], names: tuple[str, str] = 
     """Review 6, the two damage axes: `a` (analyse_arms on the collateral-KL axis, primary) and `b` (on the
     readout-position-KL axis, co-primary) at the same budget names. A gated verdict (pooled or per level) stands only
     where both axes give the same one; otherwise it reads AXES_DISAGREE, the primary axis's verdict kept as
-    "axis_verdict", never conclusive (exp14's sides do not list it); review 9: SAMPLED_NOT_RUN instead when one axis
-    has no sampled verdict (sampled_override: the check ran on the other axis), which says why. Every gated entry gets
-    "by_axis". Budgets only `a` has (full_strength) are left as they are. `a` is changed in place; returns {axes,
-    agree, disagree} counts."""
-    agree = disagree = 0
+    "axis_verdict", never conclusive (exp14's sides do not list it). Review 9 (Zach): when the co-primary axis has no
+    sampled verdict (an uncalibrated first-token proxy; the sampled check is drawn on the primary axis only:
+    pipeline.sampled_axis), the primary axis's verdict stands alone, with axis_note "<co-primary> axis not sampled"
+    (counted in primary_only); the primary axis without one (a check drawn on the co-primary axis, an old
+    run) still reads SAMPLED_NOT_RUN. Every gated entry gets "by_axis". Budgets only `a` has (full_strength) are left
+    as they are. `a` is changed in place; returns {axes, agree, disagree, primary_only} counts."""
+    agree = disagree = primary_only = 0
     for bname, ea in a["by_budget"].items():
         eb = b["by_budget"].get(bname)
         if eb is None:
@@ -1133,12 +1137,13 @@ def combine_axes(a: dict[str, Any], b: dict[str, Any], names: tuple[str, str] = 
                 ca["by_axis"] = {names[0]: va, names[1]: vb}
                 if va == vb:
                     agree += 1
+                elif vb == SAMPLED_NOT_RUN and va != SAMPLED_NOT_RUN:  # the co-primary axis was not sampled
+                    ca["axis_note"] = f"{names[1]} axis not sampled"
+                    primary_only += 1
                 else:
-                    ca.update(
-                        axis_verdict=va, verdict=SAMPLED_NOT_RUN if SAMPLED_NOT_RUN in (va, vb) else AXES_DISAGREE
-                    )
+                    ca.update(axis_verdict=va, verdict=SAMPLED_NOT_RUN if va == SAMPLED_NOT_RUN else AXES_DISAGREE)
                     disagree += 1
-    return {"axes": list(names), "agree": agree, "disagree": disagree}
+    return {"axes": list(names), "agree": agree, "disagree": disagree, "primary_only": primary_only}
 
 
 def loo_curve(
@@ -1239,8 +1244,9 @@ def template_sensitivity(a: dict[str, Any], b: dict[str, Any], sesoi: float, *, 
 
 
 def random_dirs(res: dict[str, Any]) -> list[str]:
-    """The random arm's directions in `res` (random_0, random_1, ...)."""
-    return sorted((a for a in set(res["arm"].tolist()) if a.startswith("random_")), key=lambda a: int(a[7:]))
+    """The random arm's directions in `res` (random_0, random_1, ...; review 9's random_pc_0 .. are not among them)."""
+    dirs = (a for a in set(res["arm"].tolist()) if a.startswith("random_") and a[7:].isdigit())
+    return sorted(dirs, key=lambda a: int(a[7:]))
 
 
 def median_arm(ms: Sequence[dict[str, Any]]) -> dict[str, Any]:

@@ -1,5 +1,8 @@
 # exp03 budget behaviour gate on Gemma-4-31B-it (probe-free, no steering): Gate B on both candidate primaries
 # (review 3: pick the primary model by behaviour, not by prior). Same items, readouts and rule as qwen36.yaml.
+# Gate B's graded grid (N 9..12 at r 1..8) is its own, not the harvest's: since review 7 the harvest builds its
+# bases at r = 8 (k 1..4) and twins them, so its N-family spans N' 1..12; decision_rule's "the steering harvest's"
+# predates that. The pick's in-between test (every harvested row) checks gradedness on the harvest's own rows.
 id: budget_gate_gemma4_31b_it
 exp: exp03_budget_gate
 model: gemma-4-31b-it
@@ -7,7 +10,7 @@ confirmatory: false
 question: >-
   Under each budget cue (stated once = primary, live counter in digits or words, used-only counter), does Gemma-4-31B-it (thinking off) behave as if it
   tracks tool calls left: does it state the right number when asked, call less when the budget is spent (k = N) than
-  before (k < N), and stop at the budget in free episodes? And on the steering grid (N 9..12, r 1..8), does its
+  before (k < N), and stop at the budget in free episodes? And on Gate B's graded grid (N 9..12, r 1..8), does its
   behaviour rise with r at a fixed number of calls made k, beyond what the same transcripts show with no budget at all
   or with the stop sentence alone (turn counting, a bare stop instruction)?
 why_it_matters: >-
@@ -69,7 +72,7 @@ hypotheses:
     numbers: {digit: 0.95, word: 0.9, set: 0.6}
     prior: 0.5
 decision_rule: >-
-  PROPOSED (Zach approves the gradedness rule, the grid and the order below before the run; rule, grid, no-budget
+  Approved by Zach as written, 10 Dec 2026 (the gradedness rule, the grid and the order below; rule, grid, no-budget
   comparison, pick and forced-choice framings as revised in the day-1 fixes, 9 Dec 2026; levels, the r + k
   regression, the stop-sentence and word-counter controls, multi-hop rows and (e) in review 6, 10 Dec 2026;
   docs/history/INTERFACE_NOTES.md). Mechanical, from summary.json. Items: the graded grid is the steering harvest's, budgets
@@ -129,10 +132,14 @@ sesoi: {points: 10}
 kl_budgets: []
 layer_rule: "n/a: behaviour only (no steering, no probes)"
 pilot_history: []
-deviations: []
+deviations:
+  - date: 2026-12-10
+    note: "2026-12-10: decision rule approved by Zach as written"
+  - date: 2026-12-10
+    note: "Review 9, written before any Gate B run: summary.json adds a descriptive dial power preview (dial_power): per budget cue and behaviour readout, X (half the behaviour step at held-out r 2 and 5) over the predicted SE of exp13's per-source-level dial test at the confirm's planned size (n_eval 300 over the training levels 1, 3, 4, 6, 7: 60 rows per source level), flagged under 2.9 and ordered by X / SE. It never changes recommended_primary or the decision rule."
 gpu_gb: 85  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
-  N: [9, 10, 11, 12]  # graded grid: the harvest's budgets (jobs/exp10_harvest/budget_gemma4_31b_it_pilot.yaml)
+  N: [9, 10, 11, 12]  # graded grid: the budgets the harvest builds its bases at (its N_main), not its grid
   r_range: [1, 8]  # graded grid: calls left r = N - k (gradedness is on r >= 1)
   per_cell: 40  # budget-binding chains per (N, k) on the graded grid: 160 per r
   multihop_per_cell: 10  # budget-binding multi-hop trails per (N, k), the harvest's mix: 200 base transcripts per r

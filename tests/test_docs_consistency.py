@@ -1,4 +1,4 @@
-"""The single sources stay honest (docs reorganisation, 11 Dec 2026): every budget spec agrees on the levels SPEC.md
+"""The single sources stay honest (docs reorganisation, 10 Dec 2026): every budget spec agrees on the levels SPEC.md
 states, every relative markdown link resolves, no doc points at the old pre-history paths, and the RUNBOOK cost
 table's subtotals and totals are the sums of its rows."""
 
@@ -17,8 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TRAIN, HELD, EXTRAP, DESCRIPTIVE = [1.0, 3.0, 4.0, 6.0, 7.0], [2.0, 5.0], 8.0, [0.0]
 LEVELS_TEXT = "train 1, 3, 4, 6, 7; held out 2, 5; extrapolation 8"
 # budget harvests whose level is not calls left r (their own quantity, their own split): the guards' controls
-OTHER_QUANTITY = {"harvest_budget_nobudget_qwen36_pilot": "k", "harvest_budget_nobudget_gemma4_31b_it_pilot": "k",
-                  "harvest_budget_digit_qwen36_pilot": "N"}  # fmt: skip
+# (review 9: the no-budget guards read the main harvest's k-cut bases at the pseudo-level r = N - k, so not here)
+OTHER_QUANTITY = {"harvest_budget_digit_qwen36_pilot": "N"}
 # "held out 2, 5", "held-out levels r = 2 and r = 5", "held-out level (2, 5", "held-out r = 2 and 5"
 HELD_PAIR = re.compile(r"held[- ]out (?:levels? )?(?:r = )?\(?(\d+)(?:, | and )(?:r = )?(\d+)")
 
@@ -135,7 +135,8 @@ def test_every_relative_markdown_link_resolves(doc):
 
 
 def test_no_doc_or_code_points_at_the_pre_history_paths():
-    names = ("INTERFACE_NOTES.md", "research_report.md")  # split so this file does not match itself
+    # split so this file does not match itself; EXPERIMENTS and the style digest moved to history/ on 10 Dec too
+    names = ("INTERFACE_NOTES.md", "research_report.md", "EXPERIMENTS.md", "style_digest.md")
     old = [prefix + name for name in names for prefix in ("docs/", "](")]
     files = [*_markdown(), ROOT / "Makefile", *(ROOT / "src").rglob("*.py"), *(ROOT / "scripts").glob("*")]
     files += [*(ROOT / "jobs").rglob("*.yaml"), *(ROOT / "configs").rglob("*.yaml"), *(ROOT / "tests").glob("*.py")]

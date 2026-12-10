@@ -17,3 +17,4 @@ or a hook enforces it.
 - 2026-12-09: In a worktree, run pyright with `--pythonpath <repo>/.venv/bin/python`; without it, imports fail and report false errors.
 - 2026-12-10: Run at most ~4 test suites at once on the VPS, and rerun an OOM-killed test alone before calling it a failure; an explore-kernel test died under memory pressure.
 - 2026-12-10: Before merging parallel branches that change a shared constant, grep the tests for the old value; two tests still expected held-out levels 1 and 4.
+- 2026-12-10: Run `date` before writing a date; a night's work was labelled 11 Dec while it was still 10 Dec.

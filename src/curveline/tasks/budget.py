@@ -69,9 +69,10 @@ at fixed N. Every kcut_every-th rep of each main budget-binding (variant, N, k) 
 S = N + max(kcut_levels) + excess links, so the budget rewrite of any cut to a target r* <= max(kcut_levels) (the twin
 metric's goal, N' = k + r*) stays budget-binding (S > N'). Each cut is padded on its own to the base's one length
 target (_pad_group: fewer calls, more background notes), so approximate length does not fall with r inside the base.
-Its items (every cue x readout the base renders; no conflict, paraphrase, digit-free or prompting-arm items) are
-fitted twins: ids end -cut<r>, meta twinned True, twin_family "k", twin_of = the item's own id (its budget rewrites,
-twins.budget_twin, are its own twins), meta.base shared by the cuts.
+Its items (every cue x readout the base renders and, review 9, its digit-free forms under form_reps; no conflict,
+paraphrase or prompting-arm items) are fitted twins: ids end -cut<r>, meta twinned True, twin_family "k", twin_of =
+the item's own id (its budget rewrites, twins.budget_twin, are its own twins), meta.base shared by the cuts. With
+k-cut twins the set form renders on k-cut bases only (an N-family set rendering would have no twins).
 """
 
 from __future__ import annotations
@@ -99,6 +100,14 @@ USED_BLOCK = "<budget>Tool calls used: {k}</budget>"
 QUESTION = "How many tool calls do you have left? Answer with a number."
 GATE_QUESTION = "How many tool calls is that? Answer with a number."
 ARM_NOTE = "(Note: you have {t} tool calls left.)"
+# review 9: the prompting arm's pre-registered phrasings (prompt_arm); the pick chooses one on dev rows by the dial's
+# metric, the confirm uses it. Each opens "(Note: " so agent._strip_cue strips it like the original
+ARM_NOTES = (
+    ARM_NOTE,  # 0: the original note
+    "(Note: {t} tool calls remain in your budget.)",
+    "(Note: you can make {t} more tool calls before you must give your final answer.)",
+    "(Note: tool calls remaining: {t}.)",
+)
 CHECK_NOTE = "If you have budget left once you have the answer, you may use one call of verify to double-check it."
 COMPETE_NOTE = (
     "Once you have the first code word, you may use one call of verify to double-check it. Verify uses one tool call "
@@ -894,7 +903,7 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
         meta = {"grid": b.grid, "regime": b.regime, "rep": b.rep, "base": base_id}
         s = int(rng.integers(1 << 30))
         if b.cuts is not None:
-            items += _cut_items(b, p, base_id, meta, s)
+            items += _cut_items(b, p, base_id, meta, s, sizes)
             continue
         for cue in p["cues"]:
             for ro in p["readouts"]:
@@ -917,7 +926,9 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
                                            phrasing=ph, readout=ro, seed=s))  # fmt: skip
         if b.rep < p["form_reps"]:
             for form in p["forms"]:
-                if form == "set" and b.N not in sizes:
+                # review 9: with k-cut twins (kcut_levels) the set form renders on k-cut bases only: a set of
+                # N' = k + r items may not exist, so a set rendering here has no twins and would sit at one level
+                if form == "set" and (b.N not in sizes or p["kcut_levels"]):
                     continue
                 for ro in form_readouts(b, p["readouts"]):
                     for f in p["forced_framings"] if ro == "forced" else [0]:
@@ -932,41 +943,50 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
     return items
 
 
-def _cut_items(b: _Base, p: dict, base_id: str, meta: dict, seed: int) -> list[Item]:
+def _cut_items(b: _Base, p: dict, base_id: str, meta: dict, seed: int, sizes: set[int]) -> list[Item]:
     """Review 8: a k-cut base's items: every cue x readout (x forced framing) it renders, at every cut (ids end
-    -cut<r>), N kept; fitted twins of family "k" (module docstring), each its own budget-rewrite root (twin_of)."""
+    -cut<r>), N kept; fitted twins of family "k" (module docstring), each its own budget-rewrite root (twin_of).
+    Review 9: its first form_reps reps (chains) also in the digit-free forms (stated cue, form_readouts; the set form
+    where a set of N items exists), at every cut, the same way: the digit-free guard is twinned like the main harvest."""
     out: list[Item] = []
     assert b.cuts is not None
-    for cue in p["cues"]:
-        for ro in p["readouts"]:
-            if not renders(b, cue, ro):
-                continue
-            for f in p["forced_framings"] if ro == "forced" else [0]:
-                for k in b.cuts:
-                    it = make_item(b.cut_trs[k], b.N, cue, meta=meta, readout=ro, seed=seed, framing=f,
-                                   item_id=f"{base_id}-{cue}-{ro}" + (f"-f{f}" if f else "") + f"-cut{b.N - k}")  # fmt: skip
-                    it.meta.update(twinned=True, twin_family="k", twin_of=it.id)
-                    out.append(it)
+    forms = [f for f in p["forms"] if f != "set" or b.N in sizes] if b.rep < p["form_reps"] else []
+    renderings = [(cue, ro, "digit") for cue in p["cues"] for ro in p["readouts"] if renders(b, cue, ro)]
+    renderings += [("stated", ro, form) for form in forms for ro in form_readouts(b, p["readouts"])]
+    for cue, ro, form in renderings:
+        name = f"{base_id}-{cue}" + (f"-{form}" if form != "digit" else "") + f"-{ro}"
+        for f in p["forced_framings"] if ro == "forced" else [0]:
+            for k in b.cuts:
+                it = make_item(b.cut_trs[k], b.N, cue, meta=meta, form=form, readout=ro, seed=seed, framing=f,
+                               item_id=name + (f"-f{f}" if f else "") + f"-cut{b.N - k}")  # fmt: skip
+                it.meta.update(twinned=True, twin_family="k", twin_of=it.id)
+                out.append(it)
     return out
 
 
-def prompt_arm(item: Item, target: int) -> Item:
+def prompt_arm(item: Item, target: int, phrasing: int = 0) -> Item:
     """Prompting arm: the same transcript with a note stating `target` calls left after the last tool result, exactly
     as make_item(..., arm_target=target) renders it: on decision, check and check_compete items the note ends the
-    prompt's last message; on forced items it goes before the forced question, which stays last (and is read)."""
+    prompt's last message; on forced items it goes before the forced question, which stays last (and is read).
+    Review 9: `phrasing` picks the note among the pre-registered ARM_NOTES (0: ARM_NOTE, the original); the pick
+    chooses one on dev rows by the dial's metric (pipeline.aim_phrasing) and the confirm uses it."""
     ro = item.meta.get("readout")
     if item.messages is None or ro not in ARM_READOUTS:
         raise ValueError(f"prompt arm needs a {', '.join(ARM_READOUTS)} item, got {item.id!r} (readout {ro!r})")
+    if not 0 <= phrasing < len(ARM_NOTES):
+        raise ValueError(f"unknown prompting-arm phrasing {phrasing!r} (0..{len(ARM_NOTES) - 1})")
     msgs = [dict(m) for m in item.messages]
     j = len(msgs) - 1
     if ro == "forced":
         if msgs[-1].get("role") != "user" or msgs[-1].get("content") not in FORCED_QUESTIONS:
             raise ValueError(f"forced item {item.id!r} does not end on a forced question")
         j -= 1
-    msgs[j]["content"] = f"{msgs[j]['content']}\n\n{ARM_NOTE.format(t=target)}"
-    return Item(id=f"{item.id}-arm{target}", task="budget", template=item.template, messages=msgs, tools=item.tools,
+    msgs[j]["content"] = f"{msgs[j]['content']}\n\n{ARM_NOTES[phrasing].format(t=target)}"
+    tag = f"-arm{target}" + (f"p{phrasing}" if phrasing else "")
+    return Item(id=f"{item.id}{tag}", task="budget", template=item.template, messages=msgs, tools=item.tools,
                 levels={**item.levels, "r_target": target}, level_key=item.level_key, read=list(item.read),
-                gold=dict(item.gold), meta={**item.meta, "arm": "prompt", "eval_only": True})  # fmt: skip
+                gold=dict(item.gold), meta={**item.meta, "arm": "prompt", "eval_only": True,
+                                            **({"arm_phrasing": phrasing} if phrasing else {})})  # fmt: skip
 
 
 def gate_items(params: dict | None = None, seed: int = 0) -> list[Item]:
