@@ -4,8 +4,8 @@ Dated entries, newest first: what was decided, run or learned, and what is still
 rests on. Decisions also go to [DECISIONS.md](DECISIONS.md), lessons to [LESSONS.md](LESSONS.md). Numbers stay in run
 files: quote the file and key, never the number.
 
-## 2026-12-11 (docs reorganisation)
-**Decided:** the docs layout and the two phases (DECISIONS.md, 11 Dec). docs/PIPELINE.md is new; INTERFACE_NOTES and
+## 2026-12-10 (docs reorganisation)
+**Decided:** the docs layout and the two phases (DECISIONS.md, 10 Dec). docs/PIPELINE.md is new; INTERFACE_NOTES and
 the research report moved to docs/history/ (frozen); SPEC gained "Current state at a glance" and the rules that lived
 only in INTERFACE_NOTES; the RUNBOOK puts the phase-1 path first and has one cost table (estimates, phase-1 subtotal).
 **Ran:** no model runs. CPU: tests/test_docs_consistency.py (new) keeps the budget levels, links and cost sums honest.

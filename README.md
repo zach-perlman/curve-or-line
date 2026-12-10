@@ -48,7 +48,7 @@ configs/plans/      phase 1: dryrun, day1, week1, budget_pilot_qwen36, budget_co
 tests/              CPU tests on tiny models built from configs; `model` tests run on the box
 docs/               PIPELINE (the one-page map: start here), SPEC (the current design), RUNBOOK (commands, the cost
                     table), EXPERIMENTS, DECISIONS, LOG, LESSONS; history/ (INTERFACE_NOTES and the research report,
-                    frozen 11 Dec: how the design got here)
+                    frozen 10 Dec: how the design got here)
 VERIFIED.md         claims a human has recomputed (empty until the first gate)
 ```
 

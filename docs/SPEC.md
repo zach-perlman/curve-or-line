@@ -5,10 +5,10 @@ quantity (tool calls left, list items left, words left, beats left in a bar, con
 to a chosen *held-out, in-between* level? Where it can't, is the quantity curved, and does steering along
 the curve fix it? Solo project (Zach Perlman). The agent writes all code on CPU; Zach runs it on one rented
 H200 (141 GB) within days. Design doc: the "Curve or line? Research plan v7" Claude doc; research report:
-`docs/history/research_report.md` (frozen 11 Dec). This file is the current statement of the design; the one-page map
+`docs/history/research_report.md` (frozen 10 Dec). This file is the current statement of the design; the one-page map
 is `docs/PIPELINE.md`.
 
-## Current state at a glance (11 Dec 2026)
+## Current state at a glance (10 Dec 2026)
 Where this file and `docs/history/` differ, this file wins. The details are in the sections named below.
 - **Levels.** Budgets (calls left r): train 1, 3, 4, 6, 7; held out 2, 5; extrapolation 8; r = 0 descriptive
   (harvested and reported, never in a fit, a held-out test or the exp11 geometry). Lists (items left 0..6): train 0,
@@ -86,7 +86,7 @@ Makefile, AGENTS.md, CLAUDE.md, README.md, VERIFIED.md, verification/   [core/wi
 ```
 Each agent touches only its own files (plus its tests). If an interface below is wrong, write the problem as a dated
 entry in `docs/LOG.md` instead of editing another owner's module (`docs/history/INTERFACE_NOTES.md`, where such notes
-went until 11 Dec, is frozen); once Zach decides, the rule goes into this file and one line into `docs/DECISIONS.md`.
+went until 10 Dec, is frozen); once Zach decides, the rule goes into this file and one line into `docs/DECISIONS.md`.
 
 ## Interfaces (the contract between owners)
 
@@ -403,7 +403,7 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
 - Geometry guards (review 4): nuisance removal inside the analysis is on (params.nuisance: budget len_approx (review
   7 added calls made k, review 8 dropped it: k = N - r inside a k-cut base); lists e = items so far); lists get the
   organisation test additive f(K) + g(e) vs one-hot(items left); the Gemma budget geometry gets the digit-free and
-  no-budget controls too. Budget family agreement (review 8, 11 Dec 2026; descriptive, pre-stated in the exp11
+  no-budget controls too. Budget family agreement (review 8, 10 Dec 2026; descriptive, pre-stated in the exp11
   budget specs): per candidate layer, u_N and u_k fitted on each twin family alone with base fixed effects, the raw
   and the noise-corrected cos(u_N, u_k) with 95% intervals over bases; corrected lower bound >= 0.5 -> "calls-left
   direction", else "stated number and calls made coded separately" and the write-up says the direction may track the
@@ -417,11 +417,11 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   far e (lists) regressed out where rows are not twinned; the off-line PCs may be chosen in the spike-whitened space
   (params.pc_space, switched on if day 1 finds massive activations at the read token). Twins for fitting: the budget
   and lists harvests render each base transcript (budget: built at r = 8, k = 1..4) or instructed list prefix at
-  every level with only the budget or the list length rewritten (params.twin_levels); review 8 (11 Dec 2026): half
+  every level with only the budget or the list length rewritten (params.twin_levels); review 8 (10 Dec 2026): half
   the budget bases (the odd reps, task_params kcut_levels) instead keep the budget N and cut the same transcript
   after k = N - r calls, each cut padded to the base's length (100 + 100 bases, 1800 rows), and the fit pools both
   families with base fixed effects, so r is identified apart from the stated number; dev / test split by base,
-  evaluation rows are whole bases and the fit never contains an evaluated base (review 8, 11 Dec 2026: two-fold
+  evaluation rows are whole bases and the fit never contains an evaluated base (review 8, 10 Dec 2026: two-fold
   cross-fitted by base, pick and confirm: each half of the evaluated bases is scored by arms fitted on every other
   training row of the pool, params.fit_on for the confirm, the other half's included; pipeline.crossfit; budget at
   the cap: 130 fit bases per fold, not 60). affine_norm (the norm-matched line)
@@ -444,7 +444,7 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   analysis.precheck; or, at the matched damage, the oracle does not close the margin of the gap the unsteered rows
   leave: analysis.oracle_closes); metric blind (the in-rung sensitivity check, analysis.sensitivity: snap, the
   neighbouring training centroid, must score worse than the oracle by the interval, lower 95% bound of the
-  difference above 0; else no line / curve verdict; review 8, 11 Dec 2026: the misaimed line, affine aimed at that
+  difference above 0; else no line / curve verdict; review 8, 10 Dec 2026: the misaimed line, affine aimed at that
   neighbour, vs affine is reported beside it as "line aim resolves the level step", never gating); not steerable (contrast efficacy over the targets reached at the budget, lower 95% bound <= 0;
   fewer than two targets reached: the line side is "undetermined: steerability undefined"); and the line side ("line
   enough" and "line better" alike) must hit the target (affine - oracle upper 90% bound below the margin, else "both
@@ -480,7 +480,7 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   [review 6: stats] A held-out level is flagged UNDERPOWERED in advance when its margin is under 2.9 standard errors
   of affine - curve predicted at the confirm's size (80% TOST power at a true difference of 0; pipeline.power_flags in
   the pick, chosen_layer.json power, exp13 summary.json underpowered); reported, never gating.
-  Summary order (review 8, 11 Dec 2026: "dials or switches"): exp13's summary.json and gate note lead with the DIAL
+  Summary order (review 8, 10 Dec 2026: "dials or switches"): exp13's summary.json and gate note lead with the DIAL
   at the primary budget (the matched damage), on each damage axis, standing only where the axes agree
   (analysis.dial, combine_dial): (a) does the line hit each held-out target? TOST of the line's signed deviation from
   the target (value - twin for budgets / lists; the population bias mean - b* for confidence / refusal), 90% CI
@@ -500,7 +500,7 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   examples per claim; job YAML with pilot history and deviations log.
 - Steered generation through HF hooks only; vLLM only for unsteered sampling (prefix caching off).
 
-## Rules that lived only in history/INTERFACE_NOTES (carried over 11 Dec 2026, one line each; all in the code)
+## Rules that lived only in history/INTERFACE_NOTES (carried over 10 Dec 2026, one line each; all in the code)
 - exp14 Holm: "line enough" counts at p_equiv_holm < 0.05; "line better" and "curve better" at p_line_better_holm /
   p_superior_holm < 0.025 (exp14 THRESH).
 - Patch sufficiency: every off-line minus random lower 95% bound must exceed params.patch_floor (null: half the pooled

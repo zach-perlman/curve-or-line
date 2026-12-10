@@ -1,4 +1,4 @@
-"""The single sources stay honest (docs reorganisation, 11 Dec 2026): every budget spec agrees on the levels SPEC.md
+"""The single sources stay honest (docs reorganisation, 10 Dec 2026): every budget spec agrees on the levels SPEC.md
 states, every relative markdown link resolves, no doc points at the old pre-history paths, and the RUNBOOK cost
 table's subtotals and totals are the sums of its rows."""
 

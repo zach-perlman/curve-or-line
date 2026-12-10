@@ -49,7 +49,7 @@ controls:
     + 10 multi-hop trails per cell), each rendered at EVERY r = 0..8, so the steering fit removes per-base means
     (exp12 fit_fe, base fixed effects). Held-out (2, 5), extrapolation (8) and r = 0 rows come from the same bases.
     (Before review 7: one transcript per (N, r) cell, N uniform over 9..12 at every r, so k = N - r moved with r)"
-  - "two twin families (review 8, 11 Dec): the even reps of each cell (20 chains + 5 multi-hop trails per N; 100
+  - "two twin families (review 8, 10 Dec): the even reps of each cell (20 chains + 5 multi-hop trails per N; 100
     bases) are N-family twins: only the budget rewritten, N' = k + r (tasks/twins.harvest_twins; the live counter's
     remaining too), so k is fixed and N moves one-for-one with r inside a base. The odd reps (100 bases;
     task_params kcut_levels, kcut_every 2) are k-family twins: N kept and the same transcript cut after k = N - r

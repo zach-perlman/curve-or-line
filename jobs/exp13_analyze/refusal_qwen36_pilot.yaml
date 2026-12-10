@@ -58,8 +58,8 @@ deviations:
     note: "Review 6 (metric): defaults changed without a spec edit: the headline metric (twin / bias by task), the damage axes [collateral, task] with a verdict only where both agree (params.axes), the positive control descriptive (positive_control.gate false), and the oracle-closes and in-rung sensitivity gates."
   - date: 2026-12-10
     note: "Review 7 (method): a default added without a spec edit: beside a curve verdict, affine_norm vs curve (summary magnitude: \"curve's gain is magnitude\" when the norm-matched line matches the curve; descriptive)."
-  - date: 2026-12-11
-    note: "Review 8 (verdict): defaults changed without a spec edit: 'metric blind' gates on snap vs oracle only (misaimed vs affine is reported as line aim, descriptive); summary.json and the gate note lead with the dial (does the line hit each held-out target: TOST of its signed deviation within +-margin, unsteered rows must miss; line vs prompting; line vs oracle), the line-vs-curve verdicts unchanged and read as its explanation; no Holm in this run (params.family accepted and unused; exp14's Holm across rungs and models is the correction); the exp01 positive-control run optional."
+  - date: 2026-12-10
+    note: "Review 8 (verdict): defaults changed without a spec edit: 'metric blind' gates on snap vs oracle only (misaimed vs affine is reported as line aim, descriptive); summary.json and the gate note lead with the dial (does the line hit each held-out target: TOST of its signed deviation within +-margin, unsteered rows must miss; line vs prompting; line vs oracle), the line-vs-curve verdicts unchanged and read as its explanation; no Holm in this run (params.family accepted and unused; exp14's Holm across rungs and models is the correction); the exp01 positive-control run optional. (date corrected 2026-12-10)"
 params:
   steer: results/exp12_steer/*_steer_refusal_qwen36_confirm
   positive_control: {source: months, run: results/exp01_known_curves/*_known_curves_qwen36}  # Gate A's months
