@@ -91,22 +91,37 @@ def test_population_bias_decides_for_confidence_and_refusal():
 
 
 def test_the_sensitivity_check_declares_a_blind_metric():
-    """snap reading no worse than the oracle (or the mis-aimed line no worse than affine) blinds the rung: "metric
-    blind", per level and pooled; a working check lets the verdict stand; strict + a missing arm: check missing."""
+    """snap reading no worse than the oracle blinds the rung: "metric blind", per level and pooled; a working check
+    lets the verdict stand; strict + a missing snap: check missing. Review 8: the mis-aimed line reading no worse than
+    affine (a line that cannot resolve a level step, as near the end of a curved code) is reported under line_aim,
+    with what it measures, and never blinds the rung."""
     good = {"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0), "snap_lo": on(2 * X), "snap_hi": on(2 * X),
             "misaimed": on(-2 * X)}  # fmt: skip
     a = _analyse(_res(good), "twin", checks=True)
     e = a["by_budget"]["b"]
     assert e["sensitivity"]["pooled"]["ok"] and e["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
     assert e["sensitivity"]["pooled"]["pairs"]["snap_vs_oracle"]["lo"] > 0
+    assert set(e["sensitivity"]["pooled"]["pairs"]) == {"snap_vs_oracle"}
+    aim = e["sensitivity"]["pooled"]["line_aim"]["misaimed_vs_affine"]
+    assert aim["ok"] and aim["measures"] == analysis.LINE_AIM_LABEL
     blind = _analyse(_res({**good, "snap_lo": on(0.0), "snap_hi": on(0.0)}), "twin", checks=True)
     eb = blind["by_budget"]["b"]
     assert eb["sensitivity"]["pooled"]["ok"] is False
     assert eb["comparisons"]["affine_vs_curve"]["verdict"] == analysis.BLIND
     assert all(d["affine_vs_curve"]["verdict"] == analysis.BLIND for d in eb["per_level"].values())
+    aimless = _analyse(_res({**good, "misaimed": on(0.0)}), "twin", checks=True)  # the line can't tell the levels
+    ea = aimless["by_budget"]["b"]
+    sens = ea["sensitivity"]["pooled"]
+    assert sens["ok"] and sens["line_aim"]["misaimed_vs_affine"]["ok"] is False
+    assert ea["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
+    assert all(d["affine_vs_curve"]["verdict"] == "line enough" for d in ea["per_level"].values())
     off = _analyse(_res(good), "twin")  # checks off (exp01, the pick): nothing changes
     assert "sensitivity" not in off["by_budget"]["b"]
-    strict = _analyse(_res({k: v for k, v in good.items() if k != "misaimed"}), "twin", checks=True, strict=True)
+    kw = {"checks": True, "strict": True, "in_between": dict.fromkeys(TARGETS, True)}  # every other check present
+    no_aim = _analyse(_res({k: v for k, v in good.items() if k != "misaimed"}), "twin", **kw)
+    assert no_aim["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"  # descriptive only
+    no_snap = {k: v for k, v in good.items() if k not in ("snap_lo", "snap_hi")}
+    strict = _analyse(_res(no_snap), "twin", **kw)
     assert strict["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "undetermined: check missing"
 
 
@@ -149,19 +164,86 @@ def test_the_collateral_axis_reads_its_own_kl():
 def test_axes_must_agree():
     res = _res({"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0)})
     h = analysis.headline(res, "twin", res["table"])
-    kw = {"sesoi": X, "table": res["table"], "n_boot": 300, "family": [("affine_vs_curve", "b")]}
+    kw = {"sesoi": X, "table": res["table"], "n_boot": 300}
     a = analysis.analyse_arms(h, budgets={"b": 0.2}, axis="task", **kw)
     b = analysis.analyse_arms(h, budgets={"b": 0.2}, axis="task", **kw)
     assert analysis.combine_axes(a, b)["disagree"] == 0
-    assert (
-        a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
-        and a["holm"][0]["line_enough"]
-    )
+    assert a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
     b["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] = "curve better"
     out = analysis.combine_axes(a, b)
     c = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
     assert out["disagree"] == 1 and c["verdict"] == analysis.AXES_DISAGREE and c["axis_verdict"] == "line enough"
-    assert c["by_axis"] == {"collateral": "line enough", "task": "curve better"} and not a["holm"][0]["line_enough"]
+    assert c["by_axis"] == {"collateral": "line enough", "task": "curve better"}
+
+
+def _with_prompting(res: dict, shift: float, seed: int = 1) -> dict:
+    """res plus a prompting arm (one condition per target, lambda nan, the budget's KL) landing at its twin + shift."""
+    rng = np.random.default_rng(seed)
+    out = dict(res)
+    rows = [res["twin"][t] + shift + 0.02 * X * rng.standard_normal(len(res["row"])) for t in range(len(TARGETS))]
+    b = dict(zip(res["table"]["levels"], res["table"]["mean"], strict=True))
+    err = [np.abs(v - b[h]) for v, h in zip(rows, TARGETS, strict=True)]
+    for key, add in (("arm", ["prompting"] * 2), ("lam", [np.nan] * 2), ("target", list(TARGETS)), ("value", rows),
+                     ("error", err), ("kl_task", [np.full(len(res["row"]), 0.2)] * 2),
+                     ("kl_neutral", [np.full(20, 0.2)] * 2)):  # fmt: skip
+        out[key] = np.concatenate([np.asarray(res[key]), np.asarray(add, dtype=np.asarray(res[key]).dtype)])
+    return out
+
+
+def _dial(res: dict, metric: str = "twin") -> dict:
+    h = analysis.headline(res, metric, res["table"])
+    return analysis.dial(analysis.arms_at(h, 0.2, "task"), sesoi=X, margins=dict.fromkeys(TARGETS, X), n_boot=400,
+                         seed=0)  # fmt: skip
+
+
+def test_the_dial_asks_whether_the_line_hits_each_held_out_target():
+    """Review 8, the headline: a line on its twins hits both targets (the unsteered rows, 4X off, miss); a line
+    biased by 2X misses (the known-bad arm); unsteered rows already on target make a hit vacuous; prompting 2X off
+    loses to steering; the same test on the population bias for confidence and refusal."""
+    good = {"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0)}
+    d = _dial(_with_prompting(_res(good), 2 * X))
+    hit = d["hits_target"]
+    assert hit["answer"] == analysis.HITS and d["answer"].startswith("dial:")
+    assert all(r["answer"] == analysis.HITS and not r["unsteered"]["hits"] for r in hit["per_level"].values())
+    assert hit["per_level"]["1"]["affine"]["level"] == 0.9 and hit["per_level"]["1"]["margin"] == X
+    assert d["vs_prompting"]["answer"] == "steering beats prompting" and d["vs_prompting"]["estimate"] > X
+    assert d["vs_oracle"]["within_margin"] and abs(d["vs_oracle"]["mean"]) < 0.1 * X
+    biased = _dial(_res({**good, "affine": on(2 * X)}))
+    assert biased["hits_target"]["answer"] == analysis.MISSES and biased["answer"].startswith("no dial")
+    assert not biased["vs_oracle"]["within_margin"] and biased["vs_prompting"]["answer"].startswith("n/a")
+    flat = _res(good)  # the unsteered rows read their twins already: nothing for the line to do
+    for t, h in enumerate(TARGETS):
+        flat["value"][(flat["arm"] == "unsteered") & (flat["target"] == h)] = flat["twin"][t]
+    already = _dial(flat)
+    assert {r["answer"] for r in already["hits_target"]["per_level"].values()} == {analysis.ALREADY}
+    assert already["hits_target"]["answer"] == "undetermined"
+    kw = {"sd": 2 * X, "n": 400}  # the population bias (confidence, refusal): the same test on mean(value - b*)
+    mean_at = {s: (lambda lam, twin, rng, s=s: twin + lam * s) for s in (0.0, 2 * X)}
+    pop = _dial(_res({"affine": mean_at[0.0], "oracle": mean_at[0.0]}, **kw), "bias")
+    assert pop["hits_target"]["answer"] == analysis.HITS
+    off = _dial(_res({"affine": mean_at[2 * X], "oracle": mean_at[0.0]}, **kw), "bias")
+    assert off["hits_target"]["answer"] == analysis.MISSES
+
+
+def test_the_dial_stands_only_where_the_axes_agree_and_the_explanation_reads_the_verdicts():
+    good = {"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0)}
+    a, b = _dial(_res(good)), _dial(_res({**good, "affine": on(2 * X)}))
+    same = analysis.combine_dial({"collateral": a, "task": a})
+    assert same["answer"] == a["answer"] and same["hits_target"]["by_axis"] == {"collateral": analysis.HITS,
+                                                                                "task": analysis.HITS}  # fmt: skip
+    mixed = analysis.combine_dial({"collateral": a, "task": b})
+    assert mixed["hits_target"]["answer"] == analysis.AXES_DISAGREE and mixed["answer"].startswith("no dial")
+    assert {r["answer"] for r in mixed["hits_target"]["per_level"].values()} == {analysis.AXES_DISAGREE}
+
+    def reading(verdict: str, dial: str = "no dial: x", disc: str | None = None) -> str:
+        entry = {"comparisons": {"affine_vs_curve": {"verdict": verdict}}, "per_level": {}}
+        return analysis.explanation(entry, dial, patch_passed=True, discreteness=disc)["reading"]
+
+    assert reading("line enough", "dial: the line sets every held-out level").startswith("not needed")
+    assert reading("curve better").startswith("curvature") and reading("edit too local").startswith("weak edit")
+    assert reading("no in-between target").startswith("switch-like")
+    assert reading("undetermined", disc="discrete-like").startswith("switch-like")
+    assert reading("both miss the target").startswith("unexplained")
 
 
 def _planted(bend: float, seed: int = 0, n: int = 40, levels: int = 6, d: int = 12) -> tuple[np.ndarray, ...]:

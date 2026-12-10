@@ -16,8 +16,9 @@ target"). Shuffled-curve sanity check per budget: if curve_shuffled does not do 
 of their error difference <= 0), that budget's results become "invalid: shuffled curve not worse". Discreteness
 (exp12's dev-row test) is shown beside every curve verdict ("curve better (discrete-like)"; label), never gating.
 Controls (random, unsteered, prompting vs affine; chord, snap, curve_shuffled, oracle vs curve; oracle_shift vs
-oracle; snap vs oracle) are labelled "<y> beats <x>" / "equivalent". Holm across params.family on the pooled verdicts
-(line enough: p_equiv; line better: p_line_better; curve better: p_superior). Positive control
+oracle; snap vs oracle) are labelled "<y> beats <x>" / "equivalent". No Holm here (review 8): a run has one primary
+comparison, so Holm over it changed nothing; exp14 corrects across rungs x models (p_equiv, p_line_better,
+p_superior; params.family is accepted and unused). Positive control
 (params.positive_control = {source, run}: an exp01 run and its task, review 5): pipeline.controls_at re-reads that
 run's `source` comparison at THIS rung's primary budget (review 6: reported, DESCRIPTIVE; with positive_control.gate
 true the review-5 rule: the line side stands only if it reads "curve better" there and its planted arc is curved). source "months": Gate A's months on the model's own exp01 run (confidence, refusal);
@@ -44,9 +45,10 @@ verdicts at each budget are computed on both axes (each with its own anchor, the
 stand only where they agree ("axes disagree" otherwise: analysis.combine_axes; heldout_axes keeps the co-primary
 axis's own analysis); the full-strength (lambda 1) comparison is co-primary (heldout.by_budget.full_strength). Gate
 order: unreached, no in-between target, edit too local (the lambda-1 pre-check, and the oracle must close the margin
-of the gap at the matched damage: analysis.oracle_closes), metric blind (the in-rung sensitivity check: snap vs
-oracle and misaimed vs affine must read worse by the interval: analysis.sensitivity), not steerable, the line hitting
-the target. The positive control above is DESCRIPTIVE (positive_control.gate: true restores the old gate). The steer
+of the gap at the matched damage: analysis.oracle_closes), metric blind (the in-rung sensitivity check: snap must
+read worse than the oracle by the interval: analysis.sensitivity; review 8: misaimed vs affine, "does the line's aim
+resolve a level step", is reported beside it under sensitivity line_aim, never gating), not steerable, the line
+hitting the target. The positive control above is DESCRIPTIVE (positive_control.gate: true restores the old gate). The steer
 run's leave-one-training-level-out curve test (loo_curve.json) is reported beside the verdicts.
 
 Review 7 (method): beside each "curve better" of the primary pair (pooled and per level), affine_norm vs the curve
@@ -55,6 +57,13 @@ under the same decision (analysis.magnitude; summary magnitude, the label): equi
 rule and its cosine with the median split, cross-fitted knots and their excursion beside the in-sample one, PC space)
 is carried into summary fit and the gate note. The A7 sampled check decides by the headline metric (population bias
 for confidence and refusal).
+
+Review 8 (verdict; "dials or switches"): summary.json and the gate note LEAD with the dial (dial_report: analysis.dial
+at the primary budget on each damage axis, its answers standing where the axes agree): (a) does the line hit each
+held-out target (TOST of its signed deviation within +-X; unsteered rows must miss), (b) line vs prompting, (c) line
+vs oracle; then the explanation (analysis.explanation): the line-vs-curve verdicts above, unchanged, read as why the
+line misses (curvature, switch, weak edit). "Metric blind" reads snap vs oracle only; misaimed vs affine is reported as
+line aim. No Holm here (above). The exp01 positive-control run is optional.
 
 Writes summary.json, frontier.html/.json, explorer.html, gate_note.md.
 """
@@ -75,6 +84,9 @@ DEFAULTS: dict[str, Any] = {
     "positive_control": {"source": "months", "run": None, "gate": False},  # review 6: descriptive unless gate
     "correction": None,
     "axes": list(analysis.AXES),  # review 6: the primary damage axis first (collateral), then the co-primary (task)
+    # review 8: unused. exp13's Holm ran over this family of one comparison, so it changed nothing; exp14 does the
+    # real correction across rungs x models. Accepted so the approved specs that name it still parse.
+    "family": [["affine_vs_curve", "anchor"]],
 }
 FAMILY_ARMS = {k: analysis.COMPARISONS[k] for k in analysis.GATED}
 
@@ -144,12 +156,13 @@ def metric_and_axes(
 
 
 def control_run(pattern: str | None, smoke: bool) -> Path | None:
-    """The exp01 run whose positive control (params.positive_control) gates the line side; None (logged, so the line
-    side cannot stand) when params.positive_control.run is unset or no finished run matches it yet."""
+    """The exp01 run of the positive control (params.positive_control), OPTIONAL (review 8; descriptive since review
+    6): None (logged) when params.positive_control.run is unset or no finished run matches it; the summary then says
+    so. Only with positive_control.gate true (the review-5 rule) does a missing run stop the line side."""
     try:
         return pipeline.resolve_run(pattern, smoke=smoke) if pattern else None
     except FileNotFoundError as e:
-        get_logger("exp13_analyze").warning(f"no positive-control run ({e}): so no 'line enough' / 'line better'")
+        get_logger("exp13_analyze").warning(f"no positive-control run ({e}): reported as missing (descriptive)")
         return None
 
 
@@ -171,18 +184,64 @@ def magnitude_report(a: dict[str, Any], budget: str) -> dict[str, Any]:
             "curve_gain_is_magnitude": gain}  # fmt: skip
 
 
+def dial_report(
+    held: dict[str, Any],
+    a: dict[str, Any],
+    kw: dict[str, Any],
+    budgets_ax: dict[str, dict[str, float]],
+    budget: str,
+    *,
+    sampled: dict[str, Any],
+    patch_passed: bool,
+    disc: str | None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Review 8, what the summary leads with: the dial (analysis.dial) at the primary budget on every damage axis that
+    has it, its answers standing only where the axes agree (analysis.combine_dial), and the explanation block
+    (analysis.explanation: the unchanged line-vs-curve verdicts read as why the line misses). With an uncalibrated or
+    missing first-token proxy check (sampled), the dial still reads the proxy and says so."""
+    dials = {
+        ax: analysis.dial(analysis.arms_at(held, b[budget], ax), sesoi=kw["sesoi"], margins=kw["margins"],
+                          n_boot=kw["n_boot"], seed=kw["seed"])
+        for ax, b in budgets_ax.items() if budget in b
+    }  # fmt: skip
+    dial = analysis.combine_dial(dials)
+    dial.update(budget=budget, axes=list(dials))
+    if sampled.get("applied") or sampled.get("missing"):
+        dial["answer"] += " [read on the first-token proxy, which the sampled check did not calibrate]"
+    return dial, analysis.explanation(a["by_budget"][budget], dial["answer"], patch_passed=patch_passed,
+                                      discreteness=disc)  # fmt: skip
+
+
+def dial_lines(dial: dict[str, Any], expl: dict[str, Any], budget: str) -> list[tuple[str, str]]:
+    """The gate note's first lines (review 8): the dial's three answers, then the explanation's reading."""
+    hit = dial.get("hits_target") or {}
+    per = "; ".join(
+        f"level {h}: line {report.fmt(r.get('affine'))} (90% CI) vs +-{r['margin']:.4g} -> {r['answer']}, unsteered "
+        f"hits {(r.get('unsteered') or {}).get('hits')}, oracle hits {(r.get('oracle') or {}).get('hits')}"
+        for h, r in hit.get("per_level", {}).items()
+    )
+    vp, vo = dial.get("vs_prompting") or {}, dial.get("vs_oracle") or {}
+    return [
+        (f"DIAL (a): does the line hit each held-out target at {budget}? TOST of its signed deviation from the target "
+         "within +-X (dial.hits_target; the unsteered rows must miss)", f"{hit.get('answer', dial.get('note'))}; {per}"),
+        (f"DIAL (b): line vs prompting at {budget}, matched damage (dial.vs_prompting; prompting KL "
+         f"{vp.get('prompting_kl')})", f"{vp.get('answer')}: {report.fmt(vp) if 'verdict' in vp else ''}"),
+        (f"DIAL (c): line vs oracle, the headroom left (dial.vs_oracle: {vo.get('diff', 'n/a')}, 90% CI)",
+         f"{report.fmt(vo)}, within the margin: {vo.get('within_margin')}"),
+        ("EXPLANATION, read when the line misses (explanation; the line-vs-curve verdicts below, unchanged)",
+         expl["reading"]),
+    ]  # fmt: skip
+
+
 def decision_text(a: dict[str, Any], budget: str) -> tuple[str, str]:
     """(result, verdict) lines for the decision card and the gate note: the primary pair per level, then pooled."""
     entry = a["by_budget"][budget]
     prim = entry["comparisons"].get("affine_vs_curve", {})
     levels = {h: d.get("affine_vs_curve", {}) for h, d in entry.get("per_level", {}).items()}
-    holm = {h["comparison"]: h for h in a.get("holm", [])}
     result = (
         f"affine - curve at {budget}: "
         + "; ".join(f"level {h}: {report.fmt(c)} -> {c.get('label', c.get('verdict', 'n/a'))}" for h, c in levels.items())
-        + f"; pooled: {report.fmt(prim)}; Holm (primary set): "
-        + ", ".join(f"{k} line_enough={v['line_enough']} line_better={v['line_better']} curve_better={v['curve_better']}"
-                    for k, v in holm.items())
+        + f"; pooled: {report.fmt(prim)} (no correction here: exp14's Holm across rungs x models)"
     )  # fmt: skip
     full = a["by_budget"].get("full_strength", {}).get("comparisons", {}).get("affine_vs_curve")
     verdict = (
@@ -232,8 +291,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     # confirmatory: a missing in-between test, pre-check or review-6 check blocks a result; the extrapolation level
     # (outside the training range, where the in-between test does not apply) is analysed without that rule
     by_axis = {
-        ax: analysis.analyse_arms(held, budgets=budgets_ax[ax], axis=ax, strict=spec.confirmatory, full=i == 0,
-                                  family=[(c, b) for c, b in p["family"] if b in budgets_ax[ax]], **kw)
+        ax: analysis.analyse_arms(held, budgets=budgets_ax[ax], axis=ax, strict=spec.confirmatory, full=i == 0, **kw)
         for i, ax in enumerate(axes)
     }  # fmt: skip
     a = by_axis[axes[0]]
@@ -281,6 +339,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         ga = io.read_json(cdir / "guard_accuracy.json") if cdir and (cdir / "guard_accuracy.json").exists() else None
         corr = analysis.guard_correction(ga, samp_json, s12["heldout_levels"])
     result, verdict = decision_text(a, main_budget)
+    dial, expl = dial_report(held, a, kw, budgets_ax, main_budget, sampled=sampled, patch_passed=sufficiency["passed"],
+                             disc=disc.get("verdict") if disc.get("status") == "ok" else None)  # fmt: skip
     m = analysis.arms_at(held, budgets[main_budget], axes[0])
     sized = sizing(held, m, sesoi, seed)
     power = power_report(s12, a, main_budget)
@@ -344,6 +404,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     io.write_json(
         run_dir / "summary.json",
         {
+            "dial": dial,  # review 8, the headline first: does one direction set each held-out level? (analysis.dial)
+            "explanation": expl,  # review 8: the line-vs-curve verdicts (heldout, unchanged) read as why it misses
             "steer_run": str(sdir),
             "layer": int(res["layer"]),
             "sesoi": sesoi,
@@ -376,6 +438,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "patching": io.read_json(sdir / "patching.json"),
             "decision": {
                 "rule": spec.decision_rule,
+                "dial": dial["answer"],
+                "explanation": expl["reading"],
                 "result": result,
                 "verdict": verdict,
                 "confirmatory": spec.confirmatory,
@@ -386,14 +450,18 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     prim = a["by_budget"][main_budget]["comparisons"].get("affine_vs_curve", {})
     full = a["by_budget"].get("full_strength", {}).get("comparisons", {}).get("affine_vs_curve") or {}
     numbers = [
+        *dial_lines(dial, expl, main_budget),  # review 8: the dial leads, then the explanation
         (f"margin (sesoi; margin from the pick: {s12.get('margin')})", f"{sesoi:.4g}"),
         ("headline metric (metric; review 6: twin = each row vs its own twin, bias = population |mean - b*|)",
          f"{metric}" + (f"; twins: {s12.get('twins')}" if metric == "twin" else "") + (f"; {notes}" if notes else "")),
         ("damage axes, primary first (axes; a verdict needs both: axis_agreement)",
          f"{axes}; agreement {agreement}"),
-        (f"in-rung sensitivity at {main_budget}: snap vs oracle and misaimed vs affine must read worse (sensitivity)",
+        (f"in-rung sensitivity at {main_budget}: snap must read worse than the oracle (sensitivity)",
          "; ".join(f"{k}: {report.fmt(v)} ok={v.get('ok')}" for k, v in (sens.get("pooled") or {}).get("pairs", {}).items())
          + f" -> {'sensitive' if (sens.get('pooled') or {}).get('ok') else 'METRIC BLIND or check missing'}"),
+        (f"{analysis.LINE_AIM_LABEL} at {main_budget} (sensitivity.pooled.line_aim; review 8)",
+         "; ".join(f"{k}: {report.fmt(v)} ok={v.get('ok')}"
+                   for k, v in (sens.get("pooled") or {}).get("line_aim", {}).items()) or "n/a"),
         (f"oracle closes the margin of the gap at {main_budget} (comparisons.affine_vs_curve.oracle_closes)",
          f"{report.fmt(prim.get('oracle_closes'))} ok={(prim.get('oracle_closes') or {}).get('ok')}"),
         ("full strength, lambda 1, KL unmatched (co-primary: full_strength)",
@@ -412,7 +480,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
          f"{control.get('run')}; {control.get('role')})",
          f"{(control.get('tasks') or {}).get(pc['source'], {}).get('verdict')}, planted arc "
          f"{(control.get('tasks') or {}).get(pc['source'], {}).get('planted_arc')} -> "
-         f"{'passed' if control['passed'] else 'not passed'}"),
+         f"{'passed' if control['passed'] else 'not passed'}" if gdir_a else "no exp01 run (optional, review 8)"),
         ("sampled check of the first-token proxy (sampled; steer run's sampled.json)", sampled["note"]),
         ("held-out levels UNDERPOWERED in advance: margin < 2.9 predicted SEs, 80% TOST power (underpowered; the "
          "pick's power)", str(power["underpowered_levels"]) if power["advance"] is not None else power["rule"]),
@@ -503,7 +571,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             title=f"line or curve at held-out levels ({spec.id})",
             numbers=numbers,
             figure=str(figure.name),
-            outcome=f"{verdict}. {result}",
+            outcome=f"{dial['answer']}. Explanation: {expl['reading']}. Line vs curve: {verdict}. {result}",
             dumbest=[
                 (
                     "Hook mismatch between arms.",
@@ -523,12 +591,11 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                 (
                     '"Line enough" because the metric cannot see a biased line (within-level spread, or matching on a '
                     "KL that re-measures the readout).",
-                    "review 6: twin / population-bias metric; snap vs oracle and misaimed vs affine must read worse "
-                    "(else 'metric blind'); collateral and readout KL must agree; oracle closes the margin at the "
-                    "matched damage.",
+                    "review 6: twin / population-bias metric; snap must read worse than the oracle (else 'metric "
+                    "blind'); collateral and readout KL must agree; oracle closes the margin at the matched damage.",
                 ),
             ],
             extra=f"Extrapolation level {s12['extrap_level']} analysed apart: summary.json extrapolation.",
         )
     )
-    log.info(f"{verdict} | {result}")
+    log.info(f"{dial['answer']} | {expl['reading']} | {verdict} | {result}")

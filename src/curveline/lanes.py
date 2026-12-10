@@ -43,8 +43,9 @@ the plan are skipped as not needed).
 Merged plans: `python -m curveline.lanes a.yaml b.yaml` (make lanes PLAN="a.yaml b.yaml") runs both as one plan;
 a job both list runs once. The session plans use it to swap the budget chain between the lead and the replica model.
 Positive controls: an exp13 job's params.positive_control.run (an exp01 run: months on Qwen3.6 / Gemma-4, line
-position on Gemma-2-9B for budget and lists) is waited for when the plan makes it, else must have finished earlier:
-the preflight refuses the plan otherwise (review 5).
+position on Gemma-2-9B for budget and lists) is OPTIONAL (review 8; descriptive since review 6): when the plan makes
+it, the analysis waits for it to end and goes on whether it failed or not (Job.optional); when it does not, nothing
+is checked, and exp13 attaches its results if a finished run is there.
 Conditions: `when: gate_b` on an entry skips the job as "not_needed" when its spec's params.readout_from (Gate B,
 an exp03 run) recommends no budget readout; its dependants go on (budget steering stops, the rest of the plan runs).
 A failed dependency or download skips the jobs that need it; everything else goes on. GPU jobs run with their torch
@@ -163,6 +164,7 @@ class Job:
     lane: str
     needs: tuple[str, ...]  # model keys that must be downloaded first
     after: set[str] = field(default_factory=set)  # ids of plan jobs that must finish ok first
+    optional: set[str] = field(default_factory=set)  # of those, ids only waited for: their failure blocks nothing
     state: str = "waiting"  # waiting | running | ok | error | stalled | skipped | done | not_needed
     note: str = ""
     proc: Any = None
@@ -302,6 +304,9 @@ def load_plan(
             j.after.add(sanity[j.spec.model])
         if j.spec.exp in CACHED_EXPS and j.spec.model in checks:
             j.after.add(checks[j.spec.model])
+        pc = (j.spec.params.get("positive_control") or {}).get("run")  # exp13's exp01 run: descriptive (review 8)
+        hard = references({k: v for k, v in j.spec.params.items() if k != "positive_control"}, ids) | j.after
+        j.optional = (references({"run": pc}, ids) if pc else set()) - hard - {j.id}
         j.after |= references(j.spec.params, ids) - {j.id}
         if j.spec.gpu_gb is not None and j.spec.gpu_gb > gpu.MAX_GB - float(raw.get("headroom_gb", 6)):
             raise ValueError(f"{j.id}: gpu_gb {j.spec.gpu_gb} leaves less than the headroom on the card")
@@ -512,11 +517,6 @@ class Lanes:
                 state, why = gate_b(j.spec, self.root)
                 if state == "missing" and not self.smoke:
                     problems.append(f"{j.id}: {why} (run Gate B, exp03, first)")
-            control = (j.spec.params.get("positive_control") or {}).get("run")  # exp13: the exp01 run that gates it
-            pc_here = bool(control) and bool(references({"run": control}, ids))  # waited for (after), not checked
-            if control and not pc_here and not self.smoke and resolve(str(control), self.root) is None:
-                problems.append(f"{j.id}: no finished positive-control run matches {control} (run that exp01 job "
-                                "first, or list it in this plan)")  # fmt: skip
         gpu_jobs = [j for j in self.plan.jobs if j.lane != "cpu"]
         card = self.query() if gpu_jobs else None
         if gpu_jobs and card is None:
@@ -603,7 +603,7 @@ class Lanes:
         if j.state != "waiting" or not set(j.needs) <= self.downloaded:
             return False
         by_id = {x.id: x for x in self.plan.jobs}
-        return all(by_id[d].state in FINISHED_OK for d in j.after)
+        return all(by_id[d].state in FINISHED_OK or (d in j.optional and by_id[d].state in FAILED) for d in j.after)
 
     def _skip_blocked(self) -> None:
         changed = True
@@ -613,7 +613,7 @@ class Lanes:
             for j in self.plan.jobs:
                 if j.state != "waiting":
                     continue
-                bad = [d for d in sorted(j.after) if by_id[d].state in FAILED]
+                bad = [d for d in sorted(j.after) if by_id[d].state in FAILED and d not in j.optional]
                 lost = [k for k in j.needs if k in self.failed_downloads]
                 if bad or lost:
                     j.state, j.note = "skipped", f"blocked by {bad + lost}"

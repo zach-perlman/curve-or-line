@@ -1,0 +1,223 @@
+"""Known-truth worlds through the repo's own fit -> steering arms -> analysis -> patch test (review 8).
+
+A toy "model": activations from validate_geometry's generators (basis, noise with strong nuisance directions,
+scale_to_snr, shape_centroids), twinned bases at levels 1..8, and a readout that is a function of the hidden state;
+the KL of an edit is a proxy, KL_SCALE * ||h' - h||^2. Everything downstream is the repo's code: analysis.fit_arms
+(slope direction, cross-fitted knots, base fixed effects), steer.arm_fn / span_fn, pipeline.misaimed_level,
+analysis.margin / in_between / headline / analyse_arms (strict, checks) / dial / patch_sufficiency, and
+passes.patching with its model passes replaced by the readout function. Train 1, 3, 4, 6, 7; held out 2, 5; the
+fit leaves the evaluated bases out. Worlds: "line" (the code is a line), "arc270" (a 270-degree arc: near its ends
+the code runs across u), "indep" (behaviour reads a direction off the level code, so it does not follow the level),
+"nocode" (no level code in the activations; behaviour follows the label by another route).
+
+Each world must read what it is (check): line -> "line enough" and the dial's line hits every held-out target;
+arc270 -> "curve better" with the patch test passing, the line missing a target, and no "metric blind" at level 2
+(where the line cannot resolve a level step: review 8); indep -> no line / curve verdict; nocode -> "edit too local";
+and where there is a level code, snap reads worse than the oracle. The default test runs one seed per world on a
+small world (seconds); the slow one runs 20 seeds at the size of review 8's first, out-of-repo run of these worlds
+(d 512, 200 bases, 60 evaluated, 2000 bootstrap draws; about 15 minutes). The fit here is a single fit without the
+evaluated bases, as the confirm's was before review 8's cross-fitting: these worlds test the verdict flow."""
+
+from __future__ import annotations
+
+import importlib.util
+import math
+from pathlib import Path
+from types import ModuleType
+from typing import Any, cast
+
+import numpy as np
+import pytest
+
+from curveline import analysis, geometry, passes, pipeline, readouts, steer
+
+
+def _validation() -> ModuleType:
+    """The planted cases of scripts/validate_geometry.py (one source of synthetic data)."""
+    path = Path(__file__).resolve().parents[1] / "scripts" / "validate_geometry.py"
+    spec = importlib.util.spec_from_file_location("validate_geometry", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+VG = _validation()
+LEVELS = np.arange(1.0, 9.0)
+TRAIN, HELD = [1.0, 3.0, 4.0, 6.0, 7.0], [2.0, 5.0]
+LAMS = [0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
+KL_SCALE, SIG_R, JITTER, SNR = 0.01, 0.05, 0.05, 16.0  # KL proxy; readout noise; per-row jitter off the twin
+SMALL = {"d": 128, "bases": 100, "eval_bases": 30, "n_boot": 400}
+FULL = {"d": 512, "bases": 200, "eval_bases": 60, "n_boot": 2000}  # the first check's size
+
+
+def world(kind: str, seed: int, d: int, bases: int) -> dict[str, Any]:
+    """Activations X [base, level, d] (base-shared noise, so a base's rows are twins), the readout function and the
+    true centroids M."""
+    rng = np.random.default_rng(seed)
+    nuis = VG.basis(rng, len(VG.NUIS_STD), d)
+    eps = VG.noise(rng, bases, nuis)
+    jit = JITTER * rng.standard_normal((bases, len(LEVELS), d))
+    if kind.startswith("arc"):
+        v1, v2 = VG.basis(rng, 2, d)
+        span = math.radians(float(kind[3:]))
+        th = -span / 2 + span * (LEVELS - 1) / 7
+        P = np.outer(np.cos(th), v1) + np.outer(np.sin(th), v2)
+        M = VG.scale_to_snr(P, SNR)
+        centre = -P.mean(0) * float(np.linalg.norm(M[0]) / np.linalg.norm(P[0] - P.mean(0)))
+        s = float(np.linalg.norm(M[1] - M[0]))
+
+        def decode(H: np.ndarray) -> np.ndarray:  # the angle along the arc, in level units
+            Y = H - centre
+            return 1 + 7 * (np.arctan2(Y @ v2, Y @ v1) + span / 2) / span
+
+        dirs = np.vstack([v1, v2])
+    else:
+        M = VG.scale_to_snr(VG.shape_centroids("line", LEVELS, rng, d), SNR)
+        u = M[1] - M[0]
+        s = float(np.linalg.norm(u))
+        u /= s
+
+        def decode(H: np.ndarray) -> np.ndarray:
+            return LEVELS.mean() + (H @ u) / s
+
+        dirs = u[None]
+    if kind == "nocode":
+        M = np.zeros_like(M)
+    w = rng.standard_normal(d)
+    w -= (w @ dirs.T) @ dirs
+    w /= np.linalg.norm(w)
+    off = 0.5 * rng.standard_normal(bases)
+
+    def beh(H: np.ndarray, label: np.ndarray, base: np.ndarray, r: np.random.Generator) -> np.ndarray:
+        noise = SIG_R * r.standard_normal(len(H))
+        if kind == "indep":  # a direction off the level code: behaviour independent of the level
+            return 4.5 + (H @ w) / s + noise
+        if kind == "nocode":  # behaviour follows the label by a route no activation edit can move
+            return label + off[base] + noise
+        return decode(H) + noise
+
+    return {"X": M[None] + eps[:, None] + jit, "M": M, "beh": beh, "rng": rng, "templ": rng.integers(0, 8, bases)}
+
+
+def run(kind: str, seed: int, monkeypatch: pytest.MonkeyPatch, *, d: int, bases: int, eval_bases: int,
+        n_boot: int) -> dict[str, Any]:  # fmt: skip
+    """One world through the pick's freezes (dev rows), a confirm-like steer (fit without the evaluated bases) and
+    exp13's analysis at the anchor budget (the prompting arm's KL); returns the primary pair, the dial, the patch
+    test and the checks."""
+    W = world(kind, seed, d, bases)
+    X, beh, rng = W["X"], W["beh"], W["rng"]
+    L = len(LEVELS)
+    base, lab = np.repeat(np.arange(bases), L), np.tile(LEVELS, bases)
+    Xf = X.reshape(bases * L, d)
+    vals = beh(Xf, lab, base, rng)  # every harvested row's unsteered readout
+    dev = np.isin(base, rng.permutation(bases)[: round(0.3 * bases)])
+    train = np.isin(lab, TRAIN)
+    table = analysis.behaviour(vals, lab, None, "behaviour")
+    dm = dev & train  # the pick's freezes: margins, in-between test, the curve's span dimension
+    margin = analysis.margin(vals[dm], lab[dm], TRAIN, 0.5, "behaviour", HELD)
+    ib = analysis.in_between(vals, lab, base, TRAIN, HELD, "behaviour", n_boot=n_boot, seed=seed)
+    u0 = analysis.fit_arms(Xf[dm], lab[dm], None, k_pca=1, seed=seed, n_act_pcs=0, direction="slope").direction
+    k = 1 + max(1, min(geometry.offline_rank(Xf[dm], lab[dm], base[dm], u0, seed=seed)["n_above"], 7))
+    ev_b = rng.permutation(np.unique(base[~dev]))[:eval_bases]  # whole test bases at training levels
+    ev = np.isin(base, ev_b) & train
+    fm = train & ~np.isin(base, ev_b)  # fit_on all: every training row of a base not evaluated
+    steer.leakage_check(base[fm], base[ev])
+    ref = VG.noise(rng, 100, VG.basis(rng, 4, d)) + 2 * np.linalg.norm(W["M"], axis=1).mean() * VG.basis(rng, 1, d)[0]
+    kw = {"direction": "slope", "curve": "crossfit", "clusters": base[fm].astype(str),
+          "groups": base[fm].astype(str).astype(object)}  # fmt: skip
+    fit = analysis.fit_arms(Xf[fm], lab[fm], ref, k_pca=k, seed=seed, **dict(kw))
+    shuffled = lab[fm].copy()
+    np.random.default_rng(seed + 99).shuffle(shuffled)
+    shuf = analysis.fit_arms(Xf[fm], shuffled, ref, k_pca=len(fit.pca), seed=seed, **dict(kw))
+    every = np.isin(lab, [*TRAIN, *HELD])
+    lv, Mc, _ = steer.adjusted_centroids(Xf[every], lab[every], base[every].astype(str).astype(object))
+    true = {float(a): Mc[i] for i, a in enumerate(lv)}
+    Xe, qe, be = Xf[ev], lab[ev], base[ev]
+    n = len(Xe)
+    twin = np.stack([vals[(base == b) & (lab == h)][0] for h in HELD for b in be]).reshape(len(HELD), n)
+    conds: list[tuple] = []  # (arm, lam, target, value, kl per row)
+
+    def add(arm: str, lam: float, h: float, H: np.ndarray) -> None:
+        conds.append((arm, lam, h, beh(H, qe, be, rng), KL_SCALE * ((H - Xe) ** 2).sum(1)))
+
+    for h in HELD:
+        conds.append(("unsteered", 0.0, h, vals[ev], np.zeros(n)))
+        add("prompting", math.nan, h, np.stack([Xf[(base == b) & (lab == h)][0] for b in be]))  # the twin's prompt
+        mis = pipeline.misaimed_level(fit, h, None)
+        for lam in LAMS:
+            for arm in ("affine", "curve", "snap_lo", "snap_hi"):
+                add(arm, lam, h, steer.arm_fn(fit, arm, h, lam)(Xe))
+            add("oracle", lam, h, steer.span_fn(fit.pca, true[h], lam)(Xe))
+            add("curve_shuffled", lam, h, steer.arm_fn(shuf, "curve", h, lam)(Xe))
+            add("misaimed", lam, h, steer.arm_fn(fit, "affine", mis, lam)(Xe))
+    arm, lam, tgt, value, kl = (np.array(x) for x in zip(*conds, strict=True))
+    err = np.stack([readouts.target_error(v, np.full(n, h), table) for v, h in zip(value, tgt, strict=True)])
+    res = {"arm": arm, "lam": lam.astype(float), "target": tgt.astype(float), "value": value, "error": err,
+           "kl_task": kl, "kl_neutral": kl, "template": W["templ"][be].astype(str), "cluster": be.astype(str),
+           "stratum": W["templ"][be].astype(str), "value0": vals[ev], "row": np.arange(n), "level": qe,
+           "twin": twin, "twin_target": np.array(HELD)}  # fmt: skip
+    anchor = float(np.mean(kl[arm == "prompting"]))
+    held = analysis.headline(res, "twin", table)
+    margins = {float(h): v for h, v in margin["per_level"].items()}
+    a = analysis.analyse_arms(held, budgets={"anchor": anchor}, sesoi=margin["value"], table=table, margins=margins,
+                              in_between={h: v.get("ok") for h, v in ib.items()}, axis="task", n_boot=n_boot,
+                              seed=seed, strict=True, checks=True)  # fmt: skip
+
+    def measure(model: Any, tok: Any, rows: Any, **_: Any) -> dict[str, np.ndarray]:  # the readout as the model
+        i = np.asarray(rows)
+        return {"value": beh(Xe[i], qe[i], be[i], rng)}
+
+    def measure_many(model: Any, tok: Any, rows: Any, fn_ofs: Any, **_: Any) -> list[dict[str, np.ndarray]]:
+        i = np.asarray(rows)
+        return [{"value": beh(f(0)(Xe[i]), qe[i], be[i], rng)} for f in fn_ofs]
+
+    monkeypatch.setattr(passes, "measure", measure)
+    monkeypatch.setattr(passes, "measure_many", measure_many)
+    rows: Any = list(range(n))  # row indices stand in for rows: the readout function reads them
+    patch = passes.patching(None, None, layer=0, fit=fit, rows=rows, ros=cast(Any, None), targets=HELD,
+                            target_acts={h: true[h] for h in HELD}, table=table, floor=margin["value"] / 2,
+                            n_random=3, seed=seed, n_boot=n_boot, clusters=be.astype(str),
+                            strata=W["templ"][be].astype(str))  # fmt: skip
+    analysis.patch_sufficiency(a, patch)
+    entry = a["by_budget"]["anchor"]
+    dial = analysis.dial(analysis.arms_at(held, anchor, "task"), sesoi=margin["value"], margins=margins,
+                         n_boot=n_boot, seed=seed)  # fmt: skip
+    return {"pooled": entry["comparisons"]["affine_vs_curve"], "per_level": entry["per_level"],
+            "sensitivity": entry["sensitivity"], "dial": dial, "patch": patch, "in_between": ib}  # fmt: skip
+
+
+def check(kind: str, out: dict[str, Any]) -> None:
+    """What each world must read (the module docstring), and in every world with a level code the metric must see a
+    whole-level miss: snap worse than the oracle."""
+    v = out["pooled"]["verdict"]
+    if kind in ("line", "arc270"):
+        assert out["sensitivity"]["pooled"]["pairs"]["snap_vs_oracle"]["ok"], "snap must read worse than the oracle"
+    if kind == "line":
+        assert v == "line enough" and out["dial"]["hits_target"]["answer"] == analysis.HITS
+    elif kind == "arc270":
+        assert v == "curve better" and out["patch"]["beyond_random"]  # the curve matters: patch test sufficient
+        assert out["dial"]["hits_target"]["answer"] == analysis.MISSES
+        level2 = out["per_level"]["2"]["affine_vs_curve"]["verdict"]
+        assert level2 != analysis.BLIND, "review 8: the line's failure to resolve a level step is not a blind metric"
+    elif kind == "indep":
+        assert v not in {*analysis.LINE, "curve better"} and v == "no in-between target"  # behaviour ignores the level
+    elif kind == "nocode":
+        assert v == "edit too local"  # no edit can move a behaviour the activations do not code
+    else:
+        raise ValueError(kind)
+
+
+WORLDS = ("line", "arc270", "indep", "nocode")
+
+
+@pytest.mark.parametrize("kind", WORLDS)
+def test_known_truth_worlds_read_what_they_are(kind, monkeypatch):
+    check(kind, run(kind, 0, monkeypatch, **SMALL))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("kind", WORLDS)
+def test_known_truth_worlds_over_20_seeds(kind, monkeypatch):
+    for seed in range(20):
+        check(kind, run(kind, seed, monkeypatch, **FULL))

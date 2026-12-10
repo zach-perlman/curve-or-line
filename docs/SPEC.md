@@ -413,7 +413,10 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   (params.pc_space, switched on if day 1 finds massive activations at the read token). Twins for fitting: the budget
   and lists harvests render each base transcript (budget: built at r = 8, k = 1..4) or instructed list prefix at
   every level with only the budget or the list length rewritten (params.twin_levels); dev / test split by base,
-  evaluation rows are whole bases and the fit never contains an evaluated base. affine_norm (the norm-matched line)
+  evaluation rows are whole bases and the fit never contains an evaluated base (review 8, 11 Dec 2026: two-fold
+  cross-fitted by base, pick and confirm: each half of the evaluated bases is scored by arms fitted on every other
+  training row of the pool, params.fit_on for the confirm, the other half's included; pipeline.crossfit; budget at
+  the cap: 130 fit bases per fold, not 60). affine_norm (the norm-matched line)
   runs beside the arms; affine_norm vs curve is reported beside a curve verdict, never changing it.
 - Decision (review 3, order and line side review 4; metric, damage axis and gates review 6, 10 Dec 2026,
   history/INTERFACE_NOTES.md "[review 6: metric]"): a verdict per held-out level, margin X = half the behaviour step from
@@ -432,9 +435,9 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   unsteered behaviour); edit too local (the full oracle edit, lambda 1, cannot move behaviour by the margin:
   analysis.precheck; or, at the matched damage, the oracle does not close the margin of the gap the unsteered rows
   leave: analysis.oracle_closes); metric blind (the in-rung sensitivity check, analysis.sensitivity: snap, the
-  neighbouring training centroid, must score worse than the oracle, and the misaimed line, affine aimed at that
-  neighbour, worse than affine, each by the interval, lower 95% bound of the difference above 0; else no line /
-  curve verdict); not steerable (contrast efficacy over the targets reached at the budget, lower 95% bound <= 0;
+  neighbouring training centroid, must score worse than the oracle by the interval, lower 95% bound of the
+  difference above 0; else no line / curve verdict; review 8, 11 Dec 2026: the misaimed line, affine aimed at that
+  neighbour, vs affine is reported beside it as "line aim resolves the level step", never gating); not steerable (contrast efficacy over the targets reached at the budget, lower 95% bound <= 0;
   fewer than two targets reached: the line side is "undetermined: steerability undefined"); and the line side ("line
   enough" and "line better" alike) must hit the target (affine - oracle upper 90% bound below the margin, else "both
   miss the target"). The old positive controls (Gate A's months for confidence and refusal; line position on the
@@ -462,18 +465,29 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   Gate D: analysis.patch_sufficiency, review 5); necessity runs on held-out-level test rows (the
   real target prompts) and is descriptive. Curve noise (review 6, descriptive): the leave-one-training-level-out
   test (analysis.loo_curve) reports how much better the curve than the line predicts each left-out interior
-  training centroid. Holm across rungs x models in exp14 (line enough: p_equiv; line better:
-  p_line_better; curve better: p_superior) and Gate D (the line side and "curve better" are the two conclusive
+  training centroid. Holm across rungs x models in exp14 only (line enough: p_equiv; line better:
+  p_line_better; curve better: p_superior; review 8: exp13's own Holm, over one comparison, is removed) and Gate D (the line side and "curve better" are the two conclusive
   sides; "metric blind" and "axes disagree" are neither). Cluster bootstrap over base transcripts within templates
   (budget); per-template estimates and leave-one-template-out verdicts reported. Months: dev/test split by problem.
   [review 6: stats] A held-out level is flagged UNDERPOWERED in advance when its margin is under 2.9 standard errors
   of affine - curve predicted at the confirm's size (80% TOST power at a true difference of 0; pipeline.power_flags in
   the pick, chosen_layer.json power, exp13 summary.json underpowered); reported, never gating.
-  Verdict flow (review 6): metric (twin / bias) -> per axis (collateral, readout KL) and budget: unreached ->
-  in-between -> edit too local (pre-check, oracle closes) -> metric blind -> not steerable -> TOST / superiority ->
-  line hits target -> shuffled curve -> sampled check -> patch sufficiency -> axes agree? -> discreteness label ->
-  Holm (exp14) -> Gate D. Day-1 checks (curveline.day1_checks, RUNBOOK) look at the spread, the KL share, the read
-  position and the proxy before the first steering run; they gate nothing.
+  Summary order (review 8, 11 Dec 2026: "dials or switches"): exp13's summary.json and gate note lead with the DIAL
+  at the primary budget (the matched damage), on each damage axis, standing only where the axes agree
+  (analysis.dial, combine_dial): (a) does the line hit each held-out target? TOST of the line's signed deviation from
+  the target (value - twin for budgets / lists; the population bias mean - b* for confidence / refusal), 90% CI
+  inside +-X per level, pooled = every level, and the unsteered rows must miss the same test (else a hit is vacuous;
+  a population-level test: row scatter shows in (c), and snap is no known-bad arm for it at a matched budget, where a
+  truncated step toward the far neighbour can land on the target on average); (b) line vs prompting
+  (stats.decide on score(prompting) - score(affine) at X: does steering beat telling the model?); (c) line vs
+  oracle (score(affine) - score(oracle), 90% CI: the headroom left). Then the EXPLANATION (analysis.explanation),
+  read when the line misses: the line-vs-curve verdicts below, unchanged, read as curvature ("curve better", patch
+  test passed), a switch (no in-between target, or discreteness discrete-like) or a weak edit (edit too local, not
+  steerable, unreached). Verdict flow (review 6), unchanged: metric (twin / bias) -> per axis (collateral, readout
+  KL) and budget: unreached -> in-between -> edit too local (pre-check, oracle closes) -> metric blind -> not
+  steerable -> TOST / superiority -> line hits target -> shuffled curve -> sampled check -> patch sufficiency -> axes
+  agree? -> discreteness label -> Holm (exp14) -> Gate D. Day-1 checks (curveline.day1_checks, RUNBOOK) look at
+  the spread, the KL share, the read position and the proxy before the first steering run; they gate nothing.
 - Verification: VERIFIED.md cards + standalone recompute scripts (stdlib only, no repo imports) + ~10 fixed-seed
   examples per claim; job YAML with pilot history and deviations log.
 - Steered generation through HF hooks only; vLLM only for unsteered sampling (prefix caching off).

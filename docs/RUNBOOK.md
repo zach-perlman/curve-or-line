@@ -110,8 +110,8 @@ Gates, as the plan doc states them:
   `params.positive_control {source: linepos}`; confidence and refusal use months): exp13 re-reads it at the rung's
   own primary budget and reports it with role "descriptive (review 6: never gating)"; the in-rung sensitivity check
   ("metric blind", SPEC "Decision") gates instead, and `params.positive_control.gate: true` would restore the review-5
-  rule. The lanes preflight still refuses a plan whose exp13 positive-control run has neither finished nor is in the
-  plan (it is still reported). Qwen3-8B-Base is a report. (Until review 6 a failed Gate A blocked every "line
+  rule. Since review 8 the run is optional: the lanes preflight no longer
+  requires it, a plan that lists it waits for it and goes on if it fails, and exp13 attaches it when present. Qwen3-8B-Base is a report. (Until review 6 a failed Gate A blocked every "line
   enough", and line position was a gate input for the countdown rungs.)
 - **Gate C (end of week 1): confirm specs committed, design frozen.** Copy the lead's budget confirm TEMPLATE, set
   `params.layer` from the pick's `chosen_layer.json` (n_eval, margins, k and snap are read from it), fill

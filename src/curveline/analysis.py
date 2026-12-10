@@ -24,7 +24,7 @@ EXTRA_ARMS = ("oracle", "oracle_shift", "curve_shuffled", "misaimed", "affine_no
 SCOPE_ARMS = ("affine@scope", "curve@scope", "oracle@scope")
 SOURCE_ARMS = ("affine@source", "curve@source")
 ARMS = ("unsteered", "prompting", *LAMBDA_ARMS, *EXTRA_ARMS, *SCOPE_ARMS, *SOURCE_ARMS)
-PRIMARY = ("affine_vs_curve",)  # the headline, one edit form (projection): the line vs the curve; Holm over these only
+PRIMARY = ("affine_vs_curve",)  # the headline, one edit form (projection): the line vs the curve (exp14's Holm)
 GATED = ("affine_vs_curve", "affine@scope_vs_curve@scope", "affine@source_vs_curve@source")  # pairs behind the gates
 BOUND = {"affine_vs_curve": "oracle", "affine@scope_vs_curve@scope": "oracle@scope",
          "affine@source_vs_curve@source": "oracle"}  # the oracle each gated pair's pre-checks use  # fmt: skip
@@ -53,7 +53,13 @@ PARTS = {"snap": ("snap_lo", "snap_hi")}  # arms evaluated as parts; analysis ke
 # "row": the old per-row |value - mean real readout at the target| (exp01's known curves; a secondary everywhere)
 METRICS = ("row", "twin", "bias")
 METRIC_OF = {"budget": "twin", "lists": "twin", "confidence": "bias", "refusal": "bias"}
-SENSITIVITY = {"snap_vs_oracle": ("snap", "oracle"), "misaimed_vs_affine": ("misaimed", "affine")}  # must read worse
+SENSITIVITY = {"snap_vs_oracle": ("snap", "oracle")}  # must read worse, else "metric blind" (review 8: this pair only)
+# review 8, descriptive: does the LINE's own aim resolve a level step? (misaimed, affine aimed at the neighbouring
+# training level, must read worse than affine). It gated "metric blind" before review 8, but near the end of a curved
+# code the code runs perpendicular to u, so the line cannot tell the target from its neighbour there although the
+# metric sees a level step (a toy arc read "metric blind" at that level in 20/20 seeds while snap_vs_oracle passed)
+LINE_AIM = {"misaimed_vs_affine": ("misaimed", "affine")}
+LINE_AIM_LABEL = "line aim resolves the level step (misaimed line worse than affine; descriptive, never gating)"
 SENSITIVITY_SEEN = {"snap_vs_curve": ("snap", "curve"), "misaimed_vs_curve": ("misaimed", "curve")}  # descriptive
 AXES = ("collateral", "task")  # review 6: collateral KL primary, readout-position KL co-primary (exp13 params.axes)
 
@@ -733,13 +739,15 @@ def sensitivity(m: dict[str, dict], *, n_boot: int, seed: int) -> dict[str, Any]
     """Review 6, the in-rung sensitivity check (replaces the positive-control gate): at this budget a deliberately
     mis-aimed edit must score worse than its target-aimed twin in the same edit form, by the interval (lower 95% bound
     of the score difference above 0): snap (the neighbouring training centroid) vs the oracle (the true target
-    centroid), both in the curve's form; misaimed (affine aimed at that neighbouring training level) vs affine. If
-    either reads no worse, the metric cannot see a miss of a whole level step here: "blind" (ok False), and no line /
-    curve verdict stands. The pairs against the curve are reported, never gating (the curve's own aim is what the
-    comparison tests). ok None when an arm is missing or unreached (a check missing)."""
-    out: dict[str, Any] = {"pairs": {}, "seen": {}}
+    centroid), both in the curve's form. If it reads no worse, the metric cannot see a miss of a whole level step
+    here: "blind" (ok False), and no line / curve verdict stands. ok None when an arm is missing or unreached (a check
+    missing). Review 8: misaimed (affine aimed at that neighbouring training level) vs affine is reported under
+    "line_aim" (LINE_AIM_LABEL), never gating: it asks whether the line's aim resolves a level step, a property of
+    the line, not of the metric. The pairs against the curve ("seen") are reported, never gating (the curve's own aim
+    is what the comparison tests)."""
+    out: dict[str, Any] = {"pairs": {}, "line_aim": {}, "seen": {}}
     oks = []
-    for block, pairs in (("pairs", SENSITIVITY), ("seen", SENSITIVITY_SEEN)):
+    for block, pairs in (("pairs", SENSITIVITY), ("line_aim", LINE_AIM), ("seen", SENSITIVITY_SEEN)):
         for name, (x, y) in pairs.items():
             if x not in m or y not in m or m[x]["unreached"] or m[y]["unreached"]:
                 out[block][name] = {"ok": None, "note": f"no {x} or {y} reached at this budget"}
@@ -748,6 +756,8 @@ def sensitivity(m: dict[str, dict], *, n_boot: int, seed: int) -> dict[str, Any]
                 out[block][name] = {**ci, "ok": ci["lo"] is not None and ci["lo"] > 0}
             if block == "pairs":
                 oks.append(out[block][name]["ok"])
+            if block == "line_aim":
+                out[block][name]["measures"] = LINE_AIM_LABEL
     out["ok"] = False if False in oks else None if None in oks else True
     return out
 
@@ -781,8 +791,8 @@ def gate_verdict(
     "no in-between target" (the held-out level's behaviour is not between its neighbours: analysis.in_between);
     "edit too local" (even the full oracle edit, lambda 1, cannot move behaviour by the margin; review 6: or the
     oracle does not close the margin of the gap at this matched damage, `closes` False: oracle_closes); "metric
-    blind" (review 6: a mis-aimed edit does not read worse than its target-aimed twin, `sensitive` False:
-    sensitivity; the line side, "curve better" and "undetermined" alike); "not steerable" (no
+    blind" (review 6: snap, the neighbouring training centroid, does not read worse than the oracle, `sensitive`
+    False: sensitivity; the line side, "curve better" and "undetermined" alike); "not steerable" (no
     level-specific steering: replaces the line side and "undetermined"; steerable None, fewer than two targets reached:
     the line side becomes "undetermined: steerability undefined"); the line side ("line enough", "line better")
     also needs the line to hit the target ("both miss the target" otherwise; "undetermined: no oracle bound" without
@@ -865,7 +875,6 @@ def analyse_arms(
     in_between: dict[float, bool | None] | None = None,
     period: float | None = None,
     axis: str = "task",
-    family: Sequence[tuple[str, str]] = (),
     n_boot: int = 10_000,
     seed: int = 0,
     strict: bool = False,
@@ -879,16 +888,17 @@ def analyse_arms(
     (in_between[level], frozen by the pick; pooled: every level), the steerability gate (contrast efficacy over the
     targets) and, for "line enough", the line hitting the target (affine - oracle within the margin). `checks`
     (review 6, exp13): also the oracle closing the margin of the gap at this matched damage (oracle_closes, else
-    "edit too local") and the in-rung sensitivity check (sensitivity: snap vs oracle and misaimed vs affine must read
-    worse, else "metric blind"), each pooled and per level. `full` (review 6, co-primary): the same at every arm's
-    lambda 1 as by_budget["full_strength"] (KL unmatched). Other pairs are controls, pooled, labelled "<y> beats <x>"
-    / "equivalent". Also: per arm the headline score with its CI ("error"), the old per-row metric ("error_row", a
-    labelled secondary) and the signed bias ("signed"); the primary pair under the old metric
-    (secondary_row_metric); the share moved the wrong way, the distance to the prompting arm's readout on the same
-    row (to_prompting), the KL note ("matched" / "within budget"), Holm across the family [(comparison, budget
-    name)] on the pooled pairs, and per-template estimates with leave-one-template-out verdicts of the primary pair
-    (template_sensitivity). `strict` (confirmatory runs): a missing in-between test (a level's None; pooled: any
-    level's), edit-scope pre-check or (with checks) review 6 check blocks the result ("undetermined: check
+    "edit too local") and the in-rung sensitivity check (sensitivity: snap must read worse than the oracle, else
+    "metric blind"; review 8: misaimed vs affine reported beside it, never gating), each pooled and per level.
+    `full` (review 6, co-primary): the same at every arm's lambda 1 as by_budget["full_strength"] (KL unmatched).
+    Other pairs are controls, pooled, labelled "<y> beats <x>" / "equivalent". Also: per arm the headline score with
+    its CI ("error"), the old per-row metric ("error_row", a labelled secondary) and the signed bias ("signed"); the
+    primary pair under the old metric (secondary_row_metric); the share moved the wrong way, the distance to the
+    prompting arm's readout on the same row (to_prompting), the KL note ("matched" / "within budget") and
+    per-template estimates with leave-one-template-out verdicts of the primary pair (template_sensitivity). No
+    multiplicity correction here (review 8: one primary comparison per run, so Holm over it changed nothing); exp14
+    corrects across rungs x models. `strict` (confirmatory runs): a missing in-between test (a level's None; pooled:
+    any level's), edit-scope pre-check or (with checks) review 6 check blocks the result ("undetermined: check
     missing", gate_verdict)."""
     out: dict[str, Any] = {"budgets": budgets, "sesoi": sesoi, "margins": margins or {}, "axis": axis,
                            "in_between": in_between or {}, "strict": strict, "metric": metric_of(res),
@@ -913,25 +923,6 @@ def analyse_arms(
             "lam": 1.0,
             **_budget_entry(arms_at(res, None, lam=1.0), **kw),
         }
-    fam = [(c, b) for c, b in family if "p_equiv" in out["by_budget"].get(b, {}).get("comparisons", {}).get(c, {})]
-    if fam:
-        cmp = [out["by_budget"][b]["comparisons"][c] for c, b in fam]
-        eq, sup = stats.holm([x["p_equiv"] for x in cmp]), stats.holm([x["p_superior"] for x in cmp])
-        lb = stats.holm([x["p_line_better"] for x in cmp])
-        out["holm"] = [
-            {
-                "comparison": c,
-                "budget": b,
-                "p_equiv_holm": float(e),
-                "p_superior_holm": float(s),
-                "p_line_better_holm": float(q),
-                "line_enough": bool(e < 0.05) and x["verdict"] == "line enough",
-                "line_better": bool(q < 0.025) and x["verdict"] == "line better",
-                "curve_better": bool(s < 0.025) and x["verdict"] == "curve better",
-                "verdict": x["verdict"],
-            }
-            for (c, b), e, s, q, x in zip(fam, eq, sup, lb, cmp, strict=True)
-        ]
     return out
 
 
@@ -1064,7 +1055,7 @@ def label_discreteness(a: dict[str, Any], verdict: str | None) -> None:
     """Discreteness (exp12's Spokes-style test on dev rows) beside every curve verdict, never gating: each gated
     comparison gets "discreteness" and a display "label" ("curve better (discrete-like)"; other verdicts unchanged;
     review 7: "curve better (discrete-like; curve's gain is magnitude)" when magnitude() says so). `a` is changed in
-    place; its "verdict" fields stay as they are (exp14 and Holm read them)."""
+    place; its "verdict" fields stay as they are (exp14 and its Holm read them)."""
     disc = verdict or "discreteness n/a"
     for entry in a["by_budget"].values():
         for block in (entry["comparisons"], *entry.get("per_level", {}).values()):
@@ -1096,9 +1087,8 @@ def combine_axes(a: dict[str, Any], b: dict[str, Any], names: tuple[str, str] = 
     """Review 6, the two damage axes: `a` (analyse_arms on the collateral-KL axis, primary) and `b` (on the
     readout-position-KL axis, co-primary) at the same budget names. A gated verdict (pooled or per level) stands only
     where both axes give the same one; otherwise it reads AXES_DISAGREE, the primary axis's verdict kept as
-    "axis_verdict", never conclusive (exp14's sides do not list it). Every gated entry gets "by_axis". Holm's flags
-    need agreement too. Budgets only `a` has (full_strength) are left as they are. `a` is changed in place; returns
-    {axes, agree, disagree} counts."""
+    "axis_verdict", never conclusive (exp14's sides do not list it). Every gated entry gets "by_axis". Budgets only
+    `a` has (full_strength) are left as they are. `a` is changed in place; returns {axes, agree, disagree} counts."""
     agree = disagree = 0
     for bname, ea in a["by_budget"].items():
         eb = b["by_budget"].get(bname)
@@ -1118,10 +1108,6 @@ def combine_axes(a: dict[str, Any], b: dict[str, Any], names: tuple[str, str] = 
                 else:
                     ca.update(axis_verdict=va, verdict=AXES_DISAGREE)
                     disagree += 1
-    for x in a.get("holm", []):
-        c = a["by_budget"][x["budget"]]["comparisons"].get(x["comparison"], {})
-        if c.get("verdict") == AXES_DISAGREE:
-            x.update(verdict=AXES_DISAGREE, line_enough=False, line_better=False, curve_better=False)
     return {"axes": list(names), "agree": agree, "disagree": disagree}
 
 
@@ -1334,6 +1320,138 @@ def prompting_minus_best(m: dict[str, dict[str, Any]], *, n_boot: int, seed: int
     return {"best": best, **diff_ci(m["prompting"], m[best], metric_of(m[best]), level=0.95, n_boot=n_boot, seed=seed)}
 
 
+# review 8, the dial headline ("dials or switches": can one direction set a held-out in-between level?)
+HITS, MISSES, ALREADY = "line hits the target", "line misses the target", "undetermined: unsteered rows already on it"
+VS_PROMPTING = {"curve better": "steering beats prompting", "line better": "prompting beats steering",
+                "line enough": "steering and prompting equivalent"}  # stats.decide on prompting - affine  # fmt: skip
+
+
+def on_target(v: dict[str, Any], h: float, margin: float, *, n_boot: int, seed: int) -> dict[str, Any]:
+    """TOST of an arm's signed deviation from the goal at target h (headline(): value - the row's twin, or - the
+    target behaviour b* for "bias", whose mean IS the population bias) within +-margin: the 90% cluster-bootstrap
+    interval (mean_ci, small-G union) inside (-margin, margin) -> hits. None when the arm leaves h unreached."""
+    if h in v["unreached"] or "signed" not in v:
+        return {"hits": None, "note": "unreached at this budget" if h in v["unreached"] else "no signed deviation"}
+    s = _subset_pairs(v, h)
+    ci = mean_ci(s["signed"], s["cluster"], strata=s["stratum"], level=0.90, n_boot=n_boot, seed=seed)
+    ok = ci["lo"] is not None and stats.tost((ci["lo"], ci["hi"]), margin) == "equivalent"
+    return {**ci, "margin": margin, "hits": bool(ok)}
+
+
+def dial(
+    m: dict[str, dict], *, sesoi: float, margins: dict[float, float] | None = None, n_boot: int, seed: int
+) -> dict[str, Any]:
+    """Review 8, the dial headline at one budget (exp13: the primary budget, i.e. the matched damage), in order:
+    (a) does the line hit each held-out target? on_target of affine at every level within that level's margin X
+    (pooled: every level must hit, an intersection-union test, so no correction), beside the same test of the
+    unsteered rows (which must MISS: rows already on the target on average would make a hit vacuous, ALREADY) and the
+    oracle (ceiling). A population-level test: it does not see rows scattered around the target (a KL-truncated edit
+    from rows at different levels), which (c) does; and snap is no known-bad arm for it, since at a matched budget a
+    truncated step toward the far neighbour can land on the target on average. (b) line vs prompting (does steering beat just telling the model?): stats.decide on
+    score(prompting) - score(affine) at the pooled margin (VS_PROMPTING), with the prompting arm's KL status; (c) line
+    vs oracle (the headroom left): score(affine) - score(oracle), 90% interval, within_margin iff its upper bound is
+    below the margin (hits_target's rule). Descriptive of the line alone: no line-vs-curve verdict changes."""
+    if "affine" not in m:
+        return {"note": "no affine arm at this budget"}
+    per: dict[str, Any] = {}
+    for h in sorted(m["affine"]["status"]):
+        X = (margins or {}).get(h, sesoi)
+        row: dict[str, Any] = {"margin": X}
+        for arm in ("affine", "unsteered", "oracle"):
+            if arm in m:
+                row[arm] = on_target(m[arm], h, X, n_boot=n_boot, seed=seed)
+        line, floor = row["affine"]["hits"], (row.get("unsteered") or {}).get("hits")
+        row["answer"] = (
+            "undetermined: unreached" if line is None else MISSES if not line else
+            "undetermined: no unsteered rows" if floor is None else ALREADY if floor else HITS
+        )  # fmt: skip
+        per[f"{h:g}"] = row
+    answers = [r["answer"] for r in per.values()]
+    pooled = HITS if answers and all(a == HITS for a in answers) else MISSES if MISSES in answers else "undetermined"
+    out: dict[str, Any] = {
+        "hits_target": {"answer": pooled, "per_level": per, "rule": "TOST: the line's signed deviation from the "
+                        "target (twin or b*), 90% CI inside +-X per held-out level; pooled = every level; the "
+                        "unsteered rows must miss"},
+    }  # fmt: skip
+    if "prompting" in m and not m["prompting"]["unreached"] and not m["affine"]["unreached"]:
+        c = compare_metric(m["prompting"], m["affine"], sesoi, n_boot=n_boot, seed=seed)
+        out["vs_prompting"] = {"answer": VS_PROMPTING.get(c["verdict"], "undetermined"), "prompting_kl": m["prompting"][
+            "status"], "diff": "score(prompting) - score(affine)", **{k: c.get(k) for k in (
+                "verdict", "estimate", "ci90", "ci95", "n", "n_clusters")}}  # fmt: skip
+    else:
+        out["vs_prompting"] = {"answer": "n/a: no prompting arm reached at this budget"}
+    if "oracle" in m and not m["oracle"]["unreached"] and not m["affine"]["unreached"]:
+        ci = diff_ci(m["affine"], m["oracle"], metric_of(m["affine"]), level=0.90, n_boot=n_boot, seed=seed)
+        out["vs_oracle"] = {**ci, "diff": "score(affine) - score(oracle)", "margin": sesoi,
+                            "within_margin": ci["hi"] is not None and ci["hi"] < sesoi}  # fmt: skip
+    else:
+        out["vs_oracle"] = {"within_margin": None, "note": "no oracle arm reached at this budget"}
+    out["answer"] = ("dial: the line sets every held-out level" if pooled == HITS else
+                     f"no dial: {pooled} (see the explanation block)")  # fmt: skip
+    return out
+
+
+def combine_dial(dials: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Review 8: the dial on each damage axis (primary first); its (a) answers stand only where every axis gives the
+    same one, else AXES_DISAGREE (per level and pooled), as combine_axes does for the verdicts. The primary axis's
+    dial, with "by_axis" answers."""
+    names = list(dials)
+    out = json.loads(io.dumps(dials[names[0]]))  # a copy
+    if "hits_target" not in out:
+        return out
+    blocks = [(out["hits_target"], [d.get("hits_target", {}) for d in dials.values()])]
+    blocks += [(row, [d.get("hits_target", {}).get("per_level", {}).get(h, {}) for d in dials.values()])
+               for h, row in out["hits_target"]["per_level"].items()]  # fmt: skip
+    for row, rows in blocks:
+        got = {ax: r.get("answer") for ax, r in zip(names, rows, strict=True)}
+        row["by_axis"] = got
+        if len(set(got.values())) > 1:
+            row.update(axis_answer=row["answer"], answer=AXES_DISAGREE)
+    pooled = out["hits_target"]["answer"]
+    out["answer"] = ("dial: the line sets every held-out level" if pooled == HITS else
+                     f"no dial: {pooled} (see the explanation block)")  # fmt: skip
+    return out
+
+
+WEAK_EDIT = ("edit too local", "not steerable", "unreached")
+
+
+def explanation(entry: dict[str, Any], dial_answer: str, *, patch_passed: bool, discreteness: str | None) -> dict:
+    """Review 8: the line-vs-curve verdicts (unchanged) recast as the explanation of a miss, read when the dial's (a)
+    is not a hit: curvature ("curve better", which already needs the patch test's sufficiency), a switch (no
+    in-between target: the level has no behaviour of its own; or the discreteness test reads discrete-like), or a
+    weak edit (WEAK_EDIT); else unexplained. `entry`: analyse_arms' by_budget entry at the dial's budget. A summary
+    line beside the verdicts: it changes none of them."""
+    c = entry["comparisons"].get("affine_vs_curve") or {}
+    v = c.get("verdict", "n/a")
+    disc = f" (discreteness: {discreteness})" if discreteness else ""
+    if dial_answer.startswith("dial:"):
+        reading = "not needed: the line hits every held-out target"
+    elif v in WEAK_EDIT:
+        reading = f"weak edit: {v}"
+    elif v == "curve better":
+        reading = "curvature: the curve beats the line and its off-line part is sufficient (patch test)"
+    elif v == "no in-between target":
+        reading = "switch-like: no in-between target (the level has no behaviour of its own)"
+    elif discreteness == "discrete-like":
+        reading = "switch-like: the discreteness test reads discrete-like"
+    else:
+        reading = f"unexplained: line vs curve reads {v}"
+    return {
+        "role": "why the line misses (review 8): the line-vs-curve verdicts, unchanged, read after the dial",
+        "reading": reading + disc,
+        "line_vs_curve": {"pooled": c.get("label", v),
+                          "per_level": {h: (d.get("affine_vs_curve") or {}).get("label", (d.get("affine_vs_curve") or
+                                        {}).get("verdict")) for h, d in entry.get("per_level", {}).items()}},
+        "curvature": {"verdict": v, "patch_sufficiency": patch_passed,
+                      "magnitude": (c.get("magnitude") or {}).get("note")},
+        "switch": {"in_between": c.get("in_between"), "discreteness": discreteness},
+        "weak_edit": {"precheck": (c.get("precheck") or {}).get("ok"),
+                      "oracle_closes": (c.get("oracle_closes") or {}).get("ok"),
+                      "steerable": (c.get("steerability") or {}).get("steerable")},
+    }  # fmt: skip
+
+
 def frontier(res: dict[str, Any], axis: str = "neutral", n_boot: int = 1000, seed: int = 0) -> dict[str, Any]:
     """Per arm and lambda: mean KL over targets and mean error over (target, row) pairs with a cluster CI; arms with
     PARTS appear as their parts; "random": every direction's points pooled in KL order (`direction` says whose)."""
@@ -1523,8 +1641,7 @@ def positive_control(a: dict[str, Any], control: dict | None, *, gate: bool = Fa
     months or linepos, at this rung's primary budget, and its planted arc). Review 6: DESCRIPTIVE by default (the
     in-rung sensitivity check gates instead): `a` is left as it is and the result says role "descriptive". With
     `gate` (the pre-review-6 rule) every gated verdict on the line side ("line enough", "line better"; pooled and
-    per level; Holm's line_enough / line_better) becomes "undetermined: positive control not passed" unless the
-    control passed. Returns the control with `passed` and `role`."""
+    per level) becomes "undetermined: positive control not passed" unless the control passed. Returns the control with `passed` and `role`."""
     passed = bool(control) and bool(control.get("passed"))
     if not gate:
         return {**(control or {}), "passed": passed, "role": "descriptive (review 6: never gating)"}
@@ -1536,8 +1653,6 @@ def positive_control(a: dict[str, Any], control: dict | None, *, gate: bool = Fa
                     c = block.get(name, {})
                     if c.get("verdict") in LINE:
                         c["verdict"] = "undetermined: positive control not passed"
-        for h in a.get("holm", []):
-            h["line_enough"] = h["line_better"] = False
     return {**(control or {}), "passed": passed, "role": "gating"}
 
 
@@ -1548,8 +1663,8 @@ def patch_sufficiency(a: dict[str, Any], patching: dict | None) -> dict[str, Any
     """ "The curve matters" needs both halves of the plan's rule: "curve better" in the comparison AND the patch test's
     sufficiency (passes.patching beyond_random: the off-line swap on top of the affine edit beats norm-matched random
     steps by the floor). Without it every gated "curve better" (pooled and per level) becomes NOT_SUFFICIENT, which is
-    not conclusive (exp14's Holm family and Gate D count "curve better" only), and Holm's curve_better is False. A
-    missing or skipped patch test does not pass. Returns {"passed", "floor", "note"}; `a` is changed in place."""
+    not conclusive (exp14's Holm family and Gate D count "curve better" only). A missing or skipped patch test does
+    not pass. Returns {"passed", "floor", "note"}; `a` is changed in place."""
     passed = bool((patching or {}).get("beyond_random"))
     if not passed:
         for entry in a["by_budget"].values():
@@ -1558,9 +1673,6 @@ def patch_sufficiency(a: dict[str, Any], patching: dict | None) -> dict[str, Any
                     c = block.get(name, {})
                     if c.get("verdict") == "curve better":
                         c["verdict"] = NOT_SUFFICIENT
-        for h in a.get("holm", []):
-            if h["verdict"] == "curve better":
-                h.update(verdict=NOT_SUFFICIENT, curve_better=False)
     note = "patch sufficiency passed" if passed else (patching or {}).get("skipped") or "patch sufficiency not passed"
     return {"passed": passed, "floor": (patching or {}).get("floor"), "note": note}
 
@@ -1580,7 +1692,7 @@ def sampled_override(
     compares the per-row |sampled rate - measured rate|. The pair's gates (edit scope, in-between, steerability,
     line hits target) stay those of the proxy analysis. The proxy's comparison is kept under "proxy".
     Calibrated or no check: unchanged. `required` (the steer run had params.sampled, review 5): a missing or failed
-    check cannot leave the proxy verdicts standing: the primary pair's results at `budget` (pooled, per level, Holm)
+    check cannot leave the proxy verdicts standing: the primary pair's results at `budget` (pooled, per level)
     become SAMPLED_MISSING and the return has "missing": True (exp14 leaves such runs out of Holm). Returns
     {"applied", "calibrated", "note"}; `a` is changed in place."""
     if not sampled or sampled.get("error"):
@@ -1592,9 +1704,6 @@ def sampled_override(
             c = block.get("affine_vs_curve", {})
             if c.get("verdict") in RESULTS:
                 c.update(verdict=SAMPLED_MISSING, proxy_verdict=c["verdict"])
-        for x in a.get("holm", []):
-            if x["comparison"] == "affine_vs_curve" and x["budget"] == budget:
-                x.update(verdict=SAMPLED_MISSING, line_enough=False, line_better=False, curve_better=False)
         return {
             "applied": False,
             "missing": True,
@@ -1653,11 +1762,6 @@ def sampled_override(
             decide(pooled, cat([x for x, _ in pairs]), cat([y for _, y in pairs]), sampled.get("margin"))
         else:
             decide(pooled, None, None, None)
-    for x in a.get("holm", []):  # Holm keeps the proxy's p-values: a call now needs the sampled verdict too
-        if x["comparison"] == "affine_vs_curve" and x["budget"] == budget and pooled is not None:
-            x.update(verdict=pooled["verdict"], line_enough=x["line_enough"] and pooled["verdict"] == "line enough",
-                     line_better=x["line_better"] and pooled["verdict"] == "line better",
-                     curve_better=x["curve_better"] and pooled["verdict"] == "curve better")  # fmt: skip
     return {"applied": True, "calibrated": False, "metric": metric,
             "note": f"proxy not calibrated: the sampled rate decides ({metric} metric)"}  # fmt: skip
 
@@ -1720,8 +1824,8 @@ def budgets_of(kl_budgets: Sequence[float], anchor: dict | None) -> dict[str, fl
 
 def primary(budgets: dict[str, float], name: str, *, strict: bool = False) -> str:
     """The primary budget's name, else the first fixed one (no prompting arm: no anchor). `strict` (confirmatory
-    runs, review 5): a missing primary budget raises, since a fallback would silently drop the Holm family, which
-    names the primary budget."""
+    runs, review 5): a missing primary budget raises, since a fallback would silently move the headline (exp14 reads
+    the comparison at the run's primary budget) to another budget."""
     if name in budgets:
         return name
     if strict:

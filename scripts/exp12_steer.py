@@ -52,9 +52,13 @@ curve's knots from one cluster half projected on the other half's basis; "insamp
 "spike_whitened": the off-line PCs chosen after the neutral-reads spike whitener), fit_fe / fit_nuisance (base or
 stratum fixed effects and nuisance covariates out of the centroids); pipeline.fit_kw. Where bases span levels
 (twinned budgets and lists) the rows steered are whole bases and the fit leaves them out (pipeline.fit_mask_without):
-the pick fits on the other half of the dev bases, the confirm on every training row of a base it does not steer. The
-confirm adds affine_norm (params.affine_norm: affine, then each row's norm scaled toward the target level's; exp13
-reads "curve's gain is magnitude" off it), and a twinned harvest's twins are read off its own rows (twin_values).
+the pick fits on the other half of the dev bases, the confirm on every training row of a base it does not steer.
+Review 8: both are two-fold cross-fitted by base (pipeline.crossfit): each half of the steered bases is scored by arms
+fitted on every other training row of the pool (the pick: dev rows; the confirm: params.fit_on), the other half's
+included; summary crossfit gives the sizes per fold; the reported fit (summary fit, loo_curve, discreteness) is fold
+0's. The confirm adds affine_norm (params.affine_norm: affine, then each row's norm scaled toward the target level's;
+exp13 reads "curve's gain is magnitude" off it), and a twinned harvest's twins are read off its own rows
+(twin_values).
 
 Writes self_test.json and, for pick: chosen_layer.json, pick.json, layer_rule.html/.json, summary.json; for confirm /
 explore: frontier.npz (all conditions x rows), per_item.jsonl, neutral_kl.jsonl, table.json, patching.json,
@@ -222,6 +226,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "k_pca": k,
             "per_layer": out["per_layer"],
             "n_rows": out["n_rows"],
+            "crossfit": out.get("crossfit"),  # review 8: the dev fit and evaluation sizes per fold
             "margin": out["margin"],
             "n_eval": size["n_eval"],
             "sizing": size,
@@ -337,7 +342,8 @@ def run_confirm(
         "harvest": str(hdir),
         "geometry": str(gdir) if gdir else None,
         "pick": str(pdir) if pdir else None,
-        "n_fit_rows": out["n_fit"],
+        "n_fit_rows": out["n_fit"],  # fold 0's fit (review 8: crossfit has every fold's)
+        "crossfit": out["crossfit"],  # review 8: two-fold cross-fitting by base, fit and evaluation sizes per fold
         "n_eval_rows": len(rows),
         "n_eval_templates": len(set(res["template"])),
         "targets": out["targets"],

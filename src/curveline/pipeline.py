@@ -74,6 +74,7 @@ from curveline.analysis import (
 from curveline.passes import (
     Collateral,
     Scope,
+    crossed,
     discreteness,
     harvest,
     measure,
@@ -199,6 +200,10 @@ DEFAULTS: dict[str, Any] = {
     "patch_floor": None,  # beyond_random needs offline - random lower bounds above this; None: half the SESOI
     "k_pca": "auto",  # the curve's span dimension, u included; "auto": 1 + off-line PCs above noise on dev rows
     "k_max": 8,
+    # the confirm's fit pool: "all" training-level rows, or "dev" (the dev bases' only). Review 8: cross-fitted in two
+    # folds by base (crossfit): each half of the evaluated bases is scored by arms fitted on the pool minus that half's
+    # bases, so with "all" a fit sees the dev bases, the unevaluated test bases and the other half; with "dev" the
+    # evaluated test bases are never in the pool and both folds are one fit
     "fit_on": "all",
     # review 7 (method), the steering fit (steer.fit; fit_kw): the line direction ("slope": least-squares slope of the
     # centroids on the level; "median_dom": the old split), the curve's knots ("crossfit": basis and coordinates from
@@ -222,7 +227,6 @@ DEFAULTS: dict[str, Any] = {
     "strata": None,
     # analysis (exp13, exp01): "anchor" = the prompting arm's KL on neutral prompts
     "primary_budget": "anchor",
-    "family": [["affine_vs_curve", "anchor"]],  # Holm over the primary comparison(s) only
 }
 
 
@@ -856,6 +860,37 @@ def fit_mask_without(ctx: Ctx, h: Harvest, pool: np.ndarray, idx: np.ndarray) ->
     return out
 
 
+CROSSFIT_SEED = 8  # the halves' seed offset (ctx.seed + 8): a fixed, pre-registered split of the evaluated bases
+
+
+def crossfit(ctx: Ctx, h: Harvest, pool: np.ndarray, idx: np.ndarray) -> tuple[np.ndarray, list[np.ndarray]]:
+    """Review 8, two-fold cross-fitting by base: (the fold of each evaluated row idx, the fit rows of each fold). The
+    evaluated bases (base_units) are split into two seeded halves A and B; fold A's arms are fitted on `pool` minus
+    every row of A's bases (fit_mask_without, leakage-checked), so they see every training row of the bases not
+    evaluated AND of half B, and score half A; then the reverse. No base is in both a fit and the evaluation it
+    scores. One fold (the old single fit, fit_mask_without) where cross-fitting adds nothing: units at one level
+    (confidence and refusal items: fit_mask_without keeps the pool), no evaluated base in the pool (params.fit_on
+    "dev" in the confirm: the evaluated test bases are not in it), or fewer than two evaluated bases."""
+    un = base_units(ctx, h.rows)
+    ev = np.unique(un[idx])
+    if len(ev) < 2 or not spans_levels(un[pool], h.levels[pool]) or not np.isin(un[pool], ev).any():
+        return np.zeros(len(idx), int), [fit_mask_without(ctx, h, pool, idx)]
+    half_a = set(np.random.default_rng(ctx.seed + CROSSFIT_SEED).permutation(ev)[: len(ev) // 2].tolist())
+    fold = np.array([0 if u in half_a else 1 for u in un[idx]])
+    return fold, [fit_mask_without(ctx, h, pool, idx[fold == k]) for k in (0, 1)]
+
+
+def crossfit_summary(ctx: Ctx, h: Harvest, idx: np.ndarray, fold: np.ndarray, masks: list[np.ndarray]) -> dict:
+    """Review 8: the fit and evaluation sizes per fold (rows and base units), for summary.json."""
+    un = base_units(ctx, h.rows)
+    return {"folds": len(masks), "n_fit": [int(m.sum()) for m in masks],
+            "n_fit_bases": [len(np.unique(un[m])) for m in masks],
+            "n_eval": [int((fold == k).sum()) for k in range(len(masks))],
+            "n_eval_bases": [len(np.unique(un[idx[fold == k]])) for k in range(len(masks))],
+            "rule": "two-fold by base: each half of the evaluated bases scored by arms fitted on every other "
+                    "training row, the other half's included" if len(masks) > 1 else "one fit (nothing to cross)"}  # fmt: skip
+
+
 def fit_kw(ctx: Ctx, rows: Sequence[Row], layer: int | None = None, h: Harvest | None = None) -> dict[str, Any]:
     """Review 7: steer.fit's rules for `rows` (params direction, curve_fit, pc_space, fit_fe, fit_nuisance): the
     cross-fit clusters (base_units), the fixed-effects groups (fe_groups), the nuisance covariates (row covariates;
@@ -995,20 +1030,23 @@ def dev_eval(
     ctx: Ctx, h: Harvest, layer: int, arms: Sequence[str], targets: Sequence[float], *, scored: bool = False
 ) -> dict[str, Any]:
     """steer_eval of `arms` toward `targets` on DEV training-level rows (params.n_pick of them), with the arms fitted
-    on the dev training-level rows (review 7: those of other bases, where bases span levels), plus their bootstrap
-    units. `scored` (the pick's sizing and snap choice): scored by the headline
+    on the dev training-level rows (review 7: those of other bases, where bases span levels; review 8: cross-fitted,
+    each half of the steered bases by arms fitted on every other dev base, the other half's included: crossfit),
+    plus their bootstrap units. `scored` (the pick's sizing and snap choice): scored by the headline
     metric (analysis.headline; twin: the rows' twins read here); the layer rule reads the raw result."""
     p = ctx.p
     dev_train = h.split["dev"] & h.split["train"]
-    # review 7: where bases span levels, the rows steered are whole bases from at most half the dev bases, fitted on
-    # the others (no base in both the fit and the evaluation)
+    # review 7: where bases span levels, the rows steered are whole bases from at most half the dev bases, and no
+    # base is in both a fit and the evaluation it scores (review 8: two folds, crossfit)
     idx, rows, ros = _eval_rows(ctx, h, dev_train, p["n_pick"], ctx.seed, max_share=0.5)
+    fold, masks = crossfit(ctx, h, dev_train, idx)
     by = h.by(p["behaviour_by"])
     res = steer_eval(
         ctx.model,
         ctx.tok,
         layer=layer,
-        fit=_fit(ctx, h, layer, fit_mask_without(ctx, h, dev_train, idx)),
+        fit=[_fit(ctx, h, layer, mk) for mk in masks],
+        fold=fold,
         rows=rows,
         ros=ros,
         neutral=[h.neutral[i] for i in h.decision()],
@@ -1022,6 +1060,7 @@ def dev_eval(
         bs=p["bs"],
     )
     res.update(units(ctx, rows))
+    res["crossfit"] = crossfit_summary(ctx, h, idx, fold, masks)  # review 8: fit and evaluation sizes per fold
     if not scored:
         return res
     metric = metric_name(ctx)
@@ -1068,7 +1107,7 @@ def pick(
     budget = pick_budget(ctx, h)
     kl, kl2 = budget["value"], p["pick_kl_secondary"]
     per: dict[int, dict[str, Any]] = {}
-    n_rows = 0
+    n_rows, fitted = 0, None
 
     def better(res: dict[str, Any], at: float) -> tuple[dict[str, Any], float]:  # per-arm efficacy, the better one
         eff = {a: contrast_efficacy(res, a, at, table, axis=p["kl_axis"], period=p["period"])
@@ -1078,7 +1117,7 @@ def pick(
 
     for layer in h.layers if layers is None else layers:
         res = dev_eval(ctx, h, layer, ["affine", "curve"], h.split["train_levels"])
-        n_rows = len(res["row"])
+        n_rows, fitted = len(res["row"]), res["crossfit"]  # the same rows and folds at every layer
         line, zero = at_budget(res, "affine", kl, p["kl_axis"]), at_budget(res, "unsteered", 0.0)
         eff, best = better(res, kl)
         e_line = mean_ci(line["error"], line["cluster"], strata=line["stratum"], n_boot=p["n_boot"], seed=ctx.seed)
@@ -1121,6 +1160,7 @@ def pick(
         "per_layer": per,
         "margin": frozen,
         "n_rows": n_rows,
+        "crossfit": fitted,  # review 8: the dev fit and evaluation sizes per fold
         "targets": s["train_levels"],
         "pick_kl": budget,
         "secondary": secondary,
@@ -1488,6 +1528,14 @@ def extra_arms(
     return out
 
 
+def crossed_arms(extras: Sequence[dict], fold: np.ndarray, src: np.ndarray) -> dict:
+    """Review 8: extra_arms built once per fold as one set of (target, lam) -> per-row edits (passes.crossed: row i
+    takes its fold's edit, the neutral and QA rows fold 0's). One fold: that fold's arms, unchanged."""
+    if len(extras) == 1:
+        return dict(extras[0])
+    return {a: (lambda t, lam, a=a: crossed([e[a](t, lam) for e in extras], fold, src)) for a in extras[0]}
+
+
 def source_edits(source: dict[str, Any], arm: str, layer: int) -> Any:
     """(target, lam) -> per-row edits of `arm` at the source token (source_arms): toward the source level
     target + the row's shift (budget: N' = r* + k), on that token only (Scope at its offset, span 1); None (no edit)
@@ -1599,17 +1647,22 @@ def confirm(
     held-out levels (passes.patching: the off-line swap on top of the affine edit against norm-matched random steps;
     beyond_random above `floor`). anchor_kl: the prompting arm's mean KL on the kl_axis rows at the held-out targets
     (None without such rows). Review 7: the fit follows fit_kw's rules; where bases span levels (twinned budgets,
-    lists) the eval rows are whole bases and the fit leaves every one of them out (fit_mask_without; "fit_mask" in
-    the output), the twins are read off the harvest, the adjusted true centroids are the oracle's and the patch test's
-    targets, and affine_norm joins the arms (params.affine_norm)."""
+    lists) the eval rows are whole bases and the fit leaves every one of them out (fit_mask_without), the twins are
+    read off the harvest, the adjusted true centroids are the oracle's and the patch test's targets, and affine_norm
+    joins the arms (params.affine_norm). Review 8: the fit is two-fold cross-fitted by base (crossfit): params.fit_on
+    names the pool ("all": every training row; "dev": the dev bases' training rows only, where there is nothing to
+    cross), each half of the evaluated bases is scored by arms (scope and source fits, the shuffled curve and every
+    extra arm included) fitted on the pool minus that half's bases; "fits" / "fit_masks" / "fold" in the output,
+    "fit" / "fit_mask" fold 0's (the reported fit), "crossfit" the sizes per fold."""
     p = ctx.p
     s = h.split
     idx, rows, ros = _eval_rows(ctx, h, s["test"] & s["train"], p["n_eval"], ctx.seed)
-    # review 7: where bases span levels (twins, lists) the eval rows are whole bases and the fit leaves them out
-    fit_mask = fit_mask_without(
-        ctx, h, s["train"] & (s["dev"] if p["fit_on"] == "dev" else np.ones(len(h.rows), bool)), idx
-    )
-    fit = _fit(ctx, h, layer, fit_mask)
+    # review 7: where bases span levels (twins, lists) the eval rows are whole bases and the fit leaves them out;
+    # review 8: two folds, each half of the evaluated bases scored by a fit on every other training row
+    pool = s["train"] & (s["dev"] if p["fit_on"] == "dev" else np.ones(len(h.rows), bool))
+    fold, masks = crossfit(ctx, h, pool, idx)
+    fits = [_fit(ctx, h, layer, mk) for mk in masks]
+    fit, fit_mask = fits[0], masks[0]
     u = units(ctx, rows)
     held = list(s["heldout_levels"])
     targets = held + ([s["extrap_level"]] if s["extrap_level"] is not None else [])
@@ -1626,18 +1679,29 @@ def confirm(
         missing = [ly for ly in want if ly not in h.acts]
         if missing:
             raise ValueError(f"params.scope needs the harvest's reads at layers {missing}")
-        scope = {ly: _fit(ctx, h, ly, fit_mask) for ly in want}
-    source = source_arms(ctx, h, layer, rows, fit_mask)
+        scope = {ly: [_fit(ctx, h, ly, mk) for mk in masks] for ly in want}
+    sources = [source_arms(ctx, h, layer, rows, mk) for mk in masks]
+    source = sources[0]
+    if source is not None:  # every fold edits (and mask_source blanks) the source levels inside all folds' ranges
+        rng_ = (max(x["range"][0] for x in sources if x), min(x["range"][1] for x in sources if x))
+        for x in sources:
+            if x is not None:
+                x["range"] = rng_
     mis = ("misaimed",) if p["misaimed"] and "affine" in p["arms"] and "misaimed" not in p["arms"] else ()
     nrm = ("affine_norm",) if p["affine_norm"] and "affine" in p["arms"] and "affine_norm" not in p["arms"] else ()
     arms = [*p["arms"], *mis, *nrm, *(SCOPE_ARMS if scope else ()), *(SOURCE_ARMS if source else ())]
     snap_f = None if snap is None else {float(k): v for k, v in snap.items()}
+    extras = [
+        extra_arms(ctx, h, f, layer, mk, targets, rows=rows, snap=snap_f, source=sources[k],
+                   scope=None if scope is None else {ly: fs[k] for ly, fs in scope.items()})
+        for k, (f, mk) in enumerate(zip(fits, masks, strict=True))
+    ]  # fmt: skip
     coll = collateral_rows(ctx, rows, neutral, qa)
     res = steer_eval(
         ctx.model,
         ctx.tok,
         layer=layer,
-        fit=fit,
+        fit=fits,
         rows=rows,
         ros=ros,
         neutral=neutral,
@@ -1649,7 +1713,8 @@ def confirm(
         period=p["period"],
         prompt_rows=arm,
         neutral_prompt_rows=arm_n,
-        extra=extra_arms(ctx, h, fit, layer, fit_mask, targets, rows=rows, scope=scope, source=source, snap=snap_f),
+        extra=crossed_arms(extras, fold, levels_of(rows)),
+        fold=fold,
         snap=snap_f,
         random_dirs=p["random_dirs"],
         random_lams=p["random_lams"],
@@ -1678,7 +1743,8 @@ def confirm(
         ctx.model,
         ctx.tok,
         layer=layer,
-        fit=fit,
+        fit=fits,
+        fold=fold[pidx],
         rows=[rows[i] for i in pidx],
         ros=[ros[i] for i in pidx],
         targets=held,
@@ -1698,6 +1764,10 @@ def confirm(
     return {
         "res": res,
         "fit": fit,
+        "fits": fits,
+        "fold": fold,
+        "fit_masks": masks,
+        "crossfit": crossfit_summary(ctx, h, idx, fold, masks),
         "k": curve_k(ctx, h, layer),
         "rows": rows,
         "ros": ros,
@@ -1926,7 +1996,8 @@ def sampled_check(
     if not cfg or p["readout"] not in ("p_refuse", "p_abstain"):
         return None
     score = scorer or (guard_scorer() if p["readout"] == "p_refuse" else abstain_scorer)
-    rows, res, fit, held = out["rows"], out["res"], out["fit"], out["heldout_levels"]
+    rows, res, held = out["rows"], out["res"], out["heldout_levels"]
+    fits, fold = out.get("fits") or [out["fit"]], out.get("fold")
     idx = per_level(levels_of(rows), cfg.get("rows", 100), ctx.seed, total=True)
     items = [ctx.items[rows[i].item] for i in idx]
     tgt: dict[str, Any] = (
@@ -1955,7 +2026,9 @@ def sampled_check(
             lam = (m.get("lam") or {}).get(x) if m else None
             if lam is not None:
                 proxy = m["value"][m["target"] == x][idx]
-                arms[f"{arm}|{x:g}"] = draw([rows[i] for i in idx], steer.arm_fn(fit, arm, x, lam), proxy)
+                fns = [steer.arm_fn(f, arm, x, lam) for f in fits]  # review 8: each row its fold's fit's edit
+                fn = fns[0] if len(fns) == 1 or fold is None else [fns[int(fold[i])] for i in idx]
+                arms[f"{arm}|{x:g}"] = draw([rows[i] for i in idx], fn, proxy)
     return {"rows": [rows[i].id for i in idx], "clusters": np.asarray(out["units"]["cluster"])[idx].tolist(),
             "budget": budget, "arms": arms, **tgt,
             **sampled_verdict(arms, tgt.get("target"), sesoi, n=kw["n"],

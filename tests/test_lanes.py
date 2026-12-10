@@ -469,24 +469,42 @@ def test_cache_checks_gate_exp12_and_the_preflight_wants_one(root, monkeypatch):
     assert with_check.jobs[0].state == "done"  # no cache, nothing to check
 
 
-def test_an_analysis_waits_for_its_positive_control_run(root):
-    """Review 5: budget and lists exp13 read the Gemma-2-9B line-position run (exp01) as their positive control: a
-    plan that makes it waits for it; a plan that does not must find it finished, else the preflight refuses."""
+def test_an_analysis_waits_for_its_positive_control_run_but_never_needs_it(root):
+    """Budget and lists exp13 read the Gemma-2-9B line-position run (exp01) as their positive control, descriptive
+    since review 6. Review 8: a plan that makes it waits for it to end, and goes on if it fails; a plan that does not
+    make it starts without it (the preflight no longer refuses)."""
     pc = {"source": "linepos", "run": "results/exp01_known_curves/*_known_curves_g2"}
     write(root / "jobs/explore/analyze.yaml", spec("analyze_x", "qwen3.6-27b", 0, "exp13_analyze", explore=True,
                                                    params={"positive_control": pc}))  # fmt: skip
     write(
         root / "jobs/explore/known.yaml", spec("known_curves_g2", "gemma-2-9b", 30, "exp01_known_curves", explore=True)
     )
-    both = load_plan(make_plan(root, ["jobs/explore/known.yaml", "jobs/explore/analyze.yaml"]), root)
-    assert "known_curves_g2" in both.jobs[1].after
+    jobs = ["jobs/explore/known.yaml", "jobs/explore/analyze.yaml"]
+    both = load_plan(make_plan(root, jobs), root)
+    assert "known_curves_g2" in both.jobs[1].after and both.jobs[1].optional == {"known_curves_g2"}
     card = gpu.Card("H200", 140, 140, 0)
     Lanes(both, root, query=lambda: card, out=lambda m: None).preflight()
     alone = load_plan(make_plan(root, ["jobs/explore/analyze.yaml"]), root)
-    with pytest.raises(SystemExit, match="no finished positive-control run"):
-        Lanes(alone, root, query=lambda: card, out=lambda m: None).preflight()
-    io.write_json(root / "results/exp01_known_curves/20261201-000000_known_curves_g2/done.json", {"status": "ok"})
-    Lanes(alone, root, query=lambda: card, out=lambda m: None).preflight()  # an earlier session's run will do
+    Lanes(alone, root, query=lambda: card, out=lambda m: None).preflight()  # no exp01 run anywhere: fine
+    world = World({"known_curves_g2": 5}, codes={"known_curves_g2": 1})
+    _, summary = simulate(root, world, make_plan(root, jobs))
+    assert states(summary) == {"known_curves_g2": "error", "analyze_x": "ok"}
+    assert world.start("analyze_x") >= 5  # it waited for the control to end
+
+
+def test_a_job_named_elsewhere_in_params_stays_a_hard_dependency(root):
+    """Only the positive-control reference is optional: the same run named by another param still blocks."""
+    pc = {"source": "linepos", "run": "results/exp01_known_curves/*_known_curves_g2"}
+    params = {"positive_control": pc, "steer": "results/exp01_known_curves/*_known_curves_g2"}
+    write(root / "jobs/explore/analyze.yaml", spec("analyze_x", "qwen3.6-27b", 0, "exp13_analyze", explore=True,
+                                                   params=params))  # fmt: skip
+    write(
+        root / "jobs/explore/known.yaml", spec("known_curves_g2", "gemma-2-9b", 30, "exp01_known_curves", explore=True)
+    )
+    jobs = ["jobs/explore/known.yaml", "jobs/explore/analyze.yaml"]
+    assert load_plan(make_plan(root, jobs), root).jobs[1].optional == set()
+    _, summary = simulate(root, World({}, codes={"known_curves_g2": 1}), make_plan(root, jobs))
+    assert states(summary) == {"known_curves_g2": "error", "analyze_x": "skipped"}
 
 
 def test_a_failed_cache_check_skips_the_steering_jobs(root):
