@@ -33,6 +33,10 @@ from curveline.readouts import Readout
 
 EditFn = Callable[[Any], Any]
 USE_CACHE = os.environ.get("CURVELINE_NO_CACHE", "").strip().lower() not in ("1", "true", "yes")
+RANDOM_PC_SEED = 1000  # review 9: random_pc direction k is seeded seed + 1000 + k (random's are seed + k)
+# the patch test's norm-matched nulls (steer.random_direction): the first two gate beyond_random; review 9's
+# inside_pc8 (the random_pc arm's space, the top PCs only) is descriptive
+PATCH_NULLS = ("inside", "outside", "inside_pc8")
 
 
 @dataclass(frozen=True, eq=False)
@@ -767,6 +771,7 @@ def steer_eval(
     seed: int = 0,
     bs: int = 8,
     fold: np.ndarray | None = None,
+    random_pc_dirs: int = 0,
 ) -> dict[str, Any]:
     """Every arm x lambda x target level on the same rows through the same hook, layer and positions. Returns arrays
     over conditions C (arm, lam, target) and rows n: value [C, n], error [C, n], kl_task [C, n], kl_neutral [C, m]
@@ -779,7 +784,10 @@ def steer_eval(
     random_0 .. random_{random_dirs - 1} (seeds seed + k; analysis takes the median direction), each direction at each
     target only at the lambdas `calibrate` keeps for `budgets` plus the anchor (the prompting arm's mean KL on the
     `axis` rows at `anchor_targets`) on `calib_rows` rows of the `axis` (every lambda when no budget is given); its grid
-    is `lams` plus `random_lams` (pipeline: past 1, so a direction can reach the top budget).
+    is `lams` plus `random_lams` (pipeline: past 1, so a direction can reach the top budget). Review 9: "random_pc" in
+    `arms` runs the same way as random_pc_0 .. random_pc_{random_pc_dirs - 1} (steer.arm_fn "random_pc": a random
+    direction in the top activation PCs, u projected out; seeds seed + RANDOM_PC_SEED + k), calibrated to the same
+    budgets and anchor, so analysis reads it at affine's KL (KL-matched).
     Every steering condition is planned first, then the task, neutral and QA rows each run all of them in one
     measure_many (the prompt cache); the unsteered rows and the prompting arm's own prompts run whole.
     With `collateral` (review 6: the damage axis) every condition also gets kl_coll_task [C, n] (nan off its task
@@ -844,24 +852,25 @@ def steer_eval(
                                               (neutral_prompt_rows or {}).get(h), bs=bs)  # fmt: skip
                     prompt_coll[h] = collateral_axis(coll)
                 plan.append((arm, math.nan, h, p["value"], p["kl"], kn, np.full(len(qa), math.nan), coll))
-    if "random" in arms:
+    families = [(a, nd) for a, nd in (("random", random_dirs), (steer.RANDOM_PC, random_pc_dirs)) if a in arms and nd]
+    if families:  # random, and review 9's random_pc: each direction calibrated alike
         anchor = [prompt_kl[h] for h in anchor_targets if h in prompt_kl]
         goal = [*budgets, *([float(np.mean(anchor))] if anchor else [])]
         cal = np.unique(np.linspace(0, (len(neutral) if axis == "neutral" else n) - 1, calib_rows).astype(int))
         cal_rows = [(neutral if axis == "neutral" else rows)[i] for i in cal]
         cal_clean = (clean_n if axis == "neutral" else clean["lp"])[torch.as_tensor(cal)]
-        hk = [(h, k) for h in targets for k in range(random_dirs)]
+        hk = [(a, h, k) for a, nd in families for h in targets for k in range(nd)]
         r_lams = sorted({*lams, *random_lams})
 
-        def fn_at(h: float, k: int) -> Callable[[float], Any]:
-            return lambda lam: arm_edit("random", h, lam, seed + k)
+        def fn_at(a: str, h: float, k: int) -> Callable[[float], Any]:
+            return lambda lam: arm_edit(a, h, lam, seed + k + (RANDOM_PC_SEED if a == steer.RANDOM_PC else 0))
 
         def at_cal(f: Any) -> Callable[[int], Any]:  # a (crossed) edit on the calibration rows
             task, other = _split_edit(f, src)
             return (lambda i: other) if axis == "neutral" else (lambda i: task(int(cal[i])))
 
         uses = (
-            _calibrate_many(model, tok, cal_rows, cal_clean, [fn_at(h, k) for h, k in hk], r_lams, goal, layer=layer,
+            _calibrate_many(model, tok, cal_rows, cal_clean, [fn_at(*x) for x in hk], r_lams, goal, layer=layer,
                             bs=bs, per_row=at_cal)
             if goal
             else [r_lams] * len(hk)
@@ -869,7 +878,7 @@ def steer_eval(
         coll_anchor = [prompt_coll[h] for h in anchor_targets if h in prompt_coll and math.isfinite(prompt_coll[h])]
         goal_c = [*budgets, *([float(np.mean(coll_anchor))] if coll_anchor else [])]
         if collateral is not None and goal_c:  # keep the lambdas bracketing the budgets on the collateral axis too
-            fns = [fn_at(h, k)(lam) for h, k in hk for lam in r_lams]
+            fns = [fn_at(*x)(lam) for x in hk for lam in r_lams]
             parts = [_split_edit(f, src) for f in fns]
             cr = _collateral(model, tok, rows, neutral, qa, collateral.head(calib_rows), [t for t, _ in parts],
                              [o for _, o in parts], layer=layer, bs=bs)  # fmt: skip
@@ -877,9 +886,9 @@ def steer_eval(
             uses = [
                 sorted({*use, *_keep_lams(kls_c[j * L : (j + 1) * L], r_lams, goal_c)}) for j, use in enumerate(uses)
             ]
-        for (h, k), use in zip(hk, uses, strict=True):
+        for (a, h, k), use in zip(hk, uses, strict=True):
             for lam in use:
-                plan.append(_Cond(f"random_{k}", lam, h, *_split_edit(fn_at(h, k)(lam), src)))
+                plan.append(_Cond(f"{a}_{k}", lam, h, *_split_edit(fn_at(a, h, k)(lam), src)))
     conds = [c for c in plan if isinstance(c, _Cond)]
     task = measure_many(model, tok, rows, [c.task for c in conds], ros=ros, layer=layer, kl=True, bs=bs)
     other = [lambda i, o=c.other: o for c in conds]
@@ -959,7 +968,8 @@ def patching(
     those of the real target-level mean (target_acts), against the one-direction edit alone; effect = error(affine) -
     error(affine + swap), positive = the off-line part moves behaviour toward the target beyond what the line does.
     Control: the same affine edit plus a step of the same size per row along a random direction off the curve's and the
-    centroids' span (steer.matched_fn, n_random seeds), inside and outside the top activation PCs. Necessity
+    centroids' span (steer.matched_fn, n_random seeds), inside and outside the top activation PCs (review 9: and
+    inside the top PC_NULL_K only, "inside_pc8", descriptive: PATCH_NULLS). Necessity
     (descriptive, never gating), on `nec_rows`: real prompts AT the held-out levels (test items), each scored against
     its own level's behaviour: the off-line coordinates set to the training mean, effect = error after - before (does
     behaviour drift away?), against the same norm-matched random steps; none given: skipped. beyond_random (the gating
@@ -983,7 +993,7 @@ def patching(
         return readouts.target_error(v, lv, table, by, period=period)
 
     dirs: dict[str, list[list[np.ndarray]]] = {}  # where -> per fold, the n_random directions
-    for where in ("inside", "outside"):
+    for where in PATCH_NULLS:
         try:
             dirs[where] = [[steer.random_direction(f, seed + 1 + s, where) for s in range(n_random)] for f in fits]
         except ValueError:  # no room for a random direction there (tiny d)
@@ -996,7 +1006,7 @@ def patching(
         line = [steer.arm_fn(f, "affine", h, 1.0) for f in fits]
         plan += [line, [steer.compose(x, steer.span_fn(o, t, 1.0)) for x, o in zip(line, offs, strict=True)]]
         plan += [[steer.compose(line[k], steer.matched_fn(offs[k], t, dirs[w][k][j])) for k in range(len(fits))]
-                 for w in ("inside", "outside") for j in range(len(dirs[w][0]))]  # fmt: skip
+                 for w in PATCH_NULLS for j in range(len(dirs[w][0]))]  # fmt: skip
     done = measure_many(model, tok, rows, [lambda i, fs=fs: fs[fk[i]] for fs in plan], ros=ros, layer=layer, bs=bs)
     values = iter([r["value"] for r in done])
 
@@ -1009,13 +1019,13 @@ def patching(
             return np.full(len(rows), math.nan)
         return np.mean([err(run(), lv) for _ in dirs[where][0]], 0)
 
-    suff: dict[str, list[np.ndarray]] = {"line": [], "offline": [], "random_inside": [], "random_outside": []}
+    suff: dict[str, list[np.ndarray]] = {"line": [], "offline": [], **{f"random_{w}": [] for w in PATCH_NULLS}}
     for h in targets:
         lv = np.full(len(rows), h)
         e_line = err(run(), lv)
         suff["line"].append(err(v0, lv) - e_line)
         suff["offline"].append(e_line - err(run(), lv))
-        for where in ("inside", "outside"):
+        for where in PATCH_NULLS:
             suff[f"random_{where}"].append(e_line - randoms(where, lv))
     assert next(values, None) is None, "patching used fewer edits than it planned"
     nk = np.zeros(len(nec_rows), int) if nec_fold is None else np.asarray(nec_fold, int)
@@ -1043,11 +1053,15 @@ def patching(
     for kind, d, cl, sa in groups:
         for name, v in d.items():
             out[kind][name] = mean_ci(v, cl, strata=sa, n_boot=n_boot, seed=seed)
-        for where in ("inside", "outside"):
+        for where in PATCH_NULLS:
+            if f"random_{where}" not in d:  # necessity: the gating nulls only
+                continue
             diff = d["offline"] - d[f"random_{where}"]
             if np.isfinite(diff).sum() >= 2:
                 out[kind][f"offline_minus_random_{where}"] = mean_ci(diff, cl, strata=sa, n_boot=n_boot, seed=seed)
-    diffs = [out["sufficiency"].get(f"offline_minus_random_{w}") for w in ("inside", "outside")]
+    out["descriptive_nulls"] = {w: "review 9: random steps in the top PC_NULL_K activation PCs (the random_pc arm's "
+                                "space) off the span; reported, never in beyond_random" for w in PATCH_NULLS[2:]}  # fmt: skip
+    diffs = [out["sufficiency"].get(f"offline_minus_random_{w}") for w in PATCH_NULLS[:2]]
     out["beyond_random"] = all(d is not None and d["lo"] is not None and d["lo"] > floor for d in diffs)
     return out
 

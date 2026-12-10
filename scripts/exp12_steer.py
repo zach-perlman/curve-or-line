@@ -62,6 +62,15 @@ included; summary crossfit gives the sizes per fold; the reported fit (summary f
 exp13 reads "curve's gain is magnitude" off it), and a twinned harvest's twins are read off its own rows
 (twin_values).
 
+Review 9 (controls; descriptive except the prompting arm's aim). The pick aims the prompting arm by the readout the
+dial scores, on dev rows: the budget note's phrasing among budget.ARM_NOTES (pipeline.aim_phrasing, params
+prompt_phrasing "pick"; the confirm takes chosen_layer.json's) and a ladder rule's rung per held-out bin
+(pipeline.aim_rungs, params.prompt_aim "readout"; the ladder's own mapping kept as by_ladder); and reports read vs
+write directions at the chosen layer (pipeline.read_write: cos(u, the readout's unembedding contrast) and ridge
+probes). The confirm adds the random_pc arm (params.random_pc_dirs; steer.RANDOM_PC), the patch test's inside_pc8
+null, and the passes of curveline.descriptive: steered generation for budgets (steered_generation.json) and the
+confidence -> refusal cross-talk (crosstalk.json, first-token p_refuse only); exp13 reads them (curveline.controls).
+
 Writes self_test.json and, for pick: chosen_layer.json, pick.json, layer_rule.html/.json, summary.json; for confirm /
 explore: frontier.npz (all conditions x rows), per_item.jsonl, neutral_kl.jsonl, table.json, patching.json,
 loo_curve.json, examples.jsonl + examples.html (fixed-seed rows, chosen before any result), summary.json, then
@@ -78,7 +87,7 @@ from typing import Any
 
 import numpy as np
 
-from curveline import analysis, io, models, pages, passes, pipeline, plotting, report
+from curveline import analysis, controls, descriptive, io, models, pages, passes, pipeline, plotting, report
 from curveline.run import JobSpec, export_numbers, get_logger, mark_local_only, write_numbers
 from curveline.tasks.base import read_items
 
@@ -94,7 +103,9 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
     confirm stage, from the pick run's chosen_layer.json (the margin, confirm size, snap neighbours, prompting rungs and
     advance TOST power it froze; prompt_rungs: the pick's mapping, else the spec's own); raises before any model loads
     if params.layer is unset or differs from the pick's, if params name a harvest or geometry, if params.n_eval is null
-    and the pick froze none, or if params.prompt_rungs is a rule or differs from the pick's mapping (review 6)."""
+    and the pick froze none, or if params.prompt_rungs is a rule or differs from the pick's mapping (review 6).
+    Review 9: prompt_phrasing, the pick's (chosen_layer.json prompt_phrasing.value; 0, the original note, from a pick
+    that froze none); a spec's own int must match it."""
     if p["layer"] is None:
         raise ValueError("params.layer is not set: copy the pick run's chosen_layer.json layer into the spec")
     if p["harvest"] or p["geometry"]:
@@ -113,6 +124,11 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
     own = None if p["prompt_rungs"] is None else {str(k): v for k, v in p["prompt_rungs"].items()}
     if rungs is not None and own is not None and own != rungs:
         raise ValueError(f"params.prompt_rungs {own} differs from {pdir}/chosen_layer.json prompt_rungs {rungs}")
+    phr = (chosen.get("prompt_phrasing") or {}).get("value")  # review 9: the pick's phrasing (None: no phrasings)
+    if p["prompt_phrasing"] != "pick" and phr is not None and int(p["prompt_phrasing"]) != int(phr):
+        raise ValueError(f"params.prompt_phrasing {p['prompt_phrasing']} differs from {pdir}/chosen_layer.json "
+                         f"prompt_phrasing {phr}")  # fmt: skip
+    phrasing = phr if phr is not None else 0 if p["prompt_phrasing"] == "pick" else int(p["prompt_phrasing"])
     proxy = p["readout"] in ("p_refuse", "p_abstain") and (p["sampled"] or {}).get("target_field")
     if proxy and not chosen.get("sampled_margin"):
         raise ValueError(f"params.sampled.target_field is set but {pdir}/chosen_layer.json froze no sampled_margin: "
@@ -121,7 +137,7 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
             "margin": chosen.get("margin"), "n_eval": chosen.get("n_eval"), "snap": chosen.get("snap"),
             "k_pca": chosen.get("k_pca"), "k_forced": chosen.get("k_forced"),
             "sampled_margin": chosen.get("sampled_margin"), "prompt_rungs": rungs if rungs is not None else own,
-            "power": chosen.get("power")}  # fmt: skip
+            "power": chosen.get("power"), "prompt_phrasing": phrasing}  # fmt: skip
 
 
 def pick_inputs(p: dict) -> dict[str, Path]:
@@ -153,6 +169,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
     h = pipeline.load_harvest(hdir, layers=cand["layers"])
     io.write_json(run_dir / "self_test.json", passes.self_test(ctx.model, ctx.tok, h.rows, h.layers[0]))
     rungs = pipeline.resolve_prompt_rungs(ctx, h)  # before the pick: its dev anchor needs the prompting arm
+    phrasing = pipeline.aim_phrasing(ctx, h)  # review 9: the budget note's phrasing, on dev rows, before the anchor
     out = pipeline.pick(
         ctx, h, {int(k): v for k, v in cand["r2"].items()}, margin_factor=spec.sesoi.get("half_gap", 0.5)
     )
@@ -169,6 +186,11 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
     power = pipeline.power_flags(size, out["margin"])  # review 6: UNDERPOWERED held-out levels, in advance
     out.update(sizing=size, snap=snap, size_kl={"value": kl, "how": how, "dev_anchor": anchor}, power=power)
     k = pipeline.curve_k(ctx, h, rule["layer"])
+    try:  # review 9, descriptive: u vs the readout's own direction and ridge probes (dev rows); never fatal
+        rw = pipeline.read_write(ctx, h, rule["layer"])
+    except Exception as e:
+        get_logger("exp12_steer").warning(f"read_write failed: {type(e).__name__}: {e}")
+        rw = {"error": f"{type(e).__name__}: {e}"}
     sampled_mg = pipeline.sampled_margin(ctx, h, spec.sesoi.get("half_gap", 0.5))  # A7's margins, dev rows
     agree = cand.get("family_agreement")  # review 8 (budget): exp11's cos(u_N, u_k) and its reading
     agree_at = pipeline.agreement_at(agree, rule["layer"])
@@ -196,7 +218,9 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "snap": snap,  # snap's neighbour per confirm target, chosen on dev rows
             "sampled_margin": sampled_mg,  # first-token proxies: the sampled-unit margins on dev rows (else None)
             "prompt_rungs": rungs,  # natural-variation rungs: the prompting arm's ladder rung per held-out bin
+            "prompt_phrasing": phrasing,  # review 9: the prompting arm's phrasing (budget), chosen on dev rows
             "family_agreement": agree_at,  # review 8 (budget): exp11's at this layer, with its pre-stated reading
+            "read_write": rw,  # review 9: cos(u, the readout's unembedding contrast; ridge probes), descriptive
         },
     )
     io.write_json(run_dir / "pick.json", out)
@@ -240,6 +264,8 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "size_kl": out["size_kl"],
             "snap": snap,
             "prompt_rungs": rungs,
+            "prompt_phrasing": phrasing,
+            "read_write": rw,
             "harvest": str(hdir),
             "geometry": str(gdir),
             "family_agreement": agree_summary,  # review 8 (budget): chosen and candidate layers (None: other tasks)
@@ -257,6 +283,8 @@ def run_confirm(
     have = set(io.read_json(hdir / "harvest.json")["layers"])
     h = pipeline.load_harvest(hdir, layers=sorted(ly for ly in {layer, *scope} if ly in have))
     pipeline.resolve_prompt_rungs(ctx, h)  # the pick's mapping (confirm); explore may resolve a rule here
+    if p["prompt_phrasing"] == "pick":  # explore only (a confirm takes the pick's): chosen here on dev rows
+        pipeline.aim_phrasing(ctx, h)
     io.write_json(run_dir / "self_test.json", passes.self_test(ctx.model, ctx.tok, h.rows, layer))
     if inputs.get("margin") is None:  # explore: the margins and k from this harvest's dev rows, here
         fr = pipeline.margin(h.values[p["readout"]][h.split["dev"] & h.split["train"]],
@@ -383,7 +411,9 @@ def run_confirm(
         "source": out["source"],
         "random_dirs": p["random_dirs"],
         "random_lams": {d: sorted({float(x) for x in res["lam"][res["arm"] == d]}) for d in analysis.random_dirs(res)},
+        "random_pc_lams": {d: sorted({float(x) for x in res["lam"][res["arm"] == d]}) for d in controls.pc_dirs(res)},
         "prompt_rungs": p["prompt_rungs"],
+        "prompt_phrasing": p["prompt_phrasing"],  # review 9: the prompting arm's phrasing (budget ARM_NOTES; else None)
         "qa_items": len(res["qa_row"]),
         "finite_readouts": finite_readouts(res),
         "patching": out["patching"],
@@ -404,9 +434,28 @@ def run_confirm(
     io.write_json(run_dir / "discreteness.json", disc)
     if p["sampled"]:
         summary["sampled"] = sampled(ctx, h, out, budgets, inputs["margin"], run_dir, inputs.get("sampled_margin"))
+    for name, fn in (("steered_generation", descriptive.steered_generation), ("crosstalk", descriptive.crosstalk)):
+        summary[name] = descriptive_pass(name, fn, ctx, h, out, budgets, run_dir)  # review 9: budget / confidence
     io.write_json(run_dir / "summary.json", summary)
     if (run_dir / "LOCAL_ONLY.txt").exists():  # refusal: the run dir stays on the box; its numbers go beside it
         export_numbers(run_dir, NUMBER_FILES)
+
+
+def descriptive_pass(
+    name: str, fn: Any, ctx: pipeline.Ctx, h: pipeline.Harvest, out: dict, budgets: list[float], run_dir: Path
+) -> dict | None:
+    """Review 9: one descriptive pass of curveline.descriptive (steered generation for budgets, the confidence ->
+    refusal cross-talk) -> <name>.json; None when off or not this task; a failure is recorded, never fatal (the
+    steering results are on disk). The summary keeps its budget, notes and cost counts."""
+    try:
+        got = fn(ctx, h, out, budgets)
+    except Exception as e:
+        get_logger("exp12_steer").warning(f"{name} failed: {type(e).__name__}: {e}")
+        got = {"error": f"{type(e).__name__}: {e}"}
+    if got is None:
+        return None
+    io.write_json(run_dir / f"{name}.json", got)
+    return {k: got.get(k) for k in ("budget", "error", "note", "skipped", "notes", "work", "alpha") if k in got}
 
 
 def loo_curve(ctx: pipeline.Ctx, h: pipeline.Harvest, layer: int, fit: Any, mask: np.ndarray) -> dict:
@@ -495,6 +544,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         if p["k_pca"] == "auto" and inputs["k_pca"] is not None:  # the dimension the pick froze
             p["k_pca"] = int(inputs["k_pca"])
         p["prompt_rungs"] = inputs["prompt_rungs"]  # the pick's (review 6), else the spec's own
+        p["prompt_phrasing"] = inputs["prompt_phrasing"]  # review 9: the pick's phrasing (0 from a pick before it)
     elif p["stage"] == "explore":
         inputs = explore_inputs(p)
     else:

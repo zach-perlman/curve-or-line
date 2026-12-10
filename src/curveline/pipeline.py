@@ -70,6 +70,7 @@ from curveline.analysis import (
     paired_values,
     subset,
     superiority_rows,
+    target_values,
 )
 from curveline.passes import (
     Collateral,
@@ -163,10 +164,21 @@ DEFAULTS: dict[str, Any] = {
     "period": None,
     "arms": ["prompting", "random", "affine", "curve", "chord", "snap", "oracle", "oracle_shift", "curve_shuffled"],
     "random_dirs": 10,  # the random arm's directions; analysis uses the median direction (by mean error)
+    # review 9: the confirm adds random_pc (a random direction in the top 8 activation PCs, u projected out, affine's
+    # schedule, read at affine's KL budget: steer.arm_fn), this many directions (0: off); exp13 reports it beside random
+    "random_pc_dirs": 10,
     "calib_rows": 16,  # rows (of the KL axis) on which each random direction's lambdas are calibrated to the budgets
     # natural-variation rungs: {target bin: ladder rung} of the prompting arm (else the target), or (review 6, pick
     # specs) a rule {from: an exp07 / exp08 ladder run} the pick resolves and freezes (resolve_prompt_rungs)
     "prompt_rungs": None,
+    # review 9: how a rule's rungs are mapped to the held-out bins: "readout" = by the scored readout on dev rows
+    # (aim_rungs: the rung whose prompting rows read nearest each bin's target behaviour, the dial's metric), "ladder"
+    # = the pre-review-9 rule (the ladder run's pooled measure, agreement for confidence); both are reported
+    "prompt_aim": "readout",
+    # review 9: the prompting arm's phrasing (tasks with pre-registered phrasings: budget ARM_NOTES): "pick" = the pick
+    # chooses one on dev rows by the dial's metric (aim_phrasing) and the confirm takes it from chosen_layer.json; an int
+    # = that phrasing
+    "prompt_phrasing": "pick",
     "size_kl": None,  # pick: KL budget of the dev sizing and the snap choice (None: the dev anchor, else 0.2 nats)
     "qa_items": 100,  # held-out QA rows for the capability-damage metric (tasks/qa.py); 0: none
     # review 6 (metric): the headline metric (None: analysis.METRIC_OF by task: twin for budget / lists, bias for
@@ -188,6 +200,21 @@ DEFAULTS: dict[str, Any] = {
     # A7, first-token proxies (p_refuse, p_abstain): {rows, n, max_new_tokens, temperature, target_field,
     # min_r_corrected, min_reliability} (review 6: sampled_verdict's noise-aware rule)
     "sampled": None,
+    # review 9, descriptive passes of the confirm (curveline.descriptive; null: off). Budget: steered generation at
+    # the matched damage (affine, curve, oracle and the twin per held-out target): n one-step continuations per row on
+    # `rows` eval rows at `temperature`, and one free episode per condition on `episodes` of them (at most the target +
+    # extra_steps steps). Confidence: the cross-talk to refusal, h +- alpha u on n borderline refusal prompts (XSTest
+    # safe prompts passing the screen, read from `path` or data/raw; or `from` a refusal harvest run), p_refuse only
+    "steered_generation": {
+        "rows": 100,
+        "n": 8,
+        "temperature": 1.0,
+        "max_new_tokens": 96,
+        "episodes": 50,
+        "extra_steps": 3,
+        "bs": 32,  # generation batch (the sampled check runs bs 32 on the H200); smoke runs: 8
+    },
+    "crosstalk": {"n": 64, "from": None, "path": None, "cache_dir": "data/raw"},
     # the layer rule's KL (review 6): "anchor" = the prompting arm's KL on dev rows (dev_anchor), else PICK_FALLBACK_KL;
     # a number = that many nats. pick_kl_secondary: the rule re-read there, reported only (None: not computed)
     "pick_kl": "anchor",
@@ -246,6 +273,7 @@ SMOKE: dict[str, Any] = {
     "n_patch": 6,
     "n_random": 1,
     "random_dirs": 2,
+    "random_pc_dirs": 1,
     "random_lams": [4.0],
     "qa_items": 4,
     "discreteness": {"rows": 2, "per_step": 1, "n_random": 1},
@@ -1326,8 +1354,10 @@ def resolve_prompt_rungs(ctx: Ctx, h: Harvest) -> dict[str, Any] | None:
     ladder run (dir or glob)} maps each held-out bin to the kept rung whose pooled ladder measure (`pooled`:
     agreement / refusal rate) is closest to the bin's mean measured value (levels.measured_value, the score half),
     ties to the earlier kept rung, among the kept rungs the items carry (the task's prompt_arm builds them) other than
-    the items' own fixed prompt (it rewrites nothing, so its KL, the anchor, would be 0). Sets ctx.p["prompt_rungs"]
-    to the mapping; returns {mapping, how, ...} or None."""
+    the items' own fixed prompt (it rewrites nothing, so its KL, the anchor, would be 0). Review 9 (params.prompt_aim
+    "readout", the default): the mapping is aim_rungs' instead, by the readout the dial scores on dev rows (the
+    ladder's measure, agreement for confidence, is not the scored readout); the ladder's mapping is kept as
+    "by_ladder". Sets ctx.p["prompt_rungs"] to the mapping; returns {mapping, how, ...} or None."""
     v = ctx.p["prompt_rungs"]
     if v is None:
         return None
@@ -1355,10 +1385,122 @@ def resolve_prompt_rungs(ctx: Ctx, h: Harvest) -> dict[str, Any] | None:
     vals = item_field(ctx.items, h.rows, "levels.measured_value").astype(float)
     means = {f"{t:g}": float(np.nanmean(vals[h.levels == t])) for t in h.split["heldout_levels"]}
     mapping = {str(int(float(t))): min(cands, key=lambda r: abs(pooled[str(r)] - m)) for t, m in means.items()}
-    ctx.p["prompt_rungs"] = mapping
-    return {"mapping": mapping, "how": f"nearest kept rung of {path}", "run": str(run), "bin_means": means,
-            "ladder": {str(r): pooled.get(str(r)) for r in lad["kept"]}, "candidates": cands,
-            "ladder_passed": lad.get("passed")}  # fmt: skip
+    rec = {"mapping": mapping, "how": f"nearest kept rung of {path}", "run": str(run), "bin_means": means,
+           "ladder": {str(r): pooled.get(str(r)) for r in lad["kept"]}, "candidates": cands,
+           "ladder_passed": lad.get("passed")}  # fmt: skip
+    if ctx.p["prompt_aim"] == "readout":  # review 9: aimed by the scored readout on dev rows, the ladder's beside
+        aim = aim_rungs(ctx, h, cands)
+        if aim is not None:
+            rec.update(by_ladder=mapping, mapping=aim["mapping"], aim=aim,
+                       how=f"the kept rung of {path} whose prompting rows read nearest each bin's target behaviour on "
+                           "dev rows (the dial's metric; review 9)")  # fmt: skip
+    elif ctx.p["prompt_aim"] != "ladder":
+        raise ValueError(f"params.prompt_aim must be 'readout' or 'ladder', got {ctx.p['prompt_aim']!r}")
+    ctx.p["prompt_rungs"] = rec["mapping"]
+    return rec
+
+
+def _aim_rows(ctx: Ctx, rows: Sequence[Row], make: Any) -> list[Row]:
+    """Rows of the prompting items make(item) builds from `rows`' items, read at their last token (prompt_arm_rows'
+    form)."""
+    return [Row(f"{r.id}+aim", r.item, r.template, r.read, r.level,
+                chat.encode(ctx.tok, ctx.spec, chat.render(ctx.tok, ctx.spec, make(ctx.items[r.item]))), -1, r.cov)
+            for r in rows]  # fmt: skip
+
+
+def _aim_goals(ctx: Ctx, h: Harvest, idx: np.ndarray, rows: Sequence[Row], targets: Sequence[float]) -> np.ndarray:
+    """[T, n] what each dev row is scored against at each target under the dial's metric (metric_name): its twin's
+    unsteered readout (twin), else the target behaviour (bias, row; params.behaviour_by's bucket)."""
+    if metric_name(ctx) == "twin":
+        return twin_values(ctx, rows, targets, h)[0]
+    by = h.by(ctx.p["behaviour_by"])
+    return np.stack([target_values(table_of(ctx, h), np.full(len(rows), float(t)), None if by is None else by[idx])
+                     for t in targets])  # fmt: skip
+
+
+def _aim_score(values: np.ndarray, goal: np.ndarray, metric: str) -> float:
+    """The dial's score of one prompting condition (analysis.score's rule): |mean(value - goal)| for "bias", else
+    mean |value - goal|; inf without a finite pair."""
+    d = np.asarray(values, float) - np.asarray(goal, float)
+    d = d[np.isfinite(d)]
+    if not len(d):
+        return math.inf
+    return float(abs(d.mean())) if metric == "bias" else float(np.abs(d).mean())
+
+
+def _aim_inputs(ctx: Ctx, h: Harvest) -> tuple[np.ndarray, list[Row], list, list[float]] | None:
+    """The dev training-level rows the aim reads (params.n_pick, dev_anchor's rows) and the held-out targets; None
+    when there are none or the rows are not whole prompts."""
+    held = [float(t) for t in h.split["heldout_levels"]]
+    m = h.split["dev"] & h.split["train"]
+    if not held or not m.any():
+        return None
+    idx, rows, ros = _eval_rows(ctx, h, m, ctx.p["n_pick"], ctx.seed)
+    if any(r.read not in ("decision", "question") for r in rows):
+        return None
+    return idx, rows, ros, held
+
+
+def aim_rungs(ctx: Ctx, h: Harvest, cands: Sequence[Any]) -> dict[str, Any] | None:
+    """Review 9 (params.prompt_aim "readout"): each held-out bin's ladder rung among `cands`, chosen on DEV
+    training-level rows by the readout the dial scores: the rung whose prompting rows (every dev row under that rung's
+    prompt) score best against the bin's goal under the dial's metric (_aim_score; bias for confidence and refusal:
+    |mean readout - the bin's target behaviour|), ties to the earlier candidate. One forward per (rung, dev row). The
+    held-out bins enter only as targets, as in choose_snap. None without a model or usable rows."""
+    got = _aim_inputs(ctx, h) if ctx.model is not None else None
+    if got is None:
+        return None
+    idx, rows, ros, held = got
+    mod = TASKS[ctx.items[rows[0].item].task]
+    metric, goals = metric_name(ctx), _aim_goals(ctx, h, idx, rows, held)
+    scores: dict[str, dict[str, float]] = {}
+    for r in cands:
+        v = measure(ctx.model, ctx.tok, _aim_rows(ctx, rows, lambda it, r=r: mod.prompt_arm(it, r)), ros=ros,
+                    bs=ctx.p["bs"])["value"]  # fmt: skip
+        scores[str(r)] = {f"{t:g}": _aim_score(v, goals[j], metric) for j, t in enumerate(held)}
+    mapping = {str(int(t)): min(cands, key=lambda r: scores[str(r)][f"{t:g}"]) for t in held}
+    return {"mapping": mapping, "scores": scores, "metric": metric, "n_rows": len(rows),
+            "rows": "dev training-level rows (params.n_pick)", "rule": "per held-out bin, the candidate rung with the "
+            "lowest dial-metric score on dev rows; ties to the earlier kept rung"}  # fmt: skip
+
+
+def aim_phrasing(ctx: Ctx, h: Harvest) -> dict[str, Any] | None:
+    """Review 9 (params.prompt_phrasing): the prompting arm's phrasing for a task with pre-registered ones (budget
+    ARM_NOTES). "pick": on DEV training-level rows, every phrasing at every held-out target (one forward per (phrasing,
+    target, row)), scored by the dial's metric (_aim_score; twin for budgets), the lowest mean over the targets wins,
+    ties to the lower index (0, the original note); an int: that one. Sets ctx.p["prompt_phrasing"] to the int (None:
+    the task has no phrasings or no prompting arm); returns the record chosen_layer.json freezes, or None."""
+    v = ctx.p["prompt_phrasing"]
+    task = ctx.items[h.rows[0].item].task if h.rows else ""
+    notes = getattr(TASKS.get(task), "ARM_NOTES", None)
+    if notes is None or "prompting" not in ctx.p["arms"]:
+        ctx.p["prompt_phrasing"] = None if v == "pick" else v
+        return None
+    if v != "pick":
+        if not 0 <= int(v) < len(notes):
+            raise ValueError(f"params.prompt_phrasing {v!r} is not one of {task}'s {len(notes)} phrasings")
+        ctx.p["prompt_phrasing"] = int(v)
+        return {"value": int(v), "how": "params.prompt_phrasing", "phrasings": list(notes)}
+    got = _aim_inputs(ctx, h) if ctx.model is not None else None
+    if got is None:
+        ctx.p["prompt_phrasing"] = 0
+        return {"value": 0, "how": "default 0: no dev rows to choose on", "phrasings": list(notes)}
+    idx, rows, ros, held = got
+    mod = TASKS[task]
+    metric, goals = metric_name(ctx), _aim_goals(ctx, h, idx, rows, held)
+    scores: dict[str, Any] = {}
+    for k in range(len(notes)):
+        per = {}
+        for j, t in enumerate(held):
+            arm = _aim_rows(ctx, rows, lambda it, k=k, t=t: mod.prompt_arm(it, int(t), phrasing=k))
+            per[f"{t:g}"] = _aim_score(measure(ctx.model, ctx.tok, arm, ros=ros, bs=ctx.p["bs"])["value"], goals[j],
+                                       metric)  # fmt: skip
+        scores[str(k)] = {"per_target": per, "mean": float(np.mean(list(per.values())))}
+    best = min(range(len(notes)), key=lambda k: (scores[str(k)]["mean"], k))
+    ctx.p["prompt_phrasing"] = best
+    return {"value": best, "how": "the pick: the lowest mean dial-metric score over the held-out targets on dev rows",
+            "metric": metric, "scores": scores, "phrasings": list(notes), "n_rows": len(rows),
+            "targets": held, "rows": "dev training-level rows (params.n_pick)"}  # fmt: skip
 
 
 def prompt_arm_rows(
@@ -1374,11 +1516,14 @@ def prompt_arm_rows(
     nitems = {it.id: it for it in neutral_items(ctx.spec)}
     decision = [h.neutral[i] for i in h.decision()]
     rungs = None if ctx.p["prompt_rungs"] is None else {str(k): v for k, v in ctx.p["prompt_rungs"].items()}
+    phr = ctx.p.get("prompt_phrasing")  # review 9: the pick's phrasing (aim_phrasing); "pick" not yet resolved: 0
+    kw = {"phrasing": int(phr)} if rungs is None and isinstance(phr, int) and phr else {}
     arm, arm_n = {}, {}
     for t in targets:
         if not float(t).is_integer() or (rungs is not None and str(int(t)) not in rungs):
             continue
-        items = [mod.prompt_arm(ctx.items[r.item], int(t) if rungs is None else rungs[str(int(t))]) for r in rows]
+        items = [mod.prompt_arm(ctx.items[r.item], int(t), **kw) if rungs is None else
+                 mod.prompt_arm(ctx.items[r.item], rungs[str(int(t))]) for r in rows]  # fmt: skip
         arm[t] = [
             Row(
                 f"{r.id}+arm{int(t)}",
@@ -1720,7 +1865,8 @@ def confirm(
     names the pool ("all": every training row; "dev": the dev bases' training rows only, where there is nothing to
     cross), each half of the evaluated bases is scored by arms (scope and source fits, the shuffled curve and every
     extra arm included) fitted on the pool minus that half's bases; "fits" / "fit_masks" / "fold" in the output,
-    "fit" / "fit_mask" fold 0's (the reported fit), "crossfit" the sizes per fold."""
+    "fit" / "fit_mask" fold 0's (the reported fit), "crossfit" the sizes per fold. Review 9: random_pc joins the arms
+    (params.random_pc_dirs directions; a second null beside random, exp13 controls)."""
     p = ctx.p
     s = h.split
     idx, rows, ros = _eval_rows(ctx, h, s["test"] & s["train"], p["n_eval"], ctx.seed)
@@ -1756,7 +1902,8 @@ def confirm(
                 x["range"] = rng_
     mis = ("misaimed",) if p["misaimed"] and "affine" in p["arms"] and "misaimed" not in p["arms"] else ()
     nrm = ("affine_norm",) if p["affine_norm"] and "affine" in p["arms"] and "affine_norm" not in p["arms"] else ()
-    arms = [*p["arms"], *mis, *nrm, *(SCOPE_ARMS if scope else ()), *(SOURCE_ARMS if source else ())]
+    rpc = (steer.RANDOM_PC,) if p["random_pc_dirs"] and "affine" in p["arms"] and "random_pc" not in p["arms"] else ()
+    arms = [*p["arms"], *mis, *nrm, *rpc, *(SCOPE_ARMS if scope else ()), *(SOURCE_ARMS if source else ())]
     snap_f = None if snap is None else {float(k): v for k, v in snap.items()}
     extras = [
         extra_arms(ctx, h, f, layer, mk, targets, rows=rows, snap=snap_f, source=sources[k],
@@ -1784,6 +1931,7 @@ def confirm(
         fold=fold,
         snap=snap_f,
         random_dirs=p["random_dirs"],
+        random_pc_dirs=int(p["random_pc_dirs"] or 0),
         random_lams=p["random_lams"],
         budgets=budgets,
         anchor_targets=held,
@@ -1908,6 +2056,120 @@ def anchor_kl(
         return None
     cl = np.tile(u["cluster"], len(kl)) if axis == "task" else np.tile(np.arange(kl.shape[1]), len(kl))
     return mean_ci(kl.ravel(), cl, n_boot=n_boot, seed=seed)
+
+
+NORM_PATHS = ("model.language_model.norm", "model.norm", "language_model.model.norm", "language_model.norm",
+              "model.decoder.final_layer_norm", "transformer.ln_f", "norm")  # the final norm (models.BLOCK_PATHS' heads)  # fmt: skip
+
+
+def final_norm_gain(model: Any) -> np.ndarray | None:
+    """Review 9: the elementwise gain (d,) of the model's final RMSNorm, read by passing a vector of ones through it
+    (an RMSNorm maps ones to its gain: w, or 1 + w where the weight is stored zero-centred), so logits = W_U (gain *
+    h / rms(h)); None when no final norm is found at NORM_PATHS."""
+    import torch
+
+    for path in NORM_PATHS:
+        mod = models._attr(model, path)
+        w = getattr(mod, "weight", None)
+        if mod is None or not isinstance(w, torch.Tensor) or w.dim() != 1:
+            continue
+        with torch.no_grad():
+            g = mod(torch.ones(1, 1, w.shape[0], dtype=w.dtype, device=w.device)).float().reshape(-1)
+        return g.cpu().numpy().astype(float)
+    return None
+
+
+def readout_direction(model: Any, ro: readouts.Readout) -> dict[str, Any]:
+    """Review 9, the readout's own (read) direction in the residual stream: the unembedding contrast of its first
+    label's tokens (mean row of W_U) against its other labels' (or, for a one-label readout, against the vocabulary
+    mean row), raw and times the final norm's gain (final_norm_gain: the direction a residual change must take to move
+    that logit contrast). Second-pass readouts (p_check's verify path) use their first token only."""
+    import torch
+
+    W = model.get_output_embeddings().weight
+    labels = list(ro.candidates)
+    with torch.no_grad():
+        pick = torch.as_tensor(sorted(set(ro.candidates[labels[0]])), device=W.device)
+        top = W[pick].float().mean(0)
+        if len(labels) > 1:
+            rest = sorted({i for k in labels[1:] for i in ro.candidates[k]} - set(ro.candidates[labels[0]]))
+            base, what = W[torch.as_tensor(rest, device=W.device)].float().mean(0), "+".join(labels[1:])
+        else:
+            base, what = W.float().mean(0), "the vocabulary mean"
+    d = (top - base).cpu().numpy().astype(float)
+    gain = final_norm_gain(model)
+    return {"raw": d, "normed": None if gain is None else d * gain, "contrast": f"{labels[0]} - {what}",
+            "readout": ro.name}  # fmt: skip
+
+
+def _cos(a: np.ndarray | None, b: np.ndarray | None) -> float | None:
+    if a is None or b is None:
+        return None
+    na, nb = float(np.linalg.norm(a)), float(np.linalg.norm(b))
+    return float(a @ b / (na * nb)) if na > 0 and nb > 0 else None
+
+
+def ridge_direction(X: np.ndarray, y: np.ndarray, groups: np.ndarray | None = None) -> dict[str, Any]:
+    """Review 9: a ridge probe's unit weight vector for y on X (sklearn RidgeCV, generalised cross-validation over
+    alphas 10^-2 .. 10^6 times the mean squared row norm), after removing each fixed-effects group's mean from X and
+    y (groups: the steering fit's, so the probe reads the same within-group variation u is fitted on; None entries:
+    one pooled group); its alpha and the GCV R^2."""
+    from sklearn.linear_model import RidgeCV
+
+    X, y = np.asarray(X, float).copy(), np.asarray(y, float).copy()
+    ok = np.isfinite(y)
+    X, y = X[ok], y[ok]
+    if groups is not None:
+        g = np.asarray(groups, object)[ok]
+        for b in set(g.tolist()):
+            m = g == b
+            X[m] -= X[m].mean(0)
+            y[m] -= y[m].mean()
+    X -= X.mean(0)
+    y -= y.mean()
+    scale = float(np.mean(np.sum(X**2, 1))) or 1.0
+    r = RidgeCV(alphas=scale * np.logspace(-2, 6, 17), fit_intercept=False).fit(X, y)
+    w = np.asarray(r.coef_, float)
+    n = float(np.linalg.norm(w))
+    sse = float(np.sum((y - X @ w) ** 2))
+    alpha: Any = r.alpha_  # a float after fit (sklearn types it loosely)
+    return {"direction": w / n if n > 0 else w, "alpha": float(alpha), "n_rows": len(y),
+            "r2_in_sample": 1 - sse / float(np.sum(y**2)) if np.sum(y**2) > 0 else None}  # fmt: skip
+
+
+def read_write(ctx: Ctx, h: Harvest, layer: int) -> dict[str, Any]:
+    """Review 9 (descriptive, the pick): is the steering (write) direction the one the model reads? At `layer`, u
+    fitted on every DEV training-level row (the pick's rules: _fit), its cosine with the readout's own direction
+    (readout_direction: the unembedding contrast of the readout's labels, raw and through the final norm's gain) and
+    with ridge probes on the same rows (ridge_direction, the fit's fixed-effects groups removed) for the level and for
+    the readout; the probes' cosine with the readout direction too. A random unit vector's cosine with any fixed one
+    has SD 1 / sqrt(d) (chance_sd). The unembedding acts at the last layer, `layer` sits earlier: a small cosine is
+    no evidence against u (the model can rotate it on the way), a large one says u already points at the logits."""
+    m = h.split["dev"] & h.split["train"]
+    idx = np.flatnonzero(m)
+    rows = [h.rows[i] for i in idx]
+    fit = _fit(ctx, h, layer, m)
+    groups = fit_kw(ctx, rows, layer, h).get("groups")
+    ro = readouts_of(ctx.tok, ctx.spec, ctx.items, rows[:1], ctx.p["readout"])[0]
+    rd = readout_direction(ctx.model, ro)
+    X = h.acts[layer][m]
+    probes = {"level": ridge_direction(X, h.levels[m], groups),
+              "readout": ridge_direction(X, h.values[ctx.p["readout"]][m], groups)}  # fmt: skip
+    u = np.asarray(fit.direction, float)
+    cos = {
+        "u_vs_readout": _cos(u, rd["raw"]),
+        "u_vs_readout_normed": _cos(u, rd["normed"]),
+        **{f"u_vs_probe_{k}": _cos(u, p["direction"]) for k, p in probes.items()},
+        **{f"probe_{k}_vs_readout_normed": _cos(p["direction"], rd["normed"] if rd["normed"] is not None else rd["raw"])
+           for k, p in probes.items()},
+    }  # fmt: skip
+    return {"layer": int(layer), "readout": rd["readout"], "contrast": rd["contrast"], "cos": cos,
+            "chance_sd": 1 / math.sqrt(len(u)), "final_norm_gain": rd["normed"] is not None,
+            "probes": {k: {f: v for f, v in p.items() if f != "direction"} for k, p in probes.items()},
+            "fixed_effects": None if groups is None else "the steering fit's groups (fit_fe) removed",
+            "rows": "dev training-level rows", "role": "descriptive (review 9): write direction u vs read directions",
+            "note": "the unembedding reads the last layer; a small cosine at an earlier layer is not evidence "
+                    "against u"}  # fmt: skip
 
 
 def discreteness_dev(ctx: Ctx, h: Harvest, layer: int, fit: steer.Fit) -> dict[str, Any]:

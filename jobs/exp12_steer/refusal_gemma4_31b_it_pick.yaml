@@ -43,6 +43,8 @@ deviations:
     note: "Review 6 (metric): a default changed without a spec edit: the pick's confirm sizing and snap choice score dev rows by the headline metric (params.metric null: bias for refusal), not the per-row error."
   - date: 2026-12-10
     note: "Review 7 (method): defaults changed without a spec edit: the fit's level-slope direction (params.direction slope; the median split reported as a cosine), cross-fitted curve knots (curve_fit crossfit), source and category fixed effects (stratum means removed before the centroids) (fit_fe / fit_nuisance task)."
+  - date: 2026-12-10
+    note: "Review 9 (controls), written before any confirmatory number: defaults changed without a spec edit: each held-out bin's ladder rung is mapped by the scored readout on dev rows (params.prompt_aim readout: p_refuse bias) instead of the ladder's refusal rate (kept as by_ladder); read_write (u at the chosen layer against the readout's own unembedding contrast and ridge probes on dev rows; descriptive)."
 params:
   stage: pick
   harvest: results/exp10_harvest/*_harvest_refusal_gemma4_31b_it_pilot

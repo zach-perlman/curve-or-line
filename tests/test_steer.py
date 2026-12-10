@@ -247,6 +247,36 @@ def test_norm_matched_random_control(where: str) -> None:
     assert np.array_equal(steer.random_direction(f, 1, where), w)  # seeded
 
 
+def test_random_pc_is_affines_edit_along_a_random_direction_in_the_top_pcs_off_u() -> None:
+    """Review 9: random_pc's direction lies in the span of the top 8 activation PCs with u projected out (seeded),
+    and its edit is affine's schedule along it; the patch test's inside_pc8 null lies in those PCs, off the span."""
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(400, 40)) * np.linspace(3, 0.5, 40)
+    q = np.repeat(np.arange(8.0), 50)
+    X[:, 0] += q
+    X[:, 5] += (q - 3.5) ** 2 / 4
+    f = steer.fit(X, q, n_act_pcs=20)
+    P = f.act_pcs[: steer.PC_NULL_K]
+    v = steer.pc_direction(f, 3)
+    assert np.linalg.norm(P @ v) == pytest.approx(1.0, abs=1e-8) and abs(v @ f.direction) < 1e-10
+    assert np.array_equal(steer.pc_direction(f, 3), v) and not np.allclose(steer.pc_direction(f, 4), v)
+    assert np.linalg.norm(f.act_pcs[steer.PC_NULL_K :] @ v) < 1e-8  # not in the later PCs
+    h = rng.normal(size=(4, 40))
+    out = steer.arm_fn(f, "random_pc", 2.5, 1.0, rng=3)(h)
+    d = out - h
+    np.testing.assert_allclose(d - np.outer(d @ v, v), 0, atol=1e-10)  # only the v-coordinate moves
+    np.testing.assert_allclose(out @ v, f.ref @ v + steer.ref_step(f, 2.5), atol=1e-10)
+    with pytest.raises(ValueError, match="rng"):
+        steer.arm_fn(f, "random_pc", 2.5, 1.0)
+    w = steer.random_direction(f, 1, "inside_pc8")
+    _, sc, Vc = np.linalg.svd(f.centroids - f.mean, full_matrices=False)
+    assert np.allclose(w @ Vc[sc > 1e-10 * sc[0]].T, 0, atol=1e-8) and np.allclose(f.pca @ w, 0, atol=1e-8)
+    assert np.linalg.norm(w) == pytest.approx(1.0) and np.array_equal(steer.random_direction(f, 1, "inside_pc8"), w)
+    empty = steer.fit(X, q, n_act_pcs=0)
+    with pytest.raises(ValueError, match="activation PCs"):
+        steer.pc_direction(empty, 0)
+
+
 def test_leakage_check() -> None:
     steer.leakage_check(["a", "b"], ["c"])
     with pytest.raises(ValueError, match="1 ids"):

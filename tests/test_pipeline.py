@@ -870,6 +870,77 @@ def test_random_arm_is_calibrated_per_direction_and_target():
             assert not np.allclose(res["value"][top[0]], res["value"][top[1]])  # a different edit per level
 
 
+def test_random_pc_runs_beside_random_calibrated_alike_and_the_patch_test_reports_its_null():
+    """Review 9: random_pc runs as random_pc_0 .. with its own seeds, at the calibrated lambdas like random; random's
+    directions stay random_0 ..; the patch test reports the inside_pc8 null, outside beyond_random."""
+    from curveline import controls
+
+    model, tok = tiny.model("llama"), tiny.tokenizer("qwen")
+    items = _budget_items(6)
+    rows = prompts.make_rows(tok, QWEN, items, read="decision")
+    ros = [readouts.for_item(tok, QWEN, it, "p_call") for it in items]
+    nrows = prompts.neutral_rows(tok, QWEN, prompts.neutral_items(QWEN, 4), positions=1)
+    acts = passes.harvest(model, tok, rows, [1], {})[0][1]
+    fit = analysis.fit_arms(acts, prompts.levels_of(rows), None, k_pca=2)
+    table = readouts.behaviour_table(np.linspace(0, 1, len(rows)), prompts.levels_of(rows))
+    lams = [0.001, 0.01, 0.1, 0.5, 1.0]
+    res = passes.steer_eval(model, tok, layer=1, fit=fit, rows=rows, ros=ros, neutral=nrows, targets=[1.0],
+                            arms=["random", "random_pc", "affine"], lams=lams, table=table, random_dirs=1,
+                            random_pc_dirs=2, budgets=[1e-3], calib_rows=3, bs=4)  # fmt: skip
+    assert analysis.random_dirs(res) == ["random_0"] and controls.pc_dirs(res) == ["random_pc_0", "random_pc_1"]
+    for d in ("random_pc_0", "random_pc_1"):
+        assert 0 < ((res["arm"] == d) & (res["target"] == 1.0)).sum() < len(lams)  # only the calibrated lambdas
+    top = [(res["arm"] == d) & (res["lam"] == 1.0) for d in ("random_pc_0", "random_pc_1")]
+    if all(x.any() for x in top):
+        assert not np.allclose(res["value"][top[0]], res["value"][top[1]])  # two directions
+    pat = passes.patching(model, tok, layer=1, fit=fit, rows=rows, ros=ros, targets=[1.0],
+                          target_acts={1.0: acts.mean(0)}, table=table, floor=0.0, n_random=1, n_boot=50, bs=3)  # fmt: skip
+    assert "random_inside_pc8" in pat["sufficiency"] and set(pat["descriptive_nulls"]) == {"inside_pc8"}
+
+
+def test_read_directions_unembedding_contrast_norm_gain_and_a_ridge_probe_that_recovers_a_planted_direction():
+    """Review 9 (read vs write): the readout direction is the label tokens' mean unembedding row minus the others'
+    (one label: minus the vocabulary mean), times the final norm's gain; moving the final residual along it raises
+    that label's logit contrast. A ridge probe recovers a planted level direction, and removing group means keeps a
+    group offset along another direction out of it."""
+    import copy
+
+    model = copy.deepcopy(tiny.model("llama"))  # tiny.model is cached per session: never change the shared one
+    g = torch.Generator().manual_seed(0)
+    with torch.no_grad():
+        model.model.norm.weight.copy_(0.5 + torch.rand(model.model.norm.weight.shape, generator=g))
+    gain = pipeline.final_norm_gain(model)
+    assert gain is not None
+    np.testing.assert_allclose(gain, model.model.norm.weight.detach().numpy(), rtol=1e-4)
+    W = model.get_output_embeddings().weight.detach().numpy().astype(float)
+    two = readouts.Readout("p_forced", {"call": [5, 6], "answer": [7]})
+    rd = pipeline.readout_direction(model, two)
+    np.testing.assert_allclose(rd["raw"], W[[5, 6]].mean(0) - W[7], rtol=1e-5, atol=1e-7)
+    np.testing.assert_allclose(rd["normed"], rd["raw"] * gain, rtol=1e-5, atol=1e-7)
+    one = pipeline.readout_direction(model, readouts.Readout("p_call", {"call": [9]}))
+    np.testing.assert_allclose(one["raw"], W[9] - W.mean(0), rtol=1e-5, atol=1e-7)
+    assert one["contrast"] == "call - the vocabulary mean" and rd["contrast"] == "call - answer"
+    h = np.random.default_rng(1).normal(size=32)  # the final norm's input: its logit contrast rises along rd
+    with torch.no_grad():
+
+        def contrast(x: np.ndarray) -> float:
+            y = model.model.norm(torch.as_tensor(x, dtype=torch.float32)[None, None])[0, 0].numpy().astype(float)
+            z = W @ y
+            return float(z[[5, 6]].mean() - z[7])
+
+        assert contrast(h + 0.05 * rd["normed"] / np.linalg.norm(rd["normed"])) > contrast(h)
+    rng = np.random.default_rng(0)
+    w_true, w_grp = np.eye(64)[0], np.eye(64)[1]
+    y = rng.normal(size=300)
+    grp = np.repeat(np.arange(30), 10)
+    X = rng.normal(size=(300, 64)) * 0.5 + np.outer(y, w_true) + np.outer(grp, w_grp)  # group offsets along w_grp
+    y_obs = y + 0.5 * grp  # and the level shifts with the group too
+    p = pipeline.ridge_direction(X, y_obs, grp.astype(str))
+    assert abs(p["direction"] @ w_true) > 0.8 and abs(p["direction"] @ w_grp) < 0.1 and p["n_rows"] == 300
+    pooled = pipeline.ridge_direction(X, y_obs, None)
+    assert abs(pooled["direction"] @ w_grp) > abs(p["direction"] @ w_grp)  # without the groups it leaks
+
+
 def test_headline_bounds_take_the_curves_projection_form():
     """Round 3: oracle (the true held-out centroid) and curve_shuffled (a curve fitted on shuffled labels) move only
     the coordinates of their fit's PCA span, like the headline curve."""

@@ -76,7 +76,7 @@ from typing import Any
 
 import numpy as np
 
-from curveline import analysis, io, pages, pipeline, plotting, report, stats
+from curveline import analysis, controls, io, pages, pipeline, plotting, report, stats
 from curveline.run import JobSpec, get_logger
 
 DEFAULTS: dict[str, Any] = {
@@ -347,6 +347,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     m = analysis.arms_at(held, budgets[main_budget], axes[0])
     sized = sizing(held, m, sesoi, seed)
     power = power_report(s12, a, main_budget)
+    ctl = controls.exp13_block(sdir, s12, held, budgets_ax, main_budget, sesoi=sesoi, margins=kw["margins"],
+                               n_boot=p["n_boot"], seed=seed)  # review 9: descriptive controls  # fmt: skip
     need = sized["equivalence"]
 
     fr = analysis.frontier(held, axes[0])
@@ -448,6 +450,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                 "verdict": verdict,
                 "confirmatory": spec.confirmatory,
             },
+            "controls": ctl,  # review 9 (curveline.controls): descriptive, changes no verdict
         },
     )
     sens = a["by_budget"][main_budget].get("sensitivity") or {}
@@ -572,6 +575,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         pat = s12["patching"].get(kind) or {}
         numbers += [(f"patching {k} (patching.{kind}.{k}; {pat.get('role', '')})", report.fmt(v))
                     for k, v in pat.items() if isinstance(v, dict)]  # fmt: skip
+    numbers += controls.note_lines(ctl, main_budget)  # review 9: the descriptive controls, after the verdicts
     (run_dir / "gate_note.md").write_text(
         report.gate_note(
             spec,
