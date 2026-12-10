@@ -11,6 +11,10 @@ passes (prompt cache, hooks, readouts); none gates anything (docs/RUNBOOK.md, "D
     change per position says where the quantity is read (the read position should move it most).
 (d) sampled_agreement: the first-token proxy (p_call) against 8 sampled replies per row: the share whose first token
     is in the proxy's label set (same quantity, sampled) and the share containing it anywhere (the behaviour).
+(e) massive_activations (review 7): at the read token and the candidate layers, the top-10 dimensions by mean |value|
+    against the median |value|, and how many spike eigenvalues spike_whitener finds on the reference rows. A few
+    dimensions hundreds of times the median (massive activations) put their noise into the curve's off-line PCs:
+    then switch the fit to pc_space spike_whitened (exp12 params.pc_space; Zach's call, RUNBOOK "Day-1 checks").
 """
 
 from __future__ import annotations
@@ -22,7 +26,7 @@ from typing import Any
 import numpy as np
 from scipy.stats import norm
 
-from curveline import generate, passes, steer
+from curveline import generate, geometry, passes, steer
 from curveline.passes import EditFn, Scope
 from curveline.prompts import Row, levels_of
 from curveline.readouts import Readout
@@ -32,6 +36,7 @@ __all__ = [
     "folded_mean",
     "kl_share",
     "level_spread",
+    "massive_activations",
     "mean_error_inflation",
     "patch_sweep",
     "sampled_agreement",
@@ -209,3 +214,32 @@ def sampled_agreement(
         "same_side": float(np.mean((p_first > 0.5) == (anywhere > 0.5))),
         "by_level": by,
     }
+
+
+MASSIVE = 100.0  # (e): a dimension whose mean |value| is this many times the median |value| is a massive activation
+
+
+def massive_activations(
+    acts: dict[int, np.ndarray], reference: dict[int, np.ndarray] | None = None, *, top: int = 10, seed: int = 0
+) -> dict[str, dict[str, Any]]:
+    """(e) Review 7, per layer of `acts` ({layer: (n, d)} reads at the read token, e.g. the harvest's at the exp11
+    candidate layers): the `top` dimensions by mean |value| over rows, their mean |value|, the median |value| over
+    every row and dimension, each top dimension's ratio to it, and "massive" (the top ratio >= MASSIVE, Sun et al.'s
+    massive activations run to 10^3-10^4); with `reference` ({layer: (m, d)}, the neutral reads: the whitener's own
+    reference) the number of spike eigenvalues geometry.spike_whitener finds above the Marchenko-Pastur bulk edge and
+    the dimension each spike loads on most. "massive" at the candidate layers (spikes at the read token) is the cue to
+    switch the fit's pc_space to spike_whitened."""
+    out: dict[str, dict[str, Any]] = {}
+    for layer, X in sorted(acts.items()):
+        m = np.abs(np.asarray(X, float)).mean(0)
+        order = np.argsort(m)[::-1][:top]
+        med = float(np.median(np.abs(np.asarray(X, float))))
+        ratio = (m[order] / med).tolist() if med > 0 else None
+        rec: dict[str, Any] = {"n": len(X), "top_dims": order.tolist(), "top_mean_abs": m[order].tolist(),
+                               "median_abs": med, "ratio": ratio, "massive": bool(ratio and ratio[0] >= MASSIVE)}  # fmt: skip
+        if reference is not None and layer in reference:
+            W = geometry.spike_whitener(reference[layer], seed=seed)
+            rec.update(n_spikes=len(W.f), spike_dims=[int(np.argmax(np.abs(v))) for v in W.V],
+                       spike_shrink=[float(f) for f in W.f])  # fmt: skip
+        out[str(layer)] = rec
+    return out
