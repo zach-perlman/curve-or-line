@@ -414,6 +414,16 @@ def test_the_dial_stands_only_where_the_axes_agree_and_the_explanation_reads_the
     assert reading("undetermined", disc="discrete-like").startswith("switch-like")
     assert reading("both miss the target").startswith("unexplained")
 
+    def with_dial(oracle: str, verdict: str = "curve better") -> str:  # review 9: the oracle misses where the line does
+        lv = {"answer": analysis.MISSES, "affine": {"answer": analysis.MISS}, "oracle": {"answer": oracle}}
+        entry = {"comparisons": {"affine_vs_curve": {"verdict": verdict}}, "per_level": {}}
+        dial = {"hits_target": {"per_level": {"2": lv, "5": {"answer": analysis.HITS, "affine": {"answer": "hit"}}}}}
+        return analysis.explanation(entry, "no dial: x", patch_passed=True, discreteness=None, dial=dial)["reading"]
+
+    assert with_dial(analysis.MISS).startswith("weak edit at this damage")
+    assert with_dial(analysis.UNDETERMINED, "line enough").startswith("weak edit at this damage")
+    assert with_dial(analysis.HIT).startswith("curvature")  # the oracle lands: the curve explains the line's miss
+
 
 def _planted(bend: float, seed: int = 0, n: int = 40, levels: int = 6, d: int = 12) -> tuple[np.ndarray, ...]:
     rng = np.random.default_rng(seed)

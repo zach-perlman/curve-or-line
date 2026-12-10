@@ -1657,7 +1657,7 @@ def explanation(
     v = c.get("verdict", "n/a")
     disc = f" (discreteness: {discreteness})" if discreteness else ""
     rows = [r for r in ((dial or {}).get("hits_target") or {}).get("per_level", {}).values()
-            if r.get("answer") != HITS and "affine" in r]  # fmt: skip
+            if "affine" in r and r["affine"].get("answer") != HIT]  # levels where the line itself does not hit  # fmt: skip
     ceiling = bool(rows) and all((r.get("oracle") or {}).get("answer") not in (HIT, None) for r in rows)
     if dial_answer.startswith("dial:"):
         reading = "not needed: the line hits every held-out target"
