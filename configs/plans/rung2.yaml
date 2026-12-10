@@ -7,6 +7,10 @@
 # from the pick, review 6), commit, and run configs/plans/rung2_confirm.yaml.
 #   make lanes PLAN=configs/plans/rung2.yaml
 # The refusal example page (exp02 refusal) is LOCAL ONLY: read it on the box, never publish or commit it.
+# Phase 2, optional, moved off day 1 (10 Dec): the e5 refusal look (refusal-rate bin occupancy, vLLM + guard, ~15-25
+# GPU-min; explore, gates nothing) before the refusal jobs below, if their middle bins look thin:
+#   bash scripts/box.sh run e5refusal "uv run python -m curveline.run jobs/explore/e5_refusal_bins_qwen36.yaml"
+# The refusal measure run below reports the same occupancy (summary.json occupancy, binning), so it can be skipped.
 session: session1
 headroom_gb: 6
 jobs:
