@@ -62,6 +62,11 @@ included; summary crossfit gives the sizes per fold; the reported fit (summary f
 exp13 reads "curve's gain is magnitude" off it), and a twinned harvest's twins are read off its own rows
 (twin_values).
 
+Review 9: the patch test is scored by the headline metric (patching.json metric; twin: each patch row's own twins,
+bias: the population bias), the old per-row metric beside it (patching.json sufficiency_row, never gating); the
+sampled check records the damage axis and budget it read (sampled.json axis, budget_name), since exp13 applies its
+verdict on that axis only.
+
 Writes self_test.json and, for pick: chosen_layer.json, pick.json, layer_rule.html/.json, summary.json; for confirm /
 explore: frontier.npz (all conditions x rows), per_item.jsonl, neutral_kl.jsonl, table.json, patching.json,
 loo_curve.json, examples.jsonl + examples.html (fixed-seed rows, chosen before any result), summary.json, then

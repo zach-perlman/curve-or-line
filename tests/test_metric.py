@@ -4,7 +4,7 @@ test, on synthetic steer results; and collateral KL through steer_eval on a tiny
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -191,6 +191,58 @@ def test_subset_cuts_every_per_condition_array_including_collateral_kl():
     sub = analysis.subset(h, [8.0])  # headline()'s goal / signed / error_row follow their conditions
     np.testing.assert_allclose(sub["signed"], h["signed"][3:])
     np.testing.assert_allclose(sub["goal"], h["goal"][3:])
+
+
+def _patch(monkeypatch, metric: str, line_shift: float, seed: int = 0) -> dict:
+    """passes.patching with scripted readouts (the edits themselves are not run): rows with large own offsets o (SD 1)
+    around b* = 2; the line lands on each row's twin + line_shift, the off-line swap on its twin, the random steps
+    where the line does (plus a little noise)."""
+    rng = np.random.default_rng(seed)
+    n, J = 80, 2
+    o = rng.standard_normal(n)
+    twin = 2.0 + o
+    lv = np.repeat([1.0, 3.0, 4.0, 6.0, 7.0], 20)
+    fit = analysis.fit_arms(rng.standard_normal((100, 64)) + np.outer(lv, np.eye(64)[0]), lv, None, k_pca=3)
+
+    def measure(model: Any, tok: Any, rows: Any, **_: Any) -> dict[str, np.ndarray]:
+        return {"value": 5.0 + o}
+
+    def measure_many(model: Any, tok: Any, rows: Any, fn_ofs: Any, **_: Any) -> list[dict[str, np.ndarray]]:
+        per = [twin + line_shift, twin] + [twin + line_shift + 0.01 * rng.standard_normal(n) for _ in range(2 * J)]
+        assert len(fn_ofs) == len(per)
+        return [{"value": v} for v in per]
+
+    monkeypatch.setattr(passes, "measure", measure)
+    monkeypatch.setattr(passes, "measure_many", measure_many)
+    table = {"levels": [2.0], "mean": [2.0], "sd": [1.0], "n": [n]}
+    rows: Any = list(range(n))
+    return passes.patching(None, None, layer=0, fit=fit, rows=rows, ros=cast(Any, None), targets=[2.0],
+                           target_acts={2.0: np.zeros(64)}, table=table, floor=0.1, n_random=J, n_boot=500,
+                           clusters=np.arange(n), metric=metric, goal=twin[None] if metric == "twin" else None)  # fmt: skip
+
+
+def test_the_patch_test_is_scored_by_the_headline_metric(monkeypatch):
+    """Review 9: sufficiency read the old per-row |readout - b*| against the behaviour table, the metric review 6
+    retired. Rows spread widely around b* (their own offsets): the swap closes a 0.5 miss of every row's twin that
+    the per-row distance to b* barely sees. Scored by the twin (budgets, lists) the off-line part beats random; the
+    old metric, kept as a labelled secondary, does not; the population bias (confidence, refusal) sees it too."""
+    twin = _patch(monkeypatch, "twin", 0.5)
+    s, old = twin["sufficiency"], twin["sufficiency_row"]
+    assert twin["metric"] == "twin" and s["metric"] == passes.PATCH_METRIC["twin"] and twin["beyond_random"]
+    assert s["offline"]["mean"] == pytest.approx(0.5) and s["offline_minus_random_inside"]["lo"] > 0.1
+    assert old["role"].startswith("secondary") and old["beyond_random"] is False
+    assert old["offline_minus_random_inside"]["lo"] < 0.1
+    bias = _patch(monkeypatch, "bias", 0.5)
+    sb = bias["sufficiency"]
+    assert bias["beyond_random"] and sb["offline"]["method"] == "bootstrap (population bias)"
+    assert sb["offline"]["mean"] == pytest.approx(0.5, abs=0.15) and "sufficiency_row" in bias
+    none = _patch(monkeypatch, "twin", 0.0)  # nothing for the swap to fix: no sufficiency on either metric
+    assert not none["beyond_random"] and abs(none["sufficiency"]["offline"]["mean"]) < 1e-9
+    row = _patch(monkeypatch, "row", 0.5)  # exp01's metric: the old block is the gating one, no secondary
+    assert "sufficiency_row" not in row and row["sufficiency"]["metric"] == passes.PATCH_METRIC["row"]
+    with pytest.raises(ValueError, match="goal"):  # the twin metric without the rows' twins
+        passes.patching(None, None, layer=0, fit=[], rows=[], ros=[], targets=[2.0], target_acts={}, table={},
+                        floor=0.1, metric="twin")  # fmt: skip
 
 
 def test_axes_must_agree():

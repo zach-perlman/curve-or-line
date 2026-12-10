@@ -1691,7 +1691,8 @@ def confirm(
     rows; snap toward the neighbour `snap` names per target (choose_snap: "level" -> part; None: both parts); QA
     accuracy beside the KL (params.qa_items); then the patch test on params.n_patch rows (None: every eval row) at the
     held-out levels (passes.patching: the off-line swap on top of the affine edit against norm-matched random steps;
-    beyond_random above `floor`). anchor_kl: the prompting arm's mean KL on the kl_axis rows at the held-out targets
+    beyond_random above `floor`; review 9: scored by the run's headline metric, the twin readouts or the population
+    bias, the old per-row metric beside it as sufficiency_row). anchor_kl: the prompting arm's mean KL on the kl_axis rows at the held-out targets
     (None without such rows). Review 7: the fit follows fit_kw's rules; where bases span levels (twinned budgets,
     lists) the eval rows are whole bases and the fit leaves every one of them out (fit_mask_without), the twins are
     read off the harvest, the adjusted true centroids are the oracle's and the patch test's targets, and affine_norm
@@ -1785,6 +1786,10 @@ def confirm(
         np.arange(len(rows)) if p["n_patch"] is None else per_level(levels_of(rows), p["n_patch"], ctx.seed, total=True)
     )
     tacts = {t: c for t, c in true_centroids(ctx, h, layer, [*s["train_levels"], *targets]).items() if t in held}
+    pgoal = None  # review 9: the patch test is scored by the headline metric (twin: each patch row's own twins)
+    if metric == "twin":
+        tw_at = {float(t): k for k, t in enumerate(np.asarray(res["twin_target"], float))}
+        pgoal = np.asarray(res["twin"], float)[[tw_at[float(t)] for t in held]][:, pidx]
     pat = patching(
         ctx.model,
         ctx.tok,
@@ -1805,6 +1810,8 @@ def confirm(
         bs=p["bs"],
         clusters=u["cluster"][pidx],
         strata=u["stratum"][pidx] if "stratum" in u else None,
+        metric=metric,
+        goal=pgoal,
         **necessity_rows(ctx, h, by),
     )
     return {

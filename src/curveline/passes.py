@@ -26,8 +26,8 @@ from typing import Any
 import numpy as np
 import torch
 
-from curveline import cache, hooks, readouts, steer
-from curveline.analysis import COLLATERAL_SETS, LAMBDA_ARMS, PARTS, bracket, collateral_axis, mean_ci
+from curveline import cache, hooks, readouts, stats, steer
+from curveline.analysis import COLLATERAL_SETS, LAMBDA_ARMS, PARTS, bracket, collateral_axis, mean_ci, target_values
 from curveline.prompts import Row, levels_of
 from curveline.readouts import Readout
 
@@ -952,6 +952,8 @@ def patching(
     nec_clusters: np.ndarray | None = None,
     nec_strata: np.ndarray | None = None,
     fold: np.ndarray | None = None,
+    metric: str = "row",
+    goal: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Is the off-line part the reason (Method tab, measurement 3)? Sufficiency, on every row and target: the
     one-direction edit to the target (affine, lam 1) plus a swap of the off-line coordinates (steer.offline_basis) to
@@ -967,7 +969,16 @@ def patching(
     templates) within `strata`, small-G t check (mean_ci). "line" = unsteered error minus affine's (context).
     Review 8: `fit` may be one fit per fold with `fold` [rows] naming each row's (two-fold cross-fitting by base):
     each row's line, off-line basis and random directions come from its fold's fit; necessity (rows outside the
-    evaluated bases) uses fold 0's."""
+    evaluated bases) uses fold 0's. Review 9: sufficiency (and beyond_random) is scored by the run's headline
+    `metric` (analysis.headline): "twin" = per row |readout - its twin's unsteered readout at the target| (`goal`
+    [targets, rows], the confirm's twin readouts), "bias" = the population bias |mean(readout - b*)| per target
+    (_bias_sufficiency: differences of that statistic, cluster bootstrap), "row" (exp01) = the old per-row |readout -
+    mean real readout at the target|; with another metric the old one is reported beside it as "sufficiency_row"
+    (secondary, never gating). Necessity stays on the per-row metric (descriptive)."""
+    if metric not in ("row", "twin", "bias"):
+        raise ValueError(f"metric must be 'row', 'twin' or 'bias', got {metric!r}")
+    if metric == "twin" and (goal is None or np.shape(goal) != (len(targets), len(rows))):
+        raise ValueError("metric 'twin' needs goal [targets, rows]: each row's twin readout at each target")
     fits = [fit] if isinstance(fit, steer.Fit) else list(fit)
     fk = np.zeros(len(rows), int) if fold is None else np.asarray(fold, int)
     offs = [steer.offline_basis(f) for f in fits]
@@ -976,10 +987,6 @@ def patching(
         return {"skipped": "the curve's span has no off-line direction (k = 1)", "floor": floor, "beyond_random": False}
     tmpl = np.array([r.template for r in rows]) if clusters is None else np.asarray(clusters)
     v0 = measure(model, tok, rows, ros=ros, bs=bs)["value"]
-
-    def err(v: np.ndarray, lv: np.ndarray) -> np.ndarray:
-        return readouts.target_error(v, lv, table, by, period=period)
-
     dirs: dict[str, list[list[np.ndarray]]] = {}  # where -> per fold, the n_random directions
     for where in ("inside", "outside"):
         try:
@@ -1002,37 +1009,67 @@ def patching(
         """The next planned edit's values (planned in exactly this call order)."""
         return next(values)
 
-    def randoms(where: str, lv: np.ndarray) -> np.ndarray:
-        if not dirs[where][0]:
-            return np.full(len(rows), math.nan)
-        return np.mean([err(run(), lv) for _ in dirs[where][0]], 0)
-
-    suff: dict[str, list[np.ndarray]] = {"line": [], "offline": [], "random_inside": [], "random_outside": []}
-    for h in targets:
-        lv = np.full(len(rows), h)
-        e_line = err(run(), lv)
-        suff["line"].append(err(v0, lv) - e_line)
-        suff["offline"].append(e_line - err(run(), lv))
-        for where in ("inside", "outside"):
-            suff[f"random_{where}"].append(e_line - randoms(where, lv))
+    # the planned edits' readouts per target, in plan order: the line, the line + swap, the random steps per side
+    got: list[dict[str, Any]] = []
+    for _ in targets:
+        got.append({"line": run(), "swap": run(), **{w: [run() for _ in dirs[w][0]] for w in ("inside", "outside")}})
     assert next(values, None) is None, "patching used fewer edits than it planned"
+
+    def per_row(e: Callable[[np.ndarray, int], np.ndarray]) -> dict[str, np.ndarray]:
+        """Per (target, row) sufficiency terms under a per-row error e(values, target index)."""
+        suff: dict[str, list[np.ndarray]] = {"line": [], "offline": [], "random_inside": [], "random_outside": []}
+        for k, g in enumerate(got):
+            e_line = e(g["line"], k)
+            suff["line"].append(e(v0, k) - e_line)
+            suff["offline"].append(e_line - e(g["swap"], k))
+            for where in ("inside", "outside"):
+                rnd = np.mean([e(v, k) for v in g[where]], 0) if g[where] else np.full(len(rows), math.nan)
+                suff[f"random_{where}"].append(e_line - rnd)
+        return {k: np.concatenate(v) for k, v in suff.items()}
+
+    T = len(targets)
+    lvs = [np.full(len(rows), h) for h in targets]
     nec = _necessity(model, tok, layer, off, fits[0].mean, {w: d[0] for w, d in dirs.items()}, nec_rows, nec_ros,
                      table, nec_by, period, bs)  # fmt: skip
-    T = len(targets)
     st = None if strata is None else np.asarray(strata)
+    cl_s, st_s = np.tile(tmpl, T), None if st is None else np.tile(st, T)
     out: dict[str, Any] = {
         "dim": len(off),
         "n_random": n_random,
         "n_rows": len(rows),
         "floor": floor,
+        "metric": metric,
         "control": "norm-matched random directions off the span",
-        "sufficiency": {"role": "gating (beyond_random)"},
+        "sufficiency": {"role": "gating (beyond_random)", "metric": PATCH_METRIC[metric]},
         "necessity": {"role": "descriptive", "rows": "held-out-level test rows (real target prompts)",
-                      "n_rows": len(nec_rows)} if nec else {"role": "descriptive", "skipped": "no held-out-level rows"},
+                      "n_rows": len(nec_rows), "metric": PATCH_METRIC["row"]} if nec else
+                     {"role": "descriptive", "skipped": "no held-out-level rows"},
     }  # fmt: skip
+
+    def row_error(v: np.ndarray, k: int) -> np.ndarray:  # the old per-row metric
+        return readouts.target_error(v, lvs[k], table, by, period=period)
+
+    def wrap(d: np.ndarray) -> np.ndarray:
+        d = np.asarray(d, float)
+        return d if period is None else (d + period / 2) % period - period / 2
+
+    twin = np.asarray(goal, float) if goal is not None else np.full((T, len(rows)), math.nan)
+
+    def twin_error(v: np.ndarray, k: int) -> np.ndarray:  # review 9: the headline twin metric
+        return np.abs(wrap(v - twin[k]))
+
+    groups: list[tuple[str, dict[str, np.ndarray], np.ndarray, np.ndarray | None]] = []
+    if metric == "bias":
+        bstar = [target_values(table, lv, by) for lv in lvs]
+        dev = [{"s0": wrap(v0 - b), **{k: wrap(g[k] - b) for k in ("line", "swap")},
+                **{w: [wrap(v - b) for v in g[w]] for w in ("inside", "outside")}} for g, b in zip(got, bstar, strict=True)]  # fmt: skip
+        out["sufficiency"].update(_bias_sufficiency(dev, cl_s, st_s, n_boot=n_boot, seed=seed))
+    else:
+        groups.append(("sufficiency", per_row(row_error if metric == "row" else twin_error), cl_s, st_s))
+    if metric != "row":  # review 9: the old per-row metric beside the headline, never gating
+        out["sufficiency_row"] = {"role": "secondary: never gating", "metric": PATCH_METRIC["row"]}
+        groups.append(("sufficiency_row", per_row(row_error), cl_s, st_s))
     ntmpl = np.array([r.template for r in nec_rows]) if nec_clusters is None else np.asarray(nec_clusters)
-    groups = [("sufficiency", {k: np.concatenate(v) for k, v in suff.items()}, np.tile(tmpl, T),
-               None if st is None else np.tile(st, T))]  # fmt: skip
     if nec:
         groups.append(("necessity", nec, ntmpl, None if nec_strata is None else np.asarray(nec_strata)))
     for kind, d, cl, sa in groups:
@@ -1042,8 +1079,71 @@ def patching(
             diff = d["offline"] - d[f"random_{where}"]
             if np.isfinite(diff).sum() >= 2:
                 out[kind][f"offline_minus_random_{where}"] = mean_ci(diff, cl, strata=sa, n_boot=n_boot, seed=seed)
-    diffs = [out["sufficiency"].get(f"offline_minus_random_{w}") for w in ("inside", "outside")]
-    out["beyond_random"] = all(d is not None and d["lo"] is not None and d["lo"] > floor for d in diffs)
+    for kind in ("sufficiency", "sufficiency_row"):
+        if kind not in out:
+            continue
+        diffs = [out[kind].get(f"offline_minus_random_{w}") for w in ("inside", "outside")]
+        passed = all(d is not None and d["lo"] is not None and d["lo"] > floor for d in diffs)
+        if kind == "sufficiency":
+            out["beyond_random"] = passed  # the gate: the headline metric's
+        else:
+            out[kind]["beyond_random"] = passed  # the old metric's, reported only
+    return out
+
+
+# review 9: what the patch test's sufficiency is scored by (patching's metric)
+PATCH_METRIC = {
+    "row": "per row |readout - mean real readout at the target| (the pre-review-6 metric)",
+    "twin": "per row |readout - its twin's unsteered readout at the target| (the headline twin metric)",
+    "bias": "population bias |mean(readout - b*)| per target, differences bootstrapped as that statistic",
+}
+
+
+def _bias_sufficiency(
+    dev: list[dict[str, Any]], clusters: np.ndarray, strata: np.ndarray | None, *, n_boot: int, seed: int
+) -> dict[str, Any]:
+    """patching's sufficiency under the population-bias metric. `dev`: per target, each edit's per-row signed
+    deviation from b* (s0 unsteered, line, swap, the random steps per side); B(x) = |mean over rows of x| at a target.
+    Statistics, each the mean over targets: line = B(s0) - B(line); offline = B(line) - B(swap); random_<side> =
+    B(line) - mean over directions of B(random); offline_minus_random_<side> = mean B(random) - B(swap); one cluster
+    bootstrap (clusters within strata) for all of them (paired draws), percentile 95% intervals."""
+    J = {w: len(dev[0][w]) for w in ("inside", "outside")}
+    cols = [np.concatenate([d["s0"] for d in dev]), np.concatenate([d["line"] for d in dev]),
+            np.concatenate([d["swap"] for d in dev])]  # fmt: skip
+    cols += [np.concatenate([d[w][j] for d in dev]) for w in ("inside", "outside") for j in range(J[w])]
+    n = len(dev[0]["s0"])
+    rows = np.stack([*cols, np.repeat(np.arange(len(dev)), n)], 1)
+    names = ["line", "offline", "random_inside", "random_outside", "offline_minus_random_inside",
+             "offline_minus_random_outside"]  # fmt: skip
+
+    def bias(x: np.ndarray) -> float:
+        x = x[np.isfinite(x)]
+        return abs(float(x.mean())) if len(x) else math.nan
+
+    def stat(a: np.ndarray) -> np.ndarray:
+        per = []
+        for t in np.unique(a[:, -1]):
+            s = a[a[:, -1] == t]
+            b0, bl, bs = bias(s[:, 0]), bias(s[:, 1]), bias(s[:, 2])
+            rnd, k = {}, 3
+            for w in ("inside", "outside"):
+                rnd[w] = float(np.mean([bias(s[:, k + j]) for j in range(J[w])])) if J[w] else math.nan
+                k += J[w]
+            per.append([b0 - bl, bl - bs, bl - rnd["inside"], bl - rnd["outside"], rnd["inside"] - bs,
+                        rnd["outside"] - bs])  # fmt: skip
+        return np.mean(np.asarray(per, float), 0)
+
+    est = stat(rows)
+    draws = stats.cluster_bootstrap(rows, clusters, stat, n_boot, seed, strata=strata)
+    g = len(np.unique(clusters))
+    out: dict[str, Any] = {}
+    for i, name in enumerate(names):
+        d = draws[:, i][np.isfinite(draws[:, i])]
+        if not math.isfinite(est[i]) or len(d) < 2:
+            continue
+        lo, hi = (float(x) for x in np.quantile(d, [0.025, 0.975]))
+        out[name] = {"mean": float(est[i]), "lo": lo, "hi": hi, "n": len(rows), "n_clusters": g, "level": 0.95,
+                     "method": "bootstrap (population bias)"}  # fmt: skip
     return out
 
 
