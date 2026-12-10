@@ -91,22 +91,37 @@ def test_population_bias_decides_for_confidence_and_refusal():
 
 
 def test_the_sensitivity_check_declares_a_blind_metric():
-    """snap reading no worse than the oracle (or the mis-aimed line no worse than affine) blinds the rung: "metric
-    blind", per level and pooled; a working check lets the verdict stand; strict + a missing arm: check missing."""
+    """snap reading no worse than the oracle blinds the rung: "metric blind", per level and pooled; a working check
+    lets the verdict stand; strict + a missing snap: check missing. Review 8: the mis-aimed line reading no worse than
+    affine (a line that cannot resolve a level step, as near the end of a curved code) is reported under line_aim,
+    with what it measures, and never blinds the rung."""
     good = {"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0), "snap_lo": on(2 * X), "snap_hi": on(2 * X),
             "misaimed": on(-2 * X)}  # fmt: skip
     a = _analyse(_res(good), "twin", checks=True)
     e = a["by_budget"]["b"]
     assert e["sensitivity"]["pooled"]["ok"] and e["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
     assert e["sensitivity"]["pooled"]["pairs"]["snap_vs_oracle"]["lo"] > 0
+    assert set(e["sensitivity"]["pooled"]["pairs"]) == {"snap_vs_oracle"}
+    aim = e["sensitivity"]["pooled"]["line_aim"]["misaimed_vs_affine"]
+    assert aim["ok"] and aim["measures"] == analysis.LINE_AIM_LABEL
     blind = _analyse(_res({**good, "snap_lo": on(0.0), "snap_hi": on(0.0)}), "twin", checks=True)
     eb = blind["by_budget"]["b"]
     assert eb["sensitivity"]["pooled"]["ok"] is False
     assert eb["comparisons"]["affine_vs_curve"]["verdict"] == analysis.BLIND
     assert all(d["affine_vs_curve"]["verdict"] == analysis.BLIND for d in eb["per_level"].values())
+    aimless = _analyse(_res({**good, "misaimed": on(0.0)}), "twin", checks=True)  # the line can't tell the levels
+    ea = aimless["by_budget"]["b"]
+    sens = ea["sensitivity"]["pooled"]
+    assert sens["ok"] and sens["line_aim"]["misaimed_vs_affine"]["ok"] is False
+    assert ea["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
+    assert all(d["affine_vs_curve"]["verdict"] == "line enough" for d in ea["per_level"].values())
     off = _analyse(_res(good), "twin")  # checks off (exp01, the pick): nothing changes
     assert "sensitivity" not in off["by_budget"]["b"]
-    strict = _analyse(_res({k: v for k, v in good.items() if k != "misaimed"}), "twin", checks=True, strict=True)
+    kw = {"checks": True, "strict": True, "in_between": dict.fromkeys(TARGETS, True)}  # every other check present
+    no_aim = _analyse(_res({k: v for k, v in good.items() if k != "misaimed"}), "twin", **kw)
+    assert no_aim["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"  # descriptive only
+    no_snap = {k: v for k, v in good.items() if k not in ("snap_lo", "snap_hi")}
+    strict = _analyse(_res(no_snap), "twin", **kw)
     assert strict["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "undetermined: check missing"
 
 

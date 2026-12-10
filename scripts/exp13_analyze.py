@@ -44,9 +44,10 @@ verdicts at each budget are computed on both axes (each with its own anchor, the
 stand only where they agree ("axes disagree" otherwise: analysis.combine_axes; heldout_axes keeps the co-primary
 axis's own analysis); the full-strength (lambda 1) comparison is co-primary (heldout.by_budget.full_strength). Gate
 order: unreached, no in-between target, edit too local (the lambda-1 pre-check, and the oracle must close the margin
-of the gap at the matched damage: analysis.oracle_closes), metric blind (the in-rung sensitivity check: snap vs
-oracle and misaimed vs affine must read worse by the interval: analysis.sensitivity), not steerable, the line hitting
-the target. The positive control above is DESCRIPTIVE (positive_control.gate: true restores the old gate). The steer
+of the gap at the matched damage: analysis.oracle_closes), metric blind (the in-rung sensitivity check: snap must
+read worse than the oracle by the interval: analysis.sensitivity; review 8: misaimed vs affine, "does the line's aim
+resolve a level step", is reported beside it under sensitivity line_aim, never gating), not steerable, the line
+hitting the target. The positive control above is DESCRIPTIVE (positive_control.gate: true restores the old gate). The steer
 run's leave-one-training-level-out curve test (loo_curve.json) is reported beside the verdicts.
 
 Review 7 (method): beside each "curve better" of the primary pair (pooled and per level), affine_norm vs the curve
@@ -391,9 +392,12 @@ def main(spec: JobSpec, run_dir: Path) -> None:
          f"{metric}" + (f"; twins: {s12.get('twins')}" if metric == "twin" else "") + (f"; {notes}" if notes else "")),
         ("damage axes, primary first (axes; a verdict needs both: axis_agreement)",
          f"{axes}; agreement {agreement}"),
-        (f"in-rung sensitivity at {main_budget}: snap vs oracle and misaimed vs affine must read worse (sensitivity)",
+        (f"in-rung sensitivity at {main_budget}: snap must read worse than the oracle (sensitivity)",
          "; ".join(f"{k}: {report.fmt(v)} ok={v.get('ok')}" for k, v in (sens.get("pooled") or {}).get("pairs", {}).items())
          + f" -> {'sensitive' if (sens.get('pooled') or {}).get('ok') else 'METRIC BLIND or check missing'}"),
+        (f"{analysis.LINE_AIM_LABEL} at {main_budget} (sensitivity.pooled.line_aim; review 8)",
+         "; ".join(f"{k}: {report.fmt(v)} ok={v.get('ok')}"
+                   for k, v in (sens.get("pooled") or {}).get("line_aim", {}).items()) or "n/a"),
         (f"oracle closes the margin of the gap at {main_budget} (comparisons.affine_vs_curve.oracle_closes)",
          f"{report.fmt(prim.get('oracle_closes'))} ok={(prim.get('oracle_closes') or {}).get('ok')}"),
         ("full strength, lambda 1, KL unmatched (co-primary: full_strength)",
@@ -523,9 +527,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                 (
                     '"Line enough" because the metric cannot see a biased line (within-level spread, or matching on a '
                     "KL that re-measures the readout).",
-                    "review 6: twin / population-bias metric; snap vs oracle and misaimed vs affine must read worse "
-                    "(else 'metric blind'); collateral and readout KL must agree; oracle closes the margin at the "
-                    "matched damage.",
+                    "review 6: twin / population-bias metric; snap must read worse than the oracle (else 'metric "
+                    "blind'); collateral and readout KL must agree; oracle closes the margin at the matched damage.",
                 ),
             ],
             extra=f"Extrapolation level {s12['extrap_level']} analysed apart: summary.json extrapolation.",

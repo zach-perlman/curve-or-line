@@ -406,9 +406,9 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   unsteered behaviour); edit too local (the full oracle edit, lambda 1, cannot move behaviour by the margin:
   analysis.precheck; or, at the matched damage, the oracle does not close the margin of the gap the unsteered rows
   leave: analysis.oracle_closes); metric blind (the in-rung sensitivity check, analysis.sensitivity: snap, the
-  neighbouring training centroid, must score worse than the oracle, and the misaimed line, affine aimed at that
-  neighbour, worse than affine, each by the interval, lower 95% bound of the difference above 0; else no line /
-  curve verdict); not steerable (contrast efficacy over the targets reached at the budget, lower 95% bound <= 0;
+  neighbouring training centroid, must score worse than the oracle by the interval, lower 95% bound of the
+  difference above 0; else no line / curve verdict; review 8, 11 Dec 2026: the misaimed line, affine aimed at that
+  neighbour, vs affine is reported beside it as "line aim resolves the level step", never gating); not steerable (contrast efficacy over the targets reached at the budget, lower 95% bound <= 0;
   fewer than two targets reached: the line side is "undetermined: steerability undefined"); and the line side ("line
   enough" and "line better" alike) must hit the target (affine - oracle upper 90% bound below the margin, else "both
   miss the target"). The old positive controls (Gate A's months for confidence and refusal; line position on the

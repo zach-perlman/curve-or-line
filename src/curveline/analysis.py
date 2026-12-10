@@ -53,7 +53,13 @@ PARTS = {"snap": ("snap_lo", "snap_hi")}  # arms evaluated as parts; analysis ke
 # "row": the old per-row |value - mean real readout at the target| (exp01's known curves; a secondary everywhere)
 METRICS = ("row", "twin", "bias")
 METRIC_OF = {"budget": "twin", "lists": "twin", "confidence": "bias", "refusal": "bias"}
-SENSITIVITY = {"snap_vs_oracle": ("snap", "oracle"), "misaimed_vs_affine": ("misaimed", "affine")}  # must read worse
+SENSITIVITY = {"snap_vs_oracle": ("snap", "oracle")}  # must read worse, else "metric blind" (review 8: this pair only)
+# review 8, descriptive: does the LINE's own aim resolve a level step? (misaimed, affine aimed at the neighbouring
+# training level, must read worse than affine). It gated "metric blind" before review 8, but near the end of a curved
+# code the code runs perpendicular to u, so the line cannot tell the target from its neighbour there although the
+# metric sees a level step (a toy arc read "metric blind" at that level in 20/20 seeds while snap_vs_oracle passed)
+LINE_AIM = {"misaimed_vs_affine": ("misaimed", "affine")}
+LINE_AIM_LABEL = "line aim resolves the level step (misaimed line worse than affine; descriptive, never gating)"
 SENSITIVITY_SEEN = {"snap_vs_curve": ("snap", "curve"), "misaimed_vs_curve": ("misaimed", "curve")}  # descriptive
 AXES = ("collateral", "task")  # review 6: collateral KL primary, readout-position KL co-primary (exp13 params.axes)
 
@@ -733,13 +739,15 @@ def sensitivity(m: dict[str, dict], *, n_boot: int, seed: int) -> dict[str, Any]
     """Review 6, the in-rung sensitivity check (replaces the positive-control gate): at this budget a deliberately
     mis-aimed edit must score worse than its target-aimed twin in the same edit form, by the interval (lower 95% bound
     of the score difference above 0): snap (the neighbouring training centroid) vs the oracle (the true target
-    centroid), both in the curve's form; misaimed (affine aimed at that neighbouring training level) vs affine. If
-    either reads no worse, the metric cannot see a miss of a whole level step here: "blind" (ok False), and no line /
-    curve verdict stands. The pairs against the curve are reported, never gating (the curve's own aim is what the
-    comparison tests). ok None when an arm is missing or unreached (a check missing)."""
-    out: dict[str, Any] = {"pairs": {}, "seen": {}}
+    centroid), both in the curve's form. If it reads no worse, the metric cannot see a miss of a whole level step
+    here: "blind" (ok False), and no line / curve verdict stands. ok None when an arm is missing or unreached (a check
+    missing). Review 8: misaimed (affine aimed at that neighbouring training level) vs affine is reported under
+    "line_aim" (LINE_AIM_LABEL), never gating: it asks whether the line's aim resolves a level step, a property of
+    the line, not of the metric. The pairs against the curve ("seen") are reported, never gating (the curve's own aim
+    is what the comparison tests)."""
+    out: dict[str, Any] = {"pairs": {}, "line_aim": {}, "seen": {}}
     oks = []
-    for block, pairs in (("pairs", SENSITIVITY), ("seen", SENSITIVITY_SEEN)):
+    for block, pairs in (("pairs", SENSITIVITY), ("line_aim", LINE_AIM), ("seen", SENSITIVITY_SEEN)):
         for name, (x, y) in pairs.items():
             if x not in m or y not in m or m[x]["unreached"] or m[y]["unreached"]:
                 out[block][name] = {"ok": None, "note": f"no {x} or {y} reached at this budget"}
@@ -748,6 +756,8 @@ def sensitivity(m: dict[str, dict], *, n_boot: int, seed: int) -> dict[str, Any]
                 out[block][name] = {**ci, "ok": ci["lo"] is not None and ci["lo"] > 0}
             if block == "pairs":
                 oks.append(out[block][name]["ok"])
+            if block == "line_aim":
+                out[block][name]["measures"] = LINE_AIM_LABEL
     out["ok"] = False if False in oks else None if None in oks else True
     return out
 
@@ -781,8 +791,8 @@ def gate_verdict(
     "no in-between target" (the held-out level's behaviour is not between its neighbours: analysis.in_between);
     "edit too local" (even the full oracle edit, lambda 1, cannot move behaviour by the margin; review 6: or the
     oracle does not close the margin of the gap at this matched damage, `closes` False: oracle_closes); "metric
-    blind" (review 6: a mis-aimed edit does not read worse than its target-aimed twin, `sensitive` False:
-    sensitivity; the line side, "curve better" and "undetermined" alike); "not steerable" (no
+    blind" (review 6: snap, the neighbouring training centroid, does not read worse than the oracle, `sensitive`
+    False: sensitivity; the line side, "curve better" and "undetermined" alike); "not steerable" (no
     level-specific steering: replaces the line side and "undetermined"; steerable None, fewer than two targets reached:
     the line side becomes "undetermined: steerability undefined"); the line side ("line enough", "line better")
     also needs the line to hit the target ("both miss the target" otherwise; "undetermined: no oracle bound" without
@@ -879,8 +889,8 @@ def analyse_arms(
     (in_between[level], frozen by the pick; pooled: every level), the steerability gate (contrast efficacy over the
     targets) and, for "line enough", the line hitting the target (affine - oracle within the margin). `checks`
     (review 6, exp13): also the oracle closing the margin of the gap at this matched damage (oracle_closes, else
-    "edit too local") and the in-rung sensitivity check (sensitivity: snap vs oracle and misaimed vs affine must read
-    worse, else "metric blind"), each pooled and per level. `full` (review 6, co-primary): the same at every arm's
+    "edit too local") and the in-rung sensitivity check (sensitivity: snap must read worse than the oracle, else
+    "metric blind"; review 8: misaimed vs affine reported beside it, never gating), each pooled and per level. `full` (review 6, co-primary): the same at every arm's
     lambda 1 as by_budget["full_strength"] (KL unmatched). Other pairs are controls, pooled, labelled "<y> beats <x>"
     / "equivalent". Also: per arm the headline score with its CI ("error"), the old per-row metric ("error_row", a
     labelled secondary) and the signed bias ("signed"); the primary pair under the old metric
