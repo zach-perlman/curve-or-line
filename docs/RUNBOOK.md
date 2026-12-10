@@ -432,8 +432,8 @@ ex.geometry(acts[30], ex.levels(rs))  # geometry.analyse, 200 draws: a quick loo
   fresh kernel (`notebook.rerun.ipynb`, `rerun.json`); it fails at the first cell that errors where the original did
   not or whose stdout / result text differs (addresses and timestamps normalised; stderr ignored; images by
   presence). An original error counts as reproduced when the replay raises the same exception type; its message and
-  traceback are not compared (the rule since review 6). Stop the kernel first or free its model: the rerun loads its
-  own.
+  traceback are not compared (the code's behaviour since 9 Dec, approved as the rule in review 6). Stop the kernel
+  first or free its model: the rerun loads its own.
 - Refusal: `kernel start NAME --local-only` (and any NAME containing "refusal") writes LOCAL_ONLY.txt, so `pull`
   never copies the run dir. In such a kernel `exec` prints no output (review 6): only the cell's status, its number of
   outputs, figure file names and an error's exception type; the outputs stay in the notebook on the box. `exec ...

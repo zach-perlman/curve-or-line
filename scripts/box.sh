@@ -355,7 +355,11 @@ INVENTORY='
   s=-; [ -f "$d/summary.json" ] && s=$(stat -c %s "$d/summary.json")
   echo "run $([ -f "$d/LOCAL_ONLY.txt" ] && echo 1 || echo 0) $([ -f "$d/done.json" ] && echo 1 || echo 0) $s $d"
 done
-find results runs -type f -path "*.numbers/*" -printf "num %s %p\n" 2>/dev/null
+find results runs -type f -path "*.numbers/*" -printf "%s %p\n" 2>/dev/null | while read -r s p; do
+  d=${p%%.numbers/*}  # under a LOCAL_ONLY dir (a kernel rerun: RUN_DIR.numbers) it stays on the box: not checked
+  while d=$(dirname "$d"); [ "$d" != . ] && [ ! -f "$d/LOCAL_ONLY.txt" ]; do :; done
+  [ "$d" != . ] || echo "num $s $p"
+done
 alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
 pid_of() { sed -n "s/.*\"pid\": *\([0-9][0-9]*\).*/\1/p" "$1" | head -n 1; }
 for f in runs/explore/.kernels/*.state.json; do

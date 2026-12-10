@@ -438,16 +438,14 @@ def no_text(obj: Any, where: str = "") -> None:
 def write_numbers(run_dir: Path, name: str, data: Any) -> Path:
     """Write `data` into numbers_dir(run_dir)/name: a .jsonl name takes per-row dicts (ids, labels, scores, readouts),
     each checked by no_text; a .json name takes one document the caller has already stripped of every completion."""
+    if not name.endswith((".json", ".jsonl")):
+        raise ValueError(f"a numbers file is .json or .jsonl, got {name!r}")
+    rows = list(data) if name.endswith(".jsonl") else None
+    for i, row in enumerate(rows or []):  # checked before anything is written
+        no_text(row, f"{name}[{i}]")
     path = numbers_dir(run_dir) / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    if name.endswith(".jsonl"):
-        rows = list(data)
-        for i, row in enumerate(rows):
-            no_text(row, f"{name}[{i}]")
-        return io.write_jsonl(path, rows)
-    if not name.endswith(".json"):
-        raise ValueError(f"a numbers file is .json or .jsonl, got {name!r}")
-    return io.write_json(path, data)
+    return io.write_jsonl(path, rows) if rows is not None else io.write_json(path, data)
 
 
 def export_numbers(run_dir: Path, names: Sequence[str]) -> list[Path]:

@@ -301,6 +301,7 @@ def test_predestroy_says_what_destroying_the_box_would_lose(world):
     mark_local_only(local, "refusal")
     put(local / "completions.jsonl", '{"completion": "text"}\n')
     write_numbers(local, "rows.jsonl", [{"row_id": "a#0", "refusal": True}])
+    write_numbers(local / "rerun", "x.jsonl", [{"id": "a"}])  # a kernel rerun's: inside the local-only dir, stays
     r = box(world, "predestroy", ok=False)
     assert "NOT OK  results/exp03_budget_gate/20261206-010000_budget_qwen36: not on the VPS" in r.stdout
     assert "rows.jsonl: not pulled" in r.stdout and "file(s) not pulled yet" in r.stdout and "NOT OK" in r.stderr
