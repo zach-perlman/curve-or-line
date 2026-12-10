@@ -75,3 +75,60 @@ def test_lists_twin_asks_for_e_plus_left_items():
         assert got.levels["items_left"] == 2 and got.levels["K"] == 6 and got.gold["K"] == 6
     exh = lists.build({"sets": ["planets"], "kinds": ["exhaustion"], "orders": ["any"], "n_any": 1}, 0)
     assert all(twins.twin(it, 2.0) is None for it in exh)
+
+
+def _changed(a: list[dict], b: list[dict]) -> list[str]:
+    """The message contents that differ between two renderings, as (before, after) character runs."""
+    out = []
+    for x, y in zip(a, b, strict=True):
+        if x != y:
+            i = next(j for j, (p, q) in enumerate(zip(x["content"], y["content"], strict=False)) if p != q)
+            out.append(x["content"][i : i + 3] + " -> " + y["content"][i : i + 3])
+    return out
+
+
+def test_harvest_twins_put_every_budget_base_at_every_level_with_only_the_budget_rewritten():
+    """Review 7 (twins for fitting): a base built at r = 8 is rendered at every level; only the budget sentence's number
+    differs between its renderings, calls made k is constant, ids end -twin<r>, the rows are fitted (not eval-only);
+    an item without a twin (no-budget cue) stays as it is."""
+    items = budget.build({"N_main": [9, 10], "r_range": [8, 8], "per_cell": 2, "per_cell_task": 0,
+                          "multihop_per_cell": 1, "multihop_per_cell_task": 0, "N_long": [], "cues": ["stated", "none"], "readouts": ["decision"],
+                          "paraphrase_reps": 0, "form_reps": 0, "conflict_frac": 0.0, "pad": False}, seed=0)  # fmt: skip
+    out = twins.harvest_twins(items, [float(r) for r in range(9)])
+    stated = [it for it in items if it.meta["cue"] == "stated"]
+    assert len(out) == 9 * len(stated) + len(items) - len(stated)
+    kept = [it for it in out if not it.meta.get("twinned")]
+    assert {it.meta["cue"] for it in kept} == {"none"} and all(it in items for it in kept)
+    by_base: dict[str, list] = {}
+    for it in out:
+        if it.meta.get("twinned"):
+            by_base.setdefault(it.meta["base"], []).append(it)
+    assert len(by_base) == len(stated) == 6  # 2 chains + 1 multi-hop trail per k = 1, 2
+    for its in by_base.values():
+        assert sorted(it.levels["r"] for it in its) == list(map(float, range(9)))
+        assert len({it.levels["k"] for it in its}) == 1 and all(not it.meta["eval_only"] for it in its)
+        assert all(it.levels["N"] == it.levels["k"] + it.levels["r"] for it in its)
+        ref = its[-1]  # r = 8: the base as built
+        assert ref.messages == next(i for i in stated if i.id == ref.meta["twin_of"]).messages
+        for it in its[:-1]:
+            diff = _changed(ref.messages, it.messages)
+            assert len(diff) == 1 and it.id == f"{ref.meta['twin_of']}-twin{int(it.levels['r'])}", diff
+
+
+def test_harvest_twins_render_an_instructed_list_prefix_at_every_level_and_keep_exhaustion_lists():
+    """Review 7: instructed lists cut once (instructed_cut) and asked for K' = e + left at every level; the prefix and
+    e are the same everywhere; exhaustion lists (no twin) keep their own cuts, un-twinned."""
+    items = lists.build({"sets": ["days"], "kinds": ["exhaustion", "instructed"], "orders": ["any"], "n_any": 1,
+                         "instructed_pools": ["fruits"], "instructed_K": [7, 8], "formats": ["bullets"],
+                         "readouts": ["decision"], "max_left": 6, "instructed_cut": 6}, seed=0)  # fmt: skip
+    ins = [it for it in items if it.meta["kind"] == "instructed"]
+    assert len(ins) == 4 and {it.levels["items_left"] for it in ins} == {6.0}  # one cut per list (2 K x 2 orders)
+    out = twins.harvest_twins(items, [float(x) for x in range(7)])
+    tw = [it for it in out if it.meta.get("twinned")]
+    assert len(tw) == 7 * len(ins) and len(out) - len(tw) == len(items) - len(ins) == 7  # days: cut at 0..6
+    for base in {it.meta["base"] for it in tw}:
+        its = [it for it in tw if it.meta["base"] == base]
+        assert sorted(it.levels["items_left"] for it in its) == list(map(float, range(7)))
+        assert len({it.prefill for it in its}) == 1 and len({it.levels["e"] for it in its}) == 1
+        assert {it.messages[0]["content"].split()[1] for it in its} == {str(int(it.levels["e"]) + x) for x in range(7)
+                                                                       for it in its[:1]}  # fmt: skip
