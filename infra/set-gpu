@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Usage: bash infra/set-gpu HOST PORT   (an identical copy may live in ~/bin on the VPS)
+# Points the `gpu` SSH alias at a new Vast rental, copies only HF_TOKEN and WANDB_API_KEY from ~/.env to the box, and
+# runs gpu_bootstrap.sh there (tmux, rsync, /root/run_job.sh, the HF cache on /workspace). Needs ~/.ssh/gpu_ed25519.
+set -euo pipefail
+host="$1"; port="$2"
+mkdir -p ~/.ssh/config.d
+cat > ~/.ssh/config.d/gpu <<CONF
+Host gpu
+    HostName $host
+    Port $port
+    User root
+    IdentityFile ~/.ssh/gpu_ed25519
+    IdentitiesOnly yes
+    StrictHostKeyChecking accept-new
+    UserKnownHostsFile ~/.ssh/known_hosts_gpu
+    ServerAliveInterval 30
+    ServerAliveCountMax 4
+    ControlMaster auto
+    ControlPath ~/.ssh/cm-%C
+    ControlPersist 10m
+CONF
+: > ~/.ssh/known_hosts_gpu   # each rental has a new host key; forget the old one
+# Only the keys the box needs (HF, W&B); never the GitHub token. Values go over stdin, never echoed.
+grep -E '^(HF_TOKEN|WANDB_API_KEY)=' ~/.env | ssh gpu 'umask 077; cat > /root/.env'
+scp -q "$(dirname "$0")/gpu_bootstrap.sh" gpu:/root/
+ssh gpu 'bash /root/gpu_bootstrap.sh'
+echo "gpu -> root@$host:$port is ready"
