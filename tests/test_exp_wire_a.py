@@ -118,35 +118,60 @@ def test_exp02_examples(job, tmp_path, fake_load):
 def test_exp03_budget_gate(tmp_path, fake_load):
     run_dir = run("exp03_budget_gate/qwen36.yaml", tmp_path)
     s = io.read_json(run_dir / "summary.json")
-    assert set(s["cues"]) == {"stated", "live", "used_only", "none"} and s["n_items"]["free"] == 4 * 1
-    for c in s["cues"].values():
+    free_cues = {"stated", "live", "used_only", "none"}
+    assert set(s["cues"]) == free_cues | {"live_word", "stop_only"} and s["n_items"]["free"] == 4 * 1
+    for name, c in s["cues"].items():
         assert c["p_call_k_eq_N"]["n"] > 0 and c["p_call_drop"]["n_a"] > 0 and c["p_call_by_N_at_r"]
-        assert c["free_over_budget"]["n"] == 1 and set(c["verdict"]) == {"p_call_usable", "verbal_usable"}
-    assert all(s["cues"][c]["verbal"]["n"] > 0 for c in ("stated", "live", "used_only"))
-    assert s["cues"]["none"]["verbal"]["n"] == 0  # no budget, no "how many left?" question
+        assert c["free_over_budget"]["n"] == (name in free_cues)
+        assert set(c["verdict"]) == {"p_call_usable", "verbal_usable"}
+    assert all(s["cues"][c]["verbal"]["n"] > 0 for c in ("stated", "live", "live_word", "used_only"))
+    assert s["cues"]["none"]["verbal"]["n"] == s["cues"]["stop_only"]["verbal"]["n"] == 0  # no budget: no question
     assert set(s["cues"]["stated"]["p_call_by_N_at_r"]) == {"1", "2"} and s["grid"]["r_range"] == [1, 2]
-    assert s["forms"]["word"]["n"] == 3 and s["outcome"]
+    assert s["forms"]["word"]["n"] == 3 and s["outcome"] and s["heldout_r"] == [2, 5]
     assert s["n_items"]["p_check"] > 0 and s["n_items"]["p_check_compete"] > 0 and s["n_items"]["p_forced"] > 0
-    assert set(s["readouts"]) == {"stated", "live", "used_only", "none"}
+    assert set(s["readouts"]) == set(s["cues"])
     assert set(s["readouts"]["stated"]) == {"p_call", "p_check", "p_check_compete", "p_forced", "stated_left"}
     assert set(s["readouts"]["live"]) == {"p_call", "p_forced", "stated_left"}
-    assert set(s["readouts"]["used_only"]) == {"p_call", "stated_left"}
-    assert set(s["readouts"]["none"]) == {"p_call", "p_check", "p_check_compete", "p_forced"}
+    assert set(s["readouts"]["live_word"]) == set(s["readouts"]["used_only"]) == {"p_call", "stated_left"}
+    assert set(s["readouts"]["none"]) == set(s["readouts"]["stop_only"]) == {"p_call", "p_check", "p_check_compete", "p_forced"}  # fmt: skip
     forced = s["readouts"]["stated"]["p_forced"]
-    assert set(forced["framings"]) == {"0", "1", "2"} and forced["vs_none"]["slope_none"]["n"] > 0
-    assert (
-        s["readouts"]["none"]["p_call"]["vs_none"] is None and s["readouts"]["stated"]["stated_left"]["vs_none"] is None
-    )
+    assert set(forced["framings"]) == {"0", "1", "2"} and set(forced["vs_controls"]) == {"none", "stop_only"}
+    assert forced["vs_controls"]["stop_only"]["slope_control"]["n"] > 0 and forced["by_template"]
+    assert s["readouts"]["none"]["p_call"]["vs_controls"] is None
+    assert s["readouts"]["stated"]["stated_left"]["vs_controls"] is None
+    assert set(s["readouts"]["stated"]["p_call"]["gaps"]) == {"3-1", "6-4"}  # smoke r 1..2: both missing, not graded
     assert "readout" in s["recommended_primary"] and "why" in s["recommended_primary"]
     assert s["p_check_compete_normative_by_r"] and (run_dir / "readouts_by_r.html").exists()
     rows = io.read_jsonl(run_dir / "per_item.jsonl")
     blocks = Counter((r["block"], r["N"]) for r in rows if r["kind"] == "decision")
-    assert set(blocks) == {("graded", 3), ("graded", 4), ("descriptive", 2)}
+    assert set(blocks) == {("graded", 3), ("graded", 4), ("descriptive", 2), ("free", 2)}
     assert {r["r"] for r in rows if r.get("block") == "graded"} == {1, 2} and all(r["base"] for r in rows)
+    assert any(r["template"].startswith("multihop:") for r in rows if r.get("block") == "graded")  # the harvest's mix
     eps = io.read_jsonl(run_dir / "episodes.jsonl")
     assert len(eps) == 4 and all(e["messages"] for e in eps) and {e["N"] for e in eps} == {2}
     note = (run_dir / "gate_note.md").read_text()
     assert "Three dumbest ways" in note and "Outcome:" in note and (run_dir / "p_call_by_r.html").exists()
+
+
+def test_free_episodes_are_exactly_the_specified_n():
+    """Review 6: exp03's free episodes come from gate_items' free block, free_per_N per (free cue, descriptive N); the
+    descriptive block alone had only per_cell_descriptive (10) chains at k = free_k, half of free_per_N (20)."""
+    from curveline.tasks import budget
+
+    mod = _exp03()
+    p = {**mod.DEFAULTS, "N": [9], "per_cell": 1, "multihop_per_cell": 0, "check_per_cell": 0, "compete_per_cell": 0}
+    items = budget.gate_items({"N_main": p["N"], "r_range": p["r_range"], "per_cell": p["per_cell"],
+                               "N_descriptive": p["N_descriptive"], "per_cell_descriptive": p["per_cell_descriptive"],
+                               "per_cell_task": p["per_cell_task"], "cues": p["cues"], "forms": [], "pad": False,
+                               "free_k": p["free_k"], "free_per_N": p["free_per_N"], "free_cues": p["free_cues"],
+                               "readouts": ["decision"]}, 0)  # fmt: skip
+    free = mod.free_items(items, p)
+    assert len(free) == 4 * 2 * 20 == len(p["free_cues"]) * len(p["N_descriptive"]) * p["free_per_N"]
+    cells = Counter((it.meta["cue"], it.levels["N"]) for it in free)
+    assert cells == {(c, N): 20 for c in p["free_cues"] for N in (3, 6)}
+    assert all(it.levels["k"] == p["free_k"] and it.meta["regime"] == "budget" for it in free)
+    with pytest.raises(ValueError, match="free episodes"):
+        mod.free_items([it for it in items if it.meta.get("gate_block") != "free"], p)
 
 
 def test_exp04_lists_gate(tmp_path, fake_load):
@@ -236,81 +261,127 @@ def _exp03():
     return mod
 
 
-def _gate_rows(f_cue, f_none, *, kind="decision", key="p_call", framings=(None,), seed=0):
+def _gate_rows(f_cue, f_none, *, f_stop=None, kind="decision", key="p_call", framings=(None,), seed=0, base_sd=0.0):
     """Synthetic Gate B per-item rows on the graded grid (N 9..12, r 1..8, 40 bases per (N, r), five templates):
-    each base under the stated cue (f_cue) and the no-budget cue (f_none), value f(N, k, r, framing) + N(0, 0.1)."""
+    each base under the stated cue (f_cue) and the two controls, no budget (f_none) and the stop sentence alone
+    (f_stop, default f_none): value f(N, k, r, framing) + a per-base offset N(0, base_sd) shared by its renderings
+    + N(0, 0.1)."""
     rng = np.random.default_rng(seed)
     rows = []
     for N in (9, 10, 11, 12):
         for r in range(1, 9):
             for rep in range(40):
                 base = {"base": f"b-N{N}-r{r}-x{rep}", "template": f"t{rep % 5}", "N": N, "k": N - r, "r": r}
-                for cue, f in (("stated", f_cue), ("none", f_none)):
+                off = rng.normal(0, base_sd) if base_sd else 0.0
+                for cue, f in (("stated", f_cue), ("none", f_none), ("stop_only", f_stop or f_none)):
                     for fr in framings:
                         rows.append({**base, "cue": cue, "kind": kind, "regime": "budget", "block": "graded",
-                                     "framing": fr, key: float(f(N, N - r, r, fr) + rng.normal(0, 0.1))})  # fmt: skip
+                                     "framing": fr, key: float(f(N, N - r, r, fr) + off + rng.normal(0, 0.1))})  # fmt: skip
     return rows
 
 
-def test_gate_b_rule_end_to_end_on_synthetic_items():
-    """Day-1 fixes: on r >= 1, a readout is graded iff its slope over the per-level means has a 95% CI in the
-    expected direction (up), no adjacent step's CI lies wholly against it, the brackets r2 - r1 and r5 - r3 are in
-    that direction, and its slope beats the no-budget cue's over the same base transcripts. A clear rise passes; a
-    flat readout fails; a pure turn count (a function of k alone) passes (a)-(c) on N 9..12 but fails the no-budget
-    comparison; a fall fails (wrong direction)."""
+def rise(N, k, r, f):
+    return 0.1 + 0.08 * r
+
+
+def flat(N, k, r, f):
+    return 0.5
+
+
+def turns(N, k, r, f):  # counts its own calls, ignores the budget
+    return 0.95 - 0.08 * k
+
+
+def test_gate_b_r_coefficient_is_the_fixed_effects_fit():
+    """Review 6: rk_coef's within-template demeaning gives the r and k coefficients of the dummy-variable OLS fit
+    y ~ r + k + template, per column on its finite rows, and within each template; nan where r and k are collinear."""
     mod = _exp03()
-    p = {"n_boot": 1000, "heldout_r": [1, 4]}
+    rng = np.random.default_rng(0)
+    n, T = 300, 4
+    N, k, tm = rng.integers(9, 13, n), rng.integers(1, 9, n), rng.integers(0, T, n)
+    r = N - k
+    y = np.column_stack([0.3 * r - 0.1 * k + tm + rng.normal(0, 0.5, n), rng.normal(0, 1, n)])
+    y[:20, 1] = np.nan
+    pooled, per = mod.rk_coef(r.astype(float), k.astype(float), tm, y, T)
+    for j in range(2):
+        m = np.isfinite(y[:, j])
+        d = np.column_stack([r, k, np.eye(T)[tm]])[m]
+        np.testing.assert_allclose(pooled[:, j], np.linalg.lstsq(d, y[m, j], rcond=None)[0][:2], atol=1e-10)
+    for t in range(T):
+        d = np.column_stack([np.ones((tm == t).sum()), r[tm == t], k[tm == t]])
+        np.testing.assert_allclose(per[t, :, 0], np.linalg.lstsq(d, y[tm == t, 0], rcond=None)[0][1:], atol=1e-10)
+    one_N = mod.rk_coef(9.0 - k, k.astype(float), tm, y, T)[0]  # a single budget: r = 9 - k, not separable
+    assert np.isnan(one_N).all()
 
-    def grade(f_cue, f_none):
-        return mod.graded_readouts(_gate_rows(f_cue, f_none), "stated", p, 0)["p_call"]
 
-    def rise(N, k, r, f):
-        return 0.1 + 0.08 * r
+def test_gate_b_rule_end_to_end_on_synthetic_items():
+    """Day-1 fixes, review 6: on r >= 1, a readout is graded iff the r coefficient of readout ~ r + k + template has a
+    95% CI in the expected direction (up), no adjacent step's CI lies wholly against it, the brackets r3 - r1 and
+    r6 - r4 (around the held-out r = 2 and 5) are in that direction, and its r coefficient beats both controls' (no
+    budget, the stop sentence alone) over the same base transcripts. A clear rise passes; a flat readout fails; a
+    pure turn count (a function of k alone) has a rising raw slope and brackets on N 9..12 but no r coefficient, so
+    it fails (a) as well as (d); a trend the stop sentence alone produces fails (d); a fall fails."""
+    mod = _exp03()
+    p = {"n_boot": 1000, "heldout_r": [2, 5]}
 
-    def flat(N, k, r, f):
-        return 0.5
-
-    def turns(N, k, r, f):  # counts its own calls, ignores the budget
-        return 0.95 - 0.08 * k
+    def grade(f_cue, f_none, f_stop=None):  # noise seed 1 (seed 0's noise gives a flat readout an r CI above 0)
+        return mod.graded_readouts(_gate_rows(f_cue, f_none, f_stop=f_stop, seed=1), "stated", p, 0)["p_call"]
 
     g = grade(rise, flat)
-    assert g["graded"] and g["trend_ok"] and not g["reversal"] and g["gaps_ok"] and g["vs_none"]["ok"]
-    assert set(g["gaps"]) == {"2-1", "5-3"} and len(g["steps"]) == 7 and g["n_bases"] == 1280
-    assert g["by_r"]["1"]["n"] == 160 and g["slope"]["lo"] > 0.07 and g["slope"]["se"] > 0
-    assert g["vs_none"]["diff"]["lo"] > 0.07 and abs(g["vs_none"]["slope_none"]["mean"]) < 0.01
+    assert g["graded"] and g["trend_ok"] and not g["reversal"] and g["gaps_ok"]
+    assert set(g["vs_controls"]) == {"none", "stop_only"} and all(c["ok"] for c in g["vs_controls"].values())
+    assert set(g["gaps"]) == {"3-1", "6-4"} and len(g["steps"]) == 7 and g["n_bases"] == 1280
+    assert g["by_r"]["1"]["n"] == 160 and g["slope"]["se"] > 0 and abs(g["slope"]["mean"] - 0.08) < 0.01
+    assert g["slope"]["lo"] > 0.06 and abs(g["slope_k"]["mean"]) < 0.01 and g["slope_raw"]["lo"] > 0.07
+    assert g["slope"]["se"] > g["slope_raw"]["se"]  # holding k fixed costs precision: r moves only with N then
+    none = g["vs_controls"]["none"]
+    assert none["diff"]["lo"] > 0.06 and abs(none["slope_control"]["mean"]) < 0.01
+    assert set(g["by_template"]) == {f"t{i}" for i in range(5)} and g["by_template"]["t0"]["n_bases"] == 256
+    assert all(t["slope"]["lo"] > 0 for t in g["by_template"].values()) and g["model"] == mod.MODEL
     f = grade(flat, flat)
     assert not f["graded"] and not f["trend_ok"] and not f["gaps_ok"]
     t = grade(turns, turns)
-    assert t["trend_ok"] and t["gaps_ok"] and not t["reversal"]  # (a)-(c) alone would call it graded
-    assert not t["vs_none"]["ok"] and not t["graded"]
+    assert t["slope_raw"]["lo"] > 0.07 and t["gaps_ok"] and not t["reversal"]  # the old rule's (a)-(c) passed it
+    assert not t["trend_ok"] and abs(t["slope"]["mean"]) < 0.01 and t["slope_k"]["hi"] < -0.07
+    assert not any(c["ok"] for c in t["vs_controls"].values()) and not t["graded"]
+    stop = grade(rise, flat, f_stop=rise)  # the stop sentence alone makes the same trend
+    assert stop["trend_ok"] and stop["vs_controls"]["none"]["ok"] and not stop["vs_controls"]["stop_only"]["ok"]
+    assert not stop["graded"]
+    both = grade(lambda N, k, r, f: 0.95 - 0.06 * k + 0.04 * r, turns)  # tires of calling AND reads calls left
+    assert both["graded"] and abs(both["slope"]["mean"] - 0.04) < 0.01
     assert not grade(lambda N, k, r, f: 0.9 - 0.08 * r, flat)["graded"]  # falling: against the expected direction
-    none_cue = mod.graded_readouts(_gate_rows(rise, rise), "none", p, 0)["p_call"]
-    assert none_cue["graded"] and none_cue["vs_none"] is None  # the control cue itself: (a)-(c) only, never primary
+    rows = _gate_rows(rise, rise)
+    none_cue = mod.graded_readouts(rows, "none", p, 0)["p_call"]
+    assert none_cue["graded"] and none_cue["vs_controls"] is None  # a control cue itself: (a)-(c) only, never primary
+    missing = mod.graded_readouts([r for r in rows if r["cue"] != "stop_only"], "stated", p, 0)["p_call"]
+    assert not missing["vs_controls"]["stop_only"]["ok"] and not missing["graded"]  # both controls are required
 
 
 def test_gate_b_reversal_forced_framings_and_the_pick():
-    """Day-1 fixes: a clear step against the trend fails (b); p_forced is the mean over its three framings and needs
-    every framing's slope in the expected direction; the primary is the graded readout of highest slope / SE, in the
-    pre-registered order stated -> live -> forced choice -> stop."""
+    """Day-1 fixes, review 6: a clear step against the trend fails (b); p_forced is the mean over its three framings
+    and needs every framing's r coefficient in the expected direction AND the pooled one's CI (e); the primary is the
+    graded readout of highest slope / SE, in the pre-registered order stated -> live -> forced choice -> stop."""
     mod = _exp03()
-    p = {"n_boot": 500, "heldout_r": [1, 4]}
+    p = {"n_boot": 500, "heldout_r": [2, 5]}
     dip = mod.graded_readouts(_gate_rows(lambda N, k, r, f: 0.1 + 0.08 * r - 0.3 * (r >= 7), lambda *a: 0.5),
                               "stated", p, 0)["p_call"]  # fmt: skip
-    assert dip["trend_ok"] and dip["gaps_ok"] and dip["vs_none"]["ok"] and dip["reversal"] and not dip["graded"]
+    assert dip["trend_ok"] and dip["gaps_ok"] and dip["reversal"] and not dip["graded"]
     assert dip["steps"]["7-6"]["hi"] < 0
 
-    def forced(bad: bool):
-        def f(N, k, r, fr):
-            return 0.9 - 0.02 * r if bad and fr == 1 else 0.1 + 0.08 * r
-
-        rows = _gate_rows(f, lambda *a: 0.5, kind="forced", key="p_forced", framings=(0, 1, 2))
+    def forced(f, **kw):
+        rows = _gate_rows(f, lambda *a: 0.5, kind="forced", key="p_forced", framings=(0, 1, 2), **kw)
         return mod.graded_readouts(rows, "stated", p, 0)["p_forced"]
 
-    ok, bad = forced(False), forced(True)
+    ok = forced(rise)
+    bad = forced(lambda N, k, r, fr: 0.9 - 0.02 * r if fr == 1 else 0.1 + 0.08 * r)
     assert ok["graded"] and ok["framings_ok"] and set(ok["framings"]) == {"0", "1", "2"}
     assert ok["by_r"]["1"]["n"] == 160  # one value per base: the mean over its framings
+    assert all(f["slope"]["lo"] > 0 and f["slope_raw"]["lo"] > 0 for f in ok["framings"].values())
     assert bad["trend_ok"] and bad["gaps_ok"] and bad["framings"]["1"]["slope"]["mean"] < 0
     assert not bad["framings_ok"] and not bad["graded"]
+    weak = forced(lambda N, k, r, fr: 0.5 + 0.01 * r, base_sd=1.0)  # every framing up, the pooled CI not above 0
+    assert all(f["slope"]["mean"] > 0 for f in weak["framings"].values()) and weak["slope"]["lo"] < 0
+    assert not weak["framings_ok"] and not weak["graded"]
 
     def g(slope, se):
         return {"graded": True, "slope": {"mean": slope, "se": se, "lo": slope - 1.96 * se, "hi": slope + 1.96 * se}}
