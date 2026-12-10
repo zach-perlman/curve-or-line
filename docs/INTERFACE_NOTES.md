@@ -1623,3 +1623,132 @@ in place, as in the day-1 fixes). Letters (a)-(e) are exp03's.
   model loaded: ~+40-60 GPU-min per model (Qwen ~2.0-2.95 GPU-h, Gemma ~2.1-3.15), ~+1.3-2.0 GPU-h on day 1. That is
   about 1.5x, not 2x, so per_cell stays 40. Gate B's bootstrap CPU: ~0.7 ms per draw (regression + per-template fits),
   ~7 s per readout at 10,000 draws, a few minutes per run.
+
+## [review 7: method] (10 Dec 2026)
+
+Seven method changes approved by Zach on 10 Dec 2026, before any steering run. Numbers below are CPU simulations
+(fixed seeds, stated) or estimates, not run results.
+
+- 10 Dec 2026, line direction (steer.fit direction, DIRECTIONS, _directions; pipeline params.direction, default
+  "slope"). The old u (mean of the centroids above the median level minus those below) never used a middle level (4
+  of the training levels {1, 3, 4, 6, 7}) and weighed near and far levels alike. Now u ∝ sum_l w_l (l - lbar_w)
+  (mu_l - mubar_w), the least-squares slope of the centroids on the level value, with w_l = rows per level. Choice:
+  row counts, not equal weights, because then u is exactly the row-level least-squares slope of the activations on
+  the level (the efficient estimate when rows are equally noisy), and for balanced twins the counts are equal anyway.
+  For two levels it is the difference of means, whatever the counts (test). "median_dom" keeps the old rule; the fit
+  records the cosine between the two (Fit.info cos_slope_median_dom, exp12 summary fit, exp13 gate note). Steps are
+  still the centroids' projections on u, PCHIP between them. Tests: test_steer.py::
+  test_slope_direction_is_the_difference_of_means_for_two_levels,
+  ::test_slope_is_the_row_least_squares_slope_and_uses_the_middle_level.
+- 10 Dec 2026, cross-fitted curve (steer._crossfit_knots, CURVE_FITS, Fit.knots, knots_of; params.curve_fit, default
+  "crossfit"; "insample" keeps the old knots). The in-sample knots are the centroids' coordinates in the basis chosen
+  on those same centroids, so they keep the noise that basis was chosen to capture. Now the training rows split into
+  two halves by cluster (pipeline.base_units: meta.base where every item has one, else the item;
+  geometry._draw_halves: clusters nested in levels split within each level, twinned bases split whole; every level
+  in both halves). Each half chooses its own off-line basis (its number of PCs by the noise rule on that half,
+  geometry.offline_rank with the half's clusters, clipped to 1..k-1 as span_k clips: at least one), and the other
+  half's centred centroids are projected on it; the knots are the mean of the two projections, read on the
+  full-data basis (the span the edits use, k frozen by the pick as before; the u-coordinate stays full-sample).
+  Construction chosen over "coordinates averaged after aligning signs": projecting on each half's span (a projector)
+  makes the halves' signs, order and even their number of PCs irrelevant, and equals the sign-aligned average when
+  the half bases match the full one. Noise in a half's centroids is independent of the basis it is projected on, so
+  it adds variance, not excursion. A level with fewer than two clusters cannot be in both halves: in-sample knots,
+  noted (Fit.info curve "insample (fallback)"). Fit.info records both excursions (RMS over levels of the off-line
+  coordinates' norm), the halves' k, n_above and clusters. Simulation (test, d = 200, 40 rows per level, 7 collinear
+  levels, 2 seeds): in-sample excursion 8.3-8.4 centroid-noise SDs at every noise level (sigma 1 to 1/8), cross-fit
+  0.6-1.2, falling toward 0 with the noise; a planted arc's knots are kept within noise. analysis.loo_curve refits
+  with the run's rules (fit_kw; halves by its clusters). Tests: test_steer.py::
+  test_crossfitted_knots_shrink_with_the_noise_where_in_sample_knots_stay_inflated,
+  ::test_crossfitted_knots_keep_a_real_bend_and_fall_back_without_two_clusters_per_level,
+  ::test_arm_geometry (the in-sample flag); test_metric.py::test_leave_one_level_out_rewards_a_real_curve_not_noise.
+- 10 Dec 2026, twins for fitting (tasks/twins.harvest_twins; lists params instructed_cut; pipeline params
+  twin_levels, task_items(twin_levels=...), check_split_by_base, base_units, spans_levels, _eval_rows / _by_unit,
+  fit_mask_without, fit_kw, fe_groups, fit_adjust, FIT_FE, FIT_NUISANCE, true_centroids, twin_values(h); steer
+  adjusted_centroids; exp10 summary twins; budget / lists exp10 specs; exp11 budget specs).
+  - Harvest: every item with a twin is rendered at every harvest level (its own level too, through the same code
+    path), only the stated quantity rewritten; those rows are fitted (meta.twinned, twin_of = the base item).
+    Budget: 200 bases built at r = 8 (N_main 9..12 with r_range [8, 8]: Gate B's r = 8 cells, k = N - 8 = 1..4 calls
+    made, 40 chains + 10 multi-hop trails per k), each at r = 0..8 with N' = k + r (1,800 rows as before; p_forced
+    5,400; per_level null). Lists: each instructed list cut once at items left 6 (e = K - 6 = 1..6) and asked for
+    K' = e + left at 0..6; exhaustion lists have no twin and keep their cuts at every level (un-twinned). Smoke specs
+    keep whole twins (per_level null). Held-out, extrapolation and r = 0 rows come from the same bases (r = 0 stays
+    descriptive).
+  - Caveat for Zach: within a twinned budget base N and r move together (N = k + r), so the fitted direction is
+    "calls left at fixed k", which is also "budget stated at fixed k": the twins cannot tell N from r, while the
+    turn-counter confound (k moving with r) is gone by design. N now spans 1..12 (Gate B read N 9..12 at r 1..8, so
+    the low-N renderings are outside Gate B's grid). The guard harvests (digit-free, no-budget) keep the old (N, k)
+    grid and no longer share base transcripts with the main harvest (OPEN: twin the word form?).
+  - Centroids: base fixed effects (steer.adjusted_centroids, fit groups): X ~ level + group + spline(nuisance) after
+    demeaning within groups, location = the level centroid of a row with the average group effect. For balanced
+    twins exactly the plain means (test); an unbalanced base mix no longer bends them. Groups that leave a level
+    contrast unidentified (every group at one level: tiny or smoke data) raise steer.Unidentified; the fit then uses
+    the plain means and says so (Fit.info adjusted.fallback), as true_centroids does. params.fit_fe "task"
+    (FIT_FE): "meta.base" for budget and lists (twinned rows grouped by base; un-twinned rows, e.g. exhaustion lists,
+    share one pooled group, since a base effect there would be collinear with their items-so-far); confidence
+    ["meta.source"], refusal ["meta.source", "meta.category"]: stratum fixed effects (the template is one record per
+    item there, so a template effect would remove every row). params.fit_nuisance "task" (FIT_NUISANCE): budget ["k"],
+    lists ["e"], regressed out jointly; constant within a twinned base, they act on un-twinned rows only. The oracle,
+    oracle_shift and patch-test targets use the same adjustment (true_centroids). exp11's budget nuisance is now
+    [len_approx, k]; lists already had e; exp11 drops a nuisance a guard lacks (k is the turn counter's level).
+  - Split and evaluation by base: a harvest whose bases span levels must split dev / test by base (dev_by
+    meta.base; build_harvest refuses otherwise); the budget specs (and their guards) now do. Evaluation rows are
+    whole bases (_eval_rows: bases in seeded order up to about n rows), and the fit leaves every evaluated base out
+    (fit_mask_without, leakage-checked): the pick steers whole bases from at most half the dev bases and fits on the
+    others; the confirm fits on every training row of a base it does not steer (fit_on "all": dev bases plus
+    unsteered test bases). Consequence for Zach: a confirm sized to every test row fits on the dev bases alone (30%,
+    about 300 of the 1,000 budget training rows); twins make those centroid differences much less noisy, but say if
+    a larger dev share is wanted. Units at one level (confidence, refusal items) keep the old design (an evaluated
+    row is also fitted). Lists' cuts span levels too, so lists are evaluated and fitted by list now.
+  - Twin goals: a twinned harvest already holds every row's twin at every level, so twin_values reads the harvested
+    readout (summary twins.from_harvest) instead of a whole-prompt forward.
+  - Tests: test_twins.py::test_harvest_twins_put_every_budget_base_at_every_level_with_only_the_budget_rewritten,
+    ::test_harvest_twins_render_an_instructed_list_prefix_at_every_level_and_keep_exhaustion_lists; test_steer.py::
+    test_base_fixed_effects_equal_the_plain_means_for_balanced_twins_and_fix_an_unbalanced_mix,
+    ::test_nuisance_is_regressed_out_of_the_fit_where_rows_are_not_twinned; test_pipeline.py::
+    test_twinned_harvest_splits_samples_and_fits_by_base,
+    ::test_twins_of_a_twinned_harvest_are_read_off_its_rows_and_the_oracle_is_adjusted,
+    ::test_budget_harvest_spec_twins_every_base_at_every_r (replaces the 4 Dec same-N-mix check); test_exp_wire_b.py
+    budget chain (twins, fit record, from_harvest, affine_norm, magnitude) and the Gate B p_forced harvest.
+- 10 Dec 2026, massive activations (day1_checks.massive_activations, MASSIVE; steer.fit whitener, _offline_dirs;
+  pipeline params.pc_space, whitener_of, span_k(whitener)). Day-1 check (e): per candidate layer, at the read token,
+  the top-10 dimensions by mean |value| against the median |value| ("massive" at >= 100x) and the number of spike
+  eigenvalues spike_whitener finds on the neutral reference reads. pc_space "spike_whitened" (default "raw"): the
+  curve's off-line PCs (full data and both cross-fit halves) are chosen in the spike-whitened space (the whitener of
+  the layer's neutral reads, every position), mapped back by the inverse whitener to the raw displacements they
+  stand for and re-orthonormalised against u; the pick's noise rule runs in the same space. Edits stay raw. Rule
+  (RUNBOOK): switch to spike_whitened if day 1 finds spikes at the read token. Tests: test_steer.py::
+  test_spike_whitened_pc_space_finds_the_bend_a_massive_dimension_hides; test_day1_checks.py::
+  test_massive_activations_flag_a_dimension_hundreds_of_times_the_median.
+- 10 Dec 2026, affine_norm (steer.norm_fn, norm_at, Fit.norms / norm_mean; pipeline.extra_arms, params.affine_norm
+  default true, exp01 false; analysis EXTRA_ARMS, COMPARISONS affine_norm_vs_curve, MAGNITUDE, magnitude,
+  label_discreteness; exp13 summary magnitude). affine's edit at lambda, then each row's norm moved a fraction lambda
+  of the way to ||h|| n(target) / n(source): n = PCHIP over the training levels' mean row norms (the end secant
+  beyond them, as the steps), the source the row's own level, the population mean norm for rows without one (neutral,
+  QA). Descriptive, KL-matched like every arm. Beside the primary pair, pooled and per level, at every budget:
+  affine_norm vs curve under the same decision; equivalent (TOST within the margin) -> "curve's gain is magnitude"
+  (added to a "curve better" label), the curve better again -> "the curve beats the norm-matched line", else
+  "unresolved". It never changes a verdict. Choice: "matches" read as equivalence, so the magnitude reading needs
+  positive evidence. Tests: test_steer.py::test_affine_norm_hits_a_level_coded_only_by_the_norm (the level coded
+  only by the row norm: affine_norm reaches the target norm exactly, affine stays near the source's);
+  test_pipeline.py::test_a_curve_verdict_says_whether_the_norm_matched_line_matches_it.
+- 10 Dec 2026, review 6 leftovers. (a) The exp13 specs' decision_rule said "two-stage cluster bootstrap" and "the
+  wider of" the bootstrap and t intervals: now clusters only and the union (the code since review 6 / review 5), with
+  a dated deviation. (b) A7 (analysis.sampled_override): an uncalibrated proxy hands the primary pair to the sampled
+  rates under the headline metric: the population bias |mean(sampled) - measured rate| by the cluster bootstrap of
+  that statistic for the bias rungs (confidence, refusal), the per-row error otherwise (twin rungs have no sampled
+  twins and no first-token proxy); sampled_verdict reports each arm's per-level bias. Test: test_pipeline.py::
+  test_the_sampled_check_decides_by_the_headline_metric. (c) The prompting arm's collateral KL is nan on QA rows (its
+  rewrite has no QA prompt: swap_kl), so its collateral KL, the collateral axis's anchor, averages the task and
+  neutral sets only, while the steering arms average all three (analysis.collateral_axis docstring; unchanged).
+  (d) Defaults changed without spec edits (review 6's metric, misaimed arm and collateral axis; review 7's fit rules,
+  base-wise evaluation and affine_norm; exp13's axes and gates) are now dated deviations on every exp12 pick /
+  confirm and exp13 spec, and a DECISIONS.md line.
+- GPU time (ESTIMATES, not measured; RUNBOOK "Time and cost"): twins keep the rows (1,800 per budget harvest, about
+  the same for lists) and shorten the budget prompts (padding targets follow the group's longest transcript, now at
+  k = 4, not 12); twin goals read off the harvest save the ~900 confirm and ~800 pick twin forwards (about -2 to -5
+  GPU-min per budget confirm, -2 to -4 per pick). affine_norm is one more lambda arm (about +10% of a confirm's
+  lambda-arm conditions): +2-5 GPU-min per budget confirm, +1-3 per lists / confidence / refusal confirm. Cross-fit,
+  fixed effects and the slope are CPU inside the jobs: ~0.2-0.7 s per fit at d = 5120 and 800 rows (measured on the
+  VPS), under a minute per pick, ~1-2 min of loo_curve refits per confirm. Net per model about -5 to +10 GPU-min.
+- Not done / OPEN for Zach: the guard harvests' grid (above); the larger dev share question (above); pc_space stays
+  "raw" until day 1's check.
