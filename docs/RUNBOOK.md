@@ -520,7 +520,7 @@ d1.level_spread(vals, lv, mg["per_level"])  # (a) sd / X per held-out level
 end = readouts.end_ids(tok, spec)
 conts = passes.replies(model, tok, rs[:32], tokens=16, end=end)  # unsteered greedy replies (ids)
 fit = analysis.fit_arms(acts[np.isin(lv, train)], lv[np.isin(lv, train)], None, k_pca=3)
-fn = steer.arm_fn(fit, "affine", 4.0, 0.5)
+fn = steer.arm_fn(fit, "affine", 4.0, 0.5)  # 4 is a training level on purpose: day 1 never uses held-out centroids
 d1.kl_share(model, tok, rs[:32], conts, lambda i: fn, layer=L)  # (b) share of KL at the readout token
 shifts = d1.centroid_shifts(acts, lv, 4.0)  # mu(4) - mu(q) per row level q
 goal = float(np.mean(vals[lv == 4.0]))

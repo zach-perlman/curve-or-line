@@ -9,8 +9,8 @@ files: quote the file and key, never the number.
 the research report moved to docs/history/ (frozen); SPEC gained "Current state at a glance" and the rules that lived
 only in INTERFACE_NOTES; the RUNBOOK puts the phase-1 path first and has one cost table (estimates, phase-1 subtotal).
 **Ran:** no model runs. CPU: tests/test_docs_consistency.py (new) keeps the budget levels, links and cost sums honest.
-**Open:** the RUNBOOK's day-1-check cells steer and patch toward level 4.0, a training level since review 6 (held out
-are 2 and 5): Zach to say whether they should target 5.0. Confidence alone in phase 1 needs `make run` job by job
+**Open:** the RUNBOOK's day-1-check cells steer and patch toward level 4.0, a training level: kept on purpose, so
+day-1 exploration never uses the held-out levels' centroids (comment added). Confidence alone in phase 1 needs `make run` job by job
 (rung2*.yaml run refusal too; a confidence-only plan would need test_lanes' plan list changed).
 
 ## 2026-12-10 (session 6-10 Dec)
