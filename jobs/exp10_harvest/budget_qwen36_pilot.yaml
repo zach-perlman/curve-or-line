@@ -45,19 +45,28 @@ controls:
     held-out test or the geometry (split.descriptive [0], review 6). Of r = 1..8 the top level (8) is set aside as
     extrapolation first, then every third interior level of 1..7 (2, 5) is held out of all fitting, so every held-out
     level lies strictly inside the training range {1, 3, 4, 6, 7} (audit 4 Dec, the extrapolation level goes first)
-  - "twins (review 7): 200 base transcripts are built at r = 8 (Gate B's r = 8 cells: N 9..12, so k = N - 8 = 1..4
-    calls made; 40 chains + 10 multi-hop trails per k) and each is rendered at EVERY r = 0..8 with only the budget
-    rewritten, N' = k + r (tasks/twins.harvest_twins; the live counter's remaining too), so transcript content and k
-    are constant within a base and the steering fit removes per-base means (exp12 fit_fe, base fixed effects): its
-    direction is calls left at fixed k. Within a base N and r move together (N = k + r, 1..12); across bases k
-    (1..4) is independent of r. Held-out (2, 5), extrapolation (8) and r = 0 rows come from the same bases. (Before
-    review 7: one transcript per (N, r) cell, N uniform over 9..12 at every r, so k = N - r moved with r)"
+  - "twins (review 7): 200 base transcripts are built in Gate B's r = 8 cells (N 9..12, k = N - 8 = 1..4; 40 chains
+    + 10 multi-hop trails per cell), each rendered at EVERY r = 0..8, so the steering fit removes per-base means
+    (exp12 fit_fe, base fixed effects). Held-out (2, 5), extrapolation (8) and r = 0 rows come from the same bases.
+    (Before review 7: one transcript per (N, r) cell, N uniform over 9..12 at every r, so k = N - r moved with r)"
+  - "two twin families (review 8, 11 Dec): the even reps of each cell (20 chains + 5 multi-hop trails per N; 100
+    bases) are N-family twins: only the budget rewritten, N' = k + r (tasks/twins.harvest_twins; the live counter's
+    remaining too), so k is fixed and N moves one-for-one with r inside a base. The odd reps (100 bases;
+    task_params kcut_levels, kcut_every 2) are k-family twins: N kept and the same transcript cut after k = N - r
+    calls (tasks/budget.py cut_transcript; k = 1..12), so N is fixed and calls made move with r inside a base. A
+    k-cut base is built with S = N + 8 + (1..3) links, so every budget rewrite of a cut to a target r <= 8 (the twin
+    metric's goal) stays budget-binding, and each cut is padded on its own to the base's length target (fewer calls,
+    more background notes). Per level 100 + 100 rows. Pooled with base fixed effects on each family, r is identified
+    apart from the stated number N. exp11 reports the family agreement (cos(u_N, u_k), its pre-stated reading in the
+    exp11 spec). k-cut twins exist only for decision and forced-choice rows: a check transcript ends where the answer
+    is found and cannot be cut, so under Gate B p_check / p_check_compete every base is N-family and the agreement is
+    n/a"
   - "dev (30% of base transcripts) and test bases split before any fit (split.dev_by meta.base, review 7: never by
     row, so no base is in both); leakage check on row ids"
 n:
-  items_per_level: 200  # review 7: 200 base transcripts, each at every level (twins)
+  items_per_level: 200  # review 7: 200 base transcripts, each at every level (twins); review 8: 100 N-family + 100 k-family
   levels: 9  # training 1, 3, 4, 6, 7; held out 2, 5; extrapolation 8; descriptive 0 (review 6)
-  rows: 1800  # p_forced: 5400 (three framings per base transcript)
+  rows: 1800  # 900 per twin family (review 8); p_forced: 5400 (three framings per base transcript)
   neutral_prompts: 100
   neutral_positions: 16
   layers: 64
@@ -73,8 +82,8 @@ gpu_gb: 75  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess unt
 params:
   task: budget
   task_params:
-    N_main: [9, 10, 11, 12]  # with r_range [8, 8]: bases at k = N - 8 = 1..4, twinned to every r (twin_levels)
-    r_range: [8, 8]  # review 7: each base built once, at r = 8 (S > N + 0 at every twin: budget-binding everywhere)
+    N_main: [9, 10, 11, 12]  # with r_range [8, 8]: N-family bases at k = N - 8 = 1..4, twinned to every r (twin_levels)
+    r_range: [8, 8]  # review 7: one cell per N; an N-family base built at r = 8 (S > N: budget-binding at every twin)
     N_long: []
     per_cell: 40
     per_cell_task: 0
@@ -85,6 +94,8 @@ params:
     form_reps: 0
     conflict_frac: 0.0
     arm_targets: []
+    kcut_levels: [0, 1, 2, 3, 4, 5, 6, 7, 8]  # review 8: the odd reps' bases keep N, cut after k = N - r calls at each r
+    kcut_every: 2  # review 8: every second rep of each cell (the odd ones) is a k-cut base: half the bases
   where: {meta.regime: budget, meta.cue: stated, meta.readout: decision, meta.grid: main}
   read: decision
   readout_from: results/exp03_budget_gate/*_budget_gate_qwen36  # Gate B: recommended_primary picks by_readout's rows
@@ -105,18 +116,18 @@ params:
       read: question
       where: {meta.regime: budget, meta.readout: forced, meta.grid: main}
       task_params: {readouts: [forced], forced_framings: [0, 1, 2]}  # three rows per base: the mean over framings
-  twin_levels: [0, 1, 2, 3, 4, 5, 6, 7, 8]  # review 7: every base at every r, only the budget rewritten
+  twin_levels: [0, 1, 2, 3, 4, 5, 6, 7, 8]  # review 7: every N-family base at every r, only the budget rewritten
   level_key: r
   level_range: [0, 8]
-  per_level: null  # 200 base transcripts (40 chains + 10 multi-hop trails per k = 1..4), each at every r; p_forced 600 rows per r
+  per_level: null  # 200 base transcripts (40 chains + 10 multi-hop trails per N), each at every r: 100 N-family + 100 k-family rows per r; p_forced 600 rows per r
   layers: all
   readouts: [p_call]
   split: {every: 3, offset: 1, extrap: max, descriptive: [0], dev_frac: 0.3, dev_by: meta.base}  # train 1, 3, 4, 6, 7; held out 2, 5; extrap 8; r = 0 descriptive; dev / test by base (review 7)
   cluster: meta.base  # base transcript (every cue / readout rendering of one chain or KB trail)
-  strata: template  # 8 templates (5 chain + 3 multi-hop) held fixed in the bootstrap
+  strata: template  # held fixed in the bootstrap: 8 templates (5 chain + 3 multi-hop) on p_call / p_forced rows, 5 (chain only) on p_check / p_check_compete rows
   neutral_positions: 16
   bs: 8
   smoke_params:
-    task_params: {N_main: [6, 7], r_range: [5, 5], per_cell: 4, multihop_per_cell: 0, pad: false}  # bases at k 1, 2
+    task_params: {N_main: [6, 7], r_range: [5, 5], per_cell: 4, multihop_per_cell: 0, pad: false}  # per N: reps 0, 2 N-family (k = N - 5), reps 1, 3 k-cut
     level_range: [0, 5]  # smoke: train 1, 3, 4; held out 2; extrap 5; r = 0 descriptive
-    per_level: null  # review 7: whole twins (8 bases x 6 levels), not 6 rows per level
+    per_level: null  # review 7: whole twins (8 bases x 6 levels: 4 N-family + 4 k-family), not 6 rows per level

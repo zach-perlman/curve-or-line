@@ -23,13 +23,27 @@ decision_rule: >-
   "line" iff its verdict is "line", else "unresolved" / "no structure". The full sweep (700 draws) is exploratory;
   Benjamini-Hochberg at FDR 0.1 over its layers names the exploratory discoveries (sweep_bh). A curve the
   no-budget turn count also shows (turn_counter.flag) is reported as a possible turn counter, not as calls left.
+  Family agreement (review 8, 11 Dec; descriptive, pre-stated; summary.json and candidates.json family_agreement,
+  pipeline.family_agreement): at each candidate layer, u_N and u_k are the slope directions of the N-family (budget
+  rewritten at fixed calls made) and the k-family (transcript cut at a fixed budget) alone, base fixed effects, on
+  training-level rows of dev and test bases. Reported: the raw cosine and the noise-corrected cosine (the mean
+  directions' dot product over the product of their norms with each norm's noise, estimated from the spread of the
+  per-base directions, removed), each with a 95% percentile interval from 1000 resamples of bases within each
+  family, and each family's signal share. Reading: the corrected cosine's lower bound >= 0.5 -> "calls-left
+  direction"; otherwise -> "stated number and calls made coded separately", and then the budget rung's write-up
+  says the direction may track the stated number (likewise when the harvest has no k-cut twins: Gate B's check
+  readouts). Threshold 0.5: with a shared part and family-specific parts of equal size, the cosine is the shared
+  part's share of each direction's squared norm, so the bound asks for a majority-shared direction. Corrected, not
+  raw: noise shrinks the raw cosine of one shared direction toward 0 in thousands of dimensions (a CPU simulation
+  in DECISIONS.md), so a raw rule would read "separately" whatever the model does. The pick reports it at its
+  chosen layer (chosen_layer.json family_agreement).
 controls:
   - "line-null and linear-score null for kappa, 1000 draws at the candidates; spike whitener on neutral prompts only"
   - "kappa without each end level (line + hinge rival)"
   - "number-token control: the digit-free forms (word, set) analysed at these layers"
   - "turn counter (C5): the no-budget harvest (same transcripts, no budget; level = calls made k) at these layers; flag if the same curve appears"
   - "organisation test additive f(N) + g(k) vs one-hot(N - k)"
-  - "nuisance removed inside the analysis (geometry.analyse nuisance = len_approx and, review 7, calls made k: a spline fitted jointly with the level means, its estimation error carried into the noise; in the twinned harvest both are constant within a base and independent of r)"
+  - "nuisance removed inside the analysis (geometry.analyse nuisance = len_approx: a spline fitted jointly with the level means, its estimation error carried into the noise). len_approx is nearly, not exactly, constant within a base and independent of r: within an N-family base it moves by at most 1 approximate token (a two-digit budget N' >= 10 adds a digit: 75 of the 100 N-family bases at seed 0; the review-7 harvest had 150 of 200), within a k-family base by up to about a sentence of background notes (each cut padded to the base's length target in whole sentences; len_approx counts each call's JSON and a calibrated overhead, budget.prompt_length, yet the real token length keeps a model-specific within-base trend, on CPU about 15 tokens per level at most on average over bases (single bases up to about 20): exp10 summary twins.families.k.len_tokens_slope). Review 8: calls made k is no longer a nuisance (review 7 added it): inside a k-cut base k = N - r moves with the level, so a spline in k would leave r only its variation at fixed k, the stated number's"
 n:
   n_null_sweep: 700  # review 6: >= 700 null draws, so the sweep's 95th percentile is stable
   n_null: 1000
@@ -54,7 +68,7 @@ params:
   n_candidates: 6
   bh_q: 0.1  # PROPOSED: FDR of the exploratory sweep
   organisation: {"additive": ["N", "k"]}
-  nuisance: ["len_approx", "k"]  # review 7: calls made k too
+  nuisance: ["len_approx"]  # review 8: calls made k dropped (review 7 had it): k = N - r inside a k-cut base
   number_control: "results/exp10_harvest/*_harvest_budget_digitfree_qwen36_pilot"
   turn_counter: "results/exp10_harvest/*_harvest_budget_nobudget_qwen36_pilot"
   readout_from: "results/exp03_budget_gate/*_budget_gate_qwen36"  # Gate B: the harvest must have been made under the same choice (checked; runs on 'none')
