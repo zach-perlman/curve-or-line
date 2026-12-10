@@ -19,7 +19,10 @@ spec's own rows (decision, p_call) as the "represented but ignored" study.
 params.twin_levels (review 7, budget and lists): every filtered item with a twin is rendered at each of those levels
 (tasks/twins.harvest_twins: one base transcript or list prefix at every level, only the stated budget or list length
 rewritten; items without a twin stay as they are); split.dev_by must then be meta.base (pipeline.check_split_by_base);
-summary.json twins counts the bases and the twinned rows per level.
+summary.json twins counts the bases and the twinned rows per level. Review 8 (budget, task_params.kcut_levels): the
+k-cut bases (N kept, the transcript cut after k = N - r calls; tasks/budget.py) come out of the build already twinned;
+summary.json twins.families counts bases and rows per level of each twin family (N: budget rewritten, k: cut) and
+the within-base slope of the real prompt length on the level (len_tokens_slope, descriptive).
 
 Marker reads (linepos, abc) whose token runs past the read character are dropped (prompts.make_rows) and counted
 per item and in total: summary.json and harvest.json dropped_reads.
@@ -42,6 +45,7 @@ import numpy as np
 
 from curveline import analysis, io, models, pipeline, plotting
 from curveline.run import JobSpec, get_logger
+from curveline.tasks import twins
 
 
 def task_params(p: dict) -> dict:
@@ -69,14 +73,35 @@ def label_mass(v: np.ndarray) -> dict:
             "n": len(f)}  # fmt: skip
 
 
+def len_slopes(units: np.ndarray, levels: np.ndarray, n_tokens: np.ndarray) -> dict:
+    """Review 8: per unit (base) with two or more levels, the least-squares slope of its rows' prompt length in real
+    tokens on the level: {mean, min, max, units} ({units: 0} without such units). Padding holds an approximate length
+    fixed inside a base; this is what the model's own tokenizer makes of it."""
+    s = []
+    for u in dict.fromkeys(units.tolist()):
+        m = units == u
+        if len(set(levels[m].tolist())) > 1:
+            s.append(float(np.polyfit(levels[m], n_tokens[m], 1)[0]))
+    return {"mean": float(np.mean(s)), "min": min(s), "max": max(s), "units": len(s)} if s else {"units": 0}
+
+
 def twin_counts(ctx: pipeline.Ctx, h: pipeline.Harvest) -> dict:
-    """Review 7: twinned rows per level, the bases they come from, and how many bases have a row at every level."""
+    """Review 7: twinned rows per level, the bases they come from, and how many bases have a row at every level;
+    review 8: per twin family (twins.family_of: N / K rewritten, k cut) its bases, rows per level and the within-base
+    slope of the real prompt length on the level (len_slopes, tokens per level; descriptive)."""
     tw = np.array([bool(ctx.items[r.item].meta.get("twinned")) for r in h.rows])
+    fam = np.array([twins.family_of(ctx.items[r.item]) for r in h.rows], object)
     un = pipeline.base_units(ctx, h.rows)
     lv = sorted(set(h.levels.tolist()))
     full = [b for b in set(un[tw].tolist()) if set(h.levels[tw & (un == b)].tolist()) >= set(lv)]
+    n_tok = np.array([len(r.ids) for r in h.rows], float)
+    families = {str(f): {"bases": len(set(un[fam == f].tolist())),
+                         "rows": {f"{x:g}": int(((fam == f) & (h.levels == x)).sum()) for x in lv},
+                         "len_tokens_slope": len_slopes(un[fam == f], h.levels[fam == f], n_tok[fam == f])}
+                for f in sorted({x for x in fam.tolist() if x is not None})}  # fmt: skip
     return {"levels": [float(x) for x in lv], "twinned_rows": {f"{x:g}": int((tw & (h.levels == x)).sum()) for x in lv},
-            "untwinned_rows": int((~tw).sum()), "bases": len(set(un[tw].tolist())), "bases_at_every_level": len(full)}  # fmt: skip
+            "untwinned_rows": int((~tw).sum()), "bases": len(set(un[tw].tolist())), "bases_at_every_level": len(full),
+            "families": families}  # fmt: skip
 
 
 def main(spec: JobSpec, run_dir: Path) -> None:

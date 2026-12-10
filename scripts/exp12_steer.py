@@ -15,7 +15,9 @@ the prompting arm's KL on dev rows, pipeline.dev_anchor; without one SIZE_FALLBA
 size (pipeline.size_confirm) and snap's neighbour per confirm target (pipeline.choose_snap, on dev rows), and (review
 6) each held-out level's advance TOST power (pipeline.power_flags: UNDERPOWERED iff its margin < 2.9 predicted SEs)
 and the prompting arm's rungs (pipeline.resolve_prompt_rungs). -> chosen_layer.json; the human copies the layer into
-the confirm TEMPLATE (params.layer).
+the confirm TEMPLATE (params.layer). Review 8 (budget): chosen_layer.json and summary.json carry exp11's family
+agreement (candidates.json family_agreement: cos(u_N, u_k) and its reading) at the chosen layer, summary.json per
+candidate layer too (pipeline.agreement_at; descriptive, computed by exp11, never by the pick).
 
 confirm (params.pick, params.layer): the harvest, geometry, margins, k, size (params.n_eval null) and snap neighbours
 come from the pick run's chosen_layer.json, never from globs of their own, and params.layer must equal its layer; all
@@ -164,6 +166,9 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
     out.update(sizing=size, snap=snap, size_kl={"value": kl, "how": how, "dev_anchor": anchor}, power=power)
     k = pipeline.curve_k(ctx, h, rule["layer"])
     sampled_mg = pipeline.sampled_margin(ctx, h, spec.sesoi.get("half_gap", 0.5))  # A7's margins, dev rows
+    agree = cand.get("family_agreement")  # review 8 (budget): exp11's cos(u_N, u_k) and its reading
+    agree_at = pipeline.agreement_at(agree, rule["layer"])
+    agree_summary = None if agree is None else {"chosen": agree_at, "per_layer": agree["layers"], "rule": agree["rule"]}
     io.write_json(
         run_dir / "chosen_layer.json",
         {
@@ -187,6 +192,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "snap": snap,  # snap's neighbour per confirm target, chosen on dev rows
             "sampled_margin": sampled_mg,  # first-token proxies: the sampled-unit margins on dev rows (else None)
             "prompt_rungs": rungs,  # natural-variation rungs: the prompting arm's ladder rung per held-out bin
+            "family_agreement": agree_at,  # review 8 (budget): exp11's at this layer, with its pre-stated reading
         },
     )
     io.write_json(run_dir / "pick.json", out)
@@ -231,6 +237,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "prompt_rungs": rungs,
             "harvest": str(hdir),
             "geometry": str(gdir),
+            "family_agreement": agree_summary,  # review 8 (budget): chosen and candidate layers (None: other tasks)
         },
     )
 
