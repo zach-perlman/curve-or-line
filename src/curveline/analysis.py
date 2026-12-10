@@ -1634,7 +1634,45 @@ def combine_dial(dials: dict[str, dict[str, Any]]) -> dict[str, Any]:
     return out
 
 
+def dial_split(full: dict[str, Any], matched: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Review 9 (Zach): the dial's roles by strength. (a) "does one direction set each held-out level?" at full
+    strength (`full`: dial() on arms_at(..., lam=1.0), the same on every damage axis): hits_target and, for budgets,
+    by_family. (b) line vs prompting at the damage matched to prompting, on every axis (`matched`: dial() per axis at
+    the primary budget, primary first), standing where the axes agree. (c) line vs oracle at both strengths
+    (vs_oracle_full at lambda 1, vs_oracle at matched damage). The matched (a) is reported as "matched" (a@matched,
+    combine_dial: per axis, standing where they agree), beside explanation()'s "weak edit at this damage". The answer
+    leads with (a) at lambda 1 and (b) at matched damage."""
+    names = list(matched)
+    m = combine_dial(matched)
+    vp = dict(m.get("vs_prompting") or {})
+    vp["by_axis"] = {ax: (d.get("vs_prompting") or {}).get("answer") for ax, d in matched.items()}
+    if len(set(vp["by_axis"].values())) > 1:
+        vp.update(axis_answer=vp.get("answer"), answer=AXES_DISAGREE)
+    vo = dict(m.get("vs_oracle") or {})
+    vo["by_axis"] = {ax: (d.get("vs_oracle") or {}).get("within_margin") for ax, d in matched.items()}
+    hit = full.get("hits_target") or {"answer": "undetermined", "per_level": {}, "note": full.get("note")}
+    out: dict[str, Any] = {
+        "hits_target": {**hit, "strength": "lambda 1 (full strength, KL unmatched; the same on every axis)"},
+        **({"by_family": full["by_family"]} if "by_family" in full else {}),
+        "vs_prompting": {**vp, "strength": "matched to the prompting arm's damage (the primary budget), every axis"},
+        "vs_oracle_full": {**(full.get("vs_oracle") or {}), "strength": "lambda 1"},
+        "vs_oracle": {**vo, "strength": "matched damage (the primary budget; the primary axis, by_axis beside)"},
+        "matched": {"hits_target": m.get("hits_target") or {}, **({"by_family": m["by_family"]} if "by_family" in m
+                    else {}), "axes": names, "strength": "matched damage (the primary budget), every axis"},
+    }  # fmt: skip
+    out["answer"] = (f"{dial_answer(hit.get('answer', 'undetermined'))} [full strength]; line vs prompting at matched "
+                     f"damage: {vp.get('answer')}")  # fmt: skip
+    return out
+
+
 WEAK_EDIT = ("edit too local", "not steerable", "unreached")
+
+
+def _ceiling(block: dict[str, Any] | None) -> bool:
+    """At every held-out level where the line itself does not hit (dial_hits block), the oracle does not either."""
+    rows = [r for r in (block or {}).get("per_level", {}).values()
+            if "affine" in r and r["affine"].get("answer") != HIT]  # fmt: skip
+    return bool(rows) and all((r.get("oracle") or {}).get("answer") not in (HIT, None) for r in rows)
 
 
 def explanation(
@@ -1644,36 +1682,46 @@ def explanation(
     patch_passed: bool,
     discreteness: str | None,
     dial: dict[str, Any] | None = None,
+    full: dict[str, Any] | None = None,
 ) -> dict:
     """Review 8: the line-vs-curve verdicts (unchanged) recast as the explanation of a miss, read when the dial's (a)
     is not a hit: curvature ("curve better", which already needs the patch test's sufficiency), a switch (no
     in-between target: the level has no behaviour of its own; or the discreteness test reads discrete-like), or a
-    weak edit (WEAK_EDIT); else unexplained. Review 9, with the `dial` (its hits_target): a weak edit at this damage
-    too when, at every held-out level the line does not hit, the oracle (the true target centroid) does not hit
-    either: the budget truncates every edit form there (in the line world at the anchor, rows from the far source
-    levels stay short of level 2, the oracle's too). `entry`: analyse_arms' by_budget entry at the dial's budget. A
-    summary line beside the verdicts: it changes none of them."""
+    weak edit (WEAK_EDIT); else unexplained. `entry`: analyse_arms' by_budget entry at the matched budget. Review 9
+    (dial_split): "reading" explains (a) at lambda 1 from the full-strength verdicts (`full`: by_budget's
+    full_strength entry; `entry` without it), with a weak edit also when, wherever the line does not hit at lambda 1,
+    the full oracle edit does not either; "matched_reading" sits beside (a@matched): the line hits at matched damage
+    too, or "weak edit at this damage" when the oracle misses wherever the line does (the budget truncates every edit
+    form: in the line world at the anchor, rows from the far source levels stay short of level 2, the oracle's too),
+    or the matched verdicts' reading. A summary beside the verdicts: it changes none of them."""
+    disc = f" (discreteness: {discreteness})" if discreteness else ""
+    split = dial is not None and "matched" in dial
+
+    def read(e: dict[str, Any], hit: bool, ceiling: bool, weak: str) -> str:
+        v = (e["comparisons"].get("affine_vs_curve") or {}).get("verdict", "n/a")
+        if hit:
+            return "not needed: the line hits every held-out target"
+        if v in WEAK_EDIT:
+            return f"weak edit: {v}"
+        if ceiling:
+            return weak
+        if v == "curve better":
+            return "curvature: the curve beats the line and its off-line part is sufficient (patch test)"
+        if v == "no in-between target":
+            return "switch-like: no in-between target (the level has no behaviour of its own)"
+        if discreteness == "discrete-like":
+            return "switch-like: the discreteness test reads discrete-like"
+        return f"unexplained: line vs curve reads {v}"
+
+    top = (dial or {}).get("hits_target")
+    hit = top.get("answer") == HITS if split and top else dial_answer.startswith("dial:")
+    ceiling = _ceiling(top)
+    reading = read(full if split and full else entry, hit, ceiling,
+                   "weak edit: where the line does not hit at full strength, the full oracle edit does not either"
+                   if split else "weak edit at this damage: where the line does not hit, the oracle does not either")  # fmt: skip
     c = entry["comparisons"].get("affine_vs_curve") or {}
     v = c.get("verdict", "n/a")
-    disc = f" (discreteness: {discreteness})" if discreteness else ""
-    rows = [r for r in ((dial or {}).get("hits_target") or {}).get("per_level", {}).values()
-            if "affine" in r and r["affine"].get("answer") != HIT]  # levels where the line itself does not hit  # fmt: skip
-    ceiling = bool(rows) and all((r.get("oracle") or {}).get("answer") not in (HIT, None) for r in rows)
-    if dial_answer.startswith("dial:"):
-        reading = "not needed: the line hits every held-out target"
-    elif v in WEAK_EDIT:
-        reading = f"weak edit: {v}"
-    elif ceiling:
-        reading = "weak edit at this damage: where the line does not hit, the oracle does not either (dial (a))"
-    elif v == "curve better":
-        reading = "curvature: the curve beats the line and its off-line part is sufficient (patch test)"
-    elif v == "no in-between target":
-        reading = "switch-like: no in-between target (the level has no behaviour of its own)"
-    elif discreteness == "discrete-like":
-        reading = "switch-like: the discreteness test reads discrete-like"
-    else:
-        reading = f"unexplained: line vs curve reads {v}"
-    return {
+    out: dict[str, Any] = {
         "role": "why the line misses (review 8): the line-vs-curve verdicts, unchanged, read after the dial",
         "reading": reading + disc,
         "line_vs_curve": {"pooled": c.get("label", v),
@@ -1687,6 +1735,16 @@ def explanation(
                       "steerable": (c.get("steerability") or {}).get("steerable"),
                       "oracle_misses_where_the_line_does": ceiling if dial else None},
     }  # fmt: skip
+    if split:
+        mt = (dial or {})["matched"].get("hits_target") or {}
+        mc = _ceiling(mt)
+        out["matched_reading"] = read(entry, mt.get("answer") == HITS, mc, "weak edit at this damage: where the line "
+                                      "does not hit at matched damage, the oracle does not either (a@matched)") + disc  # fmt: skip
+        out["weak_edit"]["oracle_misses_where_the_line_does_matched"] = mc
+        if full:
+            fc = full["comparisons"].get("affine_vs_curve") or {}
+            out["line_vs_curve"]["full_strength"] = fc.get("label", fc.get("verdict"))
+    return out
 
 
 def frontier(res: dict[str, Any], axis: str = "neutral", n_boot: int = 1000, seed: int = 0) -> dict[str, Any]:

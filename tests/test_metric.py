@@ -425,6 +425,42 @@ def test_the_dial_stands_only_where_the_axes_agree_and_the_explanation_reads_the
     assert with_dial(analysis.HIT).startswith("curvature")  # the oracle lands: the curve explains the line's miss
 
 
+def test_the_dial_reads_a_at_full_strength_and_b_c_at_matched_damage():
+    """Review 9 (Zach), the dial's roles by strength (dial_split): (a) at lambda 1 leads; the same line truncated at
+    the matched damage (half way: 2X short of every twin, the oracle too) is reported as (a@matched) with the matched
+    reading "weak edit at this damage"; (b) line vs prompting at matched damage on every axis, standing where the
+    axes agree; (c) at both strengths."""
+    good = {"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0)}
+
+    def part(lam: float, twin: np.ndarray, rng: np.random.Generator) -> np.ndarray:  # lambda 1: on, 0.5: 2X short
+        return twin - (1 - lam) * 4 * X + 0.02 * X * rng.standard_normal(len(twin))
+
+    short = {"affine": part, "curve": part, "oracle": part}
+
+    def at(res: dict, budget: float | None) -> dict:
+        h = analysis.headline(res, "twin", res["table"])
+        m = analysis.arms_at(h, None, lam=1.0) if budget is None else analysis.arms_at(h, budget, "task")
+        return analysis.dial(m, sesoi=X, margins=dict.fromkeys(TARGETS, X), n_boot=400, seed=0)
+
+    res = _with_prompting(_res(good), 2 * X)
+    trunc = _with_prompting(_res(short), 2 * X)
+    d = analysis.dial_split(at(trunc, None), {"collateral": at(trunc, 0.1001), "task": at(trunc, 0.1001)})
+    assert d["hits_target"]["answer"] == analysis.HITS and d["answer"].startswith("dial:")
+    assert "line vs prompting at matched damage" in d["answer"] and d["hits_target"]["strength"].startswith("lambda 1")
+    assert d["matched"]["hits_target"]["answer"] == analysis.MISSES and d["matched"]["axes"] == ["collateral", "task"]
+    assert d["vs_oracle_full"]["within_margin"] and d["vs_oracle"]["by_axis"] == {"collateral": True, "task": True}
+    assert set(d["vs_prompting"]["by_axis"]) == {"collateral", "task"}
+    entry = {"comparisons": {"affine_vs_curve": {"verdict": "line enough"}}, "per_level": {}}
+    e = analysis.explanation(entry, d["answer"], patch_passed=True, discreteness=None, dial=d, full=entry)
+    assert e["reading"].startswith("not needed") and e["matched_reading"].startswith("weak edit at this damage")
+    assert d["vs_prompting"]["answer"] == "steering and prompting equivalent"  # both 2X off at the matched damage
+    mixed = analysis.dial_split(at(trunc, None), {"collateral": at(trunc, 0.1001), "task": at(trunc, 0.2)})
+    assert mixed["vs_prompting"]["by_axis"] == {"collateral": "steering and prompting equivalent",
+                                                "task": "steering beats prompting"}  # fmt: skip
+    assert mixed["vs_prompting"]["answer"] == analysis.AXES_DISAGREE and "axes disagree" in mixed["answer"]
+    assert at(res, 0.2)["hits_target"]["answer"] == analysis.HITS  # the untruncated line hits at matched damage too
+
+
 def _planted(bend: float, seed: int = 0, n: int = 40, levels: int = 6, d: int = 12) -> tuple[np.ndarray, ...]:
     rng = np.random.default_rng(seed)
     u, v = np.eye(d)[0], np.eye(d)[1]

@@ -69,14 +69,18 @@ vs oracle; then the explanation (analysis.explanation): the line-vs-curve verdic
 line misses (curvature, switch, weak edit). "Metric blind" reads snap vs oracle only; misaimed vs affine is reported as
 line aim. No Holm here (above). The exp01 positive-control run is optional.
 
-Review 9 (verdict): dial (a) is a hit test per SOURCE level (analysis.dial_hits): the steered rows come from training
-levels below and above the target, whose signed deviations cancel in one pooled mean (a line at lambda ~0.4 passed),
-so each source level with >= params.dial_min_rows rows gets its own TOST (90% CI inside +-X) and every one must hit; a
-source level whose Bonferroni interval lies outside +-X misses; otherwise undetermined (never a miss). Reported only
-where the pick's in-between test passed; snap and the misaimed line must not hit ("dial blind"); the share of rows
-within +-X of their own goal and the review-8 pooled test beside it. Budgets: per twin family (N, k) and the k-family
-against its k-cut siblings ("sets the stated number, not calls left" when it hits the rewrite twins only). The
-explanation also reads "weak edit at this damage" when the oracle misses wherever the line does. The A7 sampled
+Review 9 (verdict; Zach: roles by strength, analysis.dial_split): (a) is read at FULL STRENGTH (lambda 1, the same
+on every axis), (b) line vs prompting at the damage matched to prompting on every axis, (c) line vs oracle at both; the
+matched (a) is reported as (a@matched) beside the explanation's "weak edit at this damage" (matched_reading); the
+answer and the gate note lead with (a) at lambda 1 and (b). Dial (a) is a hit test per SOURCE level
+(analysis.dial_hits): the steered rows come from training levels below and above the target, whose signed deviations
+cancel in one pooled mean (a line at lambda ~0.4 passed), so each source level with >= params.dial_min_rows rows gets
+its own TOST (90% CI inside +-X) and every one must hit; a source level whose Bonferroni interval lies outside +-X
+misses; otherwise undetermined (never a miss). Reported only where the pick's in-between test passed; snap and the
+misaimed line must not hit ("dial blind"); the share of rows within +-X of their own goal and the review-8 pooled test
+beside it. Budgets: per twin family (N, k) and the k-family against its k-cut siblings ("sets the stated number, not
+calls left" when it hits the rewrite twins only). The explanation reads (a) at lambda 1 from the full-strength
+verdicts and "weak edit at this damage" beside (a@matched) when the oracle misses wherever the line does. The A7 sampled
 verdict applies on the damage axis the check ran on only (sampled_by_axis; the other axis reads "sampled check not
 run"), re-deciding only result verdicts behind every gate. The patch test (exp12) is scored by the headline metric.
 
@@ -213,25 +217,25 @@ def dial_report(
     strict: bool,
     min_rows: int,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Review 8, what the summary leads with: the dial (analysis.dial) at the primary budget on every damage axis that
-    has it, its answers standing only where the axes agree (analysis.combine_dial), and the explanation block
-    (analysis.explanation: the unchanged line-vs-curve verdicts read as why the line misses; review 9: and whether the
-    oracle misses where the line does). Review 9: (a) is a hit test per source level (min_rows rows each), reported
-    only where the pick's in-between test passed, strict in confirmatory runs (a missing check is undetermined), per
-    budget twin family and against the k-cut siblings (by_family). With an uncalibrated or missing first-token proxy
-    check (sampled), the dial still reads the proxy and says so."""
-    dials = {
-        ax: analysis.dial(analysis.arms_at(held, b[budget], ax), sesoi=kw["sesoi"], margins=kw["margins"],
-                          in_between=kw["in_between"], min_rows=min_rows, strict=strict, n_boot=kw["n_boot"],
-                          seed=kw["seed"])
-        for ax, b in budgets_ax.items() if budget in b
-    }  # fmt: skip
-    dial = analysis.combine_dial(dials)
-    dial.update(budget=budget, axes=list(dials))
+    """Review 8, what the summary leads with: the dial and the explanation block (analysis.explanation: the unchanged
+    line-vs-curve verdicts read as why the line misses). Review 9: (a) is a hit test per source level (min_rows rows
+    each), reported only where the pick's in-between test passed, strict in confirmatory runs (a missing check is
+    undetermined), per budget twin family and against the k-cut siblings (by_family). Review 9 (Zach), the roles by
+    strength (analysis.dial_split): (a) at full strength (lambda 1, one dial for every axis); (b) line vs prompting at
+    the primary budget on every damage axis that has it, standing where the axes agree; (c) line vs oracle at both;
+    the matched (a) as dial.matched (a@matched), beside the explanation's matched_reading. With an uncalibrated or
+    missing first-token proxy check (sampled), the dial still reads the proxy and says so."""
+    dkw = {"sesoi": kw["sesoi"], "margins": kw["margins"], "in_between": kw["in_between"], "min_rows": min_rows,
+           "strict": strict, "n_boot": kw["n_boot"], "seed": kw["seed"]}  # fmt: skip
+    full = analysis.dial(analysis.arms_at(held, None, lam=1.0), **dkw)
+    matched = {ax: analysis.dial(analysis.arms_at(held, b[budget], ax), **dkw)
+               for ax, b in budgets_ax.items() if budget in b}  # fmt: skip
+    dial = analysis.dial_split(full, matched)
+    dial.update(budget=budget, axes=list(matched))
     if sampled.get("applied") or sampled.get("missing") or sampled.get("not_run"):
         dial["answer"] += " [read on the first-token proxy, which the sampled check did not calibrate]"
     return dial, analysis.explanation(a["by_budget"][budget], dial["answer"], patch_passed=patch_passed,
-                                      discreteness=disc, dial=dial)  # fmt: skip
+                                      discreteness=disc, dial=dial, full=a["by_budget"].get("full_strength"))  # fmt: skip
 
 
 def _hits_line(block: dict[str, Any]) -> str:
@@ -258,32 +262,40 @@ def _hits_line(block: dict[str, Any]) -> str:
 
 
 def dial_lines(dial: dict[str, Any], expl: dict[str, Any], budget: str) -> list[tuple[str, str]]:
-    """The gate note's first lines (review 8): the dial's three answers, then the explanation's reading; review 9:
-    (a) per source level, and for budgets per twin family and against the k-cut siblings."""
+    """The gate note's first lines (review 8; review 9 split by strength): (a) at lambda 1 and (b) at matched damage
+    lead, then (a) per budget twin family and against the k-cut siblings (lambda 1), (c) at both strengths, (a@matched)
+    beside the matched reading, then the explanation's reading."""
     hit = dial.get("hits_target") or {}
-    vp, vo = dial.get("vs_prompting") or {}, dial.get("vs_oracle") or {}
+    vp, vo, vf = dial.get("vs_prompting") or {}, dial.get("vs_oracle") or {}, dial.get("vs_oracle_full") or {}
     fam = dial.get("by_family") or {}
+    mt = (dial.get("matched") or {}).get("hits_target") or {}
     lines = [
-        (f"DIAL (a): does the line hit each held-out target at {budget}? Per source level, a TOST of the mean signed "
-         "deviation from each row's own goal within +-X; every source level must hit, the unsteered rows miss, snap "
-         "and misaimed not hit; only where the in-between test passed (dial.hits_target)",
+        ("DIAL (a), full strength (lambda 1, every axis): does one direction set each held-out level? Per source "
+         "level, a TOST of the mean signed deviation from each row's own goal within +-X; every source level must hit, "
+         "the unsteered rows miss, snap and misaimed not hit; only where the in-between test passed (dial.hits_target)",
          f"{hit.get('answer', dial.get('note'))}; {_hits_line(hit)}"),
+        (f"DIAL (b): line vs prompting at {budget}, matched damage, every axis (dial.vs_prompting; prompting KL "
+         f"{vp.get('prompting_kl')}; by axis {vp.get('by_axis')})",
+         f"{vp.get('answer')}: {report.fmt(vp) if 'verdict' in vp else ''}"),
     ]  # fmt: skip
     for f, block in fam.items():
         if "hits_target" in block:
-            lines.append((f"DIAL (a), twin family {f} (dial.by_family.{f}; goal: {block.get('goal')})",
+            lines.append((f"DIAL (a), lambda 1, twin family {f} (dial.by_family.{f}; goal: {block.get('goal')})",
                           f"{block['hits_target'].get('answer')}; {_hits_line(block['hits_target'])}"))  # fmt: skip
     if "calls_left" in fam:
-        lines.append(("DIAL (a), calls left or the stated number? the k-family on its rewrite twins vs its k-cut "
-                      "siblings (dial.by_family.calls_left)", str(fam["calls_left"].get("answer"))))  # fmt: skip
+        lines.append(("DIAL (a), lambda 1: calls left or the stated number? the k-family on its rewrite twins vs its "
+                      "k-cut siblings (dial.by_family.calls_left)", str(fam["calls_left"].get("answer"))))  # fmt: skip
     return [
         *lines,
-        (f"DIAL (b): line vs prompting at {budget}, matched damage (dial.vs_prompting; prompting KL "
-         f"{vp.get('prompting_kl')})", f"{vp.get('answer')}: {report.fmt(vp) if 'verdict' in vp else ''}"),
-        (f"DIAL (c): line vs oracle, the headroom left (dial.vs_oracle: {vo.get('diff', 'n/a')}, 90% CI)",
-         f"{report.fmt(vo)}, within the margin: {vo.get('within_margin')}"),
-        ("EXPLANATION, read when the line misses (explanation; the line-vs-curve verdicts below, unchanged)",
-         expl["reading"]),
+        (f"DIAL (c): line vs oracle, the headroom left, at lambda 1 (dial.vs_oracle_full: {vf.get('diff', 'n/a')}, "
+         "90% CI)", f"{report.fmt(vf)}, within the margin: {vf.get('within_margin')}"),
+        (f"DIAL (c): line vs oracle at {budget}, matched damage (dial.vs_oracle; by axis within the margin "
+         f"{vo.get('by_axis')})", f"{report.fmt(vo)}, within the margin: {vo.get('within_margin')}"),
+        (f"DIAL (a@matched): the line at {budget}, matched damage, every axis (dial.matched.hits_target), beside the "
+         "matched reading (explanation.matched_reading)",
+         f"{mt.get('answer')}; {expl.get('matched_reading')}; {_hits_line(mt)}"),
+        ("EXPLANATION, read when (a) at lambda 1 misses (explanation; the line-vs-curve verdicts below, unchanged; "
+         "full strength first)", expl["reading"]),
     ]  # fmt: skip
 
 

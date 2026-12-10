@@ -10,9 +10,10 @@ fit leaves the evaluated bases out. Worlds: "line" (the code is a line), "arc270
 the code runs across u), "indep" (behaviour reads a direction off the level code, so it does not follow the level),
 "nocode" (no level code in the activations; behaviour follows the label by another route).
 
-Each world must read what it is (check): line -> "line enough", and the dial's line hits every held-out target at the
-anchor or the explanation reads "weak edit at this damage" (review 9: the matched damage leaves the far source levels
-short of level 2, the oracle's too); arc270 -> "curve better" with the patch test passing (scored on the twins), the
+Each world must read what it is (check): line -> "line enough", and the dial's (a) at lambda 1 hits every held-out
+target (review 9: the dial's roles by strength, analysis.dial_split), while at the anchor (a@matched) hits or the
+matched reading says "weak edit at this damage" (the matched damage leaves the far source levels short of level 2,
+the oracle's too); arc270 -> "curve better" with the patch test passing (scored on the twins), the
 line missing a target, explained by curvature, and no "metric blind" at level 2 (where the line cannot resolve a level
 step: review 8); indep -> no line / curve verdict; nocode -> "edit too local"; and where there is a level code, snap
 reads worse than the oracle. Review 9, dial (a) per source level (check_dial, line world): the line at lambda 1 hits,
@@ -165,7 +166,7 @@ def run(kind: str, seed: int, monkeypatch: pytest.MonkeyPatch, *, d: int, bases:
     margins = {float(h): v for h, v in margin["per_level"].items()}
     a = analysis.analyse_arms(held, budgets={"anchor": anchor}, sesoi=margin["value"], table=table, margins=margins,
                               in_between={h: v.get("ok") for h, v in ib.items()}, axis="task", n_boot=n_boot,
-                              seed=seed, strict=True, checks=True)  # fmt: skip
+                              seed=seed, strict=True, checks=True, full=True)  # fmt: skip
 
     def measure(model: Any, tok: Any, rows: Any, **_: Any) -> dict[str, np.ndarray]:  # the readout as the model
         i = np.asarray(rows)
@@ -192,12 +193,15 @@ def run(kind: str, seed: int, monkeypatch: pytest.MonkeyPatch, *, d: int, bases:
         "n_boot": n_boot,
         "seed": seed,
     }  # exp13's dial: behind the in-between test, strict
-    dial = analysis.dial(analysis.arms_at(held, anchor, "task"), **dkw)
+    # exp13's dial (review 9, roles by strength): (a) at lambda 1, (b) and (a@matched) at the anchor
+    dial = analysis.dial_split(analysis.dial(analysis.arms_at(held, None, lam=1.0), **dkw),
+                               {"task": analysis.dial(analysis.arms_at(held, anchor, "task"), **dkw)})  # fmt: skip
     expl = analysis.explanation(entry, dial["answer"], patch_passed=bool(patch["beyond_random"]), discreteness=None,
-                                dial=dial)  # fmt: skip
+                                dial=dial, full=a["by_budget"]["full_strength"])  # fmt: skip
     return {"pooled": entry["comparisons"]["affine_vs_curve"], "per_level": entry["per_level"],
-            "sensitivity": entry["sensitivity"], "dial": dial, "explanation": expl["reading"], "patch": patch,
-            "in_between": ib, "held": held, "dial_kw": dkw}  # fmt: skip
+            "sensitivity": entry["sensitivity"], "dial": dial, "explanation": expl["reading"],
+            "matched_reading": expl["matched_reading"], "patch": patch, "in_between": ib, "held": held,
+            "dial_kw": dkw}  # fmt: skip
 
 
 def check(kind: str, out: dict[str, Any]) -> None:
@@ -206,11 +210,15 @@ def check(kind: str, out: dict[str, Any]) -> None:
     v = out["pooled"]["verdict"]
     if kind in ("line", "arc270"):
         assert out["sensitivity"]["pooled"]["pairs"]["snap_vs_oracle"]["ok"], "snap must read worse than the oracle"
-    if kind == "line":  # review 9: at the anchor the budget truncates every edit form at level 2 (far source
-        # levels stay short, the oracle's too): dial (a) hits, or the explanation names the budget, never the line
+    if kind == "line":  # review 9: dial (a) at lambda 1 hits every held-out level; at the anchor (a@matched) the
+        # budget truncates every edit form at level 2 (far source levels stay short, the oracle's too): it hits, or
+        # the matched reading names the budget, never the line
         assert v == "line enough"
-        hit = out["dial"]["hits_target"]["answer"] == analysis.HITS
-        assert hit or out["explanation"].startswith("weak edit at this damage"), out["explanation"]
+        hit = out["dial"]["hits_target"]
+        assert hit["answer"] == analysis.HITS and {r["answer"] for r in hit["per_level"].values()} == {analysis.HITS}
+        assert out["dial"]["answer"].startswith("dial:") and out["explanation"].startswith("not needed")
+        matched = out["dial"]["matched"]["hits_target"]["answer"] == analysis.HITS
+        assert matched or out["matched_reading"].startswith("weak edit at this damage"), out["matched_reading"]
     elif kind == "arc270":
         assert v == "curve better" and out["patch"]["beyond_random"]  # the curve matters: patch test sufficient
         assert out["dial"]["hits_target"]["answer"] == analysis.MISSES and out["explanation"].startswith("curvature")
@@ -233,8 +241,8 @@ def check_dial(out: dict[str, Any]) -> None:
     from below and above the target cancel in one pooled mean; snap and the misaimed line (aimed at a neighbouring
     training level) hit nowhere, at lambda 1 or at the anchor."""
     held, kw = out["held"], out["dial_kw"]
-    full = analysis.dial(analysis.arms_at(held, None, lam=1.0), **kw)["hits_target"]
-    assert full["answer"] == analysis.HITS
+    full = out["dial"]["hits_target"]  # dial_split's (a): lambda 1
+    assert full["answer"] == analysis.HITS and full["strength"].startswith("lambda 1")
     for h in HELD:
         sub = analysis.subset(held, [h])
         c = int(np.flatnonzero((sub["arm"] == "affine") & (sub["lam"] == 1.0))[0])
@@ -243,7 +251,7 @@ def check_dial(out: dict[str, Any]) -> None:
         part = analysis.dial(m, **kw)["hits_target"]["per_level"][f"{h:g}"]
         assert part["answer"] != analysis.HITS and part["affine"]["answer"] != analysis.HIT, h
         assert analysis.MISS in {r["answer"] for r in part["affine"]["per_source"].values()}, h
-    for d in (full, out["dial"]["hits_target"]):
+    for d in (full, out["dial"]["matched"]["hits_target"]):  # lambda 1 and the anchor (a@matched)
         for row in d["per_level"].values():
             assert analysis.HIT not in row["known_bad"].values() and None not in row["known_bad"].values()
 

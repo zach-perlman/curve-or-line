@@ -4,12 +4,12 @@ model: gemma-4-31b-it
 confirmatory: true
 gpu_gb: 0
 question: >-
-  At each held-out level (2, 5; 8 as extrapolation, analysed apart) of calls left r = N - k (1..8, r = 0 descriptive only; under the cue and readout Gate B recommends) in Gemma-4-31B-it, does one direction set the level (the dial: the line lands the rows of every source level on their own twins within that level's margin, at the matched damage of the prompting arm), and where it does not, why: does following the curve win, is the level switch-like, or is the edit too weak at that damage?
+  At each held-out level (2, 5; 8 as extrapolation, analysed apart) of calls left r = N - k (1..8, r = 0 descriptive only; under the cue and readout Gate B recommends) in Gemma-4-31B-it, does one direction set the level (the dial: the line lands the rows of every source level on their own twins within that level's margin, at full strength, lambda 1; and at the damage matched to the prompting arm, does steering beat prompting?), and where it does not, why: does following the curve win, is the level switch-like, or is the edit too weak at that damage?
 why_it_matters: >-
   The rung's headline is the dial: whether one residual direction sets calls left to an in-between level it was not fitted on, from every training level it starts at. The line-vs-curve verdicts, behind pre-checks that rule out vacuous outcomes (an edit too local, no in-between target, a blind metric, no level-specific steering, both arms missing the target), are read as the explanation of a miss.
 hypotheses:
   dial:
-    prediction: "PRIMARY (dial.hits_target, the dial first). At the primary budget on both damage axes, every held-out level reads 'line hits the target': at every source level with >= dial_min_rows rows the 90% CI of the line's mean signed deviation from the rows' own twins lies inside +-margin, the unsteered rows miss, and snap and the misaimed line do not hit."
+    prediction: "PRIMARY (dial.hits_target, the dial first). At full strength (lambda 1, the same on both damage axes), every held-out level reads 'line hits the target': at every source level with >= dial_min_rows rows the 90% CI of the line's mean signed deviation from the rows' own twins lies inside +-margin, the unsteered rows miss, and snap and the misaimed line do not hit."
     numbers: {per_source_signed_deviation: "90% CI inside +-margin at every source level"}
     prior: null  # PROPOSED: Zach's prior for the dial
   calls_left:
@@ -32,7 +32,8 @@ decision_rule: >-
   disagree" otherwise). Headline metric: twin (each steered row against its own twin, the same transcript with the
   budget rewritten to the target, read unsteered). Margin X per held-out level = half that level's behaviour step to
   its nearest training level, frozen by the pick (pooled: their mean).
-  (1) THE DIAL, first, at the primary budget. (a) Does the line hit each held-out target? Reported only where the
+  (1) THE DIAL, first; its answer and the gate note lead with (a) at lambda 1 and (b) at matched damage. (a) Does
+  one direction set each held-out level? Read at FULL STRENGTH (lambda 1, the same on both axes). Reported only where the
   pick's in-between test passed ("no in-between target" otherwise; a missing test: undetermined). For each source level
   (the training level a steered row comes from) with at least dial_min_rows rows (PROPOSED: 10; fewer: left out and
   reported), one cluster bootstrap of the line's mean signed deviation from the rows' own twins: "hit" if its 90% CI
@@ -44,10 +45,14 @@ decision_rule: >-
   hits (intersection-union, no correction). Reported beside it: the share of rows within +-X of their own twin and the
   review-8 test (one mean over every source level, descriptive). The same per twin family (N: the budget rewritten at
   fixed calls made; k: N fixed, the transcript cut), and the k-family also against its k-cut siblings read off the
-  harvest: hitting the rewrite twins but missing the siblings reads "sets the stated number, not calls left". (b) line
-  vs prompting: stats.decide on score(prompting) - score(affine) at the pooled margin. (c) line vs oracle (the
-  headroom): score(affine) - score(oracle), within the margin iff its upper 90% bound is below it.
-  (2) THE EXPLANATION, read when (a) is not a hit: the line-vs-curve verdicts of affine vs curve per held-out level (its
+  harvest: hitting the rewrite twins but missing the siblings reads "sets the stated number, not calls left". The same
+  (a) at the primary budget (the damage matched to prompting) on each axis, standing where they agree, is reported as
+  (a@matched), beside its reading ("weak edit at this damage" when the oracle misses wherever the line does). (b) line
+  vs prompting, at the primary budget (matched damage) on each axis, standing where they agree: stats.decide on
+  score(prompting) - score(affine) at the pooled margin. (c) line vs oracle (the headroom), at lambda 1 and at the
+  primary budget: score(affine) - score(oracle), within the margin iff its upper 90% bound is below it.
+  (2) THE EXPLANATION, read when (a) at lambda 1 is not a hit, from the full-strength (lambda 1) verdicts, and beside
+  (a@matched) from the primary budget's: the line-vs-curve verdicts of affine vs curve per held-out level (its
   margin) and pooled (the mean margin), in order: "unreached" (a budget below the lambda grid); "no in-between target"
   (the pick's in-between test: both steps from the bracketing training levels above a quarter of the gap, the gap's
   lower 95% bound above 0, bootstrapped paired over twinned bases); "edit too local" (the full oracle edit, lambda 1,
@@ -61,7 +66,8 @@ decision_rule: >-
   curve (lower 95% bound of curve_shuffled - curve above 0; PROPOSED), that budget's results become "invalid: shuffled
   curve not worse". The reading: curvature ("curve better"), switch-like (no in-between target, or the discreteness
   test reads discrete-like), weak edit (edit too local, not steerable, unreached, or the oracle missing wherever the line
-  misses), else unexplained. The full-strength comparison (lambda 1, KL unmatched) is co-primary for the verdicts. The
+  misses), else unexplained. The full-strength comparison (lambda 1, KL unmatched) is co-primary for the verdicts and explains (a); a weak edit
+  at lambda 1 also when the full oracle edit misses wherever the line does. The
   positive control (the Gemma-2-9B exp01 run's line-position comparison re-read at this budget), discreteness, line
   aim (misaimed vs affine) and affine_norm vs curve are descriptive, never gating. Confirmatory: a missing in-between
   test, edit-scope pre-check, oracle-closes or sensitivity check reads "undetermined: check missing". No Holm here:
@@ -97,7 +103,7 @@ deviations:
   - date: 2026-12-11
     note: "Review 8 (verdict): defaults changed without a spec edit: 'metric blind' gates on snap vs oracle only (misaimed vs affine is reported as line aim, descriptive); summary.json and the gate note lead with the dial (does the line hit each held-out target: TOST of its signed deviation within +-margin, unsteered rows must miss; line vs prompting; line vs oracle), the line-vs-curve verdicts unchanged and read as its explanation; no Holm in this run (params.family accepted and unused; exp14's Holm across rungs and models is the correction); the exp01 positive-control run optional."
   - date: 2026-12-10
-    note: "Review 9 (verdict), written before any confirmatory number: this spec was confirmatory but not yet approved, so question, why_it_matters, hypotheses, decision_rule and controls were rewritten to the code, and params.dial_min_rows added. Changed: the dial is the PRIMARY hypothesis (was line_enough PRIMARY); line_enough and curve_better are the explanation (their priors unchanged); a calls_left hypothesis (descriptive) added; dial (a) is a hit test per source level, three-valued (hit / miss / undetermined; a miss needs a Bonferroni interval outside +-margin), behind the in-between test, with snap and misaimed as known-bad arms ('dial blind'), per twin family and against the k-cut siblings (was one pooled TOST, whose source levels cancel: a line at lambda ~0.4 passed); damage on collateral KL (primary) with readout-position KL co-primary, each with its own anchor (was 'the anchored budget, the prompting arm's next-token KL on the task rows'); the positive control descriptive (was gating); the oracle-closes and metric-blind gates written in; the in-between gap bootstrapped paired over twinned bases; the patch test scored by the twin metric. New values marked PROPOSED: dial_min_rows 10 and the two new priors."
+    note: "Review 9 (verdict), written before any confirmatory number: this spec was confirmatory but not yet approved, so question, why_it_matters, hypotheses, decision_rule and controls were rewritten to the code, and params.dial_min_rows added. Changed: the dial is the PRIMARY hypothesis (was line_enough PRIMARY), its roles split by strength (Zach): (a) at lambda 1, (b) line vs prompting at matched damage on every axis, (c) at both, the matched (a) reported as (a@matched); line_enough and curve_better are the explanation (their priors unchanged); a calls_left hypothesis (descriptive) added; dial (a) is a hit test per source level, three-valued (hit / miss / undetermined; a miss needs a Bonferroni interval outside +-margin), behind the in-between test, with snap and misaimed as known-bad arms ('dial blind'), per twin family and against the k-cut siblings (was one pooled TOST, whose source levels cancel: a line at lambda ~0.4 passed); damage on collateral KL (primary) with readout-position KL co-primary, each with its own anchor (was 'the anchored budget, the prompting arm's next-token KL on the task rows'); the positive control descriptive (was gating); the oracle-closes and metric-blind gates written in; the in-between gap bootstrapped paired over twinned bases; the patch test scored by the twin metric. New values marked PROPOSED: dial_min_rows 10 and the two new priors."
 params:
   steer: results/exp12_steer/*_steer_budget_gemma4_31b_it_confirm
   positive_control: {source: linepos, run: results/exp01_known_curves/*_known_curves_gemma2_9b}  # countdown rungs (review 5); descriptive
