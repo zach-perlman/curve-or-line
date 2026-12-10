@@ -21,6 +21,7 @@ from numpy.typing import ArrayLike
 
 __all__ = [
     "SMALL_G",
+    "TOST_POWER_SE",
     "bh",
     "cluster_bootstrap",
     "decide",
@@ -32,10 +33,15 @@ __all__ = [
     "superior",
     "t_cluster_ci",
     "tost",
+    "tost_power",
     "wilson",
 ]
 
 SMALL_G = 30  # below this many clusters the t interval on cluster means is reported too and the wider one decides
+# z(0.95) + z(0.90) = 1.645 + 1.282 = 2.93: a TOST of two one-sided 5% tests (the 90% CI inside +-X) has 80% power at
+# a true difference of 0 (power 2 Phi(X / SE - 1.645) - 1, the misses split over both sides) only if the margin X is at
+# least this many standard errors of the difference (review 6)
+TOST_POWER_SE = 2.9
 
 
 def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float, float]:
@@ -242,6 +248,16 @@ def decide(
         "steerable": steerable,
         **extra,
     }
+
+
+def tost_power(margin: float | None, se: float | None, k: float = TOST_POWER_SE) -> dict[str, Any]:
+    """Whether a TOST at this margin is UNDERPOWERED (review 6): margin < k x SE of the difference, i.e. below 80%
+    power to call "line enough" even when the true difference is 0 (k = TOST_POWER_SE). {margin, se, ratio (margin /
+    se), k, underpowered (None when either is missing)}."""
+    ratio = None
+    if margin is not None and se is not None and math.isfinite(margin) and math.isfinite(se) and se > 0:
+        ratio = float(margin) / float(se)
+    return {"margin": margin, "se": se, "ratio": ratio, "k": k, "underpowered": None if ratio is None else ratio < k}
 
 
 def holm(pvals: ArrayLike) -> np.ndarray:

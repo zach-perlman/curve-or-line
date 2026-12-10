@@ -42,7 +42,7 @@ from typing import Any
 
 import numpy as np
 
-from curveline import chat, geometry, io, models, readouts, steer
+from curveline import chat, geometry, io, models, readouts, stats, steer
 from curveline.analysis import (
     PARTS,
     SCOPE_ARMS,
@@ -935,8 +935,33 @@ def size_confirm(ctx: Ctx, h: Harvest, layer: int, *, kl: float, margin_value: f
     rows = None if out["rows"] is None else math.ceil(out["rows"] * de["deff"])
     cap, floor = int((h.split["test"] & h.split["train"]).sum()), int(ctx.p["n_eval"])
     n = cap if rows is None else min(cap, max(floor, rows))
+    sd_one = superiority_rows(d, margin_value, 1)["sd_row"]  # one target's per-row SD: a per-level verdict's
     return {**out, "rows_iid": out["rows"], "rows": rows, "deff": de["deff"], "design_effect": de, "kl": kl,
-            "n_eval": n, "cap": cap, "floor": floor}  # fmt: skip
+            "n_eval": n, "cap": cap, "floor": floor, "sd_row_one_target": sd_one}  # fmt: skip
+
+
+def power_flags(size: dict[str, Any], margin: dict[str, Any]) -> dict[str, Any]:
+    """Each held-out level's TOST power, decided IN ADVANCE by the pick (review 6): the SE the confirm will have for
+    the affine - curve difference at that level, from the dev rows (size_confirm: one target's per-row SD, times the
+    dev clusters' design effect, over the confirm's n_eval rows; pooled: the SD of a row averaged over the held-out
+    targets), against that level's frozen margin X (analysis.margin). UNDERPOWERED iff X < stats.TOST_POWER_SE (2.9)
+    SE: below 80% power for "line enough" even at a true difference of 0, so a "line enough" there cannot be expected
+    and "undetermined" is the likely outcome. Reported beside the verdicts (chosen_layer.json, exp13 summary.json);
+    never changes one."""
+    n, deff = size.get("n_eval"), size.get("deff") or 1.0
+
+    def se(sd: float | None) -> float | None:
+        return None if sd is None or not n or not math.isfinite(sd) else float(sd * math.sqrt(deff / n))
+
+    per = {
+        f"{float(k):g}": stats.tost_power(v, se(size.get("sd_row_one_target")))
+        for k, v in margin.get("per_level", {}).items()
+    }
+    pooled = stats.tost_power(margin.get("value"), se(size.get("sd_row")))
+    flagged = [k for k, v in per.items() if v["underpowered"]]
+    return {"per_level": per, "pooled": pooled, "underpowered_levels": flagged, "n_eval": n, "deff": deff,
+            "rule": f"UNDERPOWERED iff margin < {stats.TOST_POWER_SE:g} x the predicted SE of affine - curve at the "
+                    "confirm's size (80% TOST power at a true difference of 0); reported, never gating"}  # fmt: skip
 
 
 def choose_snap(ctx: Ctx, h: Harvest, layer: int, *, kl: float) -> dict[str, str]:

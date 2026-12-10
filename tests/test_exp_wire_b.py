@@ -148,6 +148,9 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert set(chosen["snap"].values()) <= {"snap_lo", "snap_hi"}
     size = chosen["sizing"]
     assert size["floor"] <= chosen["n_eval"] <= size["cap"] and cs["n_eval"] == chosen["n_eval"]  # params.n_eval null
+    power = chosen["power"]  # review 6: UNDERPOWERED in advance, margin < 2.9 predicted SEs at the confirm's size
+    assert set(power["per_level"]) == {"1", "4"} and cs["power"] == power and "2.9" in power["rule"]
+    assert all(v["underpowered"] is (v["ratio"] < 2.9) for v in power["per_level"].values() if v["ratio"] is not None)
     assert cs["bootstrap"]["cluster"] == "meta.base" and cs["discreteness"]["status"] == "ok"
     disc = io.read_json(c / "discreteness.json")
     assert disc["verdict"] in ("discrete-like", "continuous-like") and (c / "examples.html").exists()
@@ -168,6 +171,9 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     sup = s["rows_for_superiority"]["affine_vs_curve"]
     assert "note" in sup or (sup["margin"] == s["sesoi"] and sup["n_targets"] == 1)
     assert "shuffled_check" in s["heldout"]["by_budget"]["anchor"] and "label" in cmp["affine_vs_curve"]
+    up = s["underpowered"]  # the pick's advance flag, surfaced; the observed margin / SE beside it
+    assert up["advance"] == power["per_level"] and set(up["observed"]) == {"1"} and "k" in up["observed"]["1"]
+    assert "UNDERPOWERED in advance" in (a / "gate_note.md").read_text()
     html = (a / "explorer.html").read_text()
     assert "Steering frontier" in html and (a / "gate_note.md").read_text().startswith("# Gate note draft")
 

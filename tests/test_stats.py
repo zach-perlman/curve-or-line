@@ -266,3 +266,15 @@ def test_ladder_rule_thin_cells_and_unchecked_groups_never_block() -> None:
     assert res["kept"] == [0, 1, 2] and res["means"]["b"] == [None, None, None] and res["n"]["b"] == [1, 1, 1]
     res = stats.ladder(v, r, c, g, sign=1, n_boot=200, seed=0, check=["a"])
     assert res["kept"] == [0, 1, 2] and res["checked"] == ["a", "all"]
+
+
+def test_tost_power_flags_a_margin_under_2_9_standard_errors() -> None:
+    """Review 6: a 90% TOST has 80% power at a true difference of 0 iff the margin is >= (z_0.95 + z_0.80) SE."""
+    from statistics import NormalDist
+
+    z = NormalDist()
+    assert abs(stats.TOST_POWER_SE - (z.inv_cdf(0.95) + z.inv_cdf(0.90))) < 0.03  # the misses split over two sides
+    power = 2 * z.cdf(stats.TOST_POWER_SE - z.inv_cdf(0.95)) - 1  # P(|estimate| + 1.645 SE < X) at diff 0
+    assert power == pytest.approx(0.8, abs=0.01)
+    assert stats.tost_power(0.28, 0.1)["underpowered"] and not stats.tost_power(0.3, 0.1)["underpowered"]
+    assert stats.tost_power(None, 0.1)["underpowered"] is None and stats.tost_power(0.3, 0.0)["ratio"] is None

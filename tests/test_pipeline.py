@@ -1080,6 +1080,16 @@ def test_sampled_verdict_compares_r_with_its_noise_ceiling():
     assert not noisy["calibrated"] and noisy["calibration"]["affine"]["reliability"] < 0.2
 
 
+def test_power_flags_mark_levels_whose_margin_is_under_2_9_predicted_ses():
+    """Review 6: the pick predicts each held-out level's SE of affine - curve at the confirm's size (one target's
+    per-row SD x sqrt(deff / n_eval)) and flags the level UNDERPOWERED when its margin is under 2.9 of them."""
+    size = {"n_eval": 400, "deff": 4.0, "sd_row_one_target": 0.5, "sd_row": 0.4}  # SE 0.05 per level, 0.04 pooled
+    f = pipeline.power_flags(size, {"per_level": {1.0: 0.1, 4.0: 0.2}, "value": 0.15})
+    assert f["per_level"]["1"]["se"] == pytest.approx(0.05) and f["per_level"]["1"]["underpowered"]
+    assert not f["per_level"]["4"]["underpowered"] and f["underpowered_levels"] == ["1"]
+    assert f["pooled"]["ratio"] == pytest.approx(0.15 / 0.04) and not f["pooled"]["underpowered"]
+
+
 def test_reply_and_guard_windows_match_the_measured_targets_everywhere():
     """Review 6: one reply window per readout (the measure run's max_tokens) and one guard window, in code and specs."""
     from curveline.run import load_spec
