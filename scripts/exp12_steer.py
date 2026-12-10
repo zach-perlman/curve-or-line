@@ -19,8 +19,9 @@ confirm (params.pick, params.layer): the harvest, geometry, margins, k, size (pa
 come from the pick run's chosen_layer.json, never from globs of their own, and params.layer must equal its layer; all
 are checked before the model loads. Fit on training-level rows (leakage-checked), then test rows at training levels
 are steered to every held-out level (and the extrapolation level, analysed apart) by every arm in params.arms through
-one hook, layer and position rule: unsteered; prompting (the task's prompt_arm, or the ladder rung params.prompt_rungs
-maps to the target bin); the headline pair in one edit form, projections from the same reference: affine (the
+one hook, layer and position rule: unsteered; prompting (the task's prompt_arm, or the ladder rung the pick's
+prompt_rungs maps to the target bin: review 6, the pick resolves params.prompt_rungs {from: a ladder run} and freezes
+it in chosen_layer.json; a confirm spec's own mapping must match it); the headline pair in one edit form, projections from the same reference: affine (the
 u-coordinate) and curve (the span [u, off-line centroid PCs], toward the spline point: curve contains line); chord,
 snap (the dev-chosen neighbour), oracle (the true held-out centroid in the curve's span: a ceiling), oracle_shift (the
 full-space centroid shift) and curve_shuffled (negative control); random (params.random_dirs directions, each
@@ -73,6 +74,12 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
         raise ValueError(f"params.layer {p['layer']} differs from {pdir}/chosen_layer.json layer {chosen['layer']}")
     if p["n_eval"] is None and chosen.get("n_eval") is None:
         raise ValueError(f"params.n_eval is null but {pdir}/chosen_layer.json froze no n_eval")
+    if isinstance(p["prompt_rungs"], dict) and "from" in p["prompt_rungs"]:
+        raise ValueError("confirm takes params.prompt_rungs from the pick (chosen_layer.json), not a rule of its own")
+    rungs = (chosen.get("prompt_rungs") or {}).get("mapping")
+    own = None if p["prompt_rungs"] is None else {str(k): v for k, v in p["prompt_rungs"].items()}
+    if rungs is not None and own is not None and own != rungs:
+        raise ValueError(f"params.prompt_rungs {own} differs from {pdir}/chosen_layer.json prompt_rungs {rungs}")
     proxy = p["readout"] in ("p_refuse", "p_abstain") and (p["sampled"] or {}).get("target_field")
     if proxy and not chosen.get("sampled_margin"):
         raise ValueError(f"params.sampled.target_field is set but {pdir}/chosen_layer.json froze no sampled_margin: "
@@ -80,7 +87,7 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
     return {"harvest": Path(chosen["harvest"]), "geometry": Path(chosen["geometry"]), "pick": pdir,
             "margin": chosen.get("margin"), "n_eval": chosen.get("n_eval"), "snap": chosen.get("snap"),
             "k_pca": chosen.get("k_pca"), "k_forced": chosen.get("k_forced"),
-            "sampled_margin": chosen.get("sampled_margin")}  # fmt: skip
+            "sampled_margin": chosen.get("sampled_margin"), "prompt_rungs": rungs if rungs is not None else own}  # fmt: skip
 
 
 def pick_inputs(p: dict) -> dict[str, Path]:
@@ -111,6 +118,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
     cand = io.read_json(gdir / "candidates.json")
     h = pipeline.load_harvest(hdir, layers=cand["layers"])
     io.write_json(run_dir / "self_test.json", passes.self_test(ctx.model, ctx.tok, h.rows, h.layers[0]))
+    rungs = pipeline.resolve_prompt_rungs(ctx, h)  # before the pick: its dev anchor needs the prompting arm
     out = pipeline.pick(
         ctx, h, {int(k): v for k, v in cand["r2"].items()}, margin_factor=spec.sesoi.get("half_gap", 0.5)
     )
@@ -148,6 +156,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "size_kl": out["size_kl"],  # the budget sizing and snap used: the dev anchor, else 0.2 nats
             "snap": snap,  # snap's neighbour per confirm target, chosen on dev rows
             "sampled_margin": sampled_mg,  # first-token proxies: the sampled-unit margins on dev rows (else None)
+            "prompt_rungs": rungs,  # natural-variation rungs: the prompting arm's ladder rung per held-out bin
         },
     )
     io.write_json(run_dir / "pick.json", out)
@@ -188,6 +197,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "sizing": size,
             "size_kl": out["size_kl"],
             "snap": snap,
+            "prompt_rungs": rungs,
             "harvest": str(hdir),
             "geometry": str(gdir),
         },
@@ -203,6 +213,7 @@ def run_confirm(
     scope = [layer + j for j in range(int(p["scope"].get("layers", 5)))] if p["scope"] else []
     have = set(io.read_json(hdir / "harvest.json")["layers"])
     h = pipeline.load_harvest(hdir, layers=sorted(ly for ly in {layer, *scope} if ly in have))
+    pipeline.resolve_prompt_rungs(ctx, h)  # the pick's mapping (confirm); explore may resolve a rule here
     io.write_json(run_dir / "self_test.json", passes.self_test(ctx.model, ctx.tok, h.rows, layer))
     if inputs.get("margin") is None:  # explore: the margins and k from this harvest's dev rows, here
         fr = pipeline.margin(h.values[p["readout"]][h.split["dev"] & h.split["train"]],
@@ -401,6 +412,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             p["n_eval"] = inputs["n_eval"]
         if p["k_pca"] == "auto" and inputs["k_pca"] is not None:  # the dimension the pick froze
             p["k_pca"] = int(inputs["k_pca"])
+        p["prompt_rungs"] = inputs["prompt_rungs"]  # the pick's (review 6), else the spec's own
     elif p["stage"] == "explore":
         inputs = explore_inputs(p)
     else:

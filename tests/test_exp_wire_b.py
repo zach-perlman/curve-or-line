@@ -490,13 +490,31 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     g = run(job("exp11_geometry/confidence_qwen36_pilot.yaml", harvest=str(h), min_stratum_items=2), tmp_path / "g")
     gs = io.read_json(g / "summary.json")
     assert "meta.source" in gs["strata"] and "curved_after_strata" in gs  # C6: within strata and reweighted
-    pk = run(job("exp12_steer/confidence_qwen36_pick.yaml", harvest=str(h), geometry=str(g)), tmp_path / "pick")
-    chosen = io.read_json(pk / "chosen_layer.json")
-    confirm = job("exp12_steer/confidence_qwen36_confirm.TEMPLATE.yaml", pick=str(pk), layer=chosen["layer"])
+    pick = "exp12_steer/confidence_qwen36_pick.yaml"
+    pk0 = run(job(pick, harvest=str(h), geometry=str(g), prompt_rungs=None), tmp_path / "pick0")
+    chosen0 = io.read_json(pk0 / "chosen_layer.json")
+    assert chosen0["prompt_rungs"] is None and chosen0["pick_kl"]["how"].startswith("fallback")  # no rung: 0.2 nats
+    confirm0 = job("exp12_steer/confidence_qwen36_confirm.TEMPLATE.yaml", pick=str(pk0), layer=chosen0["layer"])
     with pytest.raises(ValueError, match="prompt_rungs is not set"):
-        run(confirm, tmp_path / "c0")
-    c = run(confirm.model_copy(update={"params": {**confirm.params, "prompt_rungs": {1: "gold"}}}), tmp_path / "c")
+        run(confirm0, tmp_path / "c0")
+    # Review 6: the pick resolves prompt_rungs from the ladder run (the nearest kept rung the items carry, never their
+    # own prompt) and freezes it; the confirm inherits it and refuses a different mapping of its own.
+    lad = tmp_path / "ladder"
+    lad.mkdir()
+    io.write_json(lad / "done.json", {"status": "ok"})
+    pooled = {"gold": 0.95, "weak_correct": 0.8, "none": 0.5, "distractors": 0.58, "weak_incorrect": 0.3}
+    io.write_json(lad / "ladder.json", {"kept": list(pooled), "pooled": pooled, "passed": True})
+    pk = run(job(pick, harvest=str(h), geometry=str(g), prompt_rungs={"from": str(lad)}), tmp_path / "pick")
+    chosen = io.read_json(pk / "chosen_layer.json")
+    rungs = chosen["prompt_rungs"]
+    assert rungs["mapping"] == {"1": "distractors"} and rungs["bin_means"] == {"1": pytest.approx(0.5)}
+    assert "none" not in rungs["candidates"] and chosen["pick_kl"]["how"].startswith("dev anchor")
+    confirm = job("exp12_steer/confidence_qwen36_confirm.TEMPLATE.yaml", pick=str(pk), layer=chosen["layer"])
+    with pytest.raises(ValueError, match="differs from"):
+        run(confirm.model_copy(update={"params": {**confirm.params, "prompt_rungs": {1: "gold"}}}), tmp_path / "cx")
+    c = run(confirm, tmp_path / "c")
     cs = io.read_json(c / "summary.json")
+    assert cs["prompt_rungs"] == {"1": "distractors"}
     assert cs["heldout_levels"] == [1.0] and cs["extrap_level"] is None
     assert (
         cs["anchor_kl"]["n"] > 0

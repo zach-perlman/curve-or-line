@@ -141,7 +141,9 @@ DEFAULTS: dict[str, Any] = {
     "arms": ["prompting", "random", "affine", "curve", "chord", "snap", "oracle", "oracle_shift", "curve_shuffled"],
     "random_dirs": 10,  # the random arm's directions; analysis uses the median direction (by mean error)
     "calib_rows": 16,  # rows (of the KL axis) on which each random direction's lambdas are calibrated to the budgets
-    "prompt_rungs": None,  # natural-variation rungs: {target bin: ladder rung} of the prompting arm (else the target)
+    # natural-variation rungs: {target bin: ladder rung} of the prompting arm (else the target), or (review 6, pick
+    # specs) a rule {from: an exp07 / exp08 ladder run} the pick resolves and freezes (resolve_prompt_rungs)
+    "prompt_rungs": None,
     "size_kl": None,  # pick: KL budget of the dev sizing and the snap choice (None: the dev anchor, else 0.2 nats)
     "qa_items": 100,  # held-out QA rows for the capability-damage metric (tasks/qa.py); 0: none
     "lams": [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0],
@@ -946,6 +948,51 @@ def choose_snap(ctx: Ctx, h: Harvest, layer: int, *, kl: float) -> dict[str, str
     res = dev_eval(ctx, h, layer, ["snap"], targets)
     part = best_part({x: at_budget(res, x, kl, ctx.p["kl_axis"]) for x in PARTS["snap"]})
     return {f"{t:g}": a for t, a in part["chosen"].items()}
+
+
+LADDER_FILES = ("ladder.json", "kept_rungs.json")  # exp07 / exp08: the kept rungs and the pooled measure per rung
+
+
+def resolve_prompt_rungs(ctx: Ctx, h: Harvest) -> dict[str, Any] | None:
+    """params.prompt_rungs as {held-out bin: ladder rung}, the prompting arm of a natural-variation rung (review 6: the
+    pick resolves and freezes it in chosen_layer.json, so its dev anchor, the layer rule's KL, has a prompting arm;
+    the confirm inherits it). None stays None; an explicit mapping is kept as given; a rule {from: an exp07 / exp08
+    ladder run (dir or glob)} maps each held-out bin to the kept rung whose pooled ladder measure (`pooled`:
+    agreement / refusal rate) is closest to the bin's mean measured value (levels.measured_value, the score half),
+    ties to the earlier kept rung, among the kept rungs the items carry (the task's prompt_arm builds them) other than
+    the items' own fixed prompt (it rewrites nothing, so its KL, the anchor, would be 0). Sets ctx.p["prompt_rungs"]
+    to the mapping; returns {mapping, how, ...} or None."""
+    v = ctx.p["prompt_rungs"]
+    if v is None:
+        return None
+    if not (isinstance(v, dict) and "from" in v):
+        ctx.p["prompt_rungs"] = {str(k): r for k, r in v.items()}
+        return {"mapping": ctx.p["prompt_rungs"], "how": "params.prompt_rungs"}
+    run = resolve_run(v["from"], smoke=bool(ctx.p.get("smoke")))
+    path = next((run / f for f in LADDER_FILES if (run / f).exists()), None)
+    if path is None:
+        raise FileNotFoundError(f"{run} has none of {LADDER_FILES}: params.prompt_rungs.from must name a ladder run")
+    lad = io.read_json(path)
+    probe = ctx.items[h.rows[0].item]
+    mod = TASKS[probe.task]
+
+    def usable(r: Any) -> bool:  # the items carry it and it rewrites the prompt
+        try:
+            return mod.prompt_arm(probe, r).msgs != probe.msgs
+        except ValueError:
+            return False
+
+    pooled = {str(k): x for k, x in lad["pooled"].items()}
+    cands = [r for r in lad["kept"] if pooled.get(str(r)) is not None and usable(r)]
+    if not cands:
+        raise ValueError(f"{path}: no kept rung {lad['kept']} that the items carry and that rewrites their prompt")
+    vals = item_field(ctx.items, h.rows, "levels.measured_value").astype(float)
+    means = {f"{t:g}": float(np.nanmean(vals[h.levels == t])) for t in h.split["heldout_levels"]}
+    mapping = {str(int(float(t))): min(cands, key=lambda r: abs(pooled[str(r)] - m)) for t, m in means.items()}
+    ctx.p["prompt_rungs"] = mapping
+    return {"mapping": mapping, "how": f"nearest kept rung of {path}", "run": str(run), "bin_means": means,
+            "ladder": {str(r): pooled.get(str(r)) for r in lad["kept"]}, "candidates": cands,
+            "ladder_passed": lad.get("passed")}  # fmt: skip
 
 
 def prompt_arm_rows(

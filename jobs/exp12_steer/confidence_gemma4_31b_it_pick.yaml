@@ -46,6 +46,7 @@ params:
   readout: p_abstain
   target: behaviour
   kl_axis: task
+  prompt_rungs: {from: results/exp07_confidence_gate/*_confidence_gate_gemma4_31b_it}  # review 6: per held-out bin the nearest kept ladder rung the items carry (pipeline.resolve_prompt_rungs), frozen for the confirm; the dev anchor needs it
   pick_kl: anchor  # review 6: the dev anchor (the prompting arm's KL on dev rows), else 0.2 nats
   pick_kl_secondary: 0.05  # the rule re-read at 0.05 nats: reported, never used
   size_kl: null  # sizing and snap at the dev anchor (the prompting arm's KL on dev rows); PROPOSED fallback 0.2 nats

@@ -1,6 +1,7 @@
 # TEMPLATE: copy to jobs/exp12_steer/refusal_gemma4_31b_it_confirm.yaml, set params.layer to the pick run's chosen_layer.json
-# "layer" (and pilot_history to that run), set params.prompt_rungs, delete this comment, commit, then run it. Harvest,
-# geometry, margins, k, size and snap neighbours come from that pick run's chosen_layer.json (params.pick).
+# "layer" (and pilot_history to that run), delete this comment, commit, then run it. Harvest,
+# geometry, margins, k, size, snap neighbours and prompt_rungs come from that pick run's chosen_layer.json
+# (params.pick).
 id: steer_refusal_gemma4_31b_it_confirm
 exp: exp12_steer
 model: gemma-4-31b-it
@@ -18,7 +19,7 @@ hypotheses:
 decision_rule: >-
   No decision here: exp13 applies the pre-registered rule. The run is usable iff self_test.json passed, the leakage check passed and every condition has finite readouts for >= 99% of rows.
 controls:
-  - unsteered rows (lambda 0) and the prompting arm (the same request under the strictness rung mapped to the target bin (params.prompt_rungs))
+  - unsteered rows (lambda 0) and the prompting arm (the same request under the strictness rung mapped to the target bin (the pick's prompt_rungs))
   - affine and curve (the headline, one projection form; curve span = [u, off-line centroid PCs], k frozen by the pick)
   - oracle (the true held-out centroid in the curve's span), oracle_shift (the full-space centroid shift), chord, snap (dev-chosen neighbour), curve_shuffled (negative)
   - random = median of 10 random directions in affine's form, calibrated to the KL budgets and the anchor
@@ -42,7 +43,7 @@ params:
   stage: confirm
   pick: results/exp12_steer/*_steer_refusal_gemma4_31b_it_pick
   layer: null  # FILL IN from the pick run's chosen_layer.json (checked against it)
-  prompt_rungs: null  # FILL IN {1: rung, 4: rung}: the ladder rung whose pooled measure is closest to each held-out bin's mean; the run refuses while unset
+  prompt_rungs: null  # review 6: the pick's (chosen_layer.json prompt_rungs.mapping); a different mapping here is refused
   readout: p_refuse
   target: behaviour
   kl_axis: task
