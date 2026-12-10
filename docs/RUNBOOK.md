@@ -413,10 +413,16 @@ ex.geometry(acts[30], ex.levels(rs))  # geometry.analyse, 200 draws: a quick loo
 - Rerun guard: before anything from a kernel informs a frozen spec, `kernel rerun NAME` replays every code cell in a
   fresh kernel (`notebook.rerun.ipynb`, `rerun.json`); it fails at the first cell that errors where the original did
   not or whose stdout / result text differs (addresses and timestamps normalised; stderr ignored; images by
-  presence). Stop the kernel first or free its model: the rerun loads its own.
+  presence). An original error counts as reproduced when the replay raises the same exception type; its message and
+  traceback are not compared (the rule since review 6). Stop the kernel first or free its model: the rerun loads its
+  own.
 - Refusal: `kernel start NAME --local-only` (and any NAME containing "refusal") writes LOCAL_ONLY.txt, so `pull`
-  never copies the run dir. exec output still reaches the VPS: in such a kernel print aggregates, never completions.
-  `pull` and `restore` never copy `runs/explore/.kernels/` (connection files).
+  never copies the run dir. In such a kernel `exec` prints no output (review 6): only the cell's status, its number of
+  outputs, figure file names and an error's exception type; the outputs stay in the notebook on the box. `exec ...
+  --show-output` prints them, for a cell whose output is non-text (numbers, shapes, aggregates), never completions.
+  Numbers to keep after the box is gone: `ex.save_numbers(RUN_DIR, "name.jsonl", rows)` (ids, labels, scores; no
+  text) writes them to `<run dir>.numbers/`, which `pull` copies. `pull` and `restore` never copy
+  `runs/explore/.kernels/` (connection files).
 
 ## Starting a later session
 The volume keeps the venvs, models, pins, results and `cache/check_cache_*.json`:

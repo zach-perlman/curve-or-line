@@ -12,8 +12,9 @@
 #   bash scripts/box.sh run <what> "<cmd>"     a one-off command in BOX_DIR as job col-<what>-<MMDD-HHMM> (e.g.
 #                                              run testmodel "make test-model"), .env loaded
 #   bash scripts/box.sh kernel start NAME [--local-only] [--question TEXT] | exec NAME [FILE|-] [--prediction TEXT]
-#                                              [--timeout SEC] | card NAME FILE | rerun NAME | stop NAME |
-#                                              status [NAME] | list       explore kernels (scripts/kernel.py)
+#                                              [--timeout SEC] [--show-output] | card NAME FILE | rerun NAME |
+#                                              stop NAME | status [NAME] | list    explore kernels (scripts/kernel.py;
+#                                              a local-only kernel's exec prints no output without --show-output)
 #   bash scripts/box.sh status <job>           tail of /workspace/runs/<job>.log, and whether it still runs
 #   bash scripts/box.sh pull                   results/ runs/ log/ cache/check_cache_*.json from the box, never a
 #                                              directory with LOCAL_ONLY.txt nor completion files of refusal runs
@@ -39,7 +40,7 @@ die() { echo "!! $*" >&2; exit 1; }
 say() { echo ">> $*"; }
 q() { printf '%q' "$1"; }
 on_box() { ssh "$BOX" "$@"; }
-usage() { sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}" >&2; exit 2; }
 # Every command run in BOX_DIR gets uv on PATH and the box .env (HF_HOME, HF_TOKEN, ...) exported.
 BOX_ENV='export PATH="$HOME/.local/bin:$PATH"; set -a; [ -f .env ] && . ./.env; set +a; '
 
