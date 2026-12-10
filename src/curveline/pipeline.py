@@ -2070,6 +2070,18 @@ def sampled_target(
             "margin_from": "the pick (dev rows)" if frozen else "dev rows, here"}  # fmt: skip
 
 
+# review 9: the sampled check reads affine and curve at the PRIMARY damage axis's matched lambda (collateral where the
+# confirm measured it), so exp13's primary axis gets a sampled verdict; another axis only if its extra draws stay
+# within this share of the check's draws (they cannot: sampled_check's "cost")
+SAMPLED_EXTRA_COST = 0.30
+
+
+def sampled_axis(ctx: Ctx, out: dict[str, Any]) -> str:
+    """The damage axis the sampled check reads its arms at: "collateral" (exp13's primary) when the confirm has its
+    anchor, else params.kl_axis."""
+    return "collateral" if (out.get("anchor_kl_axes") or {}).get("collateral") else ctx.p.get("kl_axis", "task")
+
+
 def sampled_check(
     ctx: Ctx,
     h: Harvest,
@@ -2079,16 +2091,19 @@ def sampled_check(
     sesoi: float | None,
     scorer: Any = None,
     frozen: dict[str, Any] | None = None,
+    axis: str | None = None,
 ) -> dict | None:
     """A7, for first-token proxy readouts (p_refuse, p_abstain; params.sampled = {rows, n, max_new_tokens,
     temperature, target_field, min_r_corrected, min_reliability}): on `rows` of confirm's eval rows (spread over
     levels), n (default 8) sampled completions per row of max_new_tokens (default REPLY_TOKENS: the measured target's
     own window) under the headline arms: unsteered, and per held-out level prompting and affine / curve at their
-    lambda for KL `budget` on the params.kl_axis rows (review 9: recorded as "axis"; exp13 applies the sampled verdict
-    on that damage axis only, analysis.sampled_override); scored (refusal: Qwen3Guard-Gen in this process,
-    GUARD_TOKENS; abstention: abstain_scorer) beside the proxy on the same rows. Pre-registered rule (sampled_verdict,
-    review 6): the proxy is
-    calibrated iff, for affine and curve, the sampled rates are reliable enough to judge it, its noise-corrected
+    lambda for KL `budget` on the `axis` rows (review 9: default params.kl_axis; exp12 passes the primary damage axis,
+    sampled_axis: collateral where measured; recorded as "axis", with each arm's lambda in "lams"; exp13 applies the
+    sampled verdict on that axis only, analysis.sampled_override). "cost": the draws (conditions of rows x n
+    completions, each scored) and the share another axis would add (affine and curve again per held-out level, 2H on
+    1 + 3H draws, at least 50%): it is drawn only within SAMPLED_EXTRA_COST, so never. Scored (refusal:
+    Qwen3Guard-Gen in this process, GUARD_TOKENS; abstention: abstain_scorer) beside the proxy on the same rows.
+    Pre-registered rule (sampled_verdict, review 6): the proxy is calibrated iff, for affine and curve, the sampled rates are reliable enough to judge it, its noise-corrected
     correlation with them is >= min_r_corrected (0.7) and |bias| <= `sesoi` (the pooled margin); otherwise the
     sampled rate decides: exp13 replaces the primary verdicts by the per-level comparison of
     |sampled rate - the level's measured rate| (sampled_target) for affine vs curve at the sampled-unit margins."""
@@ -2096,6 +2111,8 @@ def sampled_check(
     if not cfg or p["readout"] not in ("p_refuse", "p_abstain"):
         return None
     score = scorer or (guard_scorer() if p["readout"] == "p_refuse" else abstain_scorer)
+    ax: str = axis or str(p["kl_axis"])
+    lams: dict[str, float] = {}
     rows, res, held = out["rows"], out["res"], out["heldout_levels"]
     fits, fold = out.get("fits") or [out["fit"]], out.get("fold")
     idx = per_level(levels_of(rows), cfg.get("rows", 100), ctx.seed, total=True)
@@ -2122,15 +2139,22 @@ def sampled_check(
             if len(c):
                 arms[f"prompting|{x:g}"] = draw([out["prompt_rows"][x][i] for i in idx], None, res["value"][c[0]][idx])
         for arm in ("affine", "curve"):
-            m = at_budget(res, arm, budget, p["kl_axis"])
+            m = at_budget(res, arm, budget, ax)
             lam = (m.get("lam") or {}).get(x) if m else None
             if lam is not None:
                 proxy = m["value"][m["target"] == x][idx]
                 fns = [steer.arm_fn(f, arm, x, lam) for f in fits]  # review 8: each row its fold's fit's edit
                 fn = fns[0] if len(fns) == 1 or fold is None else [fns[int(fold[i])] for i in idx]
                 arms[f"{arm}|{x:g}"] = draw([rows[i] for i in idx], fn, proxy)
+                lams[f"{arm}|{x:g}"] = float(lam)
+    extra = 2 * len(held)  # another axis: affine and curve again at each held-out level (unsteered, prompting shared)
+    share = extra / max(len(arms), 1)
+    cost = {"draws": len(arms), "rows": len(idx), "completions_per_row": kw["n"], "max_new_tokens": kw["max_new_tokens"],
+            "other_axis_extra_draws": extra, "other_axis_share": share, "cap": SAMPLED_EXTRA_COST,
+            "other_axis": f"skipped: +{share:.0%} draws > {SAMPLED_EXTRA_COST:.0%}" if share > SAMPLED_EXTRA_COST else
+            "within the cap, not drawn: only the primary axis is drawn"}  # fmt: skip
     return {"rows": [rows[i].id for i in idx], "clusters": np.asarray(out["units"]["cluster"])[idx].tolist(),
-            "budget": budget, "axis": p["kl_axis"], "arms": arms, **tgt,
+            "budget": budget, "axis": ax, "lams": lams, "cost": cost, "arms": arms, **tgt,
             **sampled_verdict(arms, tgt.get("target"), sesoi, n=kw["n"],
                               min_r_corrected=float(cfg.get("min_r_corrected", 0.7)),
                               min_reliability=float(cfg.get("min_reliability", 0.2)))}  # fmt: skip

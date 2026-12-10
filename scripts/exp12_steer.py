@@ -64,8 +64,10 @@ exp13 reads "curve's gain is magnitude" off it), and a twinned harvest's twins a
 
 Review 9: the patch test is scored by the headline metric (patching.json metric; twin: each patch row's own twins,
 bias: the population bias), the old per-row metric beside it (patching.json sufficiency_row, never gating); the
-sampled check records the damage axis and budget it read (sampled.json axis, budget_name), since exp13 applies its
-verdict on that axis only. frontier.npz family (each eval row's twin family) and, for the budget's k-family, sibling
+sampled check reads affine and curve at the PRIMARY damage axis's anchor (collateral where measured:
+pipeline.sampled_axis) and records the axis, budget and lambdas it read (sampled.json axis, budget_name, lams) and its
+draws (cost; the task axis would add 2H draws on 1 + 3H, over the +30% cap, so it is not drawn), since exp13 applies
+its verdict on that axis only. frontier.npz family (each eval row's twin family) and, for the budget's k-family, sibling
 [targets, rows] / sibling_target: each k-cut row's sibling read off the harvest (the same base, N kept, cut to the
 target; summary siblings: the share found), which exp13's dial scores the k-family against beside its rewrite twins.
 
@@ -445,12 +447,16 @@ def sampled(
 ) -> dict:
     """A7: the sampled check of a first-token proxy (pipeline.sampled_check) at the primary budget, to sampled.json;
     a failure is recorded, never fatal (the steering results are on disk); exp13 then reads the primary verdicts as
-    "undetermined: sampled check missing" (summary sampled_required) and exp14 leaves the run out of Holm."""
-    named = analysis.budgets_of(budgets, out["anchor_kl"])
+    "undetermined: sampled check missing" (summary sampled_required) and exp14 leaves the run out of Holm. Review 9:
+    on the primary damage axis (pipeline.sampled_axis: collateral where measured, with its own anchor), so exp13's
+    primary axis has a sampled verdict; the co-primary task axis is not drawn (sampled.json cost)."""
+    axis = pipeline.sampled_axis(ctx, out)
+    anchor = (out.get("anchor_kl_axes") or {}).get(axis, out["anchor_kl"])
+    named = analysis.budgets_of(budgets, anchor)
     name = analysis.primary(named, ctx.p["primary_budget"])
     local = mark_local_only(run_dir, next(iter(ctx.items.values())).task)  # sampled.json holds completions ("examples")
     try:
-        samp = pipeline.sampled_check(ctx, h, out, named[name], sesoi=mg.get("value"), frozen=frozen) or {
+        samp = pipeline.sampled_check(ctx, h, out, named[name], sesoi=mg.get("value"), frozen=frozen, axis=axis) or {
             "note": "not a proxy"
         }
     except Exception as e:  # recorded, never fatal
@@ -460,8 +466,8 @@ def sampled(
     io.write_json(run_dir / "sampled.json", samp)
     if local:  # review 6: sampled.json without its completions, beside the run dir (box.sh pull copies it)
         write_numbers(run_dir, "sampled.json", without_examples(samp))
-    return {k: samp.get(k) for k in ("budget_name", "budget", "axis", "calibrated", "calibration", "errors", "error",
-                                     "note")}  # fmt: skip
+    return {k: samp.get(k) for k in ("budget_name", "budget", "axis", "lams", "cost", "calibrated", "calibration",
+                                     "errors", "error", "note")}  # fmt: skip
 
 
 def without_examples(samp: dict) -> dict:

@@ -18,7 +18,7 @@ import pytest
 import tiny
 from test_sample import fake_runner
 
-from curveline import io, models, pipeline, readouts, sample, steer
+from curveline import analysis, io, models, pipeline, readouts, sample, steer
 from curveline.models import MODELS
 from curveline.run import JobSpec, load_spec
 from curveline.tasks.base import read_items
@@ -631,10 +631,16 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     assert not (c / "LOCAL_ONLY.txt").exists()  # confidence completions may leave the box; refusal ones may not
     assert {"unsteered", "prompting|1", "affine|1", "curve|1"} <= set(samp["arms"])
     assert all(len(v["rate"]) == len(samp["rows"]) == len(v["proxy"]) for v in samp["arms"].values())
-    # an uncalibrated proxy hands the verdict to the samples, on the axis the check ran on only (review 9)
-    assert samp["axis"] == "task" and set(s["sampled_by_axis"]) == set(s["axes"])
+    # review 9: the check reads affine and curve at the PRIMARY (collateral) axis's anchor; an uncalibrated proxy hands
+    # that axis's verdict to the samples, and the task axis, not drawn (+2H draws on 1 + 3H > 30%), reads "not run"
+    assert samp["axis"] == "collateral" == s["axes"][0] and set(s["sampled_by_axis"]) == set(s["axes"])
+    res = pipeline.load_eval(c / "frontier.npz")
+    on = {ax: analysis.at_budget(res, "affine", s["budgets_by_axis"][ax]["anchor"], ax)["lam"][1.0] for ax in s["axes"]}
+    assert samp["lams"]["affine|1"] == pytest.approx(on["collateral"]) and samp["budget"] == s["budgets"]["anchor"]
+    assert samp["cost"]["draws"] == len(samp["arms"]) and samp["cost"]["other_axis"].startswith("skipped: +")
+    assert samp["cost"]["other_axis_share"] > pipeline.SAMPLED_EXTRA_COST
     for ax, v in s["sampled_by_axis"].items():
-        assert (v["applied"] if ax == samp["axis"] else bool(v.get("not_run"))) is not samp["calibrated"], ax
+        assert (v["applied"] if ax == "collateral" else bool(v.get("not_run"))) is not samp["calibrated"], ax
     assert samp["n_replies"] == 2 and {"reliability", "ceiling", "r_corrected"} <= set(samp["calibration"]["affine"])
 
 
