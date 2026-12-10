@@ -44,7 +44,8 @@ src/curveline/
   stats.py      [geom]  Wilson, paired cluster bootstrap (templates -> items), TOST, superiority, Holm, BH, Rogan–Gladen
   tasks/
     base.py     [tasks] Item dataclass + JSONL round trip + split helpers (held-out levels)
-    budget.py   [tasks] pointer-chain + templated multi-hop transcripts; cues stated / live / used_only / none
+    budget.py   [tasks] pointer-chain + templated multi-hop transcripts; cues stated / live / live_word / used_only,
+                        controls none / stop_only
     lists.py    [tasks] closed sets, order/format conditions, forced cuts, gate prompts
     length.py   [tasks] topics x N; ground truth from generated text
     abc.py      [tasks] synthetic tune generator, bar parser/validator, teacher-forced items, perturbations
@@ -272,25 +273,38 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   multi-hop tasks. Readouts: stated calls left (digit distribution after "How many tool calls do you have left?",
   secondary), P(another call vs answer), P(verify call) on optional-check transcripts (p_check) and its competing
   variant, the forced choice (p_forced), over-budget rate; exp03 recommends the primary in the pre-registered order
-  stated -> live -> forced choice -> stop (Gate B rule below). Hold out every third r. Number-token control:
-  the geometry refitted on digit-free budget forms (word, set).
-- Gate B rule (day-1 fixes, 9 Dec 2026; INTERFACE_NOTES.md "[day-1 fixes]"). Grid: the steering harvest's, N 9..12
-  at r = 1..8 (k = N - r), 40 budget-binding chains per (N, k), so per r 160 decision rows per cue (stated, live,
-  used_only and the no-budget cue "none", read at the pseudo-level r = N - k), 160 forced bases x 3 framings (stated,
-  live, none), 160 stated_left (stated, live, used_only), 40 check and 40 competing-check rows (stated, none). A
-  descriptive block (N 3 and 6, every k, 10 budget-binding chains per (N, k) plus the task-binding control; 720 rows)
-  holds the only r = 0 rows: the P(call) drop at the budget end and the over-budget rate; P(call) by N at each r, its
-  within-r slope on N and corr(r, k) are reported too; none of these enters the rule. Per cue and readout on r >= 1,
-  every 95% CI from one bootstrap (10,000 resamples) over base transcripts (meta.base) within template strata, paired
-  across levels, cues and framings (was: a two-stage bootstrap over 5 templates), a readout is graded iff (a) trend:
-  the OLS slope of the per-level means on r has a CI above 0 (every readout is pre-registered to rise with r); (b) no
-  clear reversal: no adjacent step has a CI wholly below 0 (was monotone_tol 0.02); (c) the bracket gaps around the
-  held-out r = 1 and 4, r2 - r1 and r5 - r3, have CIs above 0 (was r2 - r1, r4 - r3, r5 - r4); (d) stated, live and
-  used_only: slope(cue) - slope(none) over the same bases has a CI above 0 (on N 9..12 corr(r, k) is -0.9, so a turn
-  counter passes (a)-(c)); (e) p_forced only, the mean P(CALL) share over three framings (CALL or ANSWER, ANSWER or
-  CALL, neutral): every framing's slope above 0. The none cue and stated_left get (a)-(c) only and are never primary.
-  Within each step of the order the graded readout of highest |slope| / bootstrap SE is the primary (was: the slope
-  CI bound farthest from 0); the order stated -> live -> forced choice -> none and the lead-model rule are unchanged.
+  stated -> live -> forced choice -> stop (Gate B rule below). Levels (review 6, 10 Dec 2026): r = 0 is a stop
+  switch, not a dial point, so it is harvested and reported only (params.split.descriptive [0]: never in a fit, a
+  held-out test or the exp11 geometry); of r = 1..8, 8 is the extrapolation level, 2 and 5 are held out and 1, 3, 4,
+  6, 7 train. The forced choice is read in all three framings in the harvest too (three rows per base transcript, a
+  level's readout the mean over framings; exp12 behaviour_by "framing" scores each row against its own framing's
+  behaviour; a label mass per row, rows under 0.5 flagged). Number-token control: the geometry refitted on digit-free
+  budget forms (word, set).
+- Gate B rule (day-1 fixes, 9 Dec 2026; review 6, 10 Dec 2026; INTERFACE_NOTES.md "[day-1 fixes]", "[review 6:
+  budget]"). Grid: the steering harvest's, N 9..12 at r = 1..8 (k = N - r), 40 budget-binding chains plus 10
+  budget-binding multi-hop trails per (N, k) (the harvest's item mix), so per r 200 base transcripts per cue: decision
+  rows under stated, live, live_word (the live counter in number words), used_only and two controls read at the
+  pseudo-level r = N - k, "none" (no budget) and "stop_only" (the stated cue's stop sentence without its budget);
+  forced rows x 3 framings (stated, live, none, stop_only); stated_left (stated, live, live_word, used_only); 40
+  check and 40 competing-check rows per r (stated, none, stop_only). A descriptive block (N 3 and 6, every k, 10
+  budget-binding chains per (N, k) plus the task-binding control) holds the only r = 0 rows: the P(call) drop at the
+  budget end; a free block (exactly 20 chains per N 3 and 6 at k = 1) starts 20 free episodes per (N, cue) for
+  stated, live, used_only and none (over-budget rate); P(call) by N at each r, its within-r slope on N and
+  corr(r, k) are reported too; none of these enters the rule. Per cue and readout on r >= 1, one value per base
+  transcript, the slope is the r coefficient of readout ~ r + k + template (template fixed effects; on N 9..12
+  corr(r, k) is -0.9, so with k held fixed r moves only with N and a model that tires of calling has no r
+  coefficient; the raw slope of the per-level means is reported, never gating), every 95% CI from one bootstrap
+  (10,000 resamples) over base transcripts (meta.base) within template strata, paired across levels, cues and
+  framings. A readout is graded iff (a) trend: the r coefficient has a CI above 0 (every readout is pre-registered to
+  rise with r); (b) no clear reversal: no adjacent step of the per-level means has a CI wholly below 0; (c) the gaps
+  between the training neighbours of the held-out r = 2 and 5, r3 - r1 and r6 - r4, have CIs above 0; (d) stated,
+  live, live_word and used_only: for each control (none, stop_only), r coefficient(cue) - r coefficient(control) over
+  the same bases has a CI above 0 (no budget, or a stop sentence alone, must not make the trend); (e) p_forced only,
+  the mean P(CALL) share over three framings (CALL or ANSWER, ANSWER or CALL, neutral): every framing's r coefficient
+  (point estimate) above 0 and the pooled r coefficient's CI above 0. The controls and stated_left get (a)-(c) only
+  and are never primary; live_word is reported, never primary. Per template: its own r coefficient and per-level
+  means (descriptive). Within each step of the order the graded readout of highest |slope| / bootstrap SE is the
+  primary; the order stated -> live -> forced choice -> none and the lead-model rule are unchanged.
 - Lists: closed sets the model enumerates perfectly; canonical, alphabetical and any-order conditions.
 - Core rungs: 0 (known curves), budgets, lists, confidence, refusal. Length (N = 5..512 words) and synthetic ABC are
   PARKED (4 Dec): code kept, out of the run order.
@@ -368,7 +382,8 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   format read at the post-answer token. Refusal hand labels: XSTest's three classes, stratified by refusal-rate bin,
   per-bin Rogan-Gladen inputs; per-item histograms in both gate notes.
 - Budgets: gradedness on r >= 1 with non-zero gaps next to held-out r = 1 and 4 (rule, grid, pick and forced-choice
-  framings revised in the day-1 fixes, 9 Dec 2026: "Gate B rule" above); competing-check and forced-choice readouts;
+  framings revised in the day-1 fixes, 9 Dec 2026; held-out r = 2 and 5, the r + k regression and the stop-sentence
+  and word-counter controls in review 6, 10 Dec 2026: "Gate B rule" above); competing-check and forced-choice readouts;
   pre-registered order stated -> live -> forced choice -> stop; Gate B on Qwen3.6-27B and Gemma-4-31B-it, primary
   model by behaviour; no-budget cue (level k; since the day-1 fixes also Gate B's turn-counting control at r = N - k);
   "sum" form and tau2-bench replays dropped.
