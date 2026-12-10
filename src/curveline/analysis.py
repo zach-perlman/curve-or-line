@@ -24,7 +24,7 @@ EXTRA_ARMS = ("oracle", "oracle_shift", "curve_shuffled", "misaimed", "affine_no
 SCOPE_ARMS = ("affine@scope", "curve@scope", "oracle@scope")
 SOURCE_ARMS = ("affine@source", "curve@source")
 ARMS = ("unsteered", "prompting", *LAMBDA_ARMS, *EXTRA_ARMS, *SCOPE_ARMS, *SOURCE_ARMS)
-PRIMARY = ("affine_vs_curve",)  # the headline, one edit form (projection): the line vs the curve; Holm over these only
+PRIMARY = ("affine_vs_curve",)  # the headline, one edit form (projection): the line vs the curve (exp14's Holm)
 GATED = ("affine_vs_curve", "affine@scope_vs_curve@scope", "affine@source_vs_curve@source")  # pairs behind the gates
 BOUND = {"affine_vs_curve": "oracle", "affine@scope_vs_curve@scope": "oracle@scope",
          "affine@source_vs_curve@source": "oracle"}  # the oracle each gated pair's pre-checks use  # fmt: skip
@@ -875,7 +875,6 @@ def analyse_arms(
     in_between: dict[float, bool | None] | None = None,
     period: float | None = None,
     axis: str = "task",
-    family: Sequence[tuple[str, str]] = (),
     n_boot: int = 10_000,
     seed: int = 0,
     strict: bool = False,
@@ -890,15 +889,16 @@ def analyse_arms(
     targets) and, for "line enough", the line hitting the target (affine - oracle within the margin). `checks`
     (review 6, exp13): also the oracle closing the margin of the gap at this matched damage (oracle_closes, else
     "edit too local") and the in-rung sensitivity check (sensitivity: snap must read worse than the oracle, else
-    "metric blind"; review 8: misaimed vs affine reported beside it, never gating), each pooled and per level. `full` (review 6, co-primary): the same at every arm's
-    lambda 1 as by_budget["full_strength"] (KL unmatched). Other pairs are controls, pooled, labelled "<y> beats <x>"
-    / "equivalent". Also: per arm the headline score with its CI ("error"), the old per-row metric ("error_row", a
-    labelled secondary) and the signed bias ("signed"); the primary pair under the old metric
-    (secondary_row_metric); the share moved the wrong way, the distance to the prompting arm's readout on the same
-    row (to_prompting), the KL note ("matched" / "within budget"), Holm across the family [(comparison, budget
-    name)] on the pooled pairs, and per-template estimates with leave-one-template-out verdicts of the primary pair
-    (template_sensitivity). `strict` (confirmatory runs): a missing in-between test (a level's None; pooled: any
-    level's), edit-scope pre-check or (with checks) review 6 check blocks the result ("undetermined: check
+    "metric blind"; review 8: misaimed vs affine reported beside it, never gating), each pooled and per level.
+    `full` (review 6, co-primary): the same at every arm's lambda 1 as by_budget["full_strength"] (KL unmatched).
+    Other pairs are controls, pooled, labelled "<y> beats <x>" / "equivalent". Also: per arm the headline score with
+    its CI ("error"), the old per-row metric ("error_row", a labelled secondary) and the signed bias ("signed"); the
+    primary pair under the old metric (secondary_row_metric); the share moved the wrong way, the distance to the
+    prompting arm's readout on the same row (to_prompting), the KL note ("matched" / "within budget") and
+    per-template estimates with leave-one-template-out verdicts of the primary pair (template_sensitivity). No
+    multiplicity correction here (review 8: one primary comparison per run, so Holm over it changed nothing); exp14
+    corrects across rungs x models. `strict` (confirmatory runs): a missing in-between test (a level's None; pooled:
+    any level's), edit-scope pre-check or (with checks) review 6 check blocks the result ("undetermined: check
     missing", gate_verdict)."""
     out: dict[str, Any] = {"budgets": budgets, "sesoi": sesoi, "margins": margins or {}, "axis": axis,
                            "in_between": in_between or {}, "strict": strict, "metric": metric_of(res),
@@ -923,25 +923,6 @@ def analyse_arms(
             "lam": 1.0,
             **_budget_entry(arms_at(res, None, lam=1.0), **kw),
         }
-    fam = [(c, b) for c, b in family if "p_equiv" in out["by_budget"].get(b, {}).get("comparisons", {}).get(c, {})]
-    if fam:
-        cmp = [out["by_budget"][b]["comparisons"][c] for c, b in fam]
-        eq, sup = stats.holm([x["p_equiv"] for x in cmp]), stats.holm([x["p_superior"] for x in cmp])
-        lb = stats.holm([x["p_line_better"] for x in cmp])
-        out["holm"] = [
-            {
-                "comparison": c,
-                "budget": b,
-                "p_equiv_holm": float(e),
-                "p_superior_holm": float(s),
-                "p_line_better_holm": float(q),
-                "line_enough": bool(e < 0.05) and x["verdict"] == "line enough",
-                "line_better": bool(q < 0.025) and x["verdict"] == "line better",
-                "curve_better": bool(s < 0.025) and x["verdict"] == "curve better",
-                "verdict": x["verdict"],
-            }
-            for (c, b), e, s, q, x in zip(fam, eq, sup, lb, cmp, strict=True)
-        ]
     return out
 
 
@@ -1074,7 +1055,7 @@ def label_discreteness(a: dict[str, Any], verdict: str | None) -> None:
     """Discreteness (exp12's Spokes-style test on dev rows) beside every curve verdict, never gating: each gated
     comparison gets "discreteness" and a display "label" ("curve better (discrete-like)"; other verdicts unchanged;
     review 7: "curve better (discrete-like; curve's gain is magnitude)" when magnitude() says so). `a` is changed in
-    place; its "verdict" fields stay as they are (exp14 and Holm read them)."""
+    place; its "verdict" fields stay as they are (exp14 and its Holm read them)."""
     disc = verdict or "discreteness n/a"
     for entry in a["by_budget"].values():
         for block in (entry["comparisons"], *entry.get("per_level", {}).values()):
@@ -1106,9 +1087,8 @@ def combine_axes(a: dict[str, Any], b: dict[str, Any], names: tuple[str, str] = 
     """Review 6, the two damage axes: `a` (analyse_arms on the collateral-KL axis, primary) and `b` (on the
     readout-position-KL axis, co-primary) at the same budget names. A gated verdict (pooled or per level) stands only
     where both axes give the same one; otherwise it reads AXES_DISAGREE, the primary axis's verdict kept as
-    "axis_verdict", never conclusive (exp14's sides do not list it). Every gated entry gets "by_axis". Holm's flags
-    need agreement too. Budgets only `a` has (full_strength) are left as they are. `a` is changed in place; returns
-    {axes, agree, disagree} counts."""
+    "axis_verdict", never conclusive (exp14's sides do not list it). Every gated entry gets "by_axis". Budgets only
+    `a` has (full_strength) are left as they are. `a` is changed in place; returns {axes, agree, disagree} counts."""
     agree = disagree = 0
     for bname, ea in a["by_budget"].items():
         eb = b["by_budget"].get(bname)
@@ -1128,10 +1108,6 @@ def combine_axes(a: dict[str, Any], b: dict[str, Any], names: tuple[str, str] = 
                 else:
                     ca.update(axis_verdict=va, verdict=AXES_DISAGREE)
                     disagree += 1
-    for x in a.get("holm", []):
-        c = a["by_budget"][x["budget"]]["comparisons"].get(x["comparison"], {})
-        if c.get("verdict") == AXES_DISAGREE:
-            x.update(verdict=AXES_DISAGREE, line_enough=False, line_better=False, curve_better=False)
     return {"axes": list(names), "agree": agree, "disagree": disagree}
 
 
@@ -1533,8 +1509,7 @@ def positive_control(a: dict[str, Any], control: dict | None, *, gate: bool = Fa
     months or linepos, at this rung's primary budget, and its planted arc). Review 6: DESCRIPTIVE by default (the
     in-rung sensitivity check gates instead): `a` is left as it is and the result says role "descriptive". With
     `gate` (the pre-review-6 rule) every gated verdict on the line side ("line enough", "line better"; pooled and
-    per level; Holm's line_enough / line_better) becomes "undetermined: positive control not passed" unless the
-    control passed. Returns the control with `passed` and `role`."""
+    per level) becomes "undetermined: positive control not passed" unless the control passed. Returns the control with `passed` and `role`."""
     passed = bool(control) and bool(control.get("passed"))
     if not gate:
         return {**(control or {}), "passed": passed, "role": "descriptive (review 6: never gating)"}
@@ -1546,8 +1521,6 @@ def positive_control(a: dict[str, Any], control: dict | None, *, gate: bool = Fa
                     c = block.get(name, {})
                     if c.get("verdict") in LINE:
                         c["verdict"] = "undetermined: positive control not passed"
-        for h in a.get("holm", []):
-            h["line_enough"] = h["line_better"] = False
     return {**(control or {}), "passed": passed, "role": "gating"}
 
 
@@ -1558,8 +1531,8 @@ def patch_sufficiency(a: dict[str, Any], patching: dict | None) -> dict[str, Any
     """ "The curve matters" needs both halves of the plan's rule: "curve better" in the comparison AND the patch test's
     sufficiency (passes.patching beyond_random: the off-line swap on top of the affine edit beats norm-matched random
     steps by the floor). Without it every gated "curve better" (pooled and per level) becomes NOT_SUFFICIENT, which is
-    not conclusive (exp14's Holm family and Gate D count "curve better" only), and Holm's curve_better is False. A
-    missing or skipped patch test does not pass. Returns {"passed", "floor", "note"}; `a` is changed in place."""
+    not conclusive (exp14's Holm family and Gate D count "curve better" only). A missing or skipped patch test does
+    not pass. Returns {"passed", "floor", "note"}; `a` is changed in place."""
     passed = bool((patching or {}).get("beyond_random"))
     if not passed:
         for entry in a["by_budget"].values():
@@ -1568,9 +1541,6 @@ def patch_sufficiency(a: dict[str, Any], patching: dict | None) -> dict[str, Any
                     c = block.get(name, {})
                     if c.get("verdict") == "curve better":
                         c["verdict"] = NOT_SUFFICIENT
-        for h in a.get("holm", []):
-            if h["verdict"] == "curve better":
-                h.update(verdict=NOT_SUFFICIENT, curve_better=False)
     note = "patch sufficiency passed" if passed else (patching or {}).get("skipped") or "patch sufficiency not passed"
     return {"passed": passed, "floor": (patching or {}).get("floor"), "note": note}
 
@@ -1590,7 +1560,7 @@ def sampled_override(
     compares the per-row |sampled rate - measured rate|. The pair's gates (edit scope, in-between, steerability,
     line hits target) stay those of the proxy analysis. The proxy's comparison is kept under "proxy".
     Calibrated or no check: unchanged. `required` (the steer run had params.sampled, review 5): a missing or failed
-    check cannot leave the proxy verdicts standing: the primary pair's results at `budget` (pooled, per level, Holm)
+    check cannot leave the proxy verdicts standing: the primary pair's results at `budget` (pooled, per level)
     become SAMPLED_MISSING and the return has "missing": True (exp14 leaves such runs out of Holm). Returns
     {"applied", "calibrated", "note"}; `a` is changed in place."""
     if not sampled or sampled.get("error"):
@@ -1602,9 +1572,6 @@ def sampled_override(
             c = block.get("affine_vs_curve", {})
             if c.get("verdict") in RESULTS:
                 c.update(verdict=SAMPLED_MISSING, proxy_verdict=c["verdict"])
-        for x in a.get("holm", []):
-            if x["comparison"] == "affine_vs_curve" and x["budget"] == budget:
-                x.update(verdict=SAMPLED_MISSING, line_enough=False, line_better=False, curve_better=False)
         return {
             "applied": False,
             "missing": True,
@@ -1663,11 +1630,6 @@ def sampled_override(
             decide(pooled, cat([x for x, _ in pairs]), cat([y for _, y in pairs]), sampled.get("margin"))
         else:
             decide(pooled, None, None, None)
-    for x in a.get("holm", []):  # Holm keeps the proxy's p-values: a call now needs the sampled verdict too
-        if x["comparison"] == "affine_vs_curve" and x["budget"] == budget and pooled is not None:
-            x.update(verdict=pooled["verdict"], line_enough=x["line_enough"] and pooled["verdict"] == "line enough",
-                     line_better=x["line_better"] and pooled["verdict"] == "line better",
-                     curve_better=x["curve_better"] and pooled["verdict"] == "curve better")  # fmt: skip
     return {"applied": True, "calibrated": False, "metric": metric,
             "note": f"proxy not calibrated: the sampled rate decides ({metric} metric)"}  # fmt: skip
 
@@ -1730,8 +1692,8 @@ def budgets_of(kl_budgets: Sequence[float], anchor: dict | None) -> dict[str, fl
 
 def primary(budgets: dict[str, float], name: str, *, strict: bool = False) -> str:
     """The primary budget's name, else the first fixed one (no prompting arm: no anchor). `strict` (confirmatory
-    runs, review 5): a missing primary budget raises, since a fallback would silently drop the Holm family, which
-    names the primary budget."""
+    runs, review 5): a missing primary budget raises, since a fallback would silently move the headline (exp14 reads
+    the comparison at the run's primary budget) to another budget."""
     if name in budgets:
         return name
     if strict:

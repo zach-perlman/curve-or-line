@@ -436,8 +436,8 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   Gate D: analysis.patch_sufficiency, review 5); necessity runs on held-out-level test rows (the
   real target prompts) and is descriptive. Curve noise (review 6, descriptive): the leave-one-training-level-out
   test (analysis.loo_curve) reports how much better the curve than the line predicts each left-out interior
-  training centroid. Holm across rungs x models in exp14 (line enough: p_equiv; line better:
-  p_line_better; curve better: p_superior) and Gate D (the line side and "curve better" are the two conclusive
+  training centroid. Holm across rungs x models in exp14 only (line enough: p_equiv; line better:
+  p_line_better; curve better: p_superior; review 8: exp13's own Holm, over one comparison, is removed) and Gate D (the line side and "curve better" are the two conclusive
   sides; "metric blind" and "axes disagree" are neither). Cluster bootstrap over base transcripts within templates
   (budget); per-template estimates and leave-one-template-out verdicts reported. Months: dev/test split by problem.
   [review 6: stats] A held-out level is flagged UNDERPOWERED in advance when its margin is under 2.9 standard errors

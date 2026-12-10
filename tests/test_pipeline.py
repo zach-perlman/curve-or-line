@@ -155,7 +155,7 @@ def test_errors_are_read_at_matched_kl_by_interpolation():
     assert analysis.at_budget(res, "curve", 0.2) == {}
 
 
-def test_paired_decisions_and_holm():
+def test_paired_decisions():
     rng = np.random.default_rng(0)
     clusters = np.repeat(np.arange(20), 10)
     same = analysis.compare(rng.normal(0.3, 0.02, 200), rng.normal(0.3, 0.02, 200), clusters, 0.1, n_boot=500, seed=0)
@@ -171,11 +171,11 @@ def test_paired_decisions_and_holm():
     )  # fmt: skip
     table = {"levels": [0.0, 4.0], "mean": [1.0, 0.0], "sd": [0, 0], "n": [1, 1]}
     a = analysis.analyse_arms(
-        res, budgets={"kl_0.2": 0.2}, sesoi=0.1, table=table, family=[("affine_vs_curve", "kl_0.2")], n_boot=200,
-        axis="neutral",
+        res, budgets={"kl_0.2": 0.2}, sesoi=0.1, table=table, n_boot=200, axis="neutral"
     )  # fmt: skip
     assert a["by_budget"]["kl_0.2"]["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
-    assert a["holm"][0]["line_enough"] and a["by_budget"]["kl_0.2"]["arms"]["affine"]["moved_wrong_way"]["k"] == 0
+    assert a["by_budget"]["kl_0.2"]["arms"]["affine"]["moved_wrong_way"]["k"] == 0
+    assert "holm" not in a  # review 8: no Holm over one comparison in a run; exp14 corrects across runs
 
 
 def test_wrong_way_share_is_circular_for_months():
@@ -349,9 +349,7 @@ def test_a_budget_below_the_lambda_grid_gets_no_verdict():
     """/tmp/review/vacuous.py: the curve removes 9x more error per lambda, but the first lambda's KL (1.5 nats) is far
     above the anchored budget (0.03). Interpolating both arms toward the unsteered point called that 'line enough'."""
     res = _arms_res({"affine": 0.05, "curve": 0.45}, {0.05: 1.5, 0.1: 3.0, 0.2: 6.0})
-    family = [("affine_vs_curve", "anchor")]
-    a = analysis.analyse_arms(res, budgets={"anchor": 0.03}, sesoi=0.10, table=TABLE, family=family, n_boot=500,
-                              axis="neutral")  # fmt: skip
+    a = analysis.analyse_arms(res, budgets={"anchor": 0.03}, sesoi=0.10, table=TABLE, n_boot=500, axis="neutral")
     entry = a["by_budget"]["anchor"]
     c = entry["comparisons"]["affine_vs_curve"]
     assert c["verdict"] == "unreached" and c["unreached_targets"] == [1.0, 4.0, 7.0] and "estimate" not in c
@@ -360,7 +358,6 @@ def test_a_budget_below_the_lambda_grid_gets_no_verdict():
         4.0: None,
         7.0: None,
     }
-    assert "holm" not in a  # nothing to correct: no verdict entered the family
     assert entry["comparisons"]["unsteered_vs_affine"]["verdict"] == "unreached"
     reached = analysis.analyse_arms(res, budgets={"kl_1.5": 1.5}, sesoi=0.10, table=TABLE, n_boot=500, axis="neutral")
     assert reached["by_budget"]["kl_1.5"]["comparisons"]["affine_vs_curve"]["verdict"] == "curve better"
@@ -372,17 +369,15 @@ def test_line_enough_needs_the_steerability_gate():
     drop; the efficacy form is tested in test_steerability_gate_tracks_targets_level_by_level.)"""
     grid = {0.005: 0.01, 0.01: 0.02, 0.02: 0.04}
     weak = _arms_res({"affine": 0.01, "curve": 0.012, "oracle": 0.012}, grid)
-    a = analysis.analyse_arms(weak, budgets={"b": 0.03}, sesoi=0.10, table=TABLE, family=[("affine_vs_curve", "b")],
-                              n_boot=500, axis="neutral")  # fmt: skip
+    a = analysis.analyse_arms(weak, budgets={"b": 0.03}, sesoi=0.10, table=TABLE, n_boot=500, axis="neutral")
     c = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
     assert c["verdict"] == "edit too local" and not c["steerability"]["steerable"]  # even the oracle cannot move it
-    assert c["raw_verdict"] == "line enough" and stats_tost_inside(c) and not a["holm"][0]["line_enough"]
+    assert c["raw_verdict"] == "line enough" and stats_tost_inside(c)
     strong = _arms_res({"affine": 0.5, "curve": 0.5, "oracle": 0.5}, grid)
-    b = analysis.analyse_arms(strong, budgets={"b": 0.03}, sesoi=0.10, table=TABLE, family=[("affine_vs_curve", "b")],
-                              n_boot=500, axis="neutral")  # fmt: skip
+    b = analysis.analyse_arms(strong, budgets={"b": 0.03}, sesoi=0.10, table=TABLE, n_boot=500, axis="neutral")
     c2 = b["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
     assert c2["steerability"]["steerable"] and c2["steerability"]["lo"] > 0.1
-    assert c2["verdict"] == "line enough" and b["holm"][0]["line_enough"] and c2["kl"] == "matched"
+    assert c2["verdict"] == "line enough" and c2["kl"] == "matched"
     assert c2["n_clusters"] == 8 and c2["ci90_t"] is not None  # 8 templates: the small-G t interval is computed
     assert set(b["by_budget"]["b"]["per_level"]) == {"1", "4", "7"}  # a verdict per held-out level too
     both_miss = _arms_res({"affine": 0.2, "curve": 0.2, "oracle": 0.9}, grid)  # equal, but far from the oracle
@@ -573,16 +568,15 @@ def test_line_enough_needs_the_months_positive_control_only_when_it_gates():
     strong = _arms_res({"affine": 0.5, "curve": 0.5, "oracle": 0.5}, grid)
 
     def run(control: dict | None, gate: bool = True) -> tuple[dict, dict]:
-        a = analysis.analyse_arms(strong, budgets={"b": 0.03}, sesoi=0.10, table=TABLE,
-                                  family=[("affine_vs_curve", "b")], n_boot=300, axis="neutral")  # fmt: skip
+        a = analysis.analyse_arms(strong, budgets={"b": 0.03}, sesoi=0.10, table=TABLE, n_boot=300, axis="neutral")
         return a, analysis.positive_control(a, control, gate=gate)
 
     a, pc = run(None, gate=False)
-    assert not pc["passed"] and pc["role"].startswith("descriptive") and a["holm"][0]["line_enough"]
+    assert not pc["passed"] and pc["role"].startswith("descriptive")
     assert a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
 
     a, pc = run(None)
-    assert not pc["passed"] and not a["holm"][0]["line_enough"]
+    assert not pc["passed"]
     assert (
         a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "undetermined: positive control not passed"
     )
@@ -591,7 +585,6 @@ def test_line_enough_needs_the_months_positive_control_only_when_it_gates():
     assert not run({"passed": False, "tasks": {"months": {"verdict": "line enough"}}})[1]["passed"]
     a, pc = run({"passed": True, "tasks": {"months": {"verdict": "curve better", "planted_arc": "curved"}}})
     assert pc["passed"] and a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
-    assert a["holm"][0]["comparison"] == "affine_vs_curve" and len(a["holm"]) == 1  # Holm over the primary set
 
 
 def test_random_arm_is_the_median_direction():
@@ -1068,8 +1061,7 @@ def test_an_uncalibrated_proxy_hands_the_verdict_to_the_sampled_rate():
     res = analysis.subset(_arms_res({"affine": 0.5, "curve": 0.5, "oracle": 0.5}, grid), [1.0])
 
     def run(sampled: dict | None) -> tuple[dict, dict]:
-        a = analysis.analyse_arms(res, budgets={"b": 0.03}, sesoi=0.10, table=TABLE,
-                                  family=[("affine_vs_curve", "b")], n_boot=300, axis="neutral")  # fmt: skip
+        a = analysis.analyse_arms(res, budgets={"b": 0.03}, sesoi=0.10, table=TABLE, n_boot=300, axis="neutral")
         return a, analysis.sampled_override(a, sampled, "b", n_boot=300, seed=0)
 
     a, s = run(None)
@@ -1081,15 +1073,12 @@ def test_an_uncalibrated_proxy_hands_the_verdict_to_the_sampled_rate():
     assert s["applied"] and c["decided_by"] == "sampled" and c["verdict"] == "curve better"
     assert c["proxy"]["verdict"] == "line enough" and c["estimate"] == pytest.approx(0.5, abs=0.05)
     assert a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "curve better"
-    assert not a["holm"][0]["line_enough"] and not a["holm"][0]["curve_better"]  # Holm's p came from the proxy
     for missing in (None, {"error": "RuntimeError: guard OOM"}):  # review 5: params.sampled set, no usable check
-        a = analysis.analyse_arms(res, budgets={"b": 0.03}, sesoi=0.10, table=TABLE,
-                                  family=[("affine_vs_curve", "b")], n_boot=300, axis="neutral")  # fmt: skip
+        a = analysis.analyse_arms(res, budgets={"b": 0.03}, sesoi=0.10, table=TABLE, n_boot=300, axis="neutral")
         s = analysis.sampled_override(a, missing, "b", n_boot=300, seed=0, required=True)
         c = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
         assert s["missing"] and c["verdict"] == analysis.SAMPLED_MISSING and c["proxy_verdict"] == "line enough"
         assert a["by_budget"]["b"]["per_level"]["1"]["affine_vs_curve"]["verdict"] == analysis.SAMPLED_MISSING
-        assert not a["holm"][0]["line_enough"] and a["holm"][0]["verdict"] == analysis.SAMPLED_MISSING
     v = pipeline.sampled_verdict(_sampled(0.3, 0.8, False)["arms"], {1.0: 0.8}, 0.1, n=8)
     assert not v["calibrated"] and math.isnan(v["calibration"]["affine"]["r"])  # a constant proxy has no correlation
     assert v["errors"]["affine|1"] == pytest.approx(0.5, abs=0.05) and v["errors"]["curve|1"] < 0.1
@@ -1289,28 +1278,26 @@ def test_an_unreached_target_does_not_turn_the_steerability_gate_into_the_error_
 
 def test_curve_better_needs_the_patch_tests_sufficiency():
     """Review 5: "the curve matters" = curve better AND the patch test's sufficiency (beyond_random); exp13 never read
-    it. Without it "curve better" is not conclusive, pooled, per level and in Holm."""
+    it. Without it "curve better" is not conclusive, pooled and per level."""
     res = _arms_res({"affine": 0.05, "curve": 0.45, "oracle": 0.45}, {0.05: 1.5, 0.1: 3.0, 0.2: 6.0})
 
     def run(patching: dict | None) -> tuple[dict, dict]:
-        a = analysis.analyse_arms(res, budgets={"b": 1.5}, sesoi=0.10, table=TABLE, family=[("affine_vs_curve", "b")],
-                                  n_boot=300, axis="neutral")  # fmt: skip
+        a = analysis.analyse_arms(res, budgets={"b": 1.5}, sesoi=0.10, table=TABLE, n_boot=300, axis="neutral")
         return a, analysis.patch_sufficiency(a, patching)
 
     a, s = run({"beyond_random": True, "floor": 0.05})
     assert s["passed"] and a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "curve better"
-    assert a["holm"][0]["curve_better"]
     for patching in ({"beyond_random": False, "floor": 0.05}, {"skipped": "k = 1", "beyond_random": False}, None):
         a, s = run(patching)
-        assert not s["passed"] and not a["holm"][0]["curve_better"]
+        assert not s["passed"]
         assert a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == analysis.NOT_SUFFICIENT
         assert {d["affine_vs_curve"]["verdict"] for d in a["by_budget"]["b"]["per_level"].values()} == {
             analysis.NOT_SUFFICIENT}  # fmt: skip
 
 
 def test_a_missing_primary_budget_raises_in_confirmatory_runs():
-    """Review 5: primary_budget "anchor" without an anchor fell back to the first fixed budget, and exp13's Holm family
-    (named by budget) then silently dropped."""
+    """Review 5: primary_budget "anchor" without an anchor fell back to the first fixed budget, silently moving the
+    headline exp14 reads."""
     b = analysis.budgets_of([0.05, 0.2], None)
     assert analysis.primary(b, "anchor") == "kl_0.05" and analysis.primary(b, "kl_0.2", strict=True) == "kl_0.2"
     with pytest.raises(ValueError, match="primary budget 'anchor'"):
@@ -1448,14 +1435,11 @@ def test_the_pre_check_reads_the_full_oracle_edit_not_the_budget():
 def test_line_better_is_gated_and_counted_like_line_enough():
     grid = {0.005: 0.01, 0.01: 0.02, 0.02: 0.04}
     res = _arms_res({"affine": 0.9, "curve": 0.3, "oracle": 0.9}, grid)
-    a = analysis.analyse_arms(res, budgets={"b": 0.03}, sesoi=0.05, table=TABLE, family=[("affine_vs_curve", "b")],
-                              n_boot=300, axis="neutral")  # fmt: skip
+    a = analysis.analyse_arms(res, budgets={"b": 0.03}, sesoi=0.05, table=TABLE, n_boot=300, axis="neutral")
     c = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
     assert c["verdict"] == "line better" and c["hits_target"]["ok"] and c["p_line_better"] < 0.025
-    assert a["holm"][0]["line_better"] and not a["holm"][0]["line_enough"]
     pc = analysis.positive_control(a, None, gate=True)  # the pre-review-6 gate
     assert not pc["passed"] and c["verdict"] == "undetermined: positive control not passed"
-    assert not a["holm"][0]["line_better"]
 
 
 def test_a_shuffled_curve_that_does_not_lose_voids_the_curve_verdicts():

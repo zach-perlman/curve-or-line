@@ -16,8 +16,9 @@ target"). Shuffled-curve sanity check per budget: if curve_shuffled does not do 
 of their error difference <= 0), that budget's results become "invalid: shuffled curve not worse". Discreteness
 (exp12's dev-row test) is shown beside every curve verdict ("curve better (discrete-like)"; label), never gating.
 Controls (random, unsteered, prompting vs affine; chord, snap, curve_shuffled, oracle vs curve; oracle_shift vs
-oracle; snap vs oracle) are labelled "<y> beats <x>" / "equivalent". Holm across params.family on the pooled verdicts
-(line enough: p_equiv; line better: p_line_better; curve better: p_superior). Positive control
+oracle; snap vs oracle) are labelled "<y> beats <x>" / "equivalent". No Holm here (review 8): a run has one primary
+comparison, so Holm over it changed nothing; exp14 corrects across rungs x models (p_equiv, p_line_better,
+p_superior; params.family is accepted and unused). Positive control
 (params.positive_control = {source, run}: an exp01 run and its task, review 5): pipeline.controls_at re-reads that
 run's `source` comparison at THIS rung's primary budget (review 6: reported, DESCRIPTIVE; with positive_control.gate
 true the review-5 rule: the line side stands only if it reads "curve better" there and its planted arc is curved). source "months": Gate A's months on the model's own exp01 run (confidence, refusal);
@@ -76,6 +77,9 @@ DEFAULTS: dict[str, Any] = {
     "positive_control": {"source": "months", "run": None, "gate": False},  # review 6: descriptive unless gate
     "correction": None,
     "axes": list(analysis.AXES),  # review 6: the primary damage axis first (collateral), then the co-primary (task)
+    # review 8: unused. exp13's Holm ran over this family of one comparison, so it changed nothing; exp14 does the
+    # real correction across rungs x models. Accepted so the approved specs that name it still parse.
+    "family": [["affine_vs_curve", "anchor"]],
 }
 FAMILY_ARMS = {k: analysis.COMPARISONS[k] for k in analysis.GATED}
 
@@ -177,13 +181,10 @@ def decision_text(a: dict[str, Any], budget: str) -> tuple[str, str]:
     entry = a["by_budget"][budget]
     prim = entry["comparisons"].get("affine_vs_curve", {})
     levels = {h: d.get("affine_vs_curve", {}) for h, d in entry.get("per_level", {}).items()}
-    holm = {h["comparison"]: h for h in a.get("holm", [])}
     result = (
         f"affine - curve at {budget}: "
         + "; ".join(f"level {h}: {report.fmt(c)} -> {c.get('label', c.get('verdict', 'n/a'))}" for h, c in levels.items())
-        + f"; pooled: {report.fmt(prim)}; Holm (primary set): "
-        + ", ".join(f"{k} line_enough={v['line_enough']} line_better={v['line_better']} curve_better={v['curve_better']}"
-                    for k, v in holm.items())
+        + f"; pooled: {report.fmt(prim)} (no correction here: exp14's Holm across rungs x models)"
     )  # fmt: skip
     full = a["by_budget"].get("full_strength", {}).get("comparisons", {}).get("affine_vs_curve")
     verdict = (
@@ -233,8 +234,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     # confirmatory: a missing in-between test, pre-check or review-6 check blocks a result; the extrapolation level
     # (outside the training range, where the in-between test does not apply) is analysed without that rule
     by_axis = {
-        ax: analysis.analyse_arms(held, budgets=budgets_ax[ax], axis=ax, strict=spec.confirmatory, full=i == 0,
-                                  family=[(c, b) for c, b in p["family"] if b in budgets_ax[ax]], **kw)
+        ax: analysis.analyse_arms(held, budgets=budgets_ax[ax], axis=ax, strict=spec.confirmatory, full=i == 0, **kw)
         for i, ax in enumerate(axes)
     }  # fmt: skip
     a = by_axis[axes[0]]

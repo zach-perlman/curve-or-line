@@ -222,7 +222,6 @@ DEFAULTS: dict[str, Any] = {
     "strata": None,
     # analysis (exp13, exp01): "anchor" = the prompting arm's KL on neutral prompts
     "primary_budget": "anchor",
-    "family": [["affine_vs_curve", "anchor"]],  # Holm over the primary comparison(s) only
 }
 
 

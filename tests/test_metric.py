@@ -164,19 +164,16 @@ def test_the_collateral_axis_reads_its_own_kl():
 def test_axes_must_agree():
     res = _res({"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0)})
     h = analysis.headline(res, "twin", res["table"])
-    kw = {"sesoi": X, "table": res["table"], "n_boot": 300, "family": [("affine_vs_curve", "b")]}
+    kw = {"sesoi": X, "table": res["table"], "n_boot": 300}
     a = analysis.analyse_arms(h, budgets={"b": 0.2}, axis="task", **kw)
     b = analysis.analyse_arms(h, budgets={"b": 0.2}, axis="task", **kw)
     assert analysis.combine_axes(a, b)["disagree"] == 0
-    assert (
-        a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
-        and a["holm"][0]["line_enough"]
-    )
+    assert a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
     b["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] = "curve better"
     out = analysis.combine_axes(a, b)
     c = a["by_budget"]["b"]["comparisons"]["affine_vs_curve"]
     assert out["disagree"] == 1 and c["verdict"] == analysis.AXES_DISAGREE and c["axis_verdict"] == "line enough"
-    assert c["by_axis"] == {"collateral": "line enough", "task": "curve better"} and not a["holm"][0]["line_enough"]
+    assert c["by_axis"] == {"collateral": "line enough", "task": "curve better"}
 
 
 def _planted(bend: float, seed: int = 0, n: int = 40, levels: int = 6, d: int = 12) -> tuple[np.ndarray, ...]:
