@@ -1,6 +1,6 @@
 # Phase 1 (docs/PIPELINE.md, "Phases").
-# W1 days 2-5 (docs/RUNBOOK.md, session 2): Gate A and its reports (descriptive since review 6: exp13 reads them as
-# positive controls and the preflight waits for them), and the budget examples. Run it merged with the
+# W1 days 2-5 (docs/RUNBOOK.md, session 2): Gate A and its reports (descriptive: exp13 reads them as positive
+# controls, waiting for them when they run in its plan but never blocked by their failure), and the budget examples. Run it merged with the
 # LEAD model's budget pilot (Gate B picked the lead on day 1):
 #   make lanes PLAN="configs/plans/week1.yaml configs/plans/budget_pilot_qwen36.yaml"           (Qwen3.6-27B leads)
 #   make lanes PLAN="configs/plans/week1.yaml configs/plans/budget_pilot_gemma4_31b_it.yaml"    (Gemma-4-31B-it leads)

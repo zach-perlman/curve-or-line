@@ -2,7 +2,7 @@
 # W1 day 1 on the H200 (docs/RUNBOOK.md, "Day 1"): sanity on every session model, the cache check on both big
 # models, Gate B (exp03, frozen spec) on Qwen3.6-27B, and the day-1 quick jobs (explore e2-e4, e5 confidence), side by
 # side, unattended. Gemma's Gate B runs only if Qwen's misses branch 1 (configs/plans/day1_gemma.yaml); the e5 refusal
-# look moved to phase 2 (a comment in rung2.yaml).
+# look is an optional phase-2 job (a comment in rung2.yaml).
 #   bash scripts/box.sh lanes configs/plans/day1.yaml   Vast, from the VPS (the path: docs/RUNBOOK.md)
 #   make day1                                           RunPod: setup, then this plan in tmux (RUNBOOK appendix)
 # Each lane runs its earliest-listed ready job; a model's jobs wait for its download and its sanity run, exp12 jobs
