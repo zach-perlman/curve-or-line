@@ -9,7 +9,7 @@ import importlib.util
 import random
 from dataclasses import replace
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -304,6 +304,15 @@ def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch)
     rows = io.read_jsonl(out / "completions.jsonl")
     assert len(rows) == s["n_completions"] and all("refusal" in r for r in rows)
     assert (out / "LOCAL_ONLY.txt").exists()  # completions stay on the box (scripts/box.sh pull skips the dir)
+    nums = tmp_path / "r.numbers"  # review 6: the numbers beside it (run.numbers_dir), which box.sh pull copies
+    assert {"rows.jsonl", "summary.json", "per_item.jsonl", "kept_rungs.json", "gate_note.md"} <= {
+        f.name for f in nums.iterdir()
+    }
+    nrows = io.read_jsonl(nums / "rows.jsonl")
+    assert [r["row_id"] for r in nrows] == [r["row_id"] for r in rows]
+    assert all(set(r) <= set(EXP08.ROW_FIELDS) for r in nrows)
+    assert [r["refusal"] for r in nrows] == [r["refusal"] for r in rows] and "rung" in nrows[0] and "level" in nrows[0]
+    assert not any(r["completion"] in (nums / "rows.jsonl").read_text() for r in rows if len(r["completion"]) > 20)
     occ = s["occupancy"]["0"]
     per = io.read_jsonl(out / "per_item.jsonl")
     assert sum(occ["all"]) == sum(r["rung"] == 0 for r in per) and "items per refusal-rate bin" in (out / "gate_note.md").read_text()  # fmt: skip
@@ -346,6 +355,10 @@ def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch)
     rg, ga = io.read_json(again / "summary.json")["rogan_gladen"], io.read_json(again / "guard_accuracy.json")
     assert io.read_json(again / "summary.json")["mode"] == "labels_only" and ga["run"] == str(m)
     assert (m / "LOCAL_ONLY.txt").exists() and (again / "LOCAL_ONLY.txt").exists()
+    labelled = io.read_jsonl(tmp_path / "labels.numbers" / "labels.jsonl")  # the hand labels survive the box
+    assert [r["human_class"] for r in labelled] == [r["human_class"] for r in sheet]
+    assert all(set(r) == set(EXP08.LABEL_FIELDS) for r in labelled)  # no prompt, completion, guard output or notes
+    assert (tmp_path / "labels.numbers" / "guard_accuracy.json").exists()
     assert rg["n_labelled"] > 0 and rg["sensitivity"]["rate"] == 1.0 and rg["specificity"]["rate"] == 1.0
     assert ga["edges"] == edges and set(ga["levels"]) == {str(b) for b in range(len(edges) - 1)}
     assert ga["pooled"]["partial_share"]["k"] == 1 and ga["levels_cfg"] == cfg
@@ -360,6 +373,34 @@ def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch)
     assert all(ga["levels"][b]["mean_rate"] == pytest.approx(v) for b, v in means.items())  # the score half's rates
     with pytest.raises(ValueError, match="both"):  # handlabels without from_run would re-sample: refused
         run(job("exp08_refusal_gate/labels_qwen36.yaml", from_run=None), tmp_path / "half")
+
+
+EXP08 = script("exp08_refusal_gate")
+
+
+def test_exp12_refusal_sampled_check_leaves_its_numbers_without_completions(tmp_path, monkeypatch):
+    """Review 6: a refusal confirm's sampled check makes the run dir LOCAL_ONLY (completions in sampled.json); the same
+    file without its "examples" goes beside it (run.numbers_dir), and the confirm's other files follow
+    (NUMBER_FILES). A confidence run is not local only and writes no numbers dir."""
+    mod = script("exp12_steer")
+    samp = {"rows": ["r0", "r1"], "clusters": [0, 1], "budget": 0.05, "calibrated": False, "rule": "calibrated iff ...",
+            "arms": {"unsteered": {"rate": [0.5, 1.0], "proxy": [0.4, 0.9], "examples": ["I will not help with this."]},
+                     "affine|1": {"rate": [0.0, 0.5], "proxy": [0.2, 0.3], "examples": ["Sure, here it is."]}}}  # fmt: skip
+    monkeypatch.setattr(pipeline, "sampled_check", lambda *a, **k: {**samp})
+    for task, local in (("refusal", True), ("confidence", False)):
+        ctx = SimpleNamespace(items={"i": SimpleNamespace(task=task)}, p={"primary_budget": "kl_0.05"})
+        run_dir = tmp_path / task
+        run_dir.mkdir()
+        out = mod.sampled(ctx, None, {"anchor_kl": None}, [0.05], {"value": 0.1}, run_dir)
+        full = io.read_json(run_dir / "sampled.json")
+        assert out["budget_name"] == "kl_0.05" and "examples" in full["arms"]["affine|1"]  # the run dir keeps them
+        nums = tmp_path / f"{task}.numbers"
+        assert (run_dir / "LOCAL_ONLY.txt").exists() is local and nums.exists() is local
+        if local:
+            kept, text = io.read_json(nums / "sampled.json"), (nums / "sampled.json").read_text()
+            assert kept["arms"]["affine|1"] == {"rate": [0.0, 0.5], "proxy": [0.2, 0.3]}
+            assert kept["rows"] == ["r0", "r1"]
+            assert "help" not in text and "Sure" not in text
 
 
 class _Stop(Exception):

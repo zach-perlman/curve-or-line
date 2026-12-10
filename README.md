@@ -49,5 +49,5 @@ specs never edited (dated deviations instead), and nothing counts as a result un
 (runs/explore/) inform the design; only committed, pre-registered runs (results/) back a claim.
 
 ## Licence
-MIT. Datasets keep their own licences (see docs/research_report.md); TheSession, IrishMAN, ABC-Eval and Essen ABC
-data are not used. Raw refusal completions are never committed.
+MIT. Datasets and models keep their own licences (see [RELEASE.md](RELEASE.md)); TheSession, IrishMAN, ABC-Eval and
+Essen ABC data are not used. Raw refusal completions are never committed or released.

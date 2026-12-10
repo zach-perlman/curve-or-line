@@ -2,14 +2,17 @@
 scripts/box.sh kernel, every cell and output saved to runs/explore/<stamp>_NAME/notebook.ipynb. Run in the repo root:
 
     uv run python scripts/kernel.py start NAME [--local-only] [--question TEXT] [--foreground]
-    uv run python scripts/kernel.py exec NAME [--file F] [--timeout SEC] [--prediction TEXT]   (stdin without --file)
+    uv run python scripts/kernel.py exec NAME [--file F] [--timeout SEC] [--prediction TEXT] [--show-output]
+                                                                                    (stdin without --file)
     uv run python scripts/kernel.py card NAME --file F      (a checkpoint card: explore.CARD_TEMPLATE's fields)
     uv run python scripts/kernel.py rerun NAME [--timeout SEC]   (every code cell in a fresh kernel; the guard)
     uv run python scripts/kernel.py stop NAME | status [NAME] | list
 
 start --foreground stays until the kernel exits (box.sh runs it in tmux session col-kernel-NAME); without it the
 kernel is detached and start returns. exec exits 1 on an error in the cell, 3 on a timeout (the kernel is
-interrupted, not killed); rerun exits 1 when a cell does not reproduce; a missing kernel exits with a message.
+interrupted, not killed); in a local-only kernel it prints no output unless --show-output (only for non-text output:
+numbers, aggregates). rerun exits 1 when a cell does not reproduce (an original error reproduces when the replay
+raises the same exception type); a missing kernel exits with a message.
 """
 
 from __future__ import annotations
@@ -36,6 +39,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--file", type=Path, help="code file (default: stdin)")
     p.add_argument("--timeout", type=float, default=600.0, help="seconds before the kernel is interrupted")
     p.add_argument("--prediction", help="one line, saved as a markdown cell before the code runs")
+    p.add_argument("--show-output", action="store_true",
+                   help="local-only kernels: print the cell's output (default: withheld); only for non-text output "
+                        "(numbers, aggregates), never completions")  # fmt: skip
     p = sub.add_parser("card", help="append a checkpoint card")
     p.add_argument("name")
     p.add_argument("--file", type=Path, help="card markdown (default: stdin)")
@@ -59,7 +65,8 @@ def main(argv: list[str] | None = None) -> int:
         code = args.file.read_text() if args.file else sys.stdin.read()
         if not code.strip():
             raise SystemExit("no code given (--file F or stdin)")
-        text, status = explore.exec_code(ROOT, args.name, code, timeout=args.timeout, prediction=args.prediction)
+        text, status = explore.exec_code(ROOT, args.name, code, timeout=args.timeout, prediction=args.prediction,
+                                         show_output=args.show_output)  # fmt: skip
         sys.stdout.write(text)
         return {"ok": 0, "error": 1, "timeout": 3}[status]
     if args.cmd == "card":

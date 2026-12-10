@@ -3,7 +3,7 @@
 for cells that reuse the library.
 
     python scripts/kernel.py start NAME [--local-only] [--question TEXT]
-    python scripts/kernel.py exec NAME [--file F] [--timeout SEC] [--prediction TEXT]     (code on stdin without --file)
+    python scripts/kernel.py exec NAME [--file F] [--timeout SEC] [--prediction TEXT] [--show-output]   (stdin: code)
     python scripts/kernel.py card NAME --file F | rerun NAME | stop NAME | status [NAME] | list
 
 Files (runs/explore/ never makes the tree dirty, run.UNTRACKED_OUTPUTS):
@@ -17,16 +17,23 @@ Files (runs/explore/ never makes the tree dirty, run.UNTRACKED_OUTPUTS):
                                 metadata.curveline: executed, seconds, status) and card, in order
         fig_<n>.png             each image/png output; card_<n>.md each checkpoint card
         LOCAL_ONLY.txt          --local-only (run.mark_local_only; also any NAME containing "refusal"): pull skips it
+    <stamp>_NAME.numbers/       a local-only kernel's pullable numbers (run.numbers_dir; review 6): a copy of
+                                manifest.json, and whatever cells save with save_numbers(RUN_DIR, name, rows)
         notebook.rerun.ipynb, rerun.json, rerun/    the last rerun (rerun/ is the fresh kernel's RUN_DIR)
 Conventions
 - Each kernel starts with RUN_DIR (a pathlib.Path) defined, where cells save their own files; the rerun kernel gets
   <run dir>/rerun instead, so a rerun never overwrites the original's files.
 - A prediction is a markdown cell written before its code cell runs. A cell that errors or times out is still saved
   (a timeout interrupts the kernel, never kills it); exec then exits non-zero.
-- rerun replays every code cell in a fresh kernel. A cell fails the guard when it errors where the original did not
-  (an original error replayed with the same exception type passes; a cell that timed out is replayed with its own
-  timeout), or its stdout / result text differs after normalising memory addresses and timestamps. stderr (progress bars, timings, warnings) is not compared; images by
-  presence only.
+- rerun replays every code cell in a fresh kernel. A cell fails the guard when it errors where the original did not,
+  or its stdout / result text differs after normalising memory addresses and timestamps. An original error counts as
+  reproduced when the replay raises the same exception type (the rule, approved by Zach in review 6: the message and
+  traceback are not compared); a cell that timed out is replayed with its own timeout. stderr (progress bars, timings,
+  warnings) is not compared; images by presence only.
+- A local-only kernel's exec prints no output by default (review 6): only the cell's status, how many outputs it made,
+  figure file names and an error's exception type; the outputs themselves stay in the notebook on the box. --show-output
+  (exec_code(show_output=True)) prints them, for a cell whose output is non-text: numbers, shapes, aggregates, never
+  completions.
 - Explore kernels inform the design; they never gate anything and never back a claim (AGENTS.md). W&B is not used.
 """
 
@@ -380,6 +387,8 @@ def start(root: Path, name: str, *, local_only: bool = False, question: str = ""
         local_only = run.mark_local_only(run_dir, "refusal" if "refusal" in name else "", force=local_only)
         m = manifest(root, name, run_dir, question=question, local_only=local_only)
         io.write_json(run_dir / "manifest.json", m)
+        if local_only:  # the run dir stays on the box: its numbers dir (pulled) starts with the manifest
+            run.export_numbers(run_dir, ("manifest.json",))
         nb = nbformat.v4.new_notebook()
         nb.metadata["curveline"] = {"name": name, "run_dir": str(run_dir), "git": m["git"]}
         nb.cells.append(markdown(header(name, m, run_dir), header=True))
@@ -402,9 +411,16 @@ def start(root: Path, name: str, *, local_only: bool = False, question: str = ""
 
 
 def exec_code(
-    root: Path, name: str, code: str, *, timeout: float = 600.0, prediction: str | None = None
+    root: Path,
+    name: str,
+    code: str,
+    *,
+    timeout: float = 600.0,
+    prediction: str | None = None,
+    show_output: bool = False,
 ) -> tuple[str, str]:
-    """Run `code` in NAME's kernel; save the prediction (first) and the cell to the notebook. Returns (text, status)."""
+    """Run `code` in NAME's kernel; save the prediction (first) and the cell to the notebook. Returns (text, status):
+    the outputs as text, except in a local-only kernel without show_output, where only withheld(...) is returned."""
     st = need_live(root, name)
     run_dir = Path(st["run_dir"])
     nb_path = run_dir / "notebook.ipynb"
@@ -424,12 +440,32 @@ def exec_code(
         cell.metadata["curveline"] = {"executed": started, "seconds": res["seconds"], "status": res["status"],
                                       "timeout": timeout}  # fmt: skip
         append_cells(nb_path, [cell])
-    text = outputs_text(res["outputs"], run_dir)
+    if not st["local_only"]:
+        text = outputs_text(res["outputs"], run_dir)
+    elif show_output:
+        text = f"[LOCAL ONLY kernel {name}, --show-output: numbers and aggregates only, never completions]\n"
+        text += outputs_text(res["outputs"], run_dir)
+    else:
+        text = withheld(name, res["outputs"], res["status"])
     if res["status"] == "timeout":
         text += f"!! timeout after {timeout:g}s: kernel interrupted (still running, state kept)\n"
-    if st["local_only"]:
-        text = f"[LOCAL ONLY kernel {name}: print aggregates, never completions]\n{text}"
     return text, res["status"]
+
+
+def withheld(name: str, outputs: Sequence[Any], status: str) -> str:
+    """What a local-only kernel's exec prints instead of the outputs: their number, figure file names and an error's
+    exception type (never its message or traceback, which can quote a completion)."""
+    figures = [o["metadata"]["curveline_file"] for o in outputs if o.get("metadata", {}).get("curveline_file")]
+    errors = [o.ename for o in outputs if o.output_type == "error"]
+    parts = [f"{status}, {len(outputs)} output(s)"]
+    if figures:
+        parts.append(f"figure {', '.join(figures)}")
+    if errors:
+        parts.append(f"error {errors[0]}")
+    return (
+        f"[LOCAL ONLY kernel {name}: output not shown ({'; '.join(parts)}); it is in the notebook on the box. "
+        "--show-output prints a cell's output when it is non-text (numbers, aggregates), never completions]\n"
+    )
 
 
 def missing_fields(text: str) -> list[str]:
@@ -655,6 +691,13 @@ def harvest(
     from curveline import passes
 
     return passes.harvest(model, tok, rs, layers, ros or {}, bs=bs)
+
+
+def save_numbers(run_dir: Path, name: str, rows: Sequence[dict[str, Any]]) -> Path:
+    """A local-only kernel's per-row numbers (ids, labels, scores, readouts; never text: run.no_text refuses strings
+    over run.LABEL_MAX characters) as <run dir>.numbers/<name> (.jsonl), which box.sh pull copies. Call it with
+    RUN_DIR; in a rerun they land inside the original run dir (RUN_DIR is <run dir>/rerun), which stays on the box."""
+    return run.write_numbers(Path(run_dir), name, rows)
 
 
 def levels(rs: Sequence[Any]) -> np.ndarray:

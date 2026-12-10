@@ -102,7 +102,12 @@ When, in practice:
 
 W&B. With `WANDB_API_KEY` in `.env`, every run except `--smoke` is mirrored to the W&B project `curve-or-line`
 (run name = the run dir's name; config = spec, seeds, git sha, model and revision; done.json and summary.json's
-scalars at the end; console capture off). The run files stay the record; a W&B outage only logs a warning.
+scalars at the end; console capture off). The run files stay the record; a W&B outage only logs a warning. On a box
+driven by `scripts/box.sh`, W&B runs offline (review 6: `WANDB_MODE=offline` in the box `.env` that `box.sh setup`
+writes and in every `box.sh` command): each run's W&B files stay in `<run dir>/wandb/`, and `box.sh pull` runs
+`wandb sync` on the pulled offline runs from the VPS (key from `~/.env`, passed in the environment, never printed;
+skipped with a message, the pull still done, without the wandb CLI or the key; the next pull retries). Runs inside a
+LOCAL_ONLY dir are never pulled, so never synced.
 
 Stopping and restarting. Ctrl-C, SIGTERM and SIGHUP (`tmux kill-session`, a closed ssh, `kill <runner pid>`) all
 stop every running job's process group and the download before the runner exits; only `kill -9` leaves them
@@ -134,6 +139,9 @@ box. Also in W0: read the core code yourself; you will have to debug and defend 
 ## Before renting the H200
 - **Driver for CUDA 13.** torch 2.15 (CUDA 13.2) and vLLM 0.34 (torch 2.14, CUDA 13.0) have no CUDA 12 build;
   `setup_box.sh` stops on a driver older than R580.
+- **Pins.** The vLLM venv installs exactly `configs/vllm.lock.txt` (review 6: vllm 0.34.0 and its ~200 dependencies,
+  resolved 10 Dec 2026 for Python 3.12 on x86_64 Linux; `make lock-vllm` re-resolves, and a new lock is said in the
+  next job spec like a model repin). The main env is uv.lock; model revisions are configs/revisions.json.
 - **Disk: 300 GB on a volume that survives a stop.** Session 1 downloads 175 GB (configs/prefetch.txt: Qwen3.6-27B
   55.6, Gemma-4-31B-it 62.5, Gemma-2-9B 37.0 in F32, Qwen3-8B-Base 16.4, the 0.8B and the guard 3.2); the venvs and
   uv cache add ~30 GB, results ~40 GB; `setup_box.sh` checks for 249 GB. Every later session uses the same models.
@@ -357,7 +365,8 @@ bash scripts/box.sh lanes configs/plans/day1.yaml [-- --skip-done]   # the plan 
 bash scripts/box.sh status col-lanes-day1-<MMDD-HHMM>                # EXIT 0 when the whole plan has finished
 bash scripts/box.sh sync                  # after committing on the VPS: fast-forward the box (refuses a dirty box;
                                           # re-ships the bundle for a box cloned from one)
-bash scripts/box.sh pull                  # after every session
+bash scripts/box.sh pull                  # after every session; then wandb sync of the pulled offline W&B runs
+bash scripts/box.sh predestroy            # before destroying the box: OK / NOT OK per check; destroy only on OK
 ```
 - `lanes` refuses unless the box is at this checkout's commit (`sync` first) and runs `python -m curveline.lanes`
   itself, not `make lanes` / `scripts/run.sh`, which start their own detached tmux and return at once (the log
@@ -365,10 +374,19 @@ bash scripts/box.sh pull                  # after every session
 - Vast has no persistent network volume like RunPod's: destroying the box loses `/workspace`. Pull after every
   session, and `restore` onto each new box; each new box re-downloads the session's weights (~175 GB for session1,
   configs/prefetch.txt).
+- Before destroying a box (review 6): `pull`, then `predestroy`. It checks that every run dir on the box is on the VPS
+  with the same summary.json size (and done.json), that every LOCAL_ONLY run has its `<run dir>.numbers/` beside it
+  and that it is pulled file by file, that a dry-run pull would copy nothing, that no explore kernel is live and that
+  no job runs (a run_job.sh job whose log lacks `EXIT`, a run.sh session whose log lacks `[exit`, a live lanes
+  runner). It prints OK / NOT OK per check and exits 1 on any NOT OK; fix what it names (usually: `pull` again, stop
+  a kernel, wait for a job) and rerun it. A local-only run from before review 6 has no numbers dir: decide whether
+  its numbers matter before destroying the box.
 - `pull` never copies a directory holding `LOCAL_ONLY.txt` (run.mark_local_only: every exp08 run, exp02 refusal
   examples, exp12 refusal runs with the sampled check), nor the completion files (`completions.jsonl`,
   `*_samples.jsonl`, `*_requests.jsonl`, `handlabel*`, `examples.*`) of any run dir whose path names refusal; read
   those on the box. Anything matching that appears on the box during a pull is deleted from the VPS copy after it.
+  Each such run writes its completion-free numbers beside it, in `<run dir>.numbers/` (review 6: per-row ids, labels,
+  scores and readouts, its summary and tables, the hand labels without their text), which `pull` copies.
 - Do not use the sprint repo's `scripts/gpu.sh` here: its `rsync --delete --exclude .git` strips `.git` (run.py then
   refuses every non-explore job) and wipes the box's results.
 
@@ -416,10 +434,16 @@ ex.geometry(acts[30], ex.levels(rs))  # geometry.analyse, 200 draws: a quick loo
 - Rerun guard: before anything from a kernel informs a frozen spec, `kernel rerun NAME` replays every code cell in a
   fresh kernel (`notebook.rerun.ipynb`, `rerun.json`); it fails at the first cell that errors where the original did
   not or whose stdout / result text differs (addresses and timestamps normalised; stderr ignored; images by
-  presence). Stop the kernel first or free its model: the rerun loads its own.
+  presence). An original error counts as reproduced when the replay raises the same exception type; its message and
+  traceback are not compared (the code's behaviour since 9 Dec, approved as the rule in review 6). Stop the kernel
+  first or free its model: the rerun loads its own.
 - Refusal: `kernel start NAME --local-only` (and any NAME containing "refusal") writes LOCAL_ONLY.txt, so `pull`
-  never copies the run dir. exec output still reaches the VPS: in such a kernel print aggregates, never completions.
-  `pull` and `restore` never copy `runs/explore/.kernels/` (connection files).
+  never copies the run dir. In such a kernel `exec` prints no output (review 6): only the cell's status, its number of
+  outputs, figure file names and an error's exception type; the outputs stay in the notebook on the box. `exec ...
+  --show-output` prints them, for a cell whose output is non-text (numbers, shapes, aggregates), never completions.
+  Numbers to keep after the box is gone: `ex.save_numbers(RUN_DIR, "name.jsonl", rows)` (ids, labels, scores; no
+  text) writes them to `<run dir>.numbers/`, which `pull` copies. `pull` and `restore` never copy
+  `runs/explore/.kernels/` (connection files).
 
 ## Starting a later session
 The volume keeps the venvs, models, pins, results and `cache/check_cache_*.json`:
@@ -437,8 +461,9 @@ tokens), the source-token edit (the budget digit only: a ~0.8-1.7k-token suffix)
 two-digit readouts, and short left-padded rows (months, lists, QA). Per row set it also gates the rows without an
 edit, against a rounding floor measured first (day-1 fixes: the same unedited rows through the whole-prompt path at
 batch size 1 vs 8; bf16 rounding alone can exceed 1e-3 nats): max over rows of KL(cached || whole) <= max(1e-3 nats,
-2 x the floor's max KL) and of |dvalue| <= max(0.02, 2 x the floor's max |dvalue|); the report has the floor, both
-thresholds, max, p95 and the worst row. A FAIL means
+2 x the floor's p95 KL) and of |dvalue| <= max(0.02, 2 x the floor's p95 |dvalue|) (review 6: p95 over rows, an
+observed row, so one outlier row cannot loosen them); every condition's mean |dvalue| <= max(0.005, 2 x the floor's
+mean |dvalue|). The report has the floor, the thresholds, max, p95 and the worst row. A FAIL means
 `CURVELINE_NO_CACHE=1 make lanes ...` (whole-prompt passes; the confirms then take hours each, not minutes: see the
 cost note below).
 
@@ -508,6 +533,9 @@ BLAS threads otherwise oversubscribe the cores. `make test-model` (real tokenize
 
 ## Before each confirmatory run
 - The spec is committed and the tree is clean (the runner and the lanes preflight refuse otherwise).
+- No value in it says PROPOSED: approve or change each one and drop the marker (comments count). The runner and the
+  lanes preflight refuse a `confirmatory: true` spec that still has one and list the keys (review 6); `--smoke` runs
+  it as is.
 - `pilot_history` says what ran before (the pick's run dir, the explore runs that shaped it); any later change goes in
   `deviations` with a date, written before the confirmatory numbers are seen.
 - After the run: copy `gate_note.md` into the doc tab and `docs/gates/`; add VERIFIED.md cards only after you rerun

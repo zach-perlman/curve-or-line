@@ -56,7 +56,7 @@ n:
   months_problems: 72
   months_items_per_level: 48
   n_null: 1000
-  layers: 30 of 60
+  layers: 32 of 60  # params.layers {n: 32}: pipeline.layer_list's depth fractions 1/33..32/33, layers 1..58
 seeds: [0]
 sesoi: {half_gap: 0.5}  # per held-out month: half the step to its nearest training month (0.5 month); pooled = their mean
 kl_budgets: [0.05, 0.2]

@@ -1337,3 +1337,92 @@ run results.
   check is about unchanged (8 x 32 vs 4 x 64 tokens); the guard at bs 64 scores the 2x replies in minutes;
   discreteness at 4 random directions ~2.4x a 16-row pass (minutes); the pick's dev anchor was computed already
   (exp01 adds it for months: seconds). CPU: the exp11 / exp01 sweep's null draws 3.5x (measure on the first exp11).
+
+## [review 6: ops] (10 Dec 2026)
+
+Ops changes approved by Zach on 10 Dec 2026 (review 6). Owner: ops (check_cache, run, lanes preflight, box.sh, explore
+kernels, pins, records). Decisions: docs/DECISIONS.md.
+
+- check_cache.py (scripts/check_cache.py p95, floor_record, clean_check, compare): (a) every condition's mean
+  |dvalue| gate is max(VALUE_ABS 0.005, 2 x the floor's mean |dvalue|) of its row set (report: conditions.<c>.<set>
+  value_limit), like the clean gates: batch shape moves the values of every condition, edited or not; (b) the clean
+  per-row thresholds use the floor's p95 over rows, not its max: max(CLEAN_KL_MAX, 2 x floor p95_kl) and
+  max(CLEAN_VALUE_MAX, 2 x floor p95_abs_dvalue). p95 is numpy's "lower" method (an observed row, never interpolated
+  toward the max; with 2 to 21 rows the second largest), so one outlier row cannot loosen a threshold. The floor
+  record adds mean_kl, mean_abs_dvalue, p95_abs_dvalue (None without a readout). Tests: test_cache_check.py::
+  test_box_check_passes_batch_size_rounding_noise (extended), ::test_one_outlier_floor_row_cannot_loosen_the_thresholds.
+- PROPOSED markers (run.PROPOSED, proposed_keys, check_proposed; lanes preflight): run.run refuses a spec with
+  `confirmatory: true` whose file still contains "PROPOSED" (upper case, anywhere, comments included), naming the file
+  and each marked line's innermost key ("params.patch_floor (line 57)"; a flow mapping names its parent; a comment
+  line between keys belongs to the entry above it). The field decides what is confirmatory (today: the exp12 confirm
+  TEMPLATEs, every exp13 spec, exp14), so the name-based fallback ("exp12-14 or not *_pilot") is not used: it would
+  also have refused the exp12 picks (confirmatory: false, PROPOSED pick_kl / size_kl / rule_frac, run in week 1).
+  Pilot, pick, gate and explore specs and --smoke runs are not checked. The lanes preflight runs the same check, so a plan stops before it starts. NOTE:
+  the eight exp13 specs and the confirm TEMPLATEs carry PROPOSED today (decision_rule's shuffled-check threshold;
+  controls, patch_floor, sampled.min_r): Zach approves or changes each and drops the marker before those runs. Tests:
+  test_run.py::test_a_confirmatory_spec_that_still_says_proposed_is_refused, ::test_proposed_keys_name_the_innermost_
+  key_of_each_marked_line; test_lanes.py::test_preflight_refuses_a_confirmatory_spec_that_still_says_proposed.
+- Refusal numbers beside LOCAL_ONLY dirs (run.numbers_dir, no_text, write_numbers, export_numbers, NUMBERS_SUFFIX,
+  LABEL_MAX): a LOCAL_ONLY run dir never leaves the box, so its completion-free numbers go to `<run dir>.numbers/`, a
+  sibling that box.sh pull copies (the dir name never matches a run glob `*_<id>`, so resolve_run, lanes skip-done
+  and finished_ok never take it for a run). write_numbers(.jsonl) checks every row with no_text: numbers, bools, None
+  and one-line strings of at most 80 characters (ids, labels) only; a .json document is written as the caller
+  stripped it. run.run copies manifest.json and done.json there for every LOCAL_ONLY run. exp08: rows.jsonl
+  (ROW_FIELDS: ids, rung, category, source, level, the item's rate, the guard's parsed safety / categories /
+  refusal) and copies of summary.json, per_item.jsonl, kept_rungs.json, refusal_by_rung.json, gate_note.md; the
+  labels-only step: labels.jsonl (LABEL_FIELDS: the filled sheet minus prompt, completion, guard output and notes),
+  summary.json, guard_accuracy.json, gate_note.md. exp02 (local pages): rows.jsonl (id, template, level, numeric
+  readouts) and summary.json. exp12 (refusal with the sampled check): sampled.json without each arm's "examples"
+  (without_examples) and NUMBER_FILES (summary, table, patching, per_item, neutral_kl, frontier.npz, discreteness,
+  self_test). Local-only kernels: `<run dir>.numbers/manifest.json` at start, and explore.save_numbers(RUN_DIR, name,
+  rows) for cells. Not done: a kernel's or an earlier run's numbers are not recovered retroactively; W&B dirs inside
+  LOCAL_ONLY runs are not exported (never synced). Tests: test_run.py::test_a_local_only_run_leaves_its_numbers_
+  beside_it, ::test_numbers_files_hold_no_text; test_exp_wire_b.py::test_exp08_refusal_gate_and_rogan_gladen
+  (extended), ::test_exp12_refusal_sampled_check_leaves_its_numbers_without_completions; test_exp_wire_a.py::
+  test_exp02_rung2_examples_and_the_local_refusal_page (extended).
+- box.sh predestroy (cmd_predestroy, INVENTORY): one ssh call lists every run dir on the box (results/<exp>/<run>/,
+  runs/explore/<exp>/<run>/, runs/explore/<run>/ kernels: local only?, done.json?, summary.json size), every file of
+  the `*.numbers/` dirs with its size, live kernels (col-kernel-* tmux sessions, live pids in .kernels/*.state.json)
+  and running jobs (a tmux session whose run_job.sh log lacks `EXIT`, a run.sh session whose log/<session>.log lacks
+  `[exit`, another col-* session, a live lanes.lock runner; other sessions, e.g. Vast's own, are ignored). OK / NOT OK
+  for: every non-local run dir on the VPS with the same summary.json size (and done.json if the box has one); every
+  LOCAL_ONLY run with a numbers dir on the box, every numbers file on the VPS at the same size; a dry-run pull (the
+  pull's own filter) copying no file; no kernel; no job. Exit 1 on any NOT OK. Test: test_box.py::test_predestroy_
+  says_what_destroying_the_box_would_lose.
+- W&B offline on the box: box.sh BOX_ENV exports WANDB_MODE=offline after the box .env, and setup writes
+  WANDB_MODE=offline into the box .env (with the two secrets; ENV_RE), so `make` on the box is offline too. run.py is
+  unchanged (wandb honours the variable; files under <run dir>/wandb/offline-run-*/). box.sh pull then runs wandb sync
+  (wandb_sync) on the pulled `wandb/offline-run-*` dirs without a `*.wandb.synced` marker: the CLI is WANDB_BIN, else
+  this checkout's .venv/bin/wandb, else wandb on PATH; the key is WANDB_API_KEY from the environment or ~/.env, passed
+  in wandb's environment only, and its output is filtered so the key could never be echoed. Without the CLI or the
+  key, or when wandb sync fails, pull says so and still succeeds; the next pull retries. Test: test_box.py::
+  test_pull_syncs_offline_wandb_runs_once_and_skips_without_a_key_or_cli; the setup and lanes tests check the env.
+- Explore kernels: exec in a local-only kernel prints no output by default (explore.withheld: status, number of
+  outputs, figure file names, an error's exception type; never its message or traceback); `kernel exec ...
+  --show-output` (exec_code(show_output=True)) prints it, for non-text output only. The rerun rule "an original error
+  replayed with the same exception type counts as reproduced" (already the code since 9 Dec) is now the documented
+  rule in explore.py, kernel.py and RUNBOOK. Tests: test_explore.py::test_cli_exit_codes_local_only_and_list
+  (rewritten), ::test_rerun_replays_from_the_top_and_names_the_first_cell_that_differs (a ValueError with another
+  message on replay).
+- Pins: `make install-vllm` runs `uv pip sync configs/vllm.lock.txt` (vllm 0.34.0 and its 199 dependencies at exact
+  versions, resolved 10 Dec 2026 by `make lock-vllm`: uv pip compile for Python 3.12, x86_64-manylinux_2_28; it
+  refuses a lock that does not pin vllm==VLLM_VERSION). pyproject has no vllm extra (vLLM lives in its own venv), so
+  the lock is the place; configs/revisions.json stays model revisions only (prefetch.py writes it, and models.revisions
+  reads every key as a model). models.LOAD_KWARGS = {use_kernels: False} goes into every from_pretrained of a model
+  (load and _from_pretrained; transformers 5.26 here defaults to True). Tests: tests/test_pins.py (a fake loader sees
+  use_kernels False; a grep that the only from_pretrained calls in src/ and scripts/ are the tokenizer's and
+  _from_pretrained's; the lock pins every line exactly and matches VLLM_VERSION).
+- exp01 Gemma layers: jobs/exp01_known_curves/gemma4_31b_it.yaml said n.layers "30 of 60" while its params.layers is
+  {n: 32}, i.e. 32 of the 60 layers (pipeline.layer_list: depth fractions 1/33..32/33, layers 1..58). Neither SPEC.md
+  nor these notes list Gemma's exp01 layers; EXPERIMENTS.md said "harvest all layers". Trusted params.layers (what the
+  run executes, the same 32-layer grid as Qwen's exp01 spec, which says "32 of 64"): n.layers now says 32 of 60 (never
+  run: editable) and EXPERIMENTS.md names each exp01 spec's params.layers.
+- SPEC.md's curve-noise rule now reads as geometry.offline_rank runs it: an off-line PC is kept when its eigenvalue
+  exceeds the 95th percentile, over 50 split-half noise draws, of the largest split-half noise eigenvalue (u projected
+  out of both), at most L - 2; k = 1 + that count clipped to 1..k_max - 1 (pipeline.span_k).
+- Records: docs/LOG.md (dated research log), docs/DECISIONS.md (one line per decision, seeded from SPEC.md and these
+  notes through review 6), docs/LESSONS.md (template), AGENTS.md "Read docs/LESSONS.md before starting work",
+  RELEASE.md (licences of data and models at the pins, checked against the Hub cards / GitHub at the pinned revisions;
+  mismatches listed there: NQ-Swap's card says MIT against Natural Questions' CC BY-SA 3.0, PopQA's card states none,
+  CoCoNot's card names two licences; Gemma-4-31B-it's card says Apache 2.0, to verify on the card).
+- box.sh usage prints the whole header comment (was a fixed line range).

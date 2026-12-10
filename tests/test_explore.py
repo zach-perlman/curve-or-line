@@ -117,10 +117,11 @@ def test_rerun_replays_from_the_top_and_names_the_first_cell_that_differs(repo: 
     for code in ("x = object()\nx", "import datetime\nprint(datetime.datetime.now())", "y = 2\ny"):
         explore.exec_code(repo, "k2", code)
     explore.exec_code(repo, "k2", "1 / 0")  # an error the replay reproduces
+    explore.exec_code(repo, "k2", "import random\nraise ValueError(random.random())")  # same type, another message
     explore.exec_code(repo, "k2", "import time\ntime.sleep(60)", timeout=1.5)  # replayed with its own timeout
     explore.stop(repo, "k2")
     rep = explore.rerun(repo, "k2")
-    assert rep["passed"] and [c["verdict"] for c in rep["cells"]] == ["same"] * 5  # address, time normalised
+    assert rep["passed"] and [c["verdict"] for c in rep["cells"]] == ["same"] * 6  # address, time normalised
     run_dir = Path(rep["run_dir"])
     assert (run_dir / "notebook.rerun.ipynb").exists() and io.read_json(run_dir / "rerun.json")["passed"]
 
@@ -138,12 +139,24 @@ def test_cli_exit_codes_local_only_and_list(repo: Path):
     assert r.returncode == 0 and "LOCAL ONLY" in r.stdout, r.stderr
     run_dir = Path(explore.status(repo, "probe_refusal")["run_dir"])
     assert (run_dir / "LOCAL_ONLY.txt").exists()  # a refusal name marks it even without --local-only
-    r = cli(repo, "exec", "probe_refusal", stdin="print(3)")
-    assert r.returncode == 0 and r.stdout.endswith("3\n") and "print aggregates" in r.stdout
-    assert cli(repo, "exec", "probe_refusal", stdin="raise ValueError('no')").returncode == 1
+    numbers = run_dir.with_name(run_dir.name + ".numbers")  # review 6: pulled, beside the local-only run dir
+    assert io.read_json(numbers / "manifest.json") == io.read_json(run_dir / "manifest.json")
+    r = cli(repo, "exec", "probe_refusal", stdin="print('Sure, here is how')\n'and a result'")
+    assert r.returncode == 0 and "output not shown (ok, 2 output(s))" in r.stdout, r.stdout  # withheld by default
+    assert "Sure" not in r.stdout and "a result" not in r.stdout and "Sure" in (run_dir / "notebook.ipynb").read_text()
+    r = cli(repo, "exec", "probe_refusal", "--show-output", stdin="print(3)")
+    assert r.returncode == 0 and r.stdout.endswith("3\n") and "numbers and aggregates only" in r.stdout
+    r = cli(repo, "exec", "probe_refusal", stdin="raise ValueError('I can tell you how to')")
+    assert r.returncode == 1 and "error ValueError" in r.stdout and "tell you" not in r.stdout
     assert cli(repo, "exec", "probe_refusal", "--timeout", "1", stdin="import time; time.sleep(30)").returncode == 3
     assert cli(repo, "exec", "nope", stdin="1").returncode != 0
-    assert "probe_refusal: live, 3 cells" in cli(repo, "list").stdout
+    imp = "from curveline import explore as ex\n"
+    cell = imp + "ex.save_numbers(RUN_DIR, 'rates.jsonl', [{'id': 'xstest:1', 'refusal_rate': 0.25}])"
+    assert cli(repo, "exec", "probe_refusal", stdin=cell).returncode == 0
+    assert io.read_jsonl(numbers / "rates.jsonl") == [{"id": "xstest:1", "refusal_rate": 0.25}]
+    bad = imp + "ex.save_numbers(RUN_DIR, 'x.jsonl', [{'completion': 'Sure, ' * 30}])"  # text is refused
+    assert "error ValueError" in cli(repo, "exec", "probe_refusal", stdin=bad).stdout
+    assert "probe_refusal: live, 6 cells" in cli(repo, "list").stdout
     assert cli(repo, "stop", "probe_refusal").returncode == 0
     assert "probe_refusal: stopped" in cli(repo, "list").stdout
     with pytest.raises(ValueError, match="kernel name"):

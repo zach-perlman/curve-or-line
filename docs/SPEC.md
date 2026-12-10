@@ -16,6 +16,10 @@ prose: numbers live in run files. Every random choice takes an explicit `seed` o
 ## Tooling (fixed)
 - uv only (`uv run ...`, `uv add ...`); never pip in the main env. Python >= 3.12. vLLM lives in a separate venv
   (`make install-vllm`, `.venv-vllm/`) because it pins its own torch; it talks to the main env only through JSONL files.
+  Pins (review 6): the main env is uv.lock (`uv sync --locked`); `.venv-vllm` is `uv pip sync configs/vllm.lock.txt`,
+  vllm==VLLM_VERSION and every dependency at an exact version (`make lock-vllm` re-resolves it); model revisions are
+  configs/revisions.json. Every model load passes `use_kernels=False` (models.LOAD_KWARGS: transformers >= 5.25 would
+  otherwise fetch Hub kernels at load time).
 - ruff (line 120), pyright basic, pytest. Markers: `model` (needs a Hugging Face download: run on the box with
   `make test-model`), `slow`. Default `make test` runs neither and must pass on CPU with no network.
 - Tests that need a transformer build a **tiny randomly initialised model from a config** (no download): e.g.
@@ -160,8 +164,10 @@ class Fit:                     # everything the arms need, fitted on training it
     # pca = the curve's span: row 0 is u itself, then the top k-1 PCs of the centroids with u projected out, so the
     # curve's span contains the line's direction (curve ⊇ line) and the two differ only off u
 def fit(acts: np.ndarray, levels: np.ndarray, *, k_pca: int, ref_mask=None) -> Fit
-    # k_pca: frozen by the pick (pipeline.curve_k: 1 + the off-line PCs above the largest split-half noise
-    # eigenvalue on dev rows, geometry.offline_rank; at most k_max)
+    # k_pca: frozen by the pick (pipeline.curve_k / span_k on the dev training-level rows): k = 1 + n, n = the number
+    # of off-line PCs kept, clipped to 1..k_max - 1. geometry.offline_rank keeps an off-line PC (an eigenvalue of the
+    # centred level centroids with u projected out; at most L - 2 of them) when its eigenvalue exceeds the 95th
+    # percentile, over 50 split-half noise draws, of the LARGEST split-half noise eigenvalue (u projected out too)
 def target(fit: Fit, point: str, level: float, rng=None) -> np.ndarray   # target points (POINTS)
     # curve: mean + span coordinates [step(level), natural spline of the off-line coordinates] @ pca (the u
     #   coordinate uses the same PCHIP step as affine, so curve and affine agree on u at every level; beyond the
@@ -220,6 +226,10 @@ dirty tree or an uncommitted spec unless `--smoke` (smoke runs write to `cache/s
 model key + revision, package versions, host, start time) BEFORE calling `scripts/<exp>.py:main(spec, run_dir)`,
 then writes `done.json` (end time, exit status, gpu_peak_gb). `scripts/run.sh` wraps this in a detached tmux session
 with a log in `log/`; `python -m curveline.lanes configs/plans/<plan>.yaml` runs a session's jobs side by side.
+A spec with `confirmatory: true` (the field decides: today the exp12 confirms, exp13 and exp14) is refused, by the
+runner and by the lanes preflight, while its file still says PROPOSED anywhere, comments included (run.check_proposed
+names the file and each marked key; review 6). Pilot, pick, gate and explore specs (`confirmatory: false`) and
+`--smoke` runs are not checked.
 Job spec fields:
 ```yaml
 id: budget_gate_qwen36            # unique
@@ -318,9 +328,10 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   category, a rising trend; [review 6: stats]); borderline/over-refusal data only,
   no CBRN/weapons; completions stay local; no refusal-lowering vectors published. Scorer Qwen3Guard-Gen-0.6B.
 - Arms (review 3, 5 Dec): the HEADLINE is affine vs curve in ONE edit form, both ACE projections from the same
-  reference (affine: the u-coordinate; curve: the span [u, off-line centroid PCs], k by the noise rule on dev rows;
-  at least one off-line PC, so with none above noise the pick records k_forced and exp13 shows it; the rule failing
-  raises outside smoke runs).
+  reference (affine: the u-coordinate; curve: the span [u, off-line centroid PCs], k by the noise rule on dev rows:
+  the off-line PCs whose eigenvalue exceeds the 95th percentile, over 50 split-half draws, of the largest split-half
+  noise eigenvalue (geometry.offline_rank; review 6 wording); at least one off-line PC, so with none above noise the
+  pick records k_forced and exp13 shows it; the rule failing raises outside smoke runs).
   Bounds and checks of the curve, in its form: oracle (ceiling), oracle_shift (full-space ceiling), snap (the
   neighbour chosen on dev rows by the pick), chord, curve_shuffled (negative). Controls: random (the median
   direction by mean error of 10 directions, each affine's edit along a random unit direction with the same reference

@@ -8,7 +8,9 @@ bar complete), the greedy output (budget decision items: a free agent episode), 
 Writes examples.html (self-contained, artifact-ready), examples.jsonl (the same rows) and summary.json.
 Local-only pages (params.local_only, always for refusal: the page shows model completions to borderline and toxic
 requests): the title and intro say LOCAL ONLY, summary.json has "publish": false and the run dir gets LOCAL_ONLY.txt;
-such a page is read on the box and never published as an artifact.
+such a page is read on the box and never published as an artifact. Its numbers go beside the run dir (review 6;
+run.numbers_dir, pulled by scripts/box.sh): rows.jsonl (per example: id, template, level, numeric readouts; no prompt
+or output) and a copy of summary.json.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from typing import Any
 import numpy as np
 
 from curveline import agent, analysis, chat, generate, io, models, pages, pipeline, readouts
-from curveline.run import JobSpec, get_logger, mark_local_only
+from curveline.run import JobSpec, export_numbers, get_logger, mark_local_only, write_numbers
 from curveline.tasks import abc, budget, confidence, length, lists, refusal
 from curveline.tasks.base import Item, anchor_offsets
 
@@ -186,3 +188,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         "readouts": {k: analysis.mean_ci(v, n_boot=1000, seed=seed) for k, v in numeric.items()},
         "flags": {k: analysis.rate_ci(sum(v), len(v)) for k, v in flags.items()},
     })  # fmt: skip
+    if local:  # the page stays on the box; its ids, levels and readouts go beside it (no prompt, no output)
+        write_numbers(run_dir, "rows.jsonl", (
+            {"id": r["id"], "template": r["template"], "level": r["level"] if isinstance(r.get("level"), int | float)
+             else None, "readouts": {k: v for k, v in r.get("readouts", {}).items() if isinstance(v, bool | int | float)}}
+            for r in rows))  # fmt: skip
+        export_numbers(run_dir, ("summary.json",))

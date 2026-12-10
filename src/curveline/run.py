@@ -8,15 +8,22 @@ Run dir: <base>/<exp>/<YYYYmmdd-HHMMSS>_<id>/, created with exist_ok=False, wher
                     then saves git_status.txt and git_diff.patch (tracked changes plus untracked source files) beside
                     the manifest so the run can be rebuilt
     cache/smoke/    --smoke: no git checks, spec.smoke set (scripts shrink their n)
+A confirmatory spec (`confirmatory: true`: the exp12 confirms, exp13, exp14; the field decides, not the file name) is
+refused while its file still says PROPOSED anywhere, comments included: a value Zach has not approved
+(check_proposed; review 6). Pilot, pick and explore specs (confirmatory: false) and --smoke runs are not checked.
 Files:
     manifest.json  written BEFORE the experiment starts: spec, spec sha256, git sha + dirty flag, model key + revision,
                    package versions, host, argv, start time, explore, gpu_gb
     done.json      written after it ends: end time, seconds, status ("ok" | "error"), the error, and gpu_peak_gb (the
                    torch allocator's peak, when the job used CUDA itself; calibrates gpu_gb)
     ...            whatever scripts/<exp>.py:main(spec, run_dir) writes
+A LOCAL_ONLY run dir (refusal completions: mark_local_only) never leaves the box; its completion-free numbers go to
+<run dir>.numbers/ beside it (numbers_dir, write_numbers, export_numbers), which scripts/box.sh pull copies.
 W&B: with WANDB_API_KEY set, every run but a smoke run is mirrored to project curve-or-line (run name = run dir
 name; config = the manifest's spec, seeds, git and model; done.json and summary.json's scalar leaves at the end;
-console capture off; files under <run dir>/wandb/). W&B never fails a run: any error there is a warning.
+console capture off; files under <run dir>/wandb/). W&B never fails a run: any error there is a warning. On a box
+driven by scripts/box.sh, WANDB_MODE=offline (review 6): the files stay in <run dir>/wandb/ and box.sh pull syncs them
+from the VPS.
 gpu_gb (GiB; 0 = CPU only) is the job's peak GPU memory. run.py exports it for sample.run_vllm (vLLM's share of the
 card) and, under the lanes runner (curveline.lanes), caps the job's torch allocator at it (curveline.gpu).
 """
@@ -35,7 +42,7 @@ import subprocess
 import sys
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -200,6 +207,48 @@ def git_state(root: Path) -> dict[str, Any]:
     return {"sha": _git(root, "rev-parse", "HEAD").stdout.strip(), "dirty": bool(status), "status": status}
 
 
+PROPOSED = "PROPOSED"  # marks a spec value (or its comment) Zach has not approved yet; upper case only
+
+
+def proposed_keys(text: str) -> list[str]:
+    """Where a spec's YAML text still says PROPOSED: "<dotted key> (line n)" per marked line, the key being the
+    innermost one whose entry spans that line (a comment on a value's line or inside its block counts; a flow mapping
+    names its parent; text outside every key is "(top level)")."""
+    marked = [i for i, line in enumerate(text.splitlines()) if PROPOSED in line]
+    if not marked:
+        return []
+    root = yaml.compose(text)
+    return [f"{_key_at(root, i, '') or '(top level)'} (line {i + 1})" for i in marked]
+
+
+def _key_at(node: Any, line: int, path: str) -> str:
+    if isinstance(node, yaml.MappingNode):
+        kids = [(f"{path}.{k.value}" if path else str(k.value), k.start_mark.line, v) for k, v in node.value]
+    elif isinstance(node, yaml.SequenceNode):
+        kids = [(f"{path}[{j}]", v.start_mark.line, v) for j, v in enumerate(node.value)]
+    else:
+        return path
+    if sum(start == line for _, start, _ in kids) > 1:  # several entries on this line (flow style): their parent
+        return path
+    for j, (key, start, value) in enumerate(kids):
+        end = kids[j + 1][1] - 1 if j + 1 < len(kids) else value.end_mark.line - (value.end_mark.column == 0)
+        if start <= line <= max(start, end):
+            return _key_at(value, line, key)
+    return path
+
+
+def check_proposed(spec_path: Path, spec: JobSpec) -> None:
+    """Refuse a confirmatory spec whose file still says PROPOSED (proposed_keys), naming the file and the keys."""
+    if not spec.confirmatory:
+        return
+    keys = proposed_keys(Path(spec_path).read_text())
+    if keys:
+        raise SystemExit(
+            f"{spec_path} is confirmatory but still has PROPOSED values: {'; '.join(keys)}. Approve or change each, "
+            f"drop its PROPOSED marker and commit, then run it (--smoke runs it as is)."
+        )
+
+
 def check_committed(spec_path: Path, root: Path) -> None:
     """Refuse a dirty tree or a spec file git does not track (a real run must be reproducible from its sha)."""
     state = git_state(root)
@@ -299,6 +348,7 @@ def run(spec_path: str | Path, *, smoke: bool = False, root: Path | None = None)
     if smoke:
         spec = spec.model_copy(update={"smoke": True})
     elif not spec.explore:
+        check_proposed(spec_path, spec)
         check_committed(spec_path, root)
     main = load_main(spec.exp, root)
     run_dir = start_run(spec, spec_path, root)
@@ -330,6 +380,11 @@ def run(spec_path: str | Path, *, smoke: bool = False, root: Path | None = None)
             },
         )
         log.info(f"{status} in {time.time() - t0:.0f}s -> {run_dir}")
+        if (run_dir / "LOCAL_ONLY.txt").exists():  # its numbers dir gets the run's record too (box.sh predestroy)
+            try:
+                export_numbers(run_dir, ("manifest.json", "done.json"))
+            except OSError as e:
+                log.warning(f"could not copy manifest / done into {numbers_dir(run_dir)}: {e}")
         wandb_finish(wb, run_dir, status, log)
     return run_dir
 
@@ -347,6 +402,63 @@ def mark_local_only(run_dir: Path, task: str, *, force: bool = False) -> bool:
         return False
     io.atomic_write_text(Path(run_dir) / "LOCAL_ONLY.txt", LOCAL_ONLY_NOTE + "\n")
     return True
+
+
+# A LOCAL_ONLY run dir never leaves the box, so its numbers would go with the box. Its completion-free numbers (per-row
+# ids, labels, scores and readouts; summaries and tables) are written beside it, in <run dir>.numbers/, which
+# scripts/box.sh pull copies (review 6). Scripts write their per-row files with write_numbers (checked by no_text) and
+# copy their completion-free files with export_numbers; run() copies manifest.json and done.json.
+NUMBERS_SUFFIX = ".numbers"
+LABEL_MAX = 80  # the longest string a numbers row may hold: an id, a label or a category name, never text
+
+
+def numbers_dir(run_dir: Path) -> Path:
+    """<run dir>.numbers/: the pullable sibling of a LOCAL_ONLY run dir."""
+    run_dir = Path(run_dir)
+    return run_dir.with_name(run_dir.name + NUMBERS_SUFFIX)
+
+
+def no_text(obj: Any, where: str = "") -> None:
+    """Raise ValueError unless every leaf of obj is a number, a bool, None or a one-line string of at most LABEL_MAX
+    characters (an id or a label). A backstop: the writers pick their fields so that no prompt or completion is one
+    of them; a short completion would pass this check, a prompt or a long one would not."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            no_text(v, f"{where}.{k}" if where else str(k))
+    elif isinstance(obj, list | tuple):
+        for j, v in enumerate(obj):
+            no_text(v, f"{where}[{j}]")
+    elif isinstance(obj, str):
+        if len(obj) > LABEL_MAX or "\n" in obj:
+            raise ValueError(f"{where or 'a value'}: {len(obj)} characters of text; a numbers file holds no text")
+    elif not (obj is None or isinstance(obj, bool | int | float | np.integer | np.floating | np.bool_)):
+        raise ValueError(f"{where or 'a value'}: a {type(obj).__name__}; a numbers file holds numbers and labels")
+
+
+def write_numbers(run_dir: Path, name: str, data: Any) -> Path:
+    """Write `data` into numbers_dir(run_dir)/name: a .jsonl name takes per-row dicts (ids, labels, scores, readouts),
+    each checked by no_text; a .json name takes one document the caller has already stripped of every completion."""
+    if not name.endswith((".json", ".jsonl")):
+        raise ValueError(f"a numbers file is .json or .jsonl, got {name!r}")
+    rows = list(data) if name.endswith(".jsonl") else None
+    for i, row in enumerate(rows or []):  # checked before anything is written
+        no_text(row, f"{name}[{i}]")
+    path = numbers_dir(run_dir) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return io.write_jsonl(path, rows) if rows is not None else io.write_json(path, data)
+
+
+def export_numbers(run_dir: Path, names: Sequence[str]) -> list[Path]:
+    """Copy the files of `names` that exist in run_dir (completion-free ones only: summaries, per-item rates, tables,
+    npz arrays) into numbers_dir(run_dir); returns the copies."""
+    out = []
+    for name in names:
+        src = Path(run_dir) / name
+        if src.is_file():
+            dst = numbers_dir(run_dir) / name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            out.append(io.atomic_write_bytes(dst, src.read_bytes()))
+    return out
 
 
 WANDB_PROJECT = "curve-or-line"

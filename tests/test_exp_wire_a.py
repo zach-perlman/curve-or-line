@@ -211,6 +211,12 @@ def test_exp02_rung2_examples_and_the_local_refusal_page(task, tmp_path, fake_lo
     local = task == "refusal"
     assert s["publish"] is not local and (run_dir / "LOCAL_ONLY.txt").exists() is local
     assert ("LOCAL ONLY" in page) is local
+    nums = tmp_path / f"{spec.id}.numbers"  # review 6: a local page's ids, levels and readouts go beside it
+    assert nums.exists() is local
+    if local:
+        rows, kept = io.read_jsonl(run_dir / "examples.jsonl"), io.read_jsonl(nums / "rows.jsonl")
+        assert [r["id"] for r in kept] == [r["id"] for r in rows] and io.read_json(nums / "summary.json") == s
+        assert all(set(r) == {"id", "template", "level", "readouts"} for r in kept) and kept[0]["readouts"]
 
 
 PARKED = ("exp05_length_gate/", "exp06_abc_gate/", "exp02_examples/length_", "exp02_examples/abc_")

@@ -6,6 +6,9 @@ Conventions
 - Revisions are pinned by scripts/prefetch.py into configs/revisions.json; load() refuses a model that is not pinned.
 - Qwen3.5/3.6 checkpoints are multimodal; AutoModelForCausalLM loads their text model only (all we need). Gemma 4
   loads through its multimodal class, whose decoder sits at model.language_model.
+- Every model load passes use_kernels=False (LOAD_KWARGS; review 6): transformers >= 5.25 defaults to True and swaps
+  in Hub kernels fetched at load time, code no pin covers, which could change the numbers between boxes. Every
+  from_pretrained of a model goes through _from_pretrained (tests/test_pins.py checks it).
 """
 
 from __future__ import annotations
@@ -111,12 +114,15 @@ def tokenizer(spec: ModelSpec) -> Any:
     return tok
 
 
+LOAD_KWARGS: dict[str, Any] = {"use_kernels": False}  # no Hub kernels (transformers >= 5.25 defaults to them)
+
+
 def load(key: str, device: str = "cuda", dtype: str | None = None) -> tuple[Any, Any, ModelSpec]:
     """(model in eval mode, tokenizer, pinned spec) for a registry key, at its pinned revision."""
     spec = pinned(key)
     if spec.revision is None:
         raise ValueError(f"{key} is not pinned in {REVISIONS}: run `make prefetch MODEL={key}` first")
-    kwargs = {"revision": spec.revision, "dtype": _dtype(dtype or spec.dtype), "device_map": device}
+    kwargs = {"revision": spec.revision, "dtype": _dtype(dtype or spec.dtype), "device_map": device, **LOAD_KWARGS}
     model = _from_pretrained(spec, kwargs).eval()
     expected = model.config.get_text_config().num_hidden_layers
     if n_layers(model) != expected:
@@ -132,7 +138,9 @@ def _dtype(name: str) -> torch.dtype:
 
 
 def _from_pretrained(spec: ModelSpec, kwargs: dict[str, Any]) -> Any:
-    """Load with the first class of spec.loader that this transformers has and that takes the checkpoint's config."""
+    """Load with the first class of spec.loader that this transformers has and that takes the checkpoint's config;
+    LOAD_KWARGS always apply (use_kernels=False)."""
+    kwargs = {**kwargs, **LOAD_KWARGS}
     import transformers
 
     if spec.loader not in LOADERS:
