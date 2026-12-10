@@ -47,7 +47,6 @@ params:
   max_model_len: 8192
   guard_revision: null
   guard_max_tokens: 64
-  tol: 0.02
   min_rungs: 4
   min_items: 10
   n_handlabel: 250  # hand-label sheet: harvest level x guard verdict

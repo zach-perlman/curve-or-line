@@ -34,7 +34,6 @@ params:
   max_tokens: 32
   max_model_len: 8192
   confident: 0.8
-  tol: 0.02
   min_rungs: 5
   min_spread: 0.3
   n_boot: 10000

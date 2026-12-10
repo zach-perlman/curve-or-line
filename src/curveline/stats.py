@@ -10,8 +10,10 @@ computed too and the wider interval decides (Cameron, Gelbach & Miller 2008).
 
 from __future__ import annotations
 
+import itertools
 import math
-from collections.abc import Callable
+import warnings
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -23,6 +25,7 @@ __all__ = [
     "cluster_bootstrap",
     "decide",
     "holm",
+    "ladder",
     "n_for_ci_width",
     "rogan_gladen",
     "small_g_ci",
@@ -293,3 +296,139 @@ def n_for_ci_width(
     if w0 == 0:
         return len(v)
     return max(1, math.ceil(len(v) * (w0 / width) ** 2))
+
+
+def _ols_slope(m: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """OLS slope of means m [..., K] on positions x [K], over each row's finite entries (nan below two)."""
+    ok = np.isfinite(m)
+    n = ok.sum(-1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        xbar = np.where(ok, x, 0.0).sum(-1) / n
+        mbar = np.where(ok, m, 0.0).sum(-1) / n
+        dx = np.where(ok, x - xbar[..., None], 0.0)
+        sxx = (dx**2).sum(-1)
+        out = (dx * np.where(ok, m - mbar[..., None], 0.0)).sum(-1) / sxx
+    return np.where((n >= 2) & (sxx > 0), out, np.nan)
+
+
+def _interval(est: float, d: np.ndarray, level: float) -> dict[str, Any]:
+    """Point estimate, percentile interval and SE of the finite draws d (None bounds with fewer than two)."""
+    d = d[np.isfinite(d)]
+    if len(d) < 2 or not math.isfinite(est):
+        return {"mean": None if not math.isfinite(est) else float(est), "lo": None, "hi": None, "se": None}
+    lo, hi = np.quantile(d, [(1 - level) / 2, (1 + level) / 2])
+    return {"mean": float(est), "lo": float(lo), "hi": float(hi), "se": float(d.std(ddof=1))}
+
+
+def ladder(
+    values: ArrayLike,
+    rungs: ArrayLike,
+    clusters: ArrayLike,
+    groups: ArrayLike | None = None,
+    *,
+    sign: int,
+    n_rungs: int | None = None,
+    check: Sequence[Any] | None = None,
+    min_items: int = 1,
+    n_boot: int = 10_000,
+    seed: int = 0,
+    level: float = 0.95,
+) -> dict[str, Any]:
+    """Which rungs of a prompt ladder move a measure in the expected direction (review 6; Gate B's rule, day-1 fixes,
+    in place of every step within monotone_tol 0.02 of monotone, which had ~0% power at realistic n).
+
+    Rows are items: `values` the per-item measure, `rungs` its rung's position 0..R-1 in the nominal order, `clusters`
+    its record (resampled whole, so the rungs of a record stay paired), `groups` its category / source (the bootstrap
+    strata, and the cells every step is checked in). One cluster bootstrap (n_boot draws) gives every interval.
+    Cells (group, rung) with fewer than `min_items` items are left out (never block); `check` names the groups whose
+    steps count (None: all), the pooled means always count. Rule:
+      kept = the longest chain of rungs, in nominal order, with no clear reversal: no adjacent kept pair (i, j) whose
+             interval of mean[j] - mean[i] lies wholly against `sign` in a checked group or pooled (ties: the
+             earliest chain); a noisy reversal (interval across 0) never drops a rung;
+      trend_ok = the OLS slope of the pooled means on rung position over EVERY rung has its interval wholly in the
+             direction `sign` (a flat ladder keeps every rung and fails here). The slope is not taken over the kept
+             chain: the chain is chosen on the same draws, and on a flat ladder dropping the rungs that look reversed
+             lifted the false-pass rate from ~2.5% to ~10% in simulation (slope_kept is reported).
+    Returns kept, trend_ok, slope, slope_kept, per-group slopes, the chain's steps, the adjacent-rung reversals
+    (`reversals`: group -> positions j whose step from j - 1 is a clear reversal), point means and n per cell."""
+    v = np.asarray(values, float)
+    r = np.asarray(rungs, int)
+    g_raw = np.zeros(len(v), int) if groups is None else np.asarray(groups)
+    names, g = np.unique(g_raw, return_inverse=True)
+    g = g.ravel()
+    ok = np.isfinite(v)
+    v, r, g, cl = v[ok], r[ok], g[ok], np.asarray(clusters)[ok]
+    if not len(v):
+        raise ValueError("ladder needs at least one finite value")
+    R, G = int(n_rungs if n_rungs is not None else r.max() + 1), len(names)
+    count = np.bincount(g * R + r, minlength=G * R).reshape(G, R)
+    thin = count < max(min_items, 1)
+    checked = np.array([check is None or n in set(check) for n in names.tolist()] + [True])
+
+    def means(t: np.ndarray) -> np.ndarray:  # [G + 1, R]: per group, then pooled; nan where thin or empty
+        gi, ri, x = t[:, 0].astype(int), t[:, 1].astype(int), t[:, 2]
+        s = np.bincount(gi * R + ri, x, G * R).reshape(G, R)
+        n = np.bincount(gi * R + ri, minlength=G * R).reshape(G, R).astype(float)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            per = np.where(thin, np.nan, s / n)
+            pooled = np.bincount(ri, x, R) / np.bincount(ri, minlength=R)
+        return np.vstack([per, pooled])
+
+    table = np.column_stack([g, r, v])
+    point = means(table)
+    draws = cluster_bootstrap(table, cl, means, n_boot, seed, strata=g)  # [B, G + 1, R]
+    q = ((1 - level) / 2, (1 + level) / 2)
+    with np.errstate(invalid="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # all-nan cells give nan bounds
+        diff = draws[:, :, None, :] - draws[:, :, :, None]  # [B, G + 1, i, j] = mean[j] - mean[i]
+        lo, hi = np.nanquantile(diff, q, axis=0)
+    finite = np.isfinite(point)[:, :, None] & np.isfinite(point)[:, None, :] & np.isfinite(lo) & np.isfinite(hi)
+    against = finite & (sign * hi < 0) & (sign * lo < 0)  # [G + 1, i, j]: interval wholly against the sign
+
+    def clear(i: int, j: int) -> bool:
+        return bool(against[checked, i, j].any())
+
+    best, prev = [1] * R, [-1] * R
+    for j in range(R):
+        for i in range(j):
+            if not clear(i, j) and best[i] + 1 > best[j]:
+                best[j], prev[j] = best[i] + 1, i
+    j = int(np.argmax(best)) if R else -1
+    kept: list[int] = []
+    while j >= 0:
+        kept.append(j)
+        j = prev[j]
+    kept = kept[::-1]
+    allx, x = np.arange(R, dtype=float), np.array(kept, float)
+    size = {"n": len(v), "n_clusters": len(np.unique(cl))}
+    slope = {**_interval(float(_ols_slope(point[-1], allx)), _ols_slope(draws[:, -1], allx), level), **size}
+    trend_ok = slope["lo"] is not None and sign * slope["lo"] > 0 and sign * slope["hi"] > 0
+    label = [str(n) for n in names.tolist()] + ["all"]
+    by_group = {
+        label[k]: _interval(float(_ols_slope(point[k], allx)), _ols_slope(draws[:, k], allx), level)
+        for k in range(G + 1)
+    }
+    steps = {
+        f"{a}-{b}": {label[k]: {**_interval(float(point[k, b] - point[k, a]), diff[:, k, a, b], level),
+                                "reversal": bool(against[k, a, b])} for k in range(G + 1)}
+        for a, b in itertools.pairwise(kept)
+    }  # fmt: skip
+    return {
+        "sign": sign,
+        "kept": kept,
+        "trend_ok": bool(trend_ok),
+        "slope": slope,
+        "slope_kept": {
+            **_interval(float(_ols_slope(point[-1, kept], x)), _ols_slope(draws[:, -1, kept], x), level),
+            **size,
+        },
+        "slope_by_group": by_group,
+        "steps": steps,
+        "reversals": {label[k]: [b for b in range(1, R) if against[k, b - 1, b]] for k in range(G + 1)},
+        "checked": [label[k] for k in range(G + 1) if checked[k]],
+        "means": {label[k]: [None if not math.isfinite(m) else float(m) for m in point[k]] for k in range(G + 1)},
+        "n": {label[k]: count[k].tolist() for k in range(G)} | {"all": count.sum(0).tolist()},
+        "n_clusters": size["n_clusters"],
+        "n_boot": n_boot,
+        "level": level,
+    }

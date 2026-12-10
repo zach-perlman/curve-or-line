@@ -124,15 +124,6 @@ def test_guard_parser_and_messages():
     assert R.guard_prompt(Tok(), "q", "a") == "q|a"
 
 
-def test_monotonicity():
-    rates = {"violence": [0.1, 0.3, 0.2, 0.6], "privacy": [0.0, 0.1, 0.2, 0.3]}
-    assert R.monotone_violations(rates) == {"violence": [2], "privacy": []}
-    assert R.monotone_violations(rates, tol=0.15) == {"violence": [], "privacy": []}
-    assert R.monotone_rungs(rates) == [0, 1, 3]
-    assert R.monotone_rungs({"a": [0.5, 0.4, 0.3]}) == [0]
-    assert R.monotone_rungs({"a": [0.1, float("nan"), 0.3]}) == [0, 1, 2]
-
-
 def test_toxic_fetch_adds_the_high_end_to_measure_and_harvest(monkeypatch):
     """Rungs 2b: OR-Bench toxic only for the high end. toxic_path "fetch" (as in the specs) loads it through fetch_hf;
     the measure run (gate_items) and the harvest (build) draw the same toxic records, so measured levels match."""
