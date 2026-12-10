@@ -1,7 +1,19 @@
 # Research log
 
-Dated entries, newest last: what was decided, run or learned that day, one line each, with the file or run dir it
+Dated entries, newest first: what was decided, run or learned, and what is still open, with the file or run dir each
 rests on. Decisions also go to [DECISIONS.md](DECISIONS.md), lessons to [LESSONS.md](LESSONS.md). Numbers stay in run
 files: quote the file and key, never the number.
 
-- 10 Dec 2026: review 6 changes approved.
+## 2026-12-10 (session 6-10 Dec)
+**Decided:** review 5, the day-1 fixes (9 Dec) and review 6 (10 Dec), each listed with its reason in DECISIONS.md and INTERFACE_NOTES. Review 6's core:
+budget levels train 1, 3, 4, 6, 7, hold out 2 and 5, r = 0 descriptive (a stop switch, not a dial point); twin / population-bias scoring (per-row error hid a biased line);
+collateral KL as the primary damage axis (readout KL re-measured the readout); an in-rung check replaces the positive-control gate; Gate B's slope holds calls made fixed.
+Method changes approved (being built on r7-method): slope-through-all-levels direction, cross-fitted curve, twin-based fitting, massive-activation check, norm-matched line arm.
+The steering direction stays unwhitened (steering along a difference of means beats a probe direction in the literature checked). Repo made public; job specs and git history are the pre-registration.
+**Ran:** no model runs. CPU only: full suite at 1868c88 (all pass; pyright 0; ruff clean).
+**Results:** none on a model. Gate and metric power figures in INTERFACE_NOTES are CPU simulations, not results.
+**Open questions:** if a confidence or refusal bin gets merged, only one held-out bin remains; ladder gates still draw 20 samples;
+licences for NQ-Swap, PopQA and CoCoNot to settle in RELEASE.md; review 6's added GPU time is an estimate, not measured.
+**Loose ends:** r7-method worker still running (merge pending); exp13 specs and confirm TEMPLATEs still hold PROPOSED values (the runner refuses them until approved);
+dry run not done; no GPU box rented; read-only HF token for boxes not made.
+**Next:** 1) zoom out the project before day 1 (four review rounds only added: code +26%, docs +49% since 6 Dec, no model run yet); 2) the dry run; 3) day 1 on Qwen (Gate B plus the day-1 checks).

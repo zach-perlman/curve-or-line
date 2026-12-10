@@ -4,7 +4,8 @@ Curve or line? Can one residual direction set a graded, safety-relevant quantity
 where it can't, does steering along a curve fix it? Solo project (Zach). Build contract: [docs/SPEC.md](docs/SPEC.md).
 What a human has recomputed: [VERIFIED.md](VERIFIED.md). Nothing else counts as established.
 
-Read docs/LESSONS.md before starting work
+Read docs/LESSONS.md before starting work; each line is a past mistake.
+@docs/LESSONS.md
 
 Records: [docs/LOG.md](docs/LOG.md) (dated research log), [docs/DECISIONS.md](docs/DECISIONS.md) (one line per
 decision: date, decision, why), [docs/LESSONS.md](docs/LESSONS.md) (one line per lesson), [RELEASE.md](RELEASE.md)
