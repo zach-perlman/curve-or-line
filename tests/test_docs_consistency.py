@@ -1,6 +1,7 @@
-"""The single sources stay honest (docs reorganisation, 10 Dec 2026): every budget spec agrees on the levels SPEC.md
-states, every relative markdown link resolves, no doc points at the old pre-history paths, and the RUNBOOK cost
-table's subtotals and totals are the sums of its rows."""
+"""The docs stay true to the code and to each other: every budget spec agrees on the levels SPEC.md and PIPELINE.md
+state, every relative markdown link resolves, every quoted doc section ("SPEC.md, "Verdicts"") names a real heading,
+nothing points into the deleted docs/history/, and the RUNBOOK cost table's subtotals and totals are the sums of its
+rows."""
 
 from __future__ import annotations
 
@@ -13,11 +14,11 @@ from curveline.run import JobSpec, load_spec
 from curveline.tasks import base
 
 ROOT = Path(__file__).resolve().parents[1]
-# docs/SPEC.md "Current state at a glance": the budget levels (calls left r)
+# docs/SPEC.md "Levels" and docs/PIPELINE.md "Words used below": the budget levels (calls left r)
 TRAIN, HELD, EXTRAP, DESCRIPTIVE = [1.0, 3.0, 4.0, 6.0, 7.0], [2.0, 5.0], 8.0, [0.0]
 LEVELS_TEXT = "train 1, 3, 4, 6, 7; held out 2, 5; extrapolation 8"
-# budget harvests whose level is not calls left r (their own quantity, their own split): the guards' controls
-# (review 9: the no-budget guards read the main harvest's k-cut bases at the pseudo-level r = N - k, so not here)
+# budget harvests whose level is not calls left r (their own quantity, their own split); the no-budget guards read the
+# main harvest's k-cut bases at the pseudo-level r = N - k, so they are not here
 OTHER_QUANTITY = {"harvest_budget_digit_qwen36_pilot": "N"}
 # "held out 2, 5", "held-out levels r = 2 and r = 5", "held-out level (2, 5", "held-out r = 2 and 5"
 HELD_PAIR = re.compile(r"held[- ]out (?:levels? )?(?:r = )?\(?(\d+)(?:, | and )(?:r = )?(\d+)")
@@ -134,16 +135,43 @@ def test_every_relative_markdown_link_resolves(doc):
         assert (doc.parent / target.split("#", 1)[0]).exists(), (doc.relative_to(ROOT).as_posix(), target)
 
 
-def test_no_doc_or_code_points_at_the_pre_history_paths():
-    # split so this file does not match itself; EXPERIMENTS and the style digest moved to history/ on 10 Dec too
-    names = ("INTERFACE_NOTES.md", "research_report.md", "EXPERIMENTS.md", "style_digest.md")
-    old = [prefix + name for name in names for prefix in ("docs/", "](")]
+def test_nothing_points_into_the_deleted_history_folder():
+    # docs/history/ was deleted (history lives in git): no doc or test names it or the files it held
+    names = ("INTERFACE_NOTES", "research_report", "style_digest", "docs/history", "history/EXPERIMENTS")
+    for f in [*_markdown(), *(ROOT / "tests").glob("*.py")]:
+        if f.name == Path(__file__).name:
+            continue
+        text = f.read_text(errors="replace")
+        assert not [n for n in names if n in text], f.relative_to(ROOT).as_posix()
+
+
+DOCS = {p.stem: p for p in _markdown()}
+# a doc name, then a quoted section: RUNBOOK "Day-1 checks", SPEC.md, "Verdicts", [PIPELINE](docs/PIPELINE.md) "Phases"
+SECTION_REF = re.compile(r"\b(" + "|".join(sorted(DOCS, key=len, reverse=True)) + r')(?:\.md\)?,?)? "([^"\n]{3,60})"')
+
+
+def _headings(doc: Path) -> list[str]:
+    text = re.sub(r"```.*?```", "", doc.read_text(), flags=re.S)
+    return [ln.lstrip("#").strip().lower() for ln in text.splitlines() if ln.startswith("#")]
+
+
+def _section_refs() -> list[tuple[str, str, str]]:
+    """(file, doc, section) for every quoted section of a doc named in the docs, the code, the specs and the plans."""
     files = [*_markdown(), ROOT / "Makefile", *(ROOT / "src").rglob("*.py"), *(ROOT / "scripts").glob("*")]
     files += [*(ROOT / "jobs").rglob("*.yaml"), *(ROOT / "configs").rglob("*.yaml"), *(ROOT / "tests").glob("*.py")]
+    out = []
     for f in files:
-        if f.is_file() and "history" not in f.parts:
-            text = f.read_text(errors="replace")
-            assert not [o for o in old if o in text], f.relative_to(ROOT).as_posix()
+        if f.is_file() and f.name != Path(__file__).name:
+            for doc, section in SECTION_REF.findall(f.read_text(errors="replace")):
+                out.append((f.relative_to(ROOT).as_posix(), doc, section))
+    return out
+
+
+def test_every_quoted_doc_section_is_a_heading_of_that_doc():
+    refs = _section_refs()
+    assert len(refs) >= 20  # README's table alone quotes dozens
+    bad = [(f, d, s) for f, d, s in refs if not any(s.lower() in h for h in _headings(DOCS[d]))]
+    assert not bad, bad
 
 
 def _cost_rows() -> list[tuple[str, str, list[tuple[float, float]]]]:
