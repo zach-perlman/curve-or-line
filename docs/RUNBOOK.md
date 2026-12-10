@@ -526,8 +526,8 @@ free block; free episodes 80 -> 160 as specified), scaled at the day-1 rate, not
 Review 6 (10 Dec, ESTIMATE, not in the table yet): twins, collateral KL (96 rows x 17 suffix tokens per
 condition), the misaimed arm and the twin-scored pick add ~10-20 GPU-min per budget confirm, ~4-8 per budget pick,
 ~3-8 per lists / confidence / refusal confirm and ~1-3 per pick: ~25-60 GPU-min per model, 1-2 GPU-h in all
-(INTERFACE_NOTES "[review 6: metric]"); the day-1 checks add a few kernel minutes per model.
-Review 7 (10 Dec, ESTIMATE, not in the table yet; INTERFACE_NOTES "[review 7: method]"): twins are about
+(history/INTERFACE_NOTES "[review 6: metric]"); the day-1 checks add a few kernel minutes per model.
+Review 7 (10 Dec, ESTIMATE, not in the table yet; history/INTERFACE_NOTES "[review 7: method]"): twins are about
 cost-neutral: the harvests keep their rows (budget 1,800, p_forced 5,400; lists about the same), the budget prompts
 get shorter (bases at k <= 4, so the padding targets follow a shorter longest transcript), and the twin goals are
 read off the twinned harvest instead of ~900 (confirm) and ~800 (pick) whole-prompt forwards (about -2 to -5
@@ -575,7 +575,7 @@ Where the big-lane hours go (GPU-h; each row is the sum of its parts):
   0.48-0.98, two Gemma ladders 1.00-2.00, the lists gate 0.28-0.55, four picks 0.55-0.98, months 0.35-0.70, four
   confirms 0.92-2.08 (budget 0.59-0.98, lists 0.10-0.23, confidence and refusal 0.23-0.88) = 4.06-8.13.
 
-Review 6 (stats, 10 Dec 2026; INTERFACE_NOTES "[review 6: stats]"), not yet folded into the table above, all
+Review 6 (stats, 10 Dec 2026; history/INTERFACE_NOTES "[review 6: stats]"), not yet folded into the table above, all
 estimates: the two measure runs per model draw 40 samples (was 20), +0.3-0.7 GPU-h per model (W4 Qwen, W5 Gemma);
 the refusal confirm's sampled check draws 8 replies of 256 tokens (was 4 of 64), up to ~8x its decode tokens,
 +1.5-2.5 GPU-h per refusal confirm (an upper end: refusals stop early), with the guard at bs 64 adding minutes; the

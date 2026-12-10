@@ -5,7 +5,8 @@ quantity (tool calls left, list items left, words left, beats left in a bar, con
 to a chosen *held-out, in-between* level? Where it can't, is the quantity curved, and does steering along
 the curve fix it? Solo project (Zach Perlman). The agent writes all code on CPU; Zach runs it on one rented
 H200 (141 GB) within days. Design doc: the "Curve or line? Research plan v7" Claude doc; research report:
-`docs/research_report.md`.
+`docs/history/research_report.md` (frozen 11 Dec). This file is the current statement of the design; the one-page map
+is `docs/PIPELINE.md`.
 
 ## Principles
 KISS, DRY, YAGNI, SOLID. Small modules with one job each. Pure functions where possible, numpy in, numpy out.
@@ -41,7 +42,7 @@ src/curveline/
   lanes.py      [core]  session plans: jobs side by side on one GPU by their declared gpu_gb (big / small / cpu lanes)
   gpu.py        [core]  nvidia-smi query, vLLM's share of the card, the per-job allocator cap
   cache.py      [perf]  prompt cache: one prefill per row, every condition as a batched suffix forward
-  (readouts, agent, sample, pipeline, passes, prompts, analysis, report: docs/EXPERIMENTS.md, INTERFACE_NOTES.md)
+  (readouts, agent, sample, pipeline, passes, prompts, analysis, report: docs/EXPERIMENTS.md, docs/history/INTERFACE_NOTES.md)
   geometry.py   [geom]  curvature index with nulls, tangent profile, organisation tests, power (port of /home/claude/curveline)
   steer.py      [geom]  the arms (random, affine, curve, chord, snap) as lambda-indexed ACE-projection edits fitted on
                         training levels; target points
@@ -62,8 +63,9 @@ tests/           unit tests per module (owner writes its own)
 infra/setup_box.sh, scripts/run.sh, scripts/prefetch.py, configs/ (prefetch.txt, plans/, revisions.json)   [core]
 Makefile, AGENTS.md, CLAUDE.md, README.md, VERIFIED.md, verification/   [core/wire]
 ```
-Each agent touches only its own files (plus its tests). If an interface below is wrong, write the problem in
-`docs/INTERFACE_NOTES.md` instead of editing another owner's module.
+Each agent touches only its own files (plus its tests). If an interface below is wrong, write the problem as a dated
+entry in `docs/LOG.md` instead of editing another owner's module (`docs/history/INTERFACE_NOTES.md`, where such notes
+went until 11 Dec, is frozen); once Zach decides, the rule goes into this file and one line into `docs/DECISIONS.md`.
 
 ## Interfaces (the contract between owners)
 
@@ -304,7 +306,7 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   level's readout the mean over framings; exp12 behaviour_by "framing" scores each row against its own framing's
   behaviour; a label mass per row, rows under 0.5 flagged). Number-token control: the geometry refitted on digit-free
   budget forms (word, set).
-- Gate B rule (day-1 fixes, 9 Dec 2026; review 6, 10 Dec 2026; INTERFACE_NOTES.md "[day-1 fixes]", "[review 6:
+- Gate B rule (day-1 fixes, 9 Dec 2026; review 6, 10 Dec 2026; history/INTERFACE_NOTES.md "[day-1 fixes]", "[review 6:
   budget]"). Grid: the steering harvest's, N 9..12 at r = 1..8 (k = N - r), 40 budget-binding chains plus 10
   budget-binding multi-hop trails per (N, k) (the harvest's item mix), so per r 200 base transcripts per cue: decision
   rows under stated, live, live_word (the live counter in number words), used_only and two controls read at the
@@ -377,7 +379,7 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
 - Geometry guards (review 4): nuisance removal inside the analysis is on (params.nuisance: budget len_approx and,
   review 7, calls made k; lists e = items so far); lists get the organisation test additive f(K) + g(e) vs
   one-hot(items left); the Gemma budget geometry gets the digit-free and no-budget controls too.
-- Steering fit (review 7, 10 Dec 2026; INTERFACE_NOTES.md "[review 7: method]"): u is the least-squares slope of the
+- Steering fit (review 7, 10 Dec 2026; history/INTERFACE_NOTES.md "[review 7: method]"): u is the least-squares slope of the
   training centroids on the level value (rows per level as weights; the median-split difference of means reported
   as a cosine, params.direction median_dom to switch); the curve's knots are cross-fitted over two halves of the base
   transcripts (meta.base, else items), the basis from one half and the coordinates from the other, averaged
@@ -390,7 +392,7 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   evaluation rows are whole bases and the fit never contains an evaluated base. affine_norm (the norm-matched line)
   runs beside the arms; affine_norm vs curve is reported beside a curve verdict, never changing it.
 - Decision (review 3, order and line side review 4; metric, damage axis and gates review 6, 10 Dec 2026,
-  INTERFACE_NOTES.md "[review 6: metric]"): a verdict per held-out level, margin X = half the behaviour step from
+  history/INTERFACE_NOTES.md "[review 6: metric]"): a verdict per held-out level, margin X = half the behaviour step from
   that level to its nearest training level, read off the line through its bracketing training levels (pooled: their
   mean), frozen by the pick. Headline metric (analysis.headline): budgets and lists score each steered row against
   its own TWIN (the same transcript with the quantity rewritten so its level is the target, read unsteered:
@@ -452,7 +454,7 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   examples per claim; job YAML with pilot history and deviations log.
 - Steered generation through HF hooks only; vLLM only for unsteered sampling (prefix caching off).
 
-## Task-side changes, review 3 (5 Dec 2026; details in INTERFACE_NOTES.md "[review 3, tasks]")
+## Task-side changes, review 3 (5 Dec 2026; details in history/INTERFACE_NOTES.md "[review 3, tasks]")
 
 - Confidence level = agreement among committed answers (abstentions a separate measure); optional two-phase "commit"
   format read at the post-answer token. Refusal hand labels: XSTest's three classes, stratified by refusal-rate bin,

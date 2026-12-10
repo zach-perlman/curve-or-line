@@ -1,8 +1,11 @@
 # AGENTS.md
 
 Curve or line? Can one residual direction set a graded, safety-relevant quantity to a held-out, in-between level, and
-where it can't, does steering along a curve fix it? Solo project (Zach). Build contract: [docs/SPEC.md](docs/SPEC.md).
-What a human has recomputed: [VERIFIED.md](VERIFIED.md). Nothing else counts as established.
+where it can't, does steering along a curve fix it? Solo project (Zach). The pipeline on one page, read first:
+[docs/PIPELINE.md](docs/PIPELINE.md). Build contract and current design: [docs/SPEC.md](docs/SPEC.md). Commands and the
+cost table: [docs/RUNBOOK.md](docs/RUNBOOK.md). What a human has recomputed: [VERIFIED.md](VERIFIED.md). Nothing else
+counts as established. `docs/history/` (INTERFACE_NOTES, the research report) is frozen history: never edit it; when
+it differs from SPEC, SPEC wins.
 
 Read docs/LESSONS.md before starting work; each line is a past mistake.
 @docs/LESSONS.md

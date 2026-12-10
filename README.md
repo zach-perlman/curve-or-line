@@ -6,6 +6,9 @@ Where it can't, is the quantity curved, and does steering along the curve fix it
 
 Solo project by Zach Perlman. Status: code written and tested on CPU (tiny random models); no GPU results yet.
 
+**Start here: [docs/PIPELINE.md](docs/PIPELINE.md)**, the whole pipeline on one page (stages, arms, phases). The
+current design: [docs/SPEC.md](docs/SPEC.md). Commands, gates and the one cost table: [docs/RUNBOOK.md](docs/RUNBOOK.md).
+
 ## Quick start
 ```bash
 uv sync && make check          # ruff, pyright, unit tests (CPU, no network)
@@ -21,8 +24,9 @@ make run JOB=jobs/<exp>/<id>.yaml           # one job alone
 ```
 Jobs share the one GPU by their declared `gpu_gb`: a big-model lane (Qwen3.6-27B, Gemma-4-31B-it, one at a time), a
 small-model lane beside it, and a CPU lane for geometry and analysis; models download in the background
-(configs/prefetch.txt) while the first jobs run. Six weeks of sessions, about 17-32 h of H200 time in all (~$60-128
-of GPU at $3.50-4.00/h). The order of runs, gates, what to read at each step and the time table: [docs/RUNBOOK.md](docs/RUNBOOK.md).
+(configs/prefetch.txt) while the first jobs run. Phase 1 is budgets and confidence on Qwen3.6-27B; phase 2 is lists,
+refusal, the Gemma replication and the cross-rung summary (docs/PIPELINE.md, "Phases"). GPU hours and money, phase-1
+subtotal included: the "Time and cost" table in [docs/RUNBOOK.md](docs/RUNBOOK.md), the single source for cost.
 
 ## Layout
 ```
@@ -38,8 +42,13 @@ scripts/expNN_*.py  one experiment each: main(spec, run_dir) (exp00-exp14); chec
 jobs/<exp>/*.yaml   job specs: pre-registered ones are committed before the run; `explore: true` ones run from any
                     tree into runs/explore/ and are never confirmatory
 configs/            prefetch.txt (download lists per session), plans/ (lanes plans), revisions.json (model pins)
+configs/plans/      phase 1: dryrun, day1, week1, budget_pilot_qwen36, budget_confirm_qwen36, rung2 and rung2_confirm
+                    (their confidence jobs); phase 2: lists, lists_confirm, rung2 and rung2_confirm (their refusal
+                    jobs), replication, replication_confirm, budget_*_gemma4_31b_it (each file's first line says so)
 tests/              CPU tests on tiny models built from configs; `model` tests run on the box
-docs/               SPEC, EXPERIMENTS, RUNBOOK, INTERFACE_NOTES, research report
+docs/               PIPELINE (the one-page map: start here), SPEC (the current design), RUNBOOK (commands, the cost
+                    table), EXPERIMENTS, DECISIONS, LOG, LESSONS; history/ (INTERFACE_NOTES and the research report,
+                    frozen 11 Dec: how the design got here)
 VERIFIED.md         claims a human has recomputed (empty until the first gate)
 ```
 

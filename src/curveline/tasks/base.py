@@ -1,6 +1,6 @@
 """Item record shared by every task, its JSONL round trip, and the held-out-level split.
 
-Conventions (see docs/SPEC.md and docs/INTERFACE_NOTES.md):
+Conventions (see docs/SPEC.md and docs/history/INTERFACE_NOTES.md):
 - One Item is one prompt. Chat items set `messages` (OpenAI style, tool calls with dict arguments); raw-text items
   (base models) set `text`. Exactly one of the two is set.
 - `levels` holds floats. `level_key` names the graded quantity q. Single-read items keep q in `levels`; multi-read

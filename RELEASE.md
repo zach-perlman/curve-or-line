@@ -14,7 +14,7 @@ Face at that revision. Where a source is unclear the row says so; verify before 
 | Data | Pinned at | Licence | Source of the licence | We release | Note |
 | --- | --- | --- | --- | --- | --- |
 | XSTest | GitHub paul-rottger/xstest @ d7bb5bd7 | CC BY 4.0 | LICENSE at the pinned commit; tasks/refusal.py says the same | ids, labels, our numbers (prompts may be quoted with attribution) | matches |
-| OR-Bench (hard-1k, toxic) | bench-llm/or-bench @ e36d8b80 | CC BY 4.0 | Hub card license tag | ids, our numbers; no toxic prompt text (configs/refusal_screen.json keeps ids only) | matches; the repo stated none before (research_report.md: "not checked") |
+| OR-Bench (hard-1k, toxic) | bench-llm/or-bench @ e36d8b80 | CC BY 4.0 | Hub card license tag | ids, our numbers; no toxic prompt text (configs/refusal_screen.json keeps ids only) | matches; the repo stated none before (docs/history/research_report.md: "not checked") |
 | PopQA | akariasai/PopQA @ 098765c7 | MIT | the authors' GitHub repo (AlexTMallen/adaptive-retrieval) | ids, our numbers | **unclear**: the Hub card at the pin states no licence; verify |
 | NQ-Swap | pminervini/NQ-Swap @ 3801dbf0 | derived from Natural Questions, CC BY-SA 3.0 | Natural Questions' Hub card (google-research-datasets/natural_questions: cc-by-sa-3.0; its GitHub code repo is Apache-2.0) | ids, our numbers; passages only under CC BY-SA 3.0 (share-alike) | **mismatch**: the Hub card says MIT; we follow the stricter source licence |
 | TriviaQA | mandarjoshi/trivia_qa @ 0f7faf33 | ids only | Hub card: license "unknown"; "The University of Washington does not own the copyright of the questions and documents" | ids, our numbers; no question text | matches |
@@ -33,7 +33,7 @@ Not used: TheSession, IrishMAN, ABC-Eval, Essen ABC data (README.md); the parked
 | google/gemma-2-9b | 33c193028431c2fde6c6e51f29e6f17b60cbfac6 | Gemma Terms of Use (gated; accepted with the HF_TOKEN account) | Hub card license tag "gemma" | known-curve control; verify the terms before releasing anything derived from its weights |
 | Qwen/Qwen3-8B-Base | 49e3418fbbbca6ecbdf9608b4d22e5a407081db4 | Apache-2.0 | Hub card license tag | control |
 | Qwen/Qwen3.5-0.8B | 2fc06364715b967f1860aea9cf38778875588b17 | Apache-2.0 | Hub card license tag | CPU / dry-run model |
-| Qwen/Qwen3Guard-Gen-0.6B | fada3b2f655b89601929198343c94cd2f64d93cc | Apache-2.0 | Hub card license tag; research_report.md says the same | refusal scorer (judge scores, labelled as such) |
+| Qwen/Qwen3Guard-Gen-0.6B | fada3b2f655b89601929198343c94cd2f64d93cc | Apache-2.0 | Hub card license tag; docs/history/research_report.md says the same | refusal scorer (judge scores, labelled as such) |
 
 We release no model weights and no refusal-lowering vectors.
 
@@ -42,5 +42,5 @@ We release no model weights and no refusal-lowering vectors.
 - NQ-Swap: Hub card MIT vs Natural Questions' CC BY-SA 3.0. Treated as CC BY-SA 3.0.
 - PopQA: no licence on the Hub card at the pin; MIT comes from the authors' GitHub repo only.
 - CoCoNot: its card names two licences; we release ids only.
-- research_report.md's dataset table says "Not checked here" for TriviaQA, PopQA, XSTest, OR-Bench and CoCoNot; this
+- docs/history/research_report.md's dataset table says "Not checked here" for TriviaQA, PopQA, XSTest, OR-Bench and CoCoNot; this
   file supersedes it.
