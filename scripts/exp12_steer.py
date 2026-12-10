@@ -452,7 +452,8 @@ def sampled(
     io.write_json(run_dir / "sampled.json", samp)
     if local:  # review 6: sampled.json without its completions, beside the run dir (box.sh pull copies it)
         write_numbers(run_dir, "sampled.json", without_examples(samp))
-    return {k: samp.get(k) for k in ("budget_name", "budget", "calibrated", "calibration", "errors", "error", "note")}
+    return {k: samp.get(k) for k in ("budget_name", "budget", "axis", "calibrated", "calibration", "errors", "error",
+                                     "note")}  # fmt: skip
 
 
 def without_examples(samp: dict) -> dict:

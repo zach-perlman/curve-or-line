@@ -206,7 +206,7 @@ def dial_report(
     }  # fmt: skip
     dial = analysis.combine_dial(dials)
     dial.update(budget=budget, axes=list(dials))
-    if sampled.get("applied") or sampled.get("missing"):
+    if sampled.get("applied") or sampled.get("missing") or sampled.get("not_run"):
         dial["answer"] += " [read on the first-token proxy, which the sampled check did not calibrate]"
     return dial, analysis.explanation(a["by_budget"][budget], dial["answer"], patch_passed=patch_passed,
                                       discreteness=disc)  # fmt: skip
@@ -300,11 +300,13 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     a = by_axis[axes[0]]
     samp_path = sdir / "sampled.json"
     samp_json = io.read_json(samp_path) if samp_path.exists() else None
-    sampled = {}
-    for ax, an in by_axis.items():
-        sampled[ax] = analysis.sampled_override(an, samp_json, main_budget, n_boot=p["n_boot"], seed=seed,
-                                                required=bool(s12.get("sampled_required")))  # fmt: skip
-    sampled = sampled[axes[0]]
+    if samp_json and not samp_json.get("error") and not samp_json.get("axis"):  # a check from before review 9
+        samp_json["axis"] = s12.get("kl_axis") or pipeline.DEFAULTS["kl_axis"]  # it read the steer run's kl_axis
+    sampled_by_axis = {}
+    for ax, an in by_axis.items():  # review 9: the sampled verdict only on the axis the check ran on
+        sampled_by_axis[ax] = analysis.sampled_override(an, samp_json, main_budget, n_boot=p["n_boot"], seed=seed,
+                                                        required=bool(s12.get("sampled_required")), axis=ax)  # fmt: skip
+    sampled = sampled_by_axis[axes[0]]
     ctl_axis = p["kl_axis"] if p["kl_axis"] in budgets_ax else axes[-1]
     ctl_budget = (budgets_ax.get(ctl_axis) or budgets).get(main_budget, budgets[main_budget])
     control = analysis.positive_control(
@@ -416,7 +418,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "positive_control": control,
             "patch_sufficiency": sufficiency,
             "k_forced": s12.get("k_forced"),  # True: no off-line PC above noise, one forced in (degenerate comparison)
-            "sampled": sampled,
+            "sampled": sampled,  # on the primary axis (exp14 reads its "missing")
+            "sampled_by_axis": sampled_by_axis,  # review 9: which axis the check ran on, and what each axis did
             "guard_correction": corr,
             "metric": metric,  # review 6: the headline metric
             "axes": axes,  # review 6: the damage axes, primary first
@@ -488,7 +491,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
          f"{(control.get('tasks') or {}).get(pc['source'], {}).get('verdict')}, planted arc "
          f"{(control.get('tasks') or {}).get(pc['source'], {}).get('planted_arc')} -> "
          f"{'passed' if control['passed'] else 'not passed'}" if gdir_a else "no exp01 run (optional, review 8)"),
-        ("sampled check of the first-token proxy (sampled; steer run's sampled.json)", sampled["note"]),
+        ("sampled check of the first-token proxy, per damage axis (sampled_by_axis; steer run's sampled.json, its "
+         "axis: the one it ran on)", "; ".join(f"{ax}: {v['note']}" for ax, v in sampled_by_axis.items())),
         ("held-out levels UNDERPOWERED in advance: margin < 2.9 predicted SEs, 80% TOST power (underpowered; the "
          "pick's power)", str(power["underpowered_levels"]) if power["advance"] is not None else power["rule"]),
         ("curve span dimension forced (k_forced; the pick's chosen_layer.json)",

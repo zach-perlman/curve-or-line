@@ -1164,6 +1164,64 @@ def test_an_uncalibrated_proxy_hands_the_verdict_to_the_sampled_rate():
     assert v["errors"]["affine|1"] == pytest.approx(0.5, abs=0.05) and v["errors"]["curve|1"] < 0.1
 
 
+def test_an_uncalibrated_proxy_cannot_overturn_a_gate_or_copy_its_verdict_to_another_axis():
+    """Review 9 (/tmp/bh/sampled_blind.py): the sampled decision re-ran gate_verdict without the oracle-closes and
+    sensitivity checks (default True), so "metric blind" and "edit too local" became "line enough" when the sampled
+    rates of affine and curve agreed. Gate verdicts stand now; a result verdict is re-decided behind every gate; and
+    a check read on one damage axis gives no verdict on the other ("sampled check not run")."""
+    rng = np.random.default_rng(0)
+    n = 60
+
+    def entry(verdict: str, closes_ok: bool | None, sens_ok: bool | None) -> dict:
+        return {"verdict": verdict, "precheck": {"ok": True}, "in_between": True, "steerability": {"steerable": True},
+                "hits_target": {"ok": True}, "oracle_closes": {"ok": closes_ok}, "sensitivity": {"ok": sens_ok}}  # fmt: skip
+
+    def analysed(pooled: dict, lv1: dict, lv4: dict) -> dict:
+        return {"metric": "bias", "strict": True, "by_budget": {"anchor": {"comparisons": {"affine_vs_curve": pooled},
+                "per_level": {"1": {"affine_vs_curve": lv1}, "4": {"affine_vs_curve": lv4}},
+                "shuffled_check": {"ok": True}}}}  # fmt: skip
+
+    same = list(0.5 + 0.01 * rng.standard_normal(n))  # affine and curve sample alike: "line enough" if re-decided
+    smp = {"calibrated": False, "rows": [f"r{i}" for i in range(n)], "clusters": [f"c{i}" for i in range(n)],
+           "target": {"1.0": 0.5, "4.0": 0.5}, "margins": {"1.0": 0.1, "4.0": 0.1}, "margin": 0.1,
+           "arms": {f"{a}|{h}": {"rate": same} for a in ("affine", "curve") for h in ("1", "4")}}  # fmt: skip
+    a = analysed(entry(analysis.BLIND, True, False), entry(analysis.BLIND, True, False),
+                 entry("edit too local", False, True))  # fmt: skip
+    s = analysis.sampled_override(a, smp, "anchor", n_boot=300, seed=0)
+    e = a["by_budget"]["anchor"]
+    assert s["applied"] and e["comparisons"]["affine_vs_curve"]["verdict"] == analysis.BLIND
+    assert e["per_level"]["1"]["affine_vs_curve"]["verdict"] == analysis.BLIND
+    assert e["per_level"]["4"]["affine_vs_curve"]["verdict"] == "edit too local"
+    assert "decided_by" not in e["per_level"]["4"]["affine_vs_curve"]
+    # a result verdict is re-decided behind every gate: a missing sensitivity check (strict) is not a pass
+    a = analysed(
+        entry("curve better", True, None), entry("curve better", True, None), entry("curve better", True, True)
+    )
+    analysis.sampled_override(a, smp, "anchor", n_boot=300, seed=0)
+    e = a["by_budget"]["anchor"]
+    assert e["per_level"]["1"]["affine_vs_curve"]["verdict"] == "undetermined: check missing"
+    assert e["per_level"]["4"]["affine_vs_curve"]["verdict"] == "line enough"
+    assert e["per_level"]["4"]["affine_vs_curve"]["decided_by"] == "sampled"
+    # the check ran on the task axis: the collateral analysis gets no sampled verdict, the task one does
+    on_task = {**smp, "axis": "task", "budget_name": "anchor"}
+    by_axis = {ax: analysed(*(entry("curve better", True, True) for _ in range(3))) for ax in ("collateral", "task")}
+    got = {
+        ax: analysis.sampled_override(an, on_task, "anchor", n_boot=300, seed=0, axis=ax) for ax, an in by_axis.items()
+    }
+    assert got["collateral"]["not_run"] and not got["collateral"]["applied"] and got["task"]["applied"]
+    assert got["task"]["sampled_axis"] == "task" and got["collateral"]["axis"] == "collateral"
+    coll = by_axis["collateral"]["by_budget"]["anchor"]
+    assert coll["comparisons"]["affine_vs_curve"]["verdict"] == analysis.SAMPLED_NOT_RUN
+    assert coll["comparisons"]["affine_vs_curve"]["proxy_verdict"] == "curve better"
+    assert by_axis["task"]["by_budget"]["anchor"]["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
+    analysis.combine_axes(by_axis["collateral"], by_axis["task"])
+    pooled = coll["comparisons"]["affine_vs_curve"]
+    assert pooled["verdict"] == analysis.SAMPLED_NOT_RUN and pooled["by_axis"]["task"] == "line enough"
+    other = analysed(*(entry("curve better", True, True) for _ in range(3)))  # same axis, another budget
+    assert analysis.sampled_override(other, {**on_task, "budget_name": "kl_0.2"}, "anchor", n_boot=300, seed=0,
+                                     axis="task")["not_run"]  # fmt: skip
+
+
 def _replies(p: np.ndarray, n: int, seed: int) -> np.ndarray:
     return np.random.default_rng(seed).binomial(n, p) / n
 

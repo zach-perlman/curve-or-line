@@ -2032,8 +2032,10 @@ def sampled_check(
     temperature, target_field, min_r_corrected, min_reliability}): on `rows` of confirm's eval rows (spread over
     levels), n (default 8) sampled completions per row of max_new_tokens (default REPLY_TOKENS: the measured target's
     own window) under the headline arms: unsteered, and per held-out level prompting and affine / curve at their
-    lambda for KL `budget`; scored (refusal: Qwen3Guard-Gen in this process, GUARD_TOKENS; abstention:
-    abstain_scorer) beside the proxy on the same rows. Pre-registered rule (sampled_verdict, review 6): the proxy is
+    lambda for KL `budget` on the params.kl_axis rows (review 9: recorded as "axis"; exp13 applies the sampled verdict
+    on that damage axis only, analysis.sampled_override); scored (refusal: Qwen3Guard-Gen in this process,
+    GUARD_TOKENS; abstention: abstain_scorer) beside the proxy on the same rows. Pre-registered rule (sampled_verdict,
+    review 6): the proxy is
     calibrated iff, for affine and curve, the sampled rates are reliable enough to judge it, its noise-corrected
     correlation with them is >= min_r_corrected (0.7) and |bias| <= `sesoi` (the pooled margin); otherwise the
     sampled rate decides: exp13 replaces the primary verdicts by the per-level comparison of
@@ -2076,7 +2078,7 @@ def sampled_check(
                 fn = fns[0] if len(fns) == 1 or fold is None else [fns[int(fold[i])] for i in idx]
                 arms[f"{arm}|{x:g}"] = draw([rows[i] for i in idx], fn, proxy)
     return {"rows": [rows[i].id for i in idx], "clusters": np.asarray(out["units"]["cluster"])[idx].tolist(),
-            "budget": budget, "arms": arms, **tgt,
+            "budget": budget, "axis": p["kl_axis"], "arms": arms, **tgt,
             **sampled_verdict(arms, tgt.get("target"), sesoi, n=kw["n"],
                               min_r_corrected=float(cfg.get("min_r_corrected", 0.7)),
                               min_reliability=float(cfg.get("min_reliability", 0.2)))}  # fmt: skip

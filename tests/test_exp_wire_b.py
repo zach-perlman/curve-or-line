@@ -625,7 +625,10 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     assert not (c / "LOCAL_ONLY.txt").exists()  # confidence completions may leave the box; refusal ones may not
     assert {"unsteered", "prompting|1", "affine|1", "curve|1"} <= set(samp["arms"])
     assert all(len(v["rate"]) == len(samp["rows"]) == len(v["proxy"]) for v in samp["arms"].values())
-    assert s["sampled"]["applied"] is not samp["calibrated"]  # an uncalibrated proxy hands the verdict to the samples
+    # an uncalibrated proxy hands the verdict to the samples, on the axis the check ran on only (review 9)
+    assert samp["axis"] == "task" and set(s["sampled_by_axis"]) == set(s["axes"])
+    for ax, v in s["sampled_by_axis"].items():
+        assert (v["applied"] if ax == samp["axis"] else bool(v.get("not_run"))) is not samp["calibrated"], ax
     assert samp["n_replies"] == 2 and {"reliability", "ceiling", "r_corrected"} <= set(samp["calibration"]["affine"])
 
 

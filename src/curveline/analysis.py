@@ -1087,8 +1087,10 @@ def combine_axes(a: dict[str, Any], b: dict[str, Any], names: tuple[str, str] = 
     """Review 6, the two damage axes: `a` (analyse_arms on the collateral-KL axis, primary) and `b` (on the
     readout-position-KL axis, co-primary) at the same budget names. A gated verdict (pooled or per level) stands only
     where both axes give the same one; otherwise it reads AXES_DISAGREE, the primary axis's verdict kept as
-    "axis_verdict", never conclusive (exp14's sides do not list it). Every gated entry gets "by_axis". Budgets only
-    `a` has (full_strength) are left as they are. `a` is changed in place; returns {axes, agree, disagree} counts."""
+    "axis_verdict", never conclusive (exp14's sides do not list it); review 9: SAMPLED_NOT_RUN instead when one axis
+    has no sampled verdict (sampled_override: the check ran on the other axis), which says why. Every gated entry gets
+    "by_axis". Budgets only `a` has (full_strength) are left as they are. `a` is changed in place; returns {axes,
+    agree, disagree} counts."""
     agree = disagree = 0
     for bname, ea in a["by_budget"].items():
         eb = b["by_budget"].get(bname)
@@ -1106,7 +1108,9 @@ def combine_axes(a: dict[str, Any], b: dict[str, Any], names: tuple[str, str] = 
                 if va == vb:
                     agree += 1
                 else:
-                    ca.update(axis_verdict=va, verdict=AXES_DISAGREE)
+                    ca.update(
+                        axis_verdict=va, verdict=SAMPLED_NOT_RUN if SAMPLED_NOT_RUN in (va, vb) else AXES_DISAGREE
+                    )
                     disagree += 1
     return {"axes": list(names), "agree": agree, "disagree": disagree}
 
@@ -1693,10 +1697,18 @@ def patch_sufficiency(a: dict[str, Any], patching: dict | None) -> dict[str, Any
 
 
 SAMPLED_MISSING = "undetermined: sampled check missing"
+SAMPLED_NOT_RUN = "undetermined: sampled check not run on this axis"  # review 9: it ran on another damage axis
 
 
 def sampled_override(
-    a: dict[str, Any], sampled: dict | None, budget: str, *, n_boot: int, seed: int, required: bool = False
+    a: dict[str, Any],
+    sampled: dict | None,
+    budget: str,
+    *,
+    n_boot: int,
+    seed: int,
+    required: bool = False,
+    axis: str | None = None,
 ) -> dict:
     """A7: when the first-token proxy is not calibrated against sampled completions (pipeline.sampled_check), the
     sampled rate decides the primary pair at the primary `budget`: per level, affine vs curve on the same rows
@@ -1704,29 +1716,40 @@ def sampled_override(
     levels at their mean margin, under the analysis's headline metric (review 7, was the per-row error): "bias"
     (confidence, refusal) compares the population bias |mean(sampled rate) - the level's measured rate| by the
     cluster bootstrap of that statistic (compare_metric); "row" (and "twin", which has no sampled twins: noted)
-    compares the per-row |sampled rate - measured rate|. The pair's gates (edit scope, in-between, steerability,
-    line hits target) stay those of the proxy analysis. The proxy's comparison is kept under "proxy".
-    Calibrated or no check: unchanged. `required` (the steer run had params.sampled, review 5): a missing or failed
-    check cannot leave the proxy verdicts standing: the primary pair's results at `budget` (pooled, per level)
-    become SAMPLED_MISSING and the return has "missing": True (exp14 leaves such runs out of Holm). Returns
-    {"applied", "calibrated", "note"}; `a` is changed in place."""
+    compares the per-row |sampled rate - measured rate|. The pair's gates stay those of the proxy analysis, all of
+    them (review 9: edit scope, in-between, oracle closes, sensitivity, steerability, line hits target), and only a
+    result verdict (RESULTS) is re-decided: a gate's own verdict ("metric blind", "edit too local", ...) stands, since
+    an uncalibrated proxy cannot turn a blind metric or a too-local edit into "line enough". The proxy's comparison
+    is kept under "proxy". Calibrated or no check: unchanged. `required` (the steer run had params.sampled, review
+    5): a missing or failed check cannot leave the proxy verdicts standing: the primary pair's results at `budget`
+    (pooled, per level) become SAMPLED_MISSING and the return has "missing": True (exp14 leaves such runs out of
+    Holm). Review 9: the check's arms were read at one damage axis's budget (sampled["axis"], sampled["budget_name"]:
+    pipeline.sampled_check, exp12); `a` analysed on another `axis` (or at another budget) has no sampled verdict, so
+    its results read SAMPLED_NOT_RUN (proxy verdict kept) instead of a copy of the other axis's. Returns {"applied",
+    "calibrated", "axis", "sampled_axis", "note"}; `a` is changed in place."""
+    ran_axis, ran_budget = (sampled or {}).get("axis"), (sampled or {}).get("budget_name")
+    where = {"axis": axis, "sampled_axis": ran_axis, "sampled_budget": ran_budget}
     if not sampled or sampled.get("error"):
         note = "no sampled check" if not sampled else f"sampled check failed: {sampled['error']}"
         if not required:
-            return {"applied": False, "note": note}
-        entry = a["by_budget"][budget]
-        for block in (entry["comparisons"], *entry.get("per_level", {}).values()):
-            c = block.get("affine_vs_curve", {})
-            if c.get("verdict") in RESULTS:
-                c.update(verdict=SAMPLED_MISSING, proxy_verdict=c["verdict"])
+            return {"applied": False, "note": note, **where}
+        _mark_results(a["by_budget"][budget], SAMPLED_MISSING)
         return {
             "applied": False,
             "missing": True,
             "note": f"{note} (params.sampled set): the proxy verdicts cannot stand",
+            **where,
         }
     if sampled.get("calibrated"):
-        return {"applied": False, "calibrated": True, "note": "proxy calibrated: the proxy verdicts stand"}
+        return {"applied": False, "calibrated": True, "note": "proxy calibrated: the proxy verdicts stand", **where}
     entry = a["by_budget"][budget]
+    off_axis = axis is not None and ran_axis is not None and ran_axis != axis
+    if off_axis or (ran_budget is not None and ran_budget != budget):
+        _mark_results(entry, SAMPLED_NOT_RUN)
+        at = f"the {ran_axis} axis" if off_axis else f"budget {ran_budget}"
+        return {"applied": False, "calibrated": False, "not_run": True, **where,
+                "note": f"proxy not calibrated, and the sampled check ran at {at} only: no sampled verdict on the "
+                        f"{axis} axis at {budget} (the proxy verdicts kept as proxy_verdict)"}  # fmt: skip
     target, arms = sampled.get("target") or {}, sampled["arms"]
     cl = np.asarray(sampled.get("clusters") or sampled["rows"])
     per_margin = {float(k): v for k, v in (sampled.get("margins") or {}).items()}
@@ -1743,6 +1766,9 @@ def sampled_override(
         return {k: np.concatenate([x[k] for x in xs]) if k != "stratum" and k != "metric" else xs[0][k] for k in xs[0]}
 
     def decide(c: dict, x: dict | None, y: dict | None, sesoi: float | None) -> None:
+        if c.get("verdict") not in RESULTS:  # review 9: a gate's own verdict stands (blind, too local, ...)
+            c["sampled"] = "not applied: the proxy analysis's gate verdict stands"
+            return
         proxy = {k: v for k, v in c.items() if k != "proxy"}
         if sesoi is None or x is None or y is None:
             c.update(verdict="undetermined: proxy not calibrated, no sampled target", proxy=proxy, decided_by="sampled")
@@ -1751,9 +1777,13 @@ def sampled_override(
         s["raw_verdict"] = s["verdict"]
         s["metric"] = metric + (" (twin: no sampled twins, per row)" if a.get("metric") == "twin" else "")
         pre, hits = c.get("precheck", {}), c.get("hits_target", {})
+        # every gate of the proxy analysis, as _gated passed them (review 9: closes and sensitive were left at their
+        # True defaults, so a blind metric or an oracle that does not close the gap read as passed)
         s["verdict"] = gate_verdict(s, local=pre.get("ok"), between=c.get("in_between"),
                                     steerable=(c.get("steerability") or {}).get("steerable"), hits=hits.get("ok"),
-                                    strict=bool(a.get("strict")))  # fmt: skip
+                                    strict=bool(a.get("strict")),
+                                    closes=(c.get("oracle_closes") or {}).get("ok") if "oracle_closes" in c else True,
+                                    sensitive=(c.get("sensitivity") or {}).get("ok") if "sensitivity" in c else True)  # fmt: skip
         if (entry.get("shuffled_check") or {}).get("ok") is False and s["verdict"] in RESULTS:
             s["verdict"] = "invalid: shuffled curve not worse"
         c.clear()
@@ -1777,8 +1807,18 @@ def sampled_override(
             decide(pooled, cat([x for x, _ in pairs]), cat([y for _, y in pairs]), sampled.get("margin"))
         else:
             decide(pooled, None, None, None)
-    return {"applied": True, "calibrated": False, "metric": metric,
-            "note": f"proxy not calibrated: the sampled rate decides ({metric} metric)"}  # fmt: skip
+    return {"applied": True, "calibrated": False, "metric": metric, **where,
+            "note": f"proxy not calibrated: the sampled rate decides ({metric} metric"
+                    + (f", read at the {ran_axis} axis's {ran_budget or budget})" if ran_axis else ")")}  # fmt: skip
+
+
+def _mark_results(entry: dict[str, Any], verdict: str) -> None:
+    """The primary pair's result verdicts (RESULTS) at one budget entry (pooled and per level) -> `verdict`, the old
+    one kept as proxy_verdict; a gate's own verdict stays."""
+    for block in (entry["comparisons"], *entry.get("per_level", {}).values()):
+        c = block.get("affine_vs_curve", {})
+        if c.get("verdict") in RESULTS:
+            c.update(verdict=verdict, proxy_verdict=c["verdict"])
 
 
 def guard_correction(ga: dict[str, Any] | None, sampled: dict[str, Any] | None, levels: Sequence[float]) -> dict:
