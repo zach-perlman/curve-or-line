@@ -81,8 +81,9 @@ are the RUNBOOK's estimates for budgets on Qwen3.6-27B.
 
 **4. Geometry: do the level averages lie on a line or a curve, and where is the quantity readable?**
 - Run: `exp11_geometry` (CPU), `jobs/exp11_geometry/<task>_<model>_pilot.yaml`.
-- In -> out: the harvests -> `summary.json` and figures: curvature (kappa) against null models, organisation tests,
-  how well each layer predicts the level (cross-validated R²), six candidate layers.
+- In -> out: the harvests -> `summary.json` and figures: curvature (kappa) against what noise alone gives, whether
+  calls left or the budget and calls made organise the averages, how well each layer predicts the level
+  (cross-validated R²), six candidate layers.
 - Feeds: the pick's candidate layers; the descriptive "is it curved?" (the guards check number tokens and turn
   counting). Time: CPU, beside the GPU; not measured yet, and on the critical path before the pick.
 
@@ -136,18 +137,14 @@ day-1 checks (they inform the design, never gate).
 | affine_norm | the line, then each row's size scaled to the target level's | descriptive: is the curve's gain only magnitude? |
 | @source (affine, curve) | edits the token that states the budget | optional, exploratory; off in every confirm |
 
-Not arms, but in every confirm: the patch test (does the curve's bent part matter beyond random steps? its
-sufficiency half gates "curve better"), discreteness (is the curve step-like? a label only), the leave-one-level-out
-curve noise (descriptive) and the sampled check (do first-token readouts match sampled replies?).
+Not arms, but in every confirm: the patch test (does the bent part beat random steps? it gates "curve better"),
+discreteness (a label), curve noise (descriptive) and the sampled check (do first-token readouts match real replies?).
 
 ## Phases
-- **Phase 1: budgets and confidence on Qwen3.6-27B.** `dryrun.yaml`; `day1.yaml` (sanity, cache checks, Gate B; it
-  also runs Gemma's sanity, cache check and Gate B, since Gate B on both models picks the lead); the day-1 checks and
-  the explore week; `week1.yaml` + `budget_pilot_qwen36.yaml`; `budget_confirm_qwen36.yaml`; the confidence jobs of
-  `rung2.yaml` and `rung2_confirm.yaml`.
-- **Phase 2: the rest.** Lists (`lists.yaml`, `lists_confirm.yaml`); refusal (the refusal jobs of `rung2*.yaml`, hand
-  labels); the Gemma replication (`replication*.yaml`, `budget_*_gemma4_31b_it.yaml`); exp14 and Gate D. Length and
-  ABC stay parked, out of every plan.
-- If Gate B makes Gemma the budget lead, the two budget chains swap phases (RUNBOOK, "Who leads budgets"). Each plan
-  file names its phase in its first line. GPU time and money: the RUNBOOK's "Time and cost" table, phase-1 subtotal
-  included.
+- **Phase 1: budgets and confidence on Qwen3.6-27B** (the RUNBOOK's first list): `dryrun.yaml`; `day1.yaml` (it also
+  runs Gemma's sanity, cache check and Gate B: Gate B on both models picks the lead); the day-1 checks; the explore
+  week; `week1.yaml` + `budget_pilot_qwen36.yaml`; `budget_confirm_qwen36.yaml`; the confidence jobs of `rung2*.yaml`.
+- **Phase 2: the rest.** Lists (`lists*.yaml`); refusal (the refusal jobs of `rung2*.yaml`, hand labels); the Gemma
+  replication (`replication*.yaml`, `budget_*_gemma4_31b_it.yaml`); exp14 and Gate D. Length and ABC stay parked.
+- If Gate B makes Gemma the budget lead, the two budget chains swap phases. Each plan's first line names its phase.
+  GPU time and money: the RUNBOOK's "Time and cost" table, with a phase-1 subtotal.
