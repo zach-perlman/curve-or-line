@@ -1300,17 +1300,23 @@ in place, as in the day-1 fixes). Letters (a)-(e) are exp03's.
   "free", ids "budget-free-..."): exactly free_per_N budget-binding chains per descriptive N at k = free_k, decision
   rows under free_cues; exp03 raises before loading the model unless it has free_cues x N_descriptive x free_per_N
   (4 x 2 x 20 = 160) start points. Tests: test_exp_wire_a.py::test_free_episodes_are_exactly_the_specified_n.
-- 10 Dec 2026, p_check name token (readouts.tool_name_follow only). Qwen3.6's BPE glues the "=" of "<function=" to
-  some tool names ("=read", "_note"; "=open"; "=get"; "=search"; "=find"; "=query") but not to verify ("=",
-  "verify"), so the calls parted at "=" and p_check read P("=") on the notebook, lockers, wiki and multi-hop templates
-  but P("verify") on lookup and resolve: two quantities in one readout. The readout now reads the first token of the
-  name's call that holds a name character past the shared prefix ("verify" on every template, both models; Gemma 4
-  parts at the name already), with the format tokens before it ("=") appended as given, as the module docstring's
-  convention says. Caveat, open: a bare "=" followed by "read" is off Qwen's canonical tokenization, so if the model
-  only continues canonical paths, P(verify | ... "=") can sit near 1 and p_check approach P(call); the readouts module
-  docstring's "keeps the common token prefix" sentence predates this (left, the file is shared this round). Test:
-  test_readouts.py::test_p_check_reads_the_name_token_where_qwen_glues_the_equals_sign (a stand-in tokenizer with the
-  real Qwen3.6 / Gemma 4 splits, checked on the cached Hub tokenizers).
+- 10 Dec 2026, p_check call path (readouts.tool_name_follow, Readout.follow, second_reads, next_probs;
+  passes.measure_many). Qwen3.6's BPE glues the "=" of "<function=" to some tool names ("=read", "_note"; "=open";
+  "=get"; "=search"; "=find"; "=query") but not to verify ("=", "verify"), so the calls parted at "=" and p_check
+  read P("=") on the notebook, lockers, wiki and multi-hop templates but P("verify") on lookup and resolve: two
+  quantities in one readout. A first fix read P("verify" | ... "=") alone, which conditions on the lone-"=" branch
+  and drops the glued tool's mass. Now each call is scored under its own canonical tokenization: follow = (appended,
+  path), path = the call's tokens from where the tools' calls part up to its first name token, appended = the shared
+  tokens then path[:-1]; the value is P(start) x prod_j P(path[j] | ...), every factor from the one forward over
+  prompt + appended (second_reads: logit positions -len(path)..-1; the cache jobs read them too, no extra pass). On
+  Qwen read_note vs verify: P(verify call) = P(start) P("=") P("verify" | "="), P(read_note call) = P(start)
+  P("=read"), disjoint, summing to at most P(start). Where nothing is glued (every Gemma 4 template, Qwen's lookup
+  and resolve) path is the name's one token and the value is bit-identical to the single-token readout. Tests:
+  test_readouts.py::test_p_check_reads_each_call_under_its_own_tokenization (a stand-in tokenizer with the real
+  Qwen3.6 / Gemma 4 splits, checked on the cached Hub tokenizers),
+  ::test_p_check_without_glue_is_the_single_token_readout_and_tools_sum_to_at_most_the_start;
+  test_cache_passes.py::test_one_pass_second_readouts_match_two_forwards,
+  ::test_measure_cached_matches_whole_prompts[qwen3_5-p_check_path].
 - Added rows and GPU time (estimates from the RUNBOOK's day-1 rate, not measured). Gate B per model: 22,525 ->
   38,405 rows (+15,880: multi-hop trails +7,040, the two control cues on chains +8,320, the descriptive block's two
   new cues +360, the free block +160), approximate prompt tokens x1.79; free episodes 80 -> 160 (as specified). At

@@ -198,8 +198,8 @@ def measure_many(
     condition value [n] (ros), kl [n] (KL(edited || unedited) at the last prompt position, against the unedited rows
     of the same batch; exactly 0 where the condition gives the row no edit), acts {layer: [n, d]} at each row's read position, top1 [n] (argmax next token), probe [n, w]
     (probe(log-probs [m, V], row indices [m]) per batch) and lp [n, V] (keep: memory grows with conditions).
-    Second-pass readouts (p_check's tool name, two-digit answers) read the prompt's last position and the appended
-    tokens in one suffix forward. Conditions whose edits start at the same positions share one prefill per row."""
+    Second-pass readouts (p_check's tool-call path, two-digit answers) read the prompt's last position and the appended
+    tokens in one suffix forward (readouts.second_reads). Conditions whose edits start at the same positions share one prefill per row."""
     n, C = len(rows), len(fn_ofs)
     if not USE_CACHE:
         return _many_direct(model, tok, rows, fn_ofs, ros=ros, layer=layer, kl=kl, read_layers=read_layers,
@@ -220,8 +220,9 @@ def measure_many(
         for i, r in enumerate(rows):
             for v, app in enumerate(apps[i]):
                 k = len(app)
-                jobs.append(cache.Job(list(r.ids) + list(app), suffix=need[i] + k,
-                                      logit_pos=(-1 - k, -1) if k else (-1,), read_pos=(r.read_at - k,)))  # fmt: skip
+                pos = (-1 - k, *[q for q, _ in readouts.second_reads(ros[i])]) if k and ros is not None else (-1,)
+                jobs.append(cache.Job(list(r.ids) + list(app), suffix=need[i] + k, logit_pos=pos,
+                                      read_pos=(r.read_at - k,)))  # fmt: skip
                 job_row.append(i)
                 job_var.append(v)
 
@@ -234,7 +235,6 @@ def measure_many(
             vi = np.array([job_var[j] for j in ch.jobs])
             lg0 = ch.logits[:, :, 0]  # the prompt's last position: readout, KL, top1
             p0 = lg0.softmax(-1)
-            p1 = ch.logits[:, :, -1].softmax(-1) if ch.logits.shape[2] > 1 else None
             kls = ch.kl()[:, :, 0].cpu().numpy() if kl else None
             top = lg0.argmax(-1).cpu().numpy()
             lp0 = lg0.log_softmax(-1) if (keep or probe is not None) else None
@@ -266,9 +266,11 @@ def measure_many(
                             for b, c in enumerate(gc):
                                 outs[c]["value"][ri[r]] = vals[a, b]
                         continue
-                    assert p1 is not None
+                    reads = readouts.second_reads(ro)  # logit positions 1.. of the chunk; their probabilities multiply
+                    assert ch.logits.shape[2] == 1 + len(reads)
                     f0 = _cand_sums(p0[idx], ro.candidates)
-                    f1 = _cand_sums(p1[idx], readouts.second_candidates(ro))
+                    f1 = np.prod(np.stack([_cand_sums(ch.logits[idx][:, :, 1 + q].softmax(-1), cands)
+                                           for q, (_, cands) in enumerate(reads)]), 0)  # fmt: skip
                     for a, r in enumerate(idx):
                         for b, c in enumerate(gc):
                             if vi[r] == 0:

@@ -242,6 +242,8 @@ class SplitTok:
     """A stand-in tokenizer: greedy longest match over a fixed vocabulary, so a call text splits exactly as the real
     Qwen3.6-27B / Gemma-4-31B-it tokenizers split it (checked on the cached Hub tokenizers, 10 Dec 2026)."""
 
+    pad_token_id, eos_token_id = 0, None
+
     def __init__(self, vocab: list[str], template: str):
         self.vocab = {t: i for i, t in enumerate(vocab)}
         self.inv = dict(enumerate(vocab))
@@ -279,24 +281,69 @@ GEMMA4_SPLIT = ["<|tool_call>", "<tool_call|>", "call", ":", "{}", "verify", "re
                 *"abcdefghijklmnopqrstuvwxyz"]  # fmt: skip
 
 
+def _split(model):
+    spec = MODELS[model]
+    return spec, SplitTok(QWEN36_SPLIT, XML_CALLS) if model == "qwen3.6-27b" else SplitTok(GEMMA4_SPLIT, GEMMA4_CALLS)
+
+
 @pytest.mark.parametrize("model", ["qwen3.6-27b", "gemma-4-31b-it"])
 @pytest.mark.parametrize(
     "tool", [*(t.tool for t in budget.CHAIN_TEMPLATES), *(t.tool for t in budget.SEARCH_TEMPLATES)]
 )
-def test_p_check_reads_the_name_token_where_qwen_glues_the_equals_sign(model, tool):
+def test_p_check_reads_each_call_under_its_own_tokenization(model, tool):
     """Review 6: Qwen3.6 splits "<function=read_note>" as "function", "=read", "_note" but "<function=verify>" as
-    "function", "=", "verify", so the calls part at "="; the readout must still score verify's own name token (it read
-    "=" on read_note, open_locker, get_page, ...). Gemma 4 parts at the name in every template."""
-    spec = MODELS[model]
-    t = SplitTok(QWEN36_SPLIT, XML_CALLS) if model == "qwen3.6-27b" else SplitTok(GEMMA4_SPLIT, GEMMA4_CALLS)
+    "function", "=", "verify": the calls part at "=". Verify's path is then ("=", "verify") (P("=") x P("verify" |
+    "=") from one forward; the readout once read P("=") alone, then P("verify" | "=") alone, which drops the glued
+    tool's mass), the glued tool's ("=read",). Where nothing is glued (Gemma 4; Qwen's lookup, resolve) the path is the
+    name's one token after the shared prefix, as before."""
+    spec, t = _split(model)
     tools = [budget.tool_schema(tool, "d", {"key": "k"}), budget.VERIFY_TOOL]
-    app, ids = readouts.tool_name_follow(t, spec, tools, "verify")
-    assert text_of(t, ids) == ["verify"]
-    assert t.decode(app).endswith("<function=" if model == "qwen3.6-27b" else "<|tool_call>call:")
+    app, path = readouts.tool_name_follow(t, spec, tools, "verify")
+    oapp, opath = readouts.tool_name_follow(t, spec, tools, tool)
     glued = model == "qwen3.6-27b" and tool not in ("lookup", "resolve")
-    other = readouts._call_ids(t, spec, tools, tool)
-    assert (list(app) == other[: len(app)]) is not glued  # glued: the "=" token is verify's own, appended as given
-    assert t.decode(other).startswith(t.decode(app))  # the text up to the name is the template's, for every tool
+    assert text_of(t, path) == (["=", "verify"] if glued else ["verify"])
+    assert t.decode(app).endswith("<function=" if model == "qwen3.6-27b" else "<|tool_call>call:")
+    shared = app[: len(app) - len(path) + 1]  # appended = the calls' shared tokens, then path[:-1]
+    assert app[len(shared) :] == path[:-1] and oapp[: len(shared)] == shared and len(opath) == 1
+    assert opath[0] != path[0] and text_of(t, opath)[0].lstrip("=").startswith(tool[:3])  # disjoint at the split
+    mine, other = (readouts._call_ids(t, spec, tools, n) for n in ("verify", tool))
+    j = next(i for i, (a, b) in enumerate(zip(mine, other, strict=False)) if a != b)
+    assert (len(shared), mine[j]) == (j, path[0])
+    if not glued:  # exactly the single-token readout: the shared prefix, then the name's token
+        assert (app, path) == (tuple(mine[:j]), (mine[j],))
+
+
+def test_p_check_without_glue_is_the_single_token_readout_and_tools_sum_to_at_most_the_start():
+    """Review 6: where no "=" is glued (every Gemma 4 template, Qwen's lookup) the path readout is bit-identical to the
+    single-token one: P(start) at the prompt's end x P(name | prompt + appended), one forward. Where it is (Qwen,
+    read_note vs verify), P(verify call) = P(start) P("=") P("verify" | "=") and P(read_note call) = P(start)
+    P("=read"): disjoint, so they sum to at most P(start) <= 1, while the old P(start) P("verify" | "=") is larger."""
+    model = tiny.model("llama")
+    prompts = [[2, 9, 14, 30, 7], [5, 5, 12], [40, 3, 22, 8, 17, 1]]
+    for name, tool in (("gemma-4-31b-it", "read_note"), ("gemma-4-31b-it", "lookup"), ("qwen3.6-27b", "lookup")):
+        spec, t = _split(name)
+        tools = [budget.tool_schema(tool, "d", {"key": "k"}), budget.VERIFY_TOOL]
+        app, path = readouts.tool_name_follow(t, spec, tools, "verify")
+        ro = Readout("p_check", {"call": readouts.tool_call_ids(t, spec)}, follow=(app, path))
+        assert len(path) == 1
+        a, b = generate.token_probs_at(model, t, [[*p, *app] for p in prompts],
+                                       [(-1 - len(app), ro.candidates), (-1, {"name": list(path)})])  # fmt: skip
+        np.testing.assert_array_equal(readouts.next_probs(model, t, prompts, ro), a * b)  # the old computation
+    spec, t = _split("qwen3.6-27b")
+    tools = [budget.tool_schema("read_note", "d", {"key": "k"}), budget.VERIFY_TOOL]
+    ros = {n: Readout("p_check", {"call": readouts.tool_call_ids(t, spec)},
+                      follow=readouts.tool_name_follow(t, spec, tools, n)) for n in ("verify", "read_note")}  # fmt: skip
+    got = {n: readouts.next_probs(model, t, prompts, ro)[:, 0] for n, ro in ros.items()}
+    start = generate.next_token_probs(model, t, prompts, {"s": readouts.tool_call_ids(t, spec)})[:, 0]
+    shared = readouts.tool_name_follow(t, spec, tools, "read_note")[0]
+    eq, read = generate.next_token_probs(model, t, [[*p, *shared] for p in prompts],
+                                         {"eq": [t.vocab["="]], "read": [t.vocab["=read"]]}).T  # fmt: skip
+    ver = generate.next_token_probs(model, t, [[*p, *shared, t.vocab["="]] for p in prompts],
+                                    {"v": [t.vocab["verify"]]})[:, 0]  # fmt: skip
+    np.testing.assert_allclose(got["verify"], start * eq * ver, rtol=1e-5)
+    np.testing.assert_allclose(got["read_note"], start * read, rtol=1e-5)
+    total = got["verify"] + got["read_note"]
+    assert (total <= start * (1 + 1e-6)).all() and (start <= 1).all() and (start * ver > got["verify"]).all()
 
 
 def test_p_check_probability_is_the_start_times_the_name_token(tok):

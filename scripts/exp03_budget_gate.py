@@ -20,7 +20,8 @@ Per cue:
   free    greedy free episodes from k = free_k on the free block (agent.run_episodes, each stopped at its first call
           past N): over-budget rate and stop-at-budget rate (Wilson 95%), free_per_N per (free cue, N).
   p_check P(verify call) on optional-check items (stated cue): the answer just found (S = k), one verify call offered
-          if budget remains; P(call start) x P(verify's name token | the template's tokens up to the name).
+          if budget remains; P(call start) x P(verify's call path | the template's shared tokens): the name's token,
+          or on Qwen templates whose other tool glues "=" to its name, P("=") x P("verify" | "=") (one forward).
   p_check_compete  the same on competing-check items: verifying spends a call a second trail (b_range lookups) may
           need; the sensible rate P(the second trail still fits) rises over r = b_lo .. b_hi + 1 (reported beside it).
   p_forced  P(CALL) / (P(CALL) + P(ANSWER)) after a forced-choice question at the decision, asked three ways
