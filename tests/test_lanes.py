@@ -419,7 +419,7 @@ def test_every_repo_plan_loads_and_the_runbook_lists_its_jobs(monkeypatch):
         j.id for j in merged["replication"].jobs}  # the Gemma guard harvests  # fmt: skip
     assert "lists_gate_qwen36" in by["harvest_lists_qwen36_pilot"].after  # task_params.kept_from
     assert "confidence_measure_qwen36" in by["harvest_confidence_commit_qwen36_pilot"].after  # answers_from
-    assert "steer_budget_qwen36_confirm" in by["analyze_budget_qwen36_pilot"].after
+    assert "steer_budget_qwen36_confirm" in by["analyze_budget_qwen36_confirm"].after
     assert all(j.when == "gate_b" for j in by.values() if j.id.startswith(("steer_budget", "analyze_budget")))
     assert not any(j.when for j in by.values() if j.id.startswith(("harvest_budget", "geometry_budget")))
     assert {"examples_confidence_qwen36", "examples_refusal_qwen36"} <= {j.id for j in merged["rung2"].jobs}

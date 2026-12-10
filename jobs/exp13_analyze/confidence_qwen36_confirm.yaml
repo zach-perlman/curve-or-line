@@ -1,4 +1,4 @@
-id: analyze_confidence_qwen36_pilot
+id: analyze_confidence_qwen36_confirm
 exp: exp13_analyze
 model: qwen3.6-27b
 confirmatory: true

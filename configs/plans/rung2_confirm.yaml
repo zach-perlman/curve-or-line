@@ -7,5 +7,5 @@ jobs:
   - jobs/exp08_refusal_gate/labels_qwen36.yaml               # cpu lane: guard_accuracy.json from the filled sheet, no GPU
   - jobs/exp12_steer/confidence_qwen36_confirm.yaml
   - {job: jobs/exp12_steer/refusal_qwen36_confirm.yaml, needs: [qwen3guard-gen-0.6b]}   # sampled check: the guard
-  - jobs/exp13_analyze/confidence_qwen36_pilot.yaml
-  - jobs/exp13_analyze/refusal_qwen36_pilot.yaml
+  - jobs/exp13_analyze/confidence_qwen36_confirm.yaml
+  - jobs/exp13_analyze/refusal_qwen36_confirm.yaml

@@ -198,9 +198,9 @@ then Gate C for the lead's budget confirm. With Gate B "none" the pick is `not_n
 bash scripts/box.sh lanes configs/plans/budget_confirm_qwen36.yaml           # Qwen3.6-27B leads
 bash scripts/box.sh lanes configs/plans/budget_confirm_gemma4_31b_it.yaml    # Gemma-4-31B-it leads
 make run JOB=jobs/exp12_steer/budget_qwen36_confirm.yaml          # big lane, 100 GB; when: gate_b
-make run JOB=jobs/exp13_analyze/budget_qwen36_pilot.yaml          # cpu lane
+make run JOB=jobs/exp13_analyze/budget_qwen36_confirm.yaml          # cpu lane
 make run JOB=jobs/exp12_steer/budget_gemma4_31b_it_confirm.yaml   # big lane, 105 GB; when: gate_b
-make run JOB=jobs/exp13_analyze/budget_gemma4_31b_it_pilot.yaml   # cpu lane
+make run JOB=jobs/exp13_analyze/budget_gemma4_31b_it_confirm.yaml   # cpu lane
 ```
 Read exp13's `gate_note.md` (it leads with the dial: [PIPELINE](PIPELINE.md), "What exp13 answers"); log the outcome
 in LOG.md by file and key; add a VERIFIED.md card only after rerunning the recompute script and reading the examples.
@@ -239,8 +239,8 @@ bash scripts/box.sh lanes configs/plans/rung2_confirm.yaml
 make run JOB=jobs/exp08_refusal_gate/labels_qwen36.yaml        # labels-only (CPU): guard_accuracy.json
 make run JOB=jobs/exp12_steer/confidence_qwen36_confirm.yaml
 make run JOB=jobs/exp12_steer/refusal_qwen36_confirm.yaml       # its sampled check scores with the guard in-process
-make run JOB=jobs/exp13_analyze/confidence_qwen36_pilot.yaml
-make run JOB=jobs/exp13_analyze/refusal_qwen36_pilot.yaml
+make run JOB=jobs/exp13_analyze/confidence_qwen36_confirm.yaml
+make run JOB=jobs/exp13_analyze/refusal_qwen36_confirm.yaml
 ```
 
 ### Session 4: lists.yaml, then lists_confirm.yaml
@@ -257,7 +257,7 @@ Gate C for `jobs/exp12_steer/lists_qwen36_confirm.yaml`, then:
 ```bash
 bash scripts/box.sh lanes configs/plans/lists_confirm.yaml
 make run JOB=jobs/exp12_steer/lists_qwen36_confirm.yaml
-make run JOB=jobs/exp13_analyze/lists_qwen36_pilot.yaml
+make run JOB=jobs/exp13_analyze/lists_qwen36_confirm.yaml
 ```
 
 ### Session 6: the Gemma replication
@@ -291,9 +291,9 @@ bash scripts/box.sh lanes configs/plans/replication_confirm.yaml configs/plans/b
 make run JOB=jobs/exp12_steer/lists_gemma4_31b_it_confirm.yaml
 make run JOB=jobs/exp12_steer/confidence_gemma4_31b_it_confirm.yaml
 make run JOB=jobs/exp12_steer/refusal_gemma4_31b_it_confirm.yaml
-make run JOB=jobs/exp13_analyze/lists_gemma4_31b_it_pilot.yaml        # cpu lane, as each confirm lands
-make run JOB=jobs/exp13_analyze/confidence_gemma4_31b_it_pilot.yaml
-make run JOB=jobs/exp13_analyze/refusal_gemma4_31b_it_pilot.yaml
+make run JOB=jobs/exp13_analyze/lists_gemma4_31b_it_confirm.yaml        # cpu lane, as each confirm lands
+make run JOB=jobs/exp13_analyze/confidence_gemma4_31b_it_confirm.yaml
+make run JOB=jobs/exp13_analyze/refusal_gemma4_31b_it_confirm.yaml
 make run JOB=jobs/exp14_summary/headline.yaml                         # cpu lane: Holm, Gate D
 ```
 Optional, in no plan, once Gemma's sheet is filled: `make run JOB=jobs/exp08_refusal_gate/labels_gemma4_31b_it.yaml`.

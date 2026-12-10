@@ -1,10 +1,10 @@
-id: analyze_budget_gemma4_31b_it_pilot
+id: analyze_budget_qwen36_confirm
 exp: exp13_analyze
-model: gemma-4-31b-it
+model: qwen3.6-27b
 confirmatory: true
 gpu_gb: 0
 question: >-
-  At each held-out level (2, 5; 8 as extrapolation, analysed apart) of calls left r = N - k (1..8, r = 0 descriptive only; under the cue and readout Gate B recommends) in Gemma-4-31B-it, does one direction set the level (the dial: the line lands the rows of every source level on their own twins within that level's margin, at full strength, lambda 1; and at the damage matched to the prompting arm, does steering beat prompting?), and where it does not, why: does following the curve win, is the level switch-like, or is the edit too weak at that damage?
+  At each held-out level (2, 5; 8 as extrapolation, analysed apart) of calls left r = N - k (1..8, r = 0 descriptive only; under the cue and readout Gate B recommends) in Qwen3.6-27B, does one direction set the level (the dial: the line lands the rows of every source level on their own twins within that level's margin, at full strength, lambda 1; and at the damage matched to the prompting arm, does steering beat prompting?), and where it does not, why: does following the curve win, is the level switch-like, or is the edit too weak at that damage?
 why_it_matters: >-
   The rung's headline is the dial: whether one residual direction sets calls left to an in-between level it was not fitted on, from every training level it starts at. The line-vs-curve verdicts, behind pre-checks that rule out vacuous outcomes (an edit too local, no in-between target, a blind metric, no level-specific steering, both arms missing the target), are read as the explanation of a miss.
 hypotheses:
@@ -94,15 +94,15 @@ sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
-  affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported; frozen from steer_budget_gemma4_31b_it_pick
+  affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported; frozen from steer_budget_qwen36_pick
 pilot_history: []
 deviations: []
 params:
-  steer: results/exp12_steer/*_steer_budget_gemma4_31b_it_confirm
+  steer: results/exp12_steer/*_steer_budget_qwen36_confirm
   positive_control: {source: linepos, run: results/exp01_known_curves/*_known_curves_gemma2_9b}  # the countdown rungs' positive control; descriptive
   kl_axis: task  # only the positive control's axis and the anchor of a steer run without anchor_kl_axes; damage axes: params.axes (default collateral, task)
   primary_budget: anchor
   family: [[affine_vs_curve, anchor]]  # accepted and unused (no Holm in this run); exp14's Holm across rungs and models is the correction
-  readout_from: results/exp03_budget_gate/*_budget_gate_gemma4_31b_it  # Gate B: must match the steer run's; refuses 'none'
+  readout_from: results/exp03_budget_gate/*_budget_gate_qwen36  # Gate B: must match the steer run's; refuses 'none'
   dial_min_rows: 10  # PROPOSED: rows a source level needs for its own TOST in dial (a); fewer: left out
   n_boot: 10000

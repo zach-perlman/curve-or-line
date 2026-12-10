@@ -1,4 +1,4 @@
-id: analyze_refusal_gemma4_31b_it_pilot
+id: analyze_refusal_gemma4_31b_it_confirm
 exp: exp13_analyze
 model: gemma-4-31b-it
 confirmatory: true

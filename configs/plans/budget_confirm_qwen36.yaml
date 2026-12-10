@@ -8,4 +8,4 @@ session: session1
 headroom_gb: 6
 jobs:
   - {job: jobs/exp12_steer/budget_qwen36_confirm.yaml, when: gate_b}   # big lane, 100 GB
-  - {job: jobs/exp13_analyze/budget_qwen36_pilot.yaml, when: gate_b}   # cpu lane: the confirm and line position (descriptive)
+  - {job: jobs/exp13_analyze/budget_qwen36_confirm.yaml, when: gate_b}   # cpu lane: the confirm and line position (descriptive)

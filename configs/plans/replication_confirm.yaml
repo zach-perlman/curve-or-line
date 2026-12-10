@@ -11,7 +11,7 @@ jobs:
   - jobs/exp12_steer/lists_gemma4_31b_it_confirm.yaml
   - jobs/exp12_steer/confidence_gemma4_31b_it_confirm.yaml
   - {job: jobs/exp12_steer/refusal_gemma4_31b_it_confirm.yaml, needs: [qwen3guard-gen-0.6b]}
-  - jobs/exp13_analyze/lists_gemma4_31b_it_pilot.yaml         # cpu lane, as each confirm lands
-  - jobs/exp13_analyze/confidence_gemma4_31b_it_pilot.yaml
-  - jobs/exp13_analyze/refusal_gemma4_31b_it_pilot.yaml
+  - jobs/exp13_analyze/lists_gemma4_31b_it_confirm.yaml         # cpu lane, as each confirm lands
+  - jobs/exp13_analyze/confidence_gemma4_31b_it_confirm.yaml
+  - jobs/exp13_analyze/refusal_gemma4_31b_it_confirm.yaml
   - jobs/exp14_summary/headline.yaml                          # cpu lane: Holm across rungs x models, Gate D

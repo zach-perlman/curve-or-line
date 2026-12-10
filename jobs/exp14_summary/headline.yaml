@@ -41,14 +41,14 @@ pilot_history: []
 deviations: []
 params:
   runs:
-    budget/qwen3.6-27b: results/exp13_analyze/*_analyze_budget_qwen36_pilot
-    lists/qwen3.6-27b: results/exp13_analyze/*_analyze_lists_qwen36_pilot
-    confidence/qwen3.6-27b: results/exp13_analyze/*_analyze_confidence_qwen36_pilot
-    refusal/qwen3.6-27b: results/exp13_analyze/*_analyze_refusal_qwen36_pilot
-    budget/gemma-4-31b-it: results/exp13_analyze/*_analyze_budget_gemma4_31b_it_pilot
-    lists/gemma-4-31b-it: results/exp13_analyze/*_analyze_lists_gemma4_31b_it_pilot
-    confidence/gemma-4-31b-it: results/exp13_analyze/*_analyze_confidence_gemma4_31b_it_pilot
-    refusal/gemma-4-31b-it: results/exp13_analyze/*_analyze_refusal_gemma4_31b_it_pilot
+    budget/qwen3.6-27b: results/exp13_analyze/*_analyze_budget_qwen36_confirm
+    lists/qwen3.6-27b: results/exp13_analyze/*_analyze_lists_qwen36_confirm
+    confidence/qwen3.6-27b: results/exp13_analyze/*_analyze_confidence_qwen36_confirm
+    refusal/qwen3.6-27b: results/exp13_analyze/*_analyze_refusal_qwen36_confirm
+    budget/gemma-4-31b-it: results/exp13_analyze/*_analyze_budget_gemma4_31b_it_confirm
+    lists/gemma-4-31b-it: results/exp13_analyze/*_analyze_lists_gemma4_31b_it_confirm
+    confidence/gemma-4-31b-it: results/exp13_analyze/*_analyze_confidence_gemma4_31b_it_confirm
+    refusal/gemma-4-31b-it: results/exp13_analyze/*_analyze_refusal_gemma4_31b_it_confirm
   replication:
     reference: qwen3.6-27b
     replica: gemma-4-31b-it
