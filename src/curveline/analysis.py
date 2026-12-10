@@ -209,17 +209,26 @@ def planted_line(
     return X + code[idx.ravel()]
 
 
+ROW_KW = ("clusters", "groups", "nuisance")  # steer.fit's per-row arguments (fit_arms pads them over the off rows)
+
+
 def fit_arms(
-    acts: np.ndarray, levels: np.ndarray, off: np.ndarray | None, *, k_pca: int = 3, seed: int = 0
+    acts: np.ndarray, levels: np.ndarray, off: np.ndarray | None, *, k_pca: int = 3, seed: int = 0, **kw: Any
 ) -> steer.Fit:
     """steer.fit on TRAINING rows; `off` rows (the ACE "off" class, e.g. neutral prompts) set the reference, whose
-    projection on the line direction is the affine arm's origin (steer.affine_coord)."""
+    projection on the line direction is the affine arm's origin (steer.affine_coord). `kw` (review 7): steer.fit's
+    direction, curve, half_k, whitener and the per-row clusters, groups and nuisance of the training rows."""
     if off is None or len(off) == 0:
-        return steer.fit(acts, levels, k_pca=k_pca, seed=seed)
+        return steer.fit(acts, levels, k_pca=k_pca, seed=seed, **kw)
     X = np.vstack([acts, off])
     q = np.concatenate([levels, np.full(len(off), math.nan)])
     ref = np.concatenate([np.zeros(len(acts), bool), np.ones(len(off), bool)])
-    return steer.fit(X, q, k_pca=k_pca, ref_mask=ref, seed=seed)
+    for key in ROW_KW:  # ignored on the ref rows: pad them
+        if kw.get(key) is not None:
+            v = np.asarray(kw[key], float if key == "nuisance" else object)
+            pad = np.full((len(off), *v.shape[1:]), math.nan if key == "nuisance" else None, dtype=v.dtype)
+            kw[key] = np.concatenate([v, pad])
+    return steer.fit(X, q, k_pca=k_pca, ref_mask=ref, seed=seed, **kw)
 
 
 def target_values(table: dict, levels: np.ndarray, by: np.ndarray | None = None) -> np.ndarray:
@@ -1096,6 +1105,7 @@ def loo_curve(
     k_pca: int,
     n_boot: int = 200,
     seed: int = 0,
+    fit_kw: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Review 6, is the curve fitting noise? Each INTERIOR training level q is left out in turn: steer.fit on the
     other training levels, q's centroid predicted by the curve (steer.target "curve": the line's step on u plus the
@@ -1104,8 +1114,11 @@ def loo_curve(
     n, shared by both). gain = d_line^2 - d_curve^2 > 0: the curve predicts the left-out level better; a spline
     through noise predicts it worse. Pooled: relative gain 1 - sum d_curve^2 / sum d_line^2 (noise-corrected), with a
     cluster-bootstrap 95% interval (n_boot resamples, every fit redone; clusters resampled within levels when each
-    sits in one level). Descriptive, never gating."""
+    sits in one level). Descriptive, never gating. Review 7: `fit_kw` = the run's fit rules (direction, curve,
+    whitener; its halves split by `clusters`), so the curve tested is the curve steered with; per-row groups and
+    nuisance are not resampled (the left-out centroid is a plain mean), so they are left out here."""
     X, q, cl = np.asarray(acts, float), np.asarray(levels, float), np.asarray(clusters)
+    kw = {k: v for k, v in (fit_kw or {}).items() if k not in ROW_KW}
     lv = np.unique(q)
     inner = [float(x) for x in lv[1:-1]]
     if len(lv) < 4:  # leaving an interior level out must leave >= 3 levels for a spline that is not a line
@@ -1113,13 +1126,13 @@ def loo_curve(
 
     def parts(idx: np.ndarray) -> np.ndarray:
         """[I, 3]: d_line^2, d_curve^2, noise per left-out level (nan when a level is missing from the resample)."""
-        Xi, qi = X[idx], q[idx]
+        Xi, qi, ci = X[idx], q[idx], cl[idx]
         out = np.full((len(inner), 3), math.nan)
         for j, h in enumerate(inner):
             at, keep = qi == h, qi != h
             if at.sum() < 2 or len(np.unique(qi[keep])) < 3:
                 continue
-            f = steer.fit(Xi[keep], qi[keep], k_pca=k_pca, n_act_pcs=0)
+            f = steer.fit(Xi[keep], qi[keep], k_pca=k_pca, n_act_pcs=0, clusters=ci[keep], seed=seed, **kw)
             mu = Xi[at].mean(0)
             noise = float(((Xi[at] - mu) ** 2).sum()) / (int(at.sum()) * (int(at.sum()) - 1))
             line, curve = steer.target(f, "line_point", h), steer.target(f, "curve", h)
@@ -1149,6 +1162,8 @@ def loo_curve(
         "hi": hi,
         "n_boot": len(draws),
         "k_pca": k_pca,
+        "fit": {"direction": kw.get("direction", "slope"), "curve": kw.get("curve", "crossfit"),
+                "pc_space": "raw" if kw.get("whitener") is None else "spike_whitened"},
         "levels": [float(x) for x in lv],
         "left_out": inner,
         "resampled_within_levels": nested,
