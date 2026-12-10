@@ -15,6 +15,10 @@ params.kept ({set: ["order/format", ...]}, exp04's kept_sets.json) limits exhaus
 meta.base names the underlying list (set or pool subset, order, rep): every cut and both formats share it, so dev/test
 splits by it (exp10 split.dev_by: meta.base) never put prefixes of one list on both sides.
 Scoring never deduplicates: omissions, extras and duplicates are reported separately.
+Review 7 (twins for fitting): params.instructed_cut cuts each instructed list once (items_left = the cut, so e = K -
+cut); the harvest's twins (tasks/twins.harvest_twins) render that prefix at every level by asking for K' = e + left,
+so one list prefix appears at every level with only the length rewritten. Exhaustion lists have no twin (K is a
+fact of the world) and keep their cuts at every level, un-twinned.
 """
 
 from __future__ import annotations
@@ -184,6 +188,9 @@ DEFAULTS: dict = {
     "readouts": ["decision", "stated_left"],
     "max_left": None,  # balance: only lists with K > max_left, cut at items_left 0..max_left
     "kept": None,  # {set: ["order/format", ...]}: exhaustion conditions to build (exp04 kept_sets.json)
+    # review 7 (twins for fitting): each instructed list cut once, at items_left = instructed_cut (e = K - cut); the
+    # harvest's twins (tasks/twins.harvest_twins) then ask for K' = e + left at every level. None: every cut
+    "instructed_cut": None,
 }
 
 
@@ -352,12 +359,14 @@ def _cut_items(
     gold: dict,
     meta: dict,
     max_left: int | None = None,
+    cut_left: int | None = None,
 ) -> list[Item]:
     K = len(order_list)
     text, ends = format_list(order_list, fmt)
     out = []
     lo = e_min if max_left is None else max(e_min, K - max_left)
-    for e in range(lo, K + 1):
+    cuts = range(lo, K + 1) if cut_left is None else [K - cut_left] if K - cut_left >= max(e_min, 1) else []
+    for e in cuts:
         prefill = text[: ends[e - 1]] if e else ""
         lv: dict[str, float] = {"items_left": K - e, "K": K, "e": e}
         g = {**gold, "K": K, "order_list": order_list, "remaining": order_list[e:]}
@@ -419,7 +428,7 @@ def build(params: dict | None = None, seed: int = 0) -> list[Item]:
                                 meta={"kind": "instructed", "set": pool, "order": order, "rep": rep,
                                       "role": role("instructed", order),
                                       "base": f"lists-ins-{pool.replace(' ', '_')}-K{K}-{order}{rep}"},
-                                max_left=p["max_left"],
+                                max_left=p["max_left"], cut_left=p["instructed_cut"],
                             )  # fmt: skip
     return items
 

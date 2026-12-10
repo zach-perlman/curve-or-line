@@ -136,6 +136,9 @@ DEFAULTS: dict[str, Any] = {
     "layers": "all",
     "readouts": [],
     "split": {"every": 3, "offset": 1, "extrap": None, "descriptive": [], "dev_frac": 0.3, "dev_by": "item"},
+    # review 7 (twins for fitting): every item with a twin rendered at each of these levels (tasks/twins.harvest_twins:
+    # one base transcript / list prefix at every level, only the stated quantity rewritten); None: no twins
+    "twin_levels": None,
     "neutral_positions": 16,
     "n_neutral": None,
     "bs": 8,
@@ -172,6 +175,7 @@ DEFAULTS: dict[str, Any] = {
     "metric": None,
     "collateral": {"tokens": 16, "task_rows": 32, "neutral_rows": 32, "qa_rows": 32},
     "misaimed": True,  # review 6: the confirm adds the misaimed arm (affine aimed at the snap neighbour) for exp13
+    "affine_norm": True,  # review 7: the confirm adds affine_norm (affine, then the row norm scaled to the target's)
     "lams": [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0],
     # the random arm's grid continues past lams (x ~1.5 per step, capped at 32): at lambda 1 its edit size is set by
     # where the reference sits along v, so it may not reach the top KL budget. Calibration keeps only the lambdas that
@@ -196,6 +200,20 @@ DEFAULTS: dict[str, Any] = {
     "k_pca": "auto",  # the curve's span dimension, u included; "auto": 1 + off-line PCs above noise on dev rows
     "k_max": 8,
     "fit_on": "all",
+    # review 7 (method), the steering fit (steer.fit; fit_kw): the line direction ("slope": least-squares slope of the
+    # centroids on the level; "median_dom": the old split), the curve's knots ("crossfit": basis and coordinates from
+    # different halves of the clusters, meta.base where present, else items; "insample": the old knots), the space the
+    # off-line PCs are chosen in ("raw"; "spike_whitened": after spike_whitener on the neutral reference reads, switch
+    # to it if day 1 finds spikes at the read token; edits stay raw), fixed effects removed before the centroids
+    # (fit_fe: "meta.base" = per-base means of twinned rows, other rows pooled; or Item field(s) = stratum means:
+    # confidence / refusal) and nuisance covariates regressed out (fit_nuisance: row covariates, e.g. ["k"], ["e"];
+    # constant within a twinned base, so they act on un-twinned rows only); "task": FIT_FE / FIT_NUISANCE by the
+    # items' task (none for the others), null: off
+    "direction": "slope",
+    "curve_fit": "crossfit",
+    "pc_space": "raw",
+    "fit_fe": "task",
+    "fit_nuisance": "task",
     "discreteness": {"rows": 16, "per_step": 4, "n_random": 4},  # dev rows, the model's dtype; review 6: 4 random
     "n_examples": 8,
     "n_boot": 10_000,
@@ -235,6 +253,13 @@ SMOKE: dict[str, Any] = {
 
 
 SMOKE_COLLATERAL = 2  # smoke runs: at most 2 rows per collateral set and 2 reply tokens (collateral_rows)
+# review 7, params.fit_fe / fit_nuisance "task": the steering fit's fixed effects and nuisance covariates by task.
+# Twinned budgets and lists: per-base means (twinned rows; the rest pooled); confidence and refusal (no twins): the
+# stratum means (source, and refusal's category); calls made k (budget) and items so far e (lists), which only act
+# where rows are not twinned (constant within a twinned base)
+FIT_FE: dict[str, Any] = {"budget": "meta.base", "lists": "meta.base", "confidence": ["meta.source"],
+                          "refusal": ["meta.source", "meta.category"]}  # fmt: skip
+FIT_NUISANCE: dict[str, list[str]] = {"budget": ["k"], "lists": ["e"]}
 
 
 def resolve_run(pattern: str | Path, smoke: bool = False) -> Path:
@@ -491,14 +516,22 @@ def layer_list(layers: Any, n: int) -> list[int]:
     return out
 
 
-def task_items(task: str, task_params: dict[str, Any], where: dict[str, Any] | None, seed: int) -> list[Item]:
+def task_items(
+    task: str,
+    task_params: dict[str, Any],
+    where: dict[str, Any] | None,
+    seed: int,
+    twin_levels: Sequence[float] | None = None,
+) -> list[Item]:
     """TASKS[task].build(task_params, seed), filtered by select(where); `paths` as a LIST (linepos books) builds once
-    per path; as a dict (confidence, refusal: source -> file) it is the task's own param."""
+    per path; as a dict (confidence, refusal: source -> file) it is the task's own param. `twin_levels` (review 7):
+    every filtered item with a twin rendered at each of those levels (twins.harvest_twins)."""
     mod = TASKS[task]
     tp = dict(task_params)
     paths = tp.pop("paths") if isinstance(tp.get("paths"), list) else None
     items = [it for path in paths for it in mod.build({**tp, "path": path}, seed)] if paths else mod.build(tp, seed)
-    return select(items, where)
+    items = select(items, where)
+    return twins.harvest_twins(items, [float(x) for x in twin_levels]) if twin_levels else items
 
 
 @dataclass
@@ -571,7 +604,7 @@ class Harvest:
 @dataclass
 class Ctx:
     """What every model stage needs: the model, its tokenizer and spec, the items by id, params and the seed (`ks`:
-    the curve dimension rule's result per layer, computed once)."""
+    the curve dimension rule's result per layer, computed once; `ws`: the spike whitener per layer, review 7)."""
 
     model: Any
     tok: Any
@@ -580,6 +613,7 @@ class Ctx:
     p: dict[str, Any]
     seed: int
     ks: dict[int, dict[str, Any]] = field(default_factory=dict)
+    ws: dict[int, Any] = field(default_factory=dict)  # review 7: the spike whitener per layer (pc_space spike_whitened)
 
 
 def row_ok(row: Row, where: dict[str, Any] | None) -> bool:
@@ -615,12 +649,23 @@ def build_harvest(ctx: Ctx, items: Sequence[Item]) -> Harvest:
     rows = [r for r in rows if row_ok(r, p["row_where"])]
     rows = [rows[i] for i in per_level(levels_of(rows), p["per_level"], ctx.seed)]
     split = splits(rows, **p["split"], seed=ctx.seed, units=cluster_ids(ctx.items, rows, p["split"]["dev_by"]))
+    check_split_by_base(ctx, rows, split)
     nrows = neutral_rows(ctx.tok, ctx.spec, neutral_items(ctx.spec, p["n_neutral"]), p["neutral_positions"])
     layers = layer_list(p["layers"], models.n_layers(ctx.model))
     ros = {name: readouts_of(ctx.tok, ctx.spec, ctx.items, rows, name) for name in p["readouts"]}
     acts, values = harvest(ctx.model, ctx.tok, rows, layers, ros, p["bs"])
     ref, _ = harvest(ctx.model, ctx.tok, nrows, layers, {}, p["bs"])
     return Harvest(rows, nrows, layers, acts, ref, values, split, dropped)
+
+
+def check_split_by_base(ctx: Ctx, rows: Sequence[Row], split: dict[str, Any]) -> None:
+    """Review 7: a harvest whose bases span levels (twins, lists) must split dev / test by base (split.dev_by
+    meta.base), never by row, so no base is both a dev row (the pick's fit) and a test row (the confirm's eval)."""
+    un = base_units(ctx, rows)
+    both = set(un[split["dev"]].tolist()) & set(un[split["test"]].tolist())
+    if both and spans_levels(un, levels_of(rows)):
+        raise ValueError(f"{len(both)} bases have rows in both dev and test (e.g. {sorted(both)[:3]}): bases span "
+                         f"levels here, so split by them (params.split.dev_by: meta.base)")  # fmt: skip
 
 
 def save_harvest(run_dir: Path, h: Harvest, items: Sequence[Item]) -> None:
@@ -759,11 +804,123 @@ def sweep(
     return {layer: f.result() for layer, f in futures.items()}, r2
 
 
-def _eval_rows(ctx: Ctx, h: Harvest, mask: np.ndarray, n: int | None, seed: int) -> tuple[np.ndarray, list[Row], list]:
+def base_units(ctx: Ctx, rows: Sequence[Row]) -> np.ndarray:
+    """Review 7: each row's base transcript (meta.base) when every item has one, else its item: the unit of the
+    cross-fit halves, of evaluation samples and of the fit / evaluation separation (budget transcripts, lists)."""
+    vals = [ctx.items[r.item].meta.get("base") if r.item in ctx.items else None for r in rows]
+    if rows and all(v is not None for v in vals):
+        return np.array([str(v) for v in vals])
+    return np.array([r.item for r in rows])
+
+
+def spans_levels(units: np.ndarray, levels: np.ndarray) -> bool:
+    """Whether some unit has rows at two levels (twinned bases, a list's cuts): then evaluation rows are drawn as whole
+    units and the fit leaves the evaluated units out (review 7)."""
+    seen: dict[str, float] = {}
+    return any(seen.setdefault(str(u), float(x)) != float(x) for u, x in zip(units, levels, strict=True))
+
+
+def _by_unit(units: np.ndarray, n: int | None, seed: int, max_share: float = 1.0) -> np.ndarray:
+    """Sorted indices of whole units, taken in seeded random order until about n rows (all when n is None), from at
+    most max_share of the units."""
+    uniq, counts = np.unique(units, return_counts=True)
+    order = np.random.default_rng(seed).permutation(len(uniq))[: max(1, math.floor(max_share * len(uniq)))]
+    take = order if n is None else order[: int(np.searchsorted(np.cumsum(counts[order]), n)) + 1]
+    return np.flatnonzero(np.isin(units, uniq[take]))
+
+
+def _eval_rows(
+    ctx: Ctx, h: Harvest, mask: np.ndarray, n: int | None, seed: int, max_share: float = 1.0
+) -> tuple[np.ndarray, list[Row], list]:
+    """About n rows of `mask` to steer or read: spread over the levels (prompts.per_level), or (review 7) whole units
+    (base_units) when a unit spans levels, from at most max_share of them, so no base is split across a sample."""
     idx = np.flatnonzero(mask)
-    idx = idx[per_level(h.levels[idx], n, seed, total=True)]
+    un = base_units(ctx, [h.rows[i] for i in idx])
+    if spans_levels(un, h.levels[idx]):
+        idx = idx[_by_unit(un, n, seed, max_share)]
+    else:
+        idx = idx[per_level(h.levels[idx], n, seed, total=True)]
     rows = [h.rows[i] for i in idx]
     return idx, rows, readouts_of(ctx.tok, ctx.spec, ctx.items, rows, ctx.p["readout"])
+
+
+def fit_mask_without(ctx: Ctx, h: Harvest, pool: np.ndarray, idx: np.ndarray) -> np.ndarray:
+    """Review 7: the fit's rows, `pool` minus every row of a unit (base_units) that has a row in idx (the evaluated
+    rows), when units span levels (twinned bases, lists): no base is in both the fit and the evaluation; checked.
+    Units at one level (confidence, refusal items): `pool` unchanged (the old design: an evaluated row is fitted)."""
+    un = base_units(ctx, h.rows)
+    if not spans_levels(un[pool], h.levels[pool]):
+        return pool
+    out = pool & ~np.isin(un, un[idx])
+    steer.leakage_check(un[out], un[idx])
+    return out
+
+
+def fit_kw(ctx: Ctx, rows: Sequence[Row], layer: int | None = None, h: Harvest | None = None) -> dict[str, Any]:
+    """Review 7: steer.fit's rules for `rows` (params direction, curve_fit, pc_space, fit_fe, fit_nuisance): the
+    cross-fit clusters (base_units), the fixed-effects groups (fe_groups), the nuisance covariates (row covariates;
+    a missing one raises) and, for pc_space spike_whitened, the layer's whitener (whitener_of: needs h and layer)."""
+    p = ctx.p
+    if p["pc_space"] not in ("raw", "spike_whitened"):
+        raise ValueError(f"params.pc_space must be 'raw' or 'spike_whitened', got {p['pc_space']!r}")
+    kw: dict[str, Any] = {"direction": p["direction"], "curve": p["curve_fit"], "clusters": base_units(ctx, rows)}
+    fe, nuis = fit_adjust(ctx)
+    if fe:
+        kw["groups"] = fe_groups(ctx, rows, fe)
+    if nuis:
+        Z = np.array([[r.cov.get(k, math.nan) for k in nuis] for r in rows], float)
+        if not np.isfinite(Z).all():
+            raise ValueError(f"fit_nuisance {nuis}: missing on {int((~np.isfinite(Z)).any(1).sum())} rows")
+        kw["nuisance"] = Z
+    if p["pc_space"] == "spike_whitened" and h is not None and layer is not None:
+        kw["whitener"] = whitener_of(ctx, h, layer)
+    return kw
+
+
+def fit_adjust(ctx: Ctx) -> tuple[Any, list[str] | None]:
+    """Review 7: (fixed-effects field(s), nuisance covariates) of the steering fit: params.fit_fe / fit_nuisance, "task"
+    resolved by the items' task (FIT_FE, FIT_NUISANCE; None for tasks without one)."""
+    task = str(ctx.p.get("task") or (next(iter(ctx.items.values())).task if ctx.items else ""))
+    fe = FIT_FE.get(task) if ctx.p["fit_fe"] == "task" else ctx.p["fit_fe"]
+    nuis = FIT_NUISANCE.get(task) if ctx.p["fit_nuisance"] == "task" else ctx.p["fit_nuisance"]
+    return fe or None, list(nuis) if nuis else None
+
+
+def fe_groups(ctx: Ctx, rows: Sequence[Row], fe: str | Sequence[str]) -> np.ndarray:
+    """Review 7, the fixed-effects group of each row (params.fit_fe): "meta.base" = the base transcript of twinned rows
+    (meta.twinned), None (one pooled group) for the rest, whose level moves with their prefix, so a base effect would
+    be collinear with the nuisance; Item field(s) (confidence, refusal: meta.source, meta.category) = the stratum,
+    their values joined."""
+    fields = [fe] if isinstance(fe, str) else list(fe)
+    if fields == ["meta.base"]:
+        its = [ctx.items[r.item] for r in rows]
+        return np.array([str(it.meta["base"]) if it.meta.get("twinned") else None for it in its], object)
+    vals = [item_field(ctx.items, rows, f) for f in fields]
+    return np.array(["|".join(v) for v in zip(*vals, strict=True)], object)
+
+
+def whitener_of(ctx: Ctx, h: Harvest, layer: int) -> Any:
+    """Review 7: the spike whitener of a layer (geometry.spike_whitener on the neutral reference reads, every
+    position), computed once per layer (ctx.ws)."""
+    if layer not in ctx.ws:
+        ctx.ws[layer] = geometry.spike_whitener(h.ref[layer], seed=ctx.seed)
+    return ctx.ws[layer]
+
+
+def true_centroids(ctx: Ctx, h: Harvest, layer: int, levels: Sequence[float]) -> dict[float, np.ndarray]:
+    """The real centroid of every harvested row at each level (the oracle arms' targets, the patch test's target acts;
+    their only use of held-out rows): plain means, or (review 7, params.fit_fe / fit_nuisance) adjusted as the fit's
+    centroids are (steer.adjusted_centroids over the rows of these levels)."""
+    want = sorted({float(x) for x in levels})
+    m = np.isin(h.levels, want)
+    if fit_adjust(ctx) == (None, None):
+        return {t: h.acts[layer][h.levels == t].mean(0) for t in want}
+    kw = fit_kw(ctx, [h.rows[i] for i in np.flatnonzero(m)])
+    try:
+        lv, M, _ = steer.adjusted_centroids(h.acts[layer][m], h.levels[m], kw.get("groups"), kw.get("nuisance"))
+    except steer.Unidentified:  # as the fit: plain means when the fixed effects leave a level contrast unidentified
+        return {t: h.acts[layer][h.levels == t].mean(0) for t in want}
+    return {float(a): M[i] for i, a in enumerate(lv)}
 
 
 def table_of(ctx: Ctx, h: Harvest) -> dict:
@@ -787,17 +944,22 @@ def curve_k(ctx: Ctx, h: Harvest, layer: int) -> dict[str, Any]:
         return {"k": int(ctx.p["k_pca"]), "k_forced": False, "rule": "fixed (params.k_pca)"}
     if layer not in ctx.ks:
         m = h.split["dev"] & h.split["train"]
-        ctx.ks[layer] = span_k(ctx, h.acts[layer][m], h.levels[m], [h.rows[i] for i in np.flatnonzero(m)])
+        w = whitener_of(ctx, h, layer) if ctx.p["pc_space"] == "spike_whitened" else None
+        ctx.ks[layer] = span_k(ctx, h.acts[layer][m], h.levels[m], [h.rows[i] for i in np.flatnonzero(m)], w)
     return ctx.ks[layer]
 
 
-def span_k(ctx: Ctx, X: np.ndarray, q: np.ndarray, rows: Sequence[Row]) -> dict[str, Any]:
+def span_k(ctx: Ctx, X: np.ndarray, q: np.ndarray, rows: Sequence[Row], whitener: Any = None) -> dict[str, Any]:
     """1 + the off-line centroid PCs above split-half noise (geometry.offline_rank, clusters from the rows' items), at
     least 1 and at most params.k_max - 1 of them. At least one is deliberate (k = 1 would make the curve the line),
     so with none above noise the comparison is degenerate: "k_forced" True says so (exp13 shows it). Too few items per
-    level for the noise rule: 3 in smoke runs only; a full run raises (review 5: any ValueError used to give 3)."""
+    level for the noise rule: 3 in smoke runs only; a full run raises (review 5: any ValueError used to give 3).
+    Review 7: u by the run's direction rule (params.direction) on the plain centroids the noise rule reads; with
+    `whitener` (pc_space spike_whitened) the rule runs in the whitened space, as the fit chooses its PCs."""
     cl = units(ctx, rows)["cluster"]
-    u = fit_arms(X, q, None, k_pca=1, seed=ctx.seed).direction
+    u = fit_arms(X, q, None, k_pca=1, seed=ctx.seed, n_act_pcs=0, direction=ctx.p["direction"]).direction
+    if whitener is not None:
+        X, u = geometry.apply_whitener(X, whitener), geometry.apply_whitener(u[None], whitener)[0]
     try:
         r = geometry.offline_rank(X, q, cl, u, seed=ctx.seed)
     except ValueError as e:
@@ -807,35 +969,46 @@ def span_k(ctx: Ctx, X: np.ndarray, q: np.ndarray, rows: Sequence[Row]) -> dict[
     k = 1 + max(1, min(r["n_above"], int(ctx.p["k_max"]) - 1))
     return {"k": k, "n_above": r["n_above"], "k_forced": r["n_above"] < 1,
             "rule": "1 + off-line PCs above split-half noise (dev rows)", "signal": r["signal"].tolist(),
-            "noise": r["noise"]}  # fmt: skip
+            "noise": r["noise"], "pc_space": "raw" if whitener is None else "spike_whitened"}  # fmt: skip
 
 
 def _fit(ctx: Ctx, h: Harvest, layer: int, mask: np.ndarray) -> steer.Fit:
-    """fit_arms on the rows in mask (span dimension curve_k), after checking they are training-level rows and none is
-    held out."""
+    """fit_arms on the rows in mask (span dimension curve_k; review 7: the fit rules of fit_kw), after checking they
+    are training-level rows and none is held out."""
     s = h.split
     steer.leakage_check(
         h.ids[mask], h.ids[s["heldout"] | s["extrap"]], fit_levels=h.levels[mask], train_levels=s["train_levels"]
     )
     k = curve_k(ctx, h, layer)["k"]
-    return fit_arms(h.acts[layer][mask], h.levels[mask], h.off(layer), k_pca=k, seed=ctx.seed)
+    kw = fit_kw(ctx, [h.rows[i] for i in np.flatnonzero(mask)], layer, h)
+    return fit_arms(h.acts[layer][mask], h.levels[mask], h.off(layer), k_pca=k, seed=ctx.seed, **kw)
+
+
+def fit_summary(fit: steer.Fit) -> dict[str, Any]:
+    """Review 7: the fit summary a run reports: levels, span dimension and fit.info (direction rule and its cosine
+    with the median split, the curve's knots and their off-line excursion beside the in-sample one, the halves, the PC
+    space, the adjustment)."""
+    return {"levels": [float(x) for x in fit.levels], "k_pca": len(fit.pca), **fit.info}
 
 
 def dev_eval(
     ctx: Ctx, h: Harvest, layer: int, arms: Sequence[str], targets: Sequence[float], *, scored: bool = False
 ) -> dict[str, Any]:
     """steer_eval of `arms` toward `targets` on DEV training-level rows (params.n_pick of them), with the arms fitted
-    on those rows, plus their bootstrap units. `scored` (the pick's sizing and snap choice): scored by the headline
+    on the dev training-level rows (review 7: those of other bases, where bases span levels), plus their bootstrap
+    units. `scored` (the pick's sizing and snap choice): scored by the headline
     metric (analysis.headline; twin: the rows' twins read here); the layer rule reads the raw result."""
     p = ctx.p
     dev_train = h.split["dev"] & h.split["train"]
-    idx, rows, ros = _eval_rows(ctx, h, dev_train, p["n_pick"], ctx.seed)
+    # review 7: where bases span levels, the rows steered are whole bases from at most half the dev bases, fitted on
+    # the others (no base in both the fit and the evaluation)
+    idx, rows, ros = _eval_rows(ctx, h, dev_train, p["n_pick"], ctx.seed, max_share=0.5)
     by = h.by(p["behaviour_by"])
     res = steer_eval(
         ctx.model,
         ctx.tok,
         layer=layer,
-        fit=_fit(ctx, h, layer, dev_train),
+        fit=_fit(ctx, h, layer, fit_mask_without(ctx, h, dev_train, idx)),
         rows=rows,
         ros=ros,
         neutral=[h.neutral[i] for i in h.decision()],
@@ -853,7 +1026,7 @@ def dev_eval(
         return res
     metric = metric_name(ctx)
     if metric == "twin":
-        res["twin"], _ = twin_values(ctx, rows, targets)
+        res["twin"], _ = twin_values(ctx, rows, targets, h)
         res["twin_target"] = np.asarray(targets, float)
     return headline(res, metric, table_of(ctx, h), None if by is None else by[idx], p["period"])
 
@@ -1151,18 +1324,35 @@ def metric_name(ctx: Ctx) -> str:
     return metric_for(next(iter(ctx.items.values())).task, ctx.p["metric"])
 
 
-def twin_values(ctx: Ctx, rows: Sequence[Row], targets: Sequence[float]) -> tuple[np.ndarray, dict[str, Any]]:
+def twin_values(
+    ctx: Ctx, rows: Sequence[Row], targets: Sequence[float], h: Harvest | None = None
+) -> tuple[np.ndarray, dict[str, Any]]:
     """Review 6, the twin metric's goals: [T, n] unsteered readouts (params.readout) of each row's twin at each target
     (tasks/twins.py: the same transcript with the quantity rewritten so its level is the target), nan where a row has
     none (no twin for the item, or a read other than the prompt's end); and the share of rows with a twin per target.
-    One whole-prompt forward per (target, row) with a twin."""
+    One whole-prompt forward per (target, row) with a twin. Review 7: a row of a twinned harvest (`h`) already has its
+    twin at every harvested level, the same base item rendered there (twins.harvest_twins): its harvested readout is
+    read instead of a forward (share in "from_harvest")."""
     out = np.full((len(targets), len(rows)), math.nan)
     shared: dict[tuple, readouts.Readout] = {}
     cover: dict[str, float] = {}
+    harvested: dict[tuple, float] = {}
+    if h is not None and ctx.p["readout"] in h.values:
+        vals = h.values[ctx.p["readout"]]
+        for j, r in enumerate(h.rows):
+            it = ctx.items.get(r.item)
+            if it is not None and it.meta.get("twinned") and np.isfinite(vals[j]):
+                harvested[(it.meta["twin_of"], r.read, r.read_at, float(r.level))] = float(vals[j])
+    found = 0
     for k, t in enumerate(targets):
         trs, ros, idx = [], [], []
         for i, r in enumerate(rows):
-            tw = twins.twin(ctx.items[r.item], t) if r.read in ("decision", "question") and r.read_at == -1 else None
+            it = ctx.items[r.item]
+            key = (it.meta.get("twin_of"), r.read, r.read_at, float(t))
+            if it.meta.get("twinned") and key in harvested:
+                out[k, i], found = harvested[key], found + 1
+                continue
+            tw = twins.twin(it, t) if r.read in ("decision", "question") and r.read_at == -1 else None
             if tw is None:
                 continue
             ids = chat.encode(ctx.tok, ctx.spec, chat.render(ctx.tok, ctx.spec, tw))
@@ -1172,8 +1362,9 @@ def twin_values(ctx: Ctx, rows: Sequence[Row], targets: Sequence[float]) -> tupl
             idx.append(i)
         if trs:
             out[k, idx] = measure(ctx.model, ctx.tok, trs, ros=ros, bs=ctx.p["bs"])["value"]
-        cover[f"{t:g}"] = len(idx) / max(len(rows), 1)
-    return out, {"targets": [float(t) for t in targets], "share_with_twin": cover, "n_rows": len(rows)}
+        cover[f"{t:g}"] = float(np.isfinite(out[k]).mean()) if len(rows) else 0.0
+    return out, {"targets": [float(t) for t in targets], "share_with_twin": cover, "n_rows": len(rows),
+                 "from_harvest": found / max(out.size, 1)}  # fmt: skip
 
 
 def collateral_cfg(ctx: Ctx) -> dict[str, int] | None:
@@ -1253,25 +1444,35 @@ def extra_arms(
     scope layer with its own fit, from params.scope.back tokens before the read position on. source {"fit", "at":
     position per row} (params.source): affine@source, curve@source = the edits at the source token only (span 1).
     misaimed (review 6): affine's edit aimed at the neighbouring training level (misaimed_level: the snap neighbour
-    `snap` names, else the nearer), the in-rung sensitivity check's mis-aimed line."""
+    `snap` names, else the nearer), the in-rung sensitivity check's mis-aimed line. affine_norm (review 7): affine's
+    edit, then each row's norm scaled toward ||h|| n(target) / n(row level) (steer.norm_fn; neutral and QA rows: the
+    population mean norm), the norm-matched line. Review 7: the true centroids are adjusted as the fit's are
+    (true_centroids) and the shuffled fit uses the fit's rules (fit_kw)."""
     lv = h.levels[mask].copy()
     np.random.default_rng(ctx.seed + 99).shuffle(lv)
-    shuf = fit_arms(h.acts[layer][mask], lv, h.off(layer), k_pca=len(fit.pca), seed=ctx.seed)
-    true = {t: h.acts[layer][h.levels == t].mean(0) for t in targets}
-    cent = {float(q): h.acts[layer][h.levels == q].mean(0) for q in h.split["train_levels"]}
+    kw = fit_kw(ctx, [h.rows[i] for i in np.flatnonzero(mask)], layer, h)
+    shuf = fit_arms(h.acts[layer][mask], lv, h.off(layer), k_pca=len(fit.pca), seed=ctx.seed, **kw)
+    train = [float(q) for q in h.split["train_levels"]]
+    allc = true_centroids(ctx, h, layer, [*train, *targets])
+    true = {float(t): allc[float(t)] for t in targets}
+    cent = {q: allc[q] for q in train}
 
     def shift(t: float, lam: float) -> dict:
         return {**{q: steer.add_fn(true[t] - c, lam) for q, c in cent.items()}, "other": steer.add_fn(true[t] - fit.mean, lam)}  # fmt: skip
+
+    def norm(t: float, lam: float) -> dict:
+        return {**{q: steer.norm_fn(fit, t, lam, source=q) for q in cent}, "other": steer.norm_fn(fit, t, lam)}
 
     out: dict[str, Any] = {
         "oracle": lambda t, lam: steer.span_fn(fit.pca, true[t], lam),
         "oracle_shift": shift,
         "curve_shuffled": lambda t, lam: steer.arm_fn(shuf, "curve", t, lam),
         "misaimed": lambda t, lam: steer.arm_fn(fit, "affine", misaimed_level(fit, t, snap), lam),
+        "affine_norm": norm,
     }
     if scope:
         back = int((ctx.p["scope"] or {}).get("back", 2))
-        true_at = {ly: {t: h.acts[ly][h.levels == t].mean(0) for t in targets} for ly in scope}
+        true_at = {ly: true_centroids(ctx, h, ly, [*train, *targets]) for ly in scope}
 
         def scoped(arm: str) -> Any:
             def at(t: float, lam: float) -> Scope:
@@ -1369,7 +1570,9 @@ def source_arms(ctx: Ctx, h: Harvest, layer: int, rows: Sequence[Row], fit_mask:
         raise ValueError(f"params.source: {cfg['harvest']} has < 2 source levels on the fit items")
     k = curve_k(ctx, hs, layer) if ctx.p["k_pca"] != "auto" else span_k(
         ctx, hs.acts[layer][dev], hs.levels[dev], [hs.rows[i] for i in np.flatnonzero(dev)])  # fmt: skip
-    fs = fit_arms(hs.acts[layer][m], hs.levels[m], hs.off(layer), k_pca=k["k"], seed=ctx.seed)
+    kw = {"direction": ctx.p["direction"], "curve": ctx.p["curve_fit"],
+          "clusters": base_units(ctx, [hs.rows[i] for i in np.flatnonzero(m)])}  # fmt: skip
+    fs = fit_arms(hs.acts[layer][m], hs.levels[m], hs.off(layer), k_pca=k["k"], seed=ctx.seed, **kw)
     by_item = {r.item: r for r in hs.rows}
     pos = [by_item[r.item].read_at if r.item in by_item and by_item[r.item].ids == r.ids else None for r in rows]
     shift = [0.0 if cfg.get("shift") is None else float(r.cov.get(cfg["shift"], math.nan)) for r in rows]
@@ -1395,12 +1598,18 @@ def confirm(
     accuracy beside the KL (params.qa_items); then the patch test on params.n_patch rows (None: every eval row) at the
     held-out levels (passes.patching: the off-line swap on top of the affine edit against norm-matched random steps;
     beyond_random above `floor`). anchor_kl: the prompting arm's mean KL on the kl_axis rows at the held-out targets
-    (None without such rows)."""
+    (None without such rows). Review 7: the fit follows fit_kw's rules; where bases span levels (twinned budgets,
+    lists) the eval rows are whole bases and the fit leaves every one of them out (fit_mask_without; "fit_mask" in
+    the output), the twins are read off the harvest, the adjusted true centroids are the oracle's and the patch test's
+    targets, and affine_norm joins the arms (params.affine_norm)."""
     p = ctx.p
     s = h.split
-    fit_mask = s["train"] & (s["dev"] if p["fit_on"] == "dev" else np.ones(len(h.rows), bool))
-    fit = _fit(ctx, h, layer, fit_mask)
     idx, rows, ros = _eval_rows(ctx, h, s["test"] & s["train"], p["n_eval"], ctx.seed)
+    # review 7: where bases span levels (twins, lists) the eval rows are whole bases and the fit leaves them out
+    fit_mask = fit_mask_without(
+        ctx, h, s["train"] & (s["dev"] if p["fit_on"] == "dev" else np.ones(len(h.rows), bool)), idx
+    )
+    fit = _fit(ctx, h, layer, fit_mask)
     u = units(ctx, rows)
     held = list(s["heldout_levels"])
     targets = held + ([s["extrap_level"]] if s["extrap_level"] is not None else [])
@@ -1420,7 +1629,8 @@ def confirm(
         scope = {ly: _fit(ctx, h, ly, fit_mask) for ly in want}
     source = source_arms(ctx, h, layer, rows, fit_mask)
     mis = ("misaimed",) if p["misaimed"] and "affine" in p["arms"] and "misaimed" not in p["arms"] else ()
-    arms = [*p["arms"], *mis, *(SCOPE_ARMS if scope else ()), *(SOURCE_ARMS if source else ())]
+    nrm = ("affine_norm",) if p["affine_norm"] and "affine" in p["arms"] and "affine_norm" not in p["arms"] else ()
+    arms = [*p["arms"], *mis, *nrm, *(SCOPE_ARMS if scope else ()), *(SOURCE_ARMS if source else ())]
     snap_f = None if snap is None else {float(k): v for k, v in snap.items()}
     coll = collateral_rows(ctx, rows, neutral, qa)
     res = steer_eval(
@@ -1456,14 +1666,14 @@ def confirm(
     res.update(u)
     metric = metric_name(ctx)
     twin_info = None
-    if metric == "twin":  # review 6: each row's own twin at every target, read unsteered
-        res["twin"], twin_info = twin_values(ctx, rows, targets)
+    if metric == "twin":  # review 6: each row's own twin at every target, read unsteered (review 7: harvested)
+        res["twin"], twin_info = twin_values(ctx, rows, targets, h)
         res["twin_target"] = np.asarray(targets, float)
     edited = mask_source(res, source)
     pidx = (
         np.arange(len(rows)) if p["n_patch"] is None else per_level(levels_of(rows), p["n_patch"], ctx.seed, total=True)
     )
-    tacts = {t: h.acts[layer][h.levels == t].mean(0) for t in held}
+    tacts = {t: c for t, c in true_centroids(ctx, h, layer, [*s["train_levels"], *targets]).items() if t in held}
     pat = patching(
         ctx.model,
         ctx.tok,
@@ -1508,6 +1718,7 @@ def confirm(
         "heldout_levels": held,
         "extrap_level": s["extrap_level"],
         "n_fit": int(fit_mask.sum()),
+        "fit_mask": fit_mask,
         "prompt_rows": arm,
         "scope_layers": sorted(scope) if scope else None,
         "source": None
@@ -1780,9 +1991,9 @@ def sampled_verdict(
     (else the sampled rates are mostly noise and cannot vouch for the proxy), r_corrected >= min_r_corrected (0.7: the
     proxy shares about half its across-row variance with the true rate) and |bias| <= sesoi. Why not raw r >= 0.5
     (the old rule): with 4 replies a perfect proxy reaches only r ~0.6-0.8, so the bar moved with n and with the rows'
-    spread. Each steered arm's per-level mean |sampled rate - target| (what exp13 compares when the proxy is not
-    calibrated) is reported too."""
-    calib, errors = {}, {}
+    spread. Each steered arm's per-level mean |sampled rate - target| and (review 7) bias mean(sampled rate) - target
+    (what exp13 compares under the "bias" metric when the proxy is not calibrated) are reported too."""
+    calib, errors, biases = {}, {}, {}
     for arm in ("unsteered", "prompting", "affine", "curve"):
         keys = [k for k in arms if k == arm or k.startswith(arm + "|")]
         if not keys:
@@ -1802,6 +2013,7 @@ def sampled_verdict(
             if target and "|" in k and float(k.split("|")[1]) in target:
                 rate = np.asarray(arms[k]["rate"], float)
                 errors[k] = float(np.nanmean(np.abs(rate - target[float(k.split("|")[1])])))
+                biases[k] = float(np.nanmean(rate) - target[float(k.split("|")[1])])
     calibrated = all(
         a in calib
         and calib[a]["reliability"] >= min_reliability
@@ -1811,4 +2023,5 @@ def sampled_verdict(
     )
     rule = (f"calibrated iff reliability >= {min_reliability:g}, r / sqrt(reliability) >= {min_r_corrected:g} and "
             f"|bias| <= the pooled margin, for affine and curve ({n} replies per row); else sampled decides")  # fmt: skip
-    return {"calibration": calib, "calibrated": bool(calibrated), "errors": errors, "rule": rule, "n_replies": n}
+    return {"calibration": calib, "calibrated": bool(calibrated), "errors": errors, "biases": biases, "rule": rule,
+            "n_replies": n}  # fmt: skip

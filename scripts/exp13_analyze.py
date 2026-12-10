@@ -49,6 +49,13 @@ oracle and misaimed vs affine must read worse by the interval: analysis.sensitiv
 the target. The positive control above is DESCRIPTIVE (positive_control.gate: true restores the old gate). The steer
 run's leave-one-training-level-out curve test (loo_curve.json) is reported beside the verdicts.
 
+Review 7 (method): beside each "curve better" of the primary pair (pooled and per level), affine_norm vs the curve
+under the same decision (analysis.magnitude; summary magnitude, the label): equivalent -> "curve's gain is magnitude"
+(the norm-matched line does as well), descriptive, never changing a verdict. The steer run's fit record (direction
+rule and its cosine with the median split, cross-fitted knots and their excursion beside the in-sample one, PC space)
+is carried into summary fit and the gate note. The A7 sampled check decides by the headline metric (population bias
+for confidence and refusal).
+
 Writes summary.json, frontier.html/.json, explorer.html, gate_note.md.
 """
 
@@ -144,6 +151,24 @@ def control_run(pattern: str | None, smoke: bool) -> Path | None:
     except FileNotFoundError as e:
         get_logger("exp13_analyze").warning(f"no positive-control run ({e}): so no 'line enough' / 'line better'")
         return None
+
+
+def magnitude_report(a: dict[str, Any], budget: str) -> dict[str, Any]:
+    """Review 7 (descriptive): beside each "curve better" of the primary pair at `budget` (pooled and per level), what
+    affine_norm vs the curve says (analysis.magnitude): "curve's gain is magnitude" when the norm-matched line matches
+    the curve. summary: one line for the gate note."""
+    entry = a["by_budget"][budget]
+    blocks = {"pooled": entry["comparisons"].get("affine_vs_curve") or {},
+              **{f"level {h}": d.get("affine_vs_curve") or {} for h, d in entry.get("per_level", {}).items()}}  # fmt: skip
+    out = {
+        k: {"verdict": c.get("verdict"), "magnitude": (c.get("magnitude") or {}).get("note")} for k, c in blocks.items()
+    }
+    said = [f"{k}: {v['magnitude']}" for k, v in out.items() if v["verdict"] == "curve better"]
+    gain = any(
+        v["verdict"] == "curve better" and v["magnitude"] == analysis.MAGNITUDE["line enough"] for v in out.values()
+    )
+    return {"by": out, "summary": "; ".join(said) if said else "no curve better verdict",
+            "curve_gain_is_magnitude": gain}  # fmt: skip
 
 
 def decision_text(a: dict[str, Any], budget: str) -> tuple[str, str]:
@@ -340,6 +365,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "sensitivity": a["by_budget"][main_budget].get("sensitivity"),
             "full_strength": a["by_budget"].get("full_strength", {}).get("comparisons", {}).get("affine_vs_curve"),
             "loo_curve": loo,
+            "magnitude": magnitude_report(a, main_budget),  # review 7: is the curve's gain the row norm? (affine_norm)
+            "fit": s12.get("fit"),  # review 7: the steer run's fit rules (direction and its cosine, knots, PC space)
             "extrapolation": ext,
             "frontier": fr,
             "anchor_kl": s12["anchor_kl"],
@@ -371,6 +398,13 @@ def main(spec: JobSpec, run_dir: Path) -> None:
          f"{report.fmt(prim.get('oracle_closes'))} ok={(prim.get('oracle_closes') or {}).get('ok')}"),
         ("full strength, lambda 1, KL unmatched (co-primary: full_strength)",
          f"{report.fmt(full)} -> {full.get('label', full.get('verdict'))}"),
+        ("affine_norm vs curve beside a curve verdict (magnitude; review 7, descriptive: the norm-matched line)",
+         magnitude_report(a, main_budget)["summary"]),
+        ("the fit (the steer run's summary fit; review 7): direction, cosine with the median split, knots, the "
+         "knots' off-line excursion vs in-sample, PC space",
+         f"{(s12.get('fit') or {}).get('direction')}, cos {(s12.get('fit') or {}).get('cos_slope_median_dom')}, "
+         f"{(s12.get('fit') or {}).get('curve')}, excursion {(s12.get('fit') or {}).get('excursion')}, "
+         f"{(s12.get('fit') or {}).get('pc_space')}"),
         ("leave-one-training-level-out: the curve's relative gain over the line predicting left-out training "
          "centroids (loo_curve; descriptive)",
          f"{loo.get('relative_gain')} [{loo.get('lo')}, {loo.get('hi')}]" if "relative_gain" in loo else str(loo)),

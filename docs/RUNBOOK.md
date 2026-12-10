@@ -462,7 +462,7 @@ from curveline import analysis, passes, readouts, steer
 from curveline import day1_checks as d1
 
 lv = ex.levels(rs)
-held = [1.0, 4.0, 7.0]  # the spec's held-out levels
+held = [2.0, 5.0]  # the spec's held-out levels (budget, review 6)
 train = sorted(set(lv.tolist()) - set(held))
 mg = analysis.margin(vals, lv, train, 0.5, "behaviour", held)  # the margins X per held-out level
 d1.level_spread(vals, lv, mg["per_level"])  # (a) sd / X per held-out level
@@ -475,6 +475,8 @@ shifts = d1.centroid_shifts(acts, lv, 4.0)  # mu(4) - mu(q) per row level q
 goal = float(np.mean(vals[lv == 4.0]))
 d1.patch_sweep(model, tok, rs[:64], ros[:64], shifts, layer=L, positions=8, goal=goal)  # (c) where it is read
 d1.sampled_agreement(model, tok, rs[:48], ros[:48], end=end, n=8, max_new_tokens=32)  # (d) p_call vs 8 samples
+# (e) review 7: massive activations at the read token (the harvest's reads, the neutral reads as the reference)
+d1.massive_activations({L: acts}, {L: ref})  # per candidate layer; ref = the harvest's acts_L*.npz "ref"
 ```
 - (a) `error_rise_over_margin`: how much a line biased by two margins raises the old per-row mean |error|, in
   margins (with sd = 8X it is ~0.2X). Below 1 at a level: the old metric cannot see a full-step bias there.
@@ -483,8 +485,13 @@ d1.sampled_agreement(model, tok, rs[:48], ros[:48], end=end, n=8, max_new_tokens
 - (c) `best` should be -1 (decision rows) or next to it; a larger change earlier says the read position is late.
 - (d) `rate_first` vs `p_first` is the same quantity (sampling noise only); `rate_any` vs `p_first` (`r_any`,
   `mean_abs_diff_any`, `same_side`) says whether the first-token proxy tracks the call the model actually makes.
+- (e) `massive` (a top dimension's mean |value| >= 100x the median) or spikes the whitener finds at the candidate
+  layers: switch the steering fit to `pc_space: spike_whitened` (exp12 pick and confirm params; the off-line PCs are
+  then chosen after the neutral reads' spike whitener, the edits stay raw). Zach's call, before the first pick; quote
+  the per-layer ratios and spike counts on the card.
 - Cost (estimates, not measured): (a) none; (b) one 16-token greedy reply per row and one cached suffix pass; (c) 8
-  one-token conditions; (d) 8 sampled replies per row: each a minute or two on 32-64 rows of a 27-31B model.
+  one-token conditions; (d) 8 sampled replies per row: each a minute or two on 32-64 rows of a 27-31B model; (e)
+  CPU only, seconds per layer.
 
 ## Starting a later session
 The volume keeps the venvs, models, pins, results and `cache/check_cache_*.json`:
@@ -520,6 +527,15 @@ Review 6 (10 Dec, ESTIMATE, not in the table yet): twins, collateral KL (96 rows
 condition), the misaimed arm and the twin-scored pick add ~10-20 GPU-min per budget confirm, ~4-8 per budget pick,
 ~3-8 per lists / confidence / refusal confirm and ~1-3 per pick: ~25-60 GPU-min per model, 1-2 GPU-h in all
 (INTERFACE_NOTES "[review 6: metric]"); the day-1 checks add a few kernel minutes per model.
+Review 7 (10 Dec, ESTIMATE, not in the table yet; INTERFACE_NOTES "[review 7: method]"): twins are about
+cost-neutral: the harvests keep their rows (budget 1,800, p_forced 5,400; lists about the same), the budget prompts
+get shorter (bases at k <= 4, so the padding targets follow a shorter longest transcript), and the twin goals are
+read off the twinned harvest instead of ~900 (confirm) and ~800 (pick) whole-prompt forwards (about -2 to -5
+GPU-min per budget confirm, -2 to -4 per budget pick). The affine_norm arm is one more lambda arm (about +10% of a
+confirm's lambda-arm conditions): +2-5 GPU-min per budget confirm, +1-3 per lists, confidence and refusal confirm.
+Cross-fit, fixed effects and the slope are CPU inside the jobs (~0.2-0.7 s per fit at d = 5120; ~1-2 min of
+loo_curve refits per confirm). Net about -5 to +10 GPU-min per model before the shorter prompts' saving, at most
+~$1.5 at $3.50-4.00/h over both models.
 Big-lane GPU-hours set the wall clock; the small and CPU lanes run beside
 them and count only where they are on the critical path (the last exp11 before a pick, the last exp13 and exp14).
 Wall clock adds setup (first session ~1-1.5 h, later restarts ~10-20 min each), the pause while a confirm spec is

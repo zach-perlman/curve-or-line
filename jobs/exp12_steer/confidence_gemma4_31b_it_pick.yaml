@@ -38,7 +38,11 @@ layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
   affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported
 pilot_history: []
-deviations: []
+deviations:
+  - date: 2026-12-10
+    note: "Review 6 (metric): a default changed without a spec edit: the pick's confirm sizing and snap choice score dev rows by the headline metric (params.metric null: bias for confidence), not the per-row error."
+  - date: 2026-12-10
+    note: "Review 7 (method): defaults changed without a spec edit: the fit's level-slope direction (params.direction slope; the median split reported as a cosine), cross-fitted curve knots (curve_fit crossfit), source fixed effects (stratum means removed before the centroids) (fit_fe / fit_nuisance task)."
 params:
   stage: pick
   harvest: results/exp10_harvest/*_harvest_confidence_gemma4_31b_it_pilot

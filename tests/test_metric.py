@@ -180,7 +180,11 @@ def test_leave_one_level_out_rewards_a_real_curve_not_noise():
     assert line["resampled_within_levels"] is True  # one row per cluster: each cluster sits in one level
     acts, q, _ = _planted(0.5)
     spanning = analysis.loo_curve(acts, q, np.arange(len(q)) % 40, k_pca=3, n_boot=10)  # clusters span levels
-    assert spanning["resampled_within_levels"] is False and spanning["relative_gain"] == arc["relative_gain"]
+    assert spanning["resampled_within_levels"] is False  # review 7: the cross-fit halves follow the clusters
+    assert spanning["relative_gain"] == pytest.approx(arc["relative_gain"], abs=0.02)
+    insample = analysis.loo_curve(*_planted(0.0), k_pca=3, n_boot=10, fit_kw={"curve": "insample"})
+    assert insample["fit"]["curve"] == "insample" and line["fit"] == {"direction": "slope", "curve": "crossfit",
+                                                                      "pc_space": "raw"}  # fmt: skip
     assert "skipped" in analysis.loo_curve(*_planted(0.5, levels=3), k_pca=3, n_boot=10)
 
 

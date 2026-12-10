@@ -9,8 +9,14 @@ spread hides a biased line.
   and prompting-arm items.
 - lists: items left = K - e after the e items written; the twin of an instructed list ("List K X ...") asks for
   K' = e + left. Exhaustion lists have no twin: their K is the size of a set in the world.
-Twins are eval-only (never fitted); ids end "-twin<t>". pipeline.twin_rows renders them; budget.py and lists.py are not
-changed (their builders are another owner's).
+Twins are eval-only (never fitted); ids end "-twin<t>". pipeline.twin_values renders and reads them.
+
+Review 7 (method), twins for fitting: harvest_twins renders every item that has a twin at EVERY harvest level (its own
+included, through the same code path), so one base transcript (or list prefix) appears at every level with only the
+stated quantity rewritten: budget N' = k + r at fixed calls made k, lists K' = e + left at fixed items so far e.
+Those rows are fitted (eval_only False, meta.twinned True, meta.twin_of = the base item's id; meta.base is the base
+item's); items without a twin (no-budget cue, set form, exhaustion lists) are kept as they are, un-twinned.
+pipeline.task_items(twin_levels=...) applies it after the item filter (exp10 params.twin_levels).
 """
 
 from __future__ import annotations
@@ -100,4 +106,21 @@ def twin(item: Item, target: float) -> Item | None:
     return fn(item, int(target))
 
 
-__all__ = ["TWINS", "budget_twin", "lists_twin", "twin"]
+def harvest_twins(items: list[Item], levels: list[float]) -> list[Item]:
+    """Review 7: each item with a twin at every level in `levels` -> its twins there, fitted rows (eval_only False,
+    meta.twinned True, twin_of = the item's id); an item without a twin at some level stays as it is (un-twinned).
+    Order: the items' order, each item's twins in the order of `levels`."""
+    out: list[Item] = []
+    for it in items:
+        tws = [twin(it, x) for x in levels]
+        if any(t is None for t in tws):
+            out.append(it)
+            continue
+        for t in tws:
+            assert t is not None
+            t.meta = {**t.meta, "eval_only": False, "twinned": True}
+            out.append(t)
+    return out
+
+
+__all__ = ["TWINS", "budget_twin", "harvest_twins", "lists_twin", "twin"]

@@ -19,7 +19,8 @@ LAMBDA_ARMS = steer.ARMS  # steer.arm_fn families (random runs as random_0..k, s
 # pipeline.extra_arms: oracle (the true centroid's span coordinates), oracle_shift (h - mu(row level) + mu(target), the
 # full space), curve_shuffled (negative control), the edit-scope variants (layers L..L+4 x the last 3 tokens) and the
 # source-token arms (the edit at the token that states the quantity, e.g. the budget digit)
-EXTRA_ARMS = ("oracle", "oracle_shift", "curve_shuffled", "misaimed")  # misaimed: review 6's in-rung check
+# misaimed: review 6's in-rung check; affine_norm: review 7's norm-matched line (descriptive: magnitude)
+EXTRA_ARMS = ("oracle", "oracle_shift", "curve_shuffled", "misaimed", "affine_norm")
 SCOPE_ARMS = ("affine@scope", "curve@scope", "oracle@scope")
 SOURCE_ARMS = ("affine@source", "curve@source")
 ARMS = ("unsteered", "prompting", *LAMBDA_ARMS, *EXTRA_ARMS, *SCOPE_ARMS, *SOURCE_ARMS)
@@ -41,7 +42,10 @@ COMPARISONS = {
     "oracle_vs_curve": ("oracle", "curve"),
     "oracle_shift_vs_oracle": ("oracle_shift", "oracle"),
     "snap_vs_oracle": ("snap", "oracle"),  # A4's literal in-between rule, reported beside analysis.in_between
+    "affine_norm_vs_curve": ("affine_norm", "curve"),  # review 7: does the norm-matched line match the curve?
 }
+# review 7: beside a "curve better" verdict, what the same decision says of affine_norm vs the curve (magnitude())
+MAGNITUDE = {"line enough": "curve's gain is magnitude", "curve better": "the curve beats the norm-matched line"}
 PARTS = {"snap": ("snap_lo", "snap_hi")}  # arms evaluated as parts; analysis keeps the better part per target
 # review 6 (metric): the headline metric per task. "twin": per row |steered value - its twin's unsteered value| (the
 # same transcript with the quantity rewritten to the target: tasks/twins.py); "bias": the population bias |mean
@@ -209,17 +213,26 @@ def planted_line(
     return X + code[idx.ravel()]
 
 
+ROW_KW = ("clusters", "groups", "nuisance")  # steer.fit's per-row arguments (fit_arms pads them over the off rows)
+
+
 def fit_arms(
-    acts: np.ndarray, levels: np.ndarray, off: np.ndarray | None, *, k_pca: int = 3, seed: int = 0
+    acts: np.ndarray, levels: np.ndarray, off: np.ndarray | None, *, k_pca: int = 3, seed: int = 0, **kw: Any
 ) -> steer.Fit:
     """steer.fit on TRAINING rows; `off` rows (the ACE "off" class, e.g. neutral prompts) set the reference, whose
-    projection on the line direction is the affine arm's origin (steer.affine_coord)."""
+    projection on the line direction is the affine arm's origin (steer.affine_coord). `kw` (review 7): steer.fit's
+    direction, curve, half_k, whitener and the per-row clusters, groups and nuisance of the training rows."""
     if off is None or len(off) == 0:
-        return steer.fit(acts, levels, k_pca=k_pca, seed=seed)
+        return steer.fit(acts, levels, k_pca=k_pca, seed=seed, **kw)
     X = np.vstack([acts, off])
     q = np.concatenate([levels, np.full(len(off), math.nan)])
     ref = np.concatenate([np.zeros(len(acts), bool), np.ones(len(off), bool)])
-    return steer.fit(X, q, k_pca=k_pca, ref_mask=ref, seed=seed)
+    for key in ROW_KW:  # ignored on the ref rows: pad them
+        if kw.get(key) is not None:
+            v = np.asarray(kw[key], float if key == "nuisance" else object)
+            pad = np.full((len(off), *v.shape[1:]), math.nan if key == "nuisance" else None, dtype=v.dtype)
+            kw[key] = np.concatenate([v, pad])
+    return steer.fit(X, q, k_pca=k_pca, ref_mask=ref, seed=seed, **kw)
 
 
 def target_values(table: dict, levels: np.ndarray, by: np.ndarray | None = None) -> np.ndarray:
@@ -244,7 +257,9 @@ COLLATERAL_SETS = ("task", "neutral", "qa")  # steer_eval's kl_coll_<set> (passe
 
 def collateral_axis(parts: Sequence[Any]) -> float:
     """The collateral KL of one condition (review 6): the mean over the sets (task, neutral, QA) of each set's mean
-    per-token KL over its finite rows, each set counted once whatever its size; nan when no set has a finite row."""
+    per-token KL over its finite rows, each set counted once whatever its size; nan when no set has a finite row.
+    The prompting arm's QA set is all nan (its prompt rewrite has no QA rows: passes.swap_kl), so its collateral KL,
+    the anchor budget on this axis, averages the task and neutral sets only (review 7: documented, not changed)."""
     means = [float(np.mean(v[np.isfinite(v)])) for v in (np.asarray(x, float) for x in parts) if np.isfinite(v).any()]
     return float(np.mean(means)) if means else math.nan
 
@@ -991,12 +1006,16 @@ def _budget_entry(
         entry["comparisons"][name] = _gated(m, name, sesoi, between=between, pre=pre[name]["pooled"],
                                             steer_gate=gate, n_boot=n_boot, seed=seed, strict=strict, closes=closes,
                                             sens=sens.get("pooled"))  # fmt: skip
+        if name == "affine_vs_curve" and "affine_norm" in m:
+            entry["comparisons"][name]["magnitude"] = magnitude(m, sesoi, n_boot=n_boot, seed=seed)
         for h in levels:
             sub = {a: _subset_pairs(v, h) for a, v in m.items()}
             mh = margins.get(h, sesoi)
             ch = oracle_closes(sub, BOUND[name], mh, n_boot=n_boot, seed=seed) if checks else None
             c = _gated(sub, name, mh, between=(in_between or {}).get(h), pre=pre[name][h], steer_gate=gate,
                        n_boot=n_boot, seed=seed, strict=strict, closes=ch, sens=sens.get(h))  # fmt: skip
+            if name == "affine_vs_curve" and "affine_norm" in sub:
+                c["magnitude"] = magnitude(sub, mh, n_boot=n_boot, seed=seed)
             entry["per_level"].setdefault(f"{h:g}", {})[name] = c
     if (
         "error_row" in m.get("affine", {})
@@ -1043,8 +1062,9 @@ def shuffled_check(m: dict[str, dict], *, n_boot: int, seed: int) -> dict[str, A
 
 def label_discreteness(a: dict[str, Any], verdict: str | None) -> None:
     """Discreteness (exp12's Spokes-style test on dev rows) beside every curve verdict, never gating: each gated
-    comparison gets "discreteness" and a display "label" ("curve better (discrete-like)"; other verdicts unchanged).
-    `a` is changed in place; its "verdict" fields stay as they are (exp14 and Holm read them)."""
+    comparison gets "discreteness" and a display "label" ("curve better (discrete-like)"; other verdicts unchanged;
+    review 7: "curve better (discrete-like; curve's gain is magnitude)" when magnitude() says so). `a` is changed in
+    place; its "verdict" fields stay as they are (exp14 and Holm read them)."""
     disc = verdict or "discreteness n/a"
     for entry in a["by_budget"].values():
         for block in (entry["comparisons"], *entry.get("per_level", {}).values()):
@@ -1052,7 +1072,24 @@ def label_discreteness(a: dict[str, Any], verdict: str | None) -> None:
                 c = block.get(name)
                 if c is not None:
                     c["discreteness"] = disc
-                    c["label"] = f"{c['verdict']} ({disc})" if c.get("verdict") == "curve better" else c.get("verdict")
+                    mag = (c.get("magnitude") or {}).get("note")
+                    extra = f"; {mag}" if mag == MAGNITUDE["line enough"] else ""
+                    c["label"] = (
+                        f"{c['verdict']} ({disc}{extra})" if c.get("verdict") == "curve better" else c.get("verdict")
+                    )
+
+
+def magnitude(m: dict[str, dict], sesoi: float, *, n_boot: int, seed: int) -> dict[str, Any]:
+    """Review 7, descriptive (never changes a verdict): the headline decision (compare_metric at the same margin)
+    applied to affine_norm vs the curve, read beside a "curve better" verdict of affine vs curve (label_discreteness,
+    exp13 summary magnitude). affine_norm is the line with each row's norm scaled toward the target level's
+    (steer.norm_fn): equivalent to the curve (TOST within the margin): "curve's gain is magnitude"; the curve beats it
+    too: "the curve beats the norm-matched line" (the gain is direction); else "unresolved"; "n/a" without the arm."""
+    if "affine_norm" not in m or "curve" not in m or m["affine_norm"]["unreached"] or m["curve"]["unreached"]:
+        return {"note": "n/a: no affine_norm arm reached at this budget"}
+    c = compare_metric(m["affine_norm"], m["curve"], sesoi, n_boot=n_boot, seed=seed)
+    return {"note": MAGNITUDE.get(c["verdict"], "unresolved"), "affine_norm_vs_curve": c, "sesoi": sesoi,
+            "role": "descriptive (review 7): is the curve's gain over the line the row norm?"}  # fmt: skip
 
 
 def combine_axes(a: dict[str, Any], b: dict[str, Any], names: tuple[str, str] = ("collateral", "task")) -> dict:
@@ -1096,6 +1133,7 @@ def loo_curve(
     k_pca: int,
     n_boot: int = 200,
     seed: int = 0,
+    fit_kw: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Review 6, is the curve fitting noise? Each INTERIOR training level q is left out in turn: steer.fit on the
     other training levels, q's centroid predicted by the curve (steer.target "curve": the line's step on u plus the
@@ -1104,8 +1142,11 @@ def loo_curve(
     n, shared by both). gain = d_line^2 - d_curve^2 > 0: the curve predicts the left-out level better; a spline
     through noise predicts it worse. Pooled: relative gain 1 - sum d_curve^2 / sum d_line^2 (noise-corrected), with a
     cluster-bootstrap 95% interval (n_boot resamples, every fit redone; clusters resampled within levels when each
-    sits in one level). Descriptive, never gating."""
+    sits in one level). Descriptive, never gating. Review 7: `fit_kw` = the run's fit rules (direction, curve,
+    whitener; its halves split by `clusters`), so the curve tested is the curve steered with; per-row groups and
+    nuisance are not resampled (the left-out centroid is a plain mean), so they are left out here."""
     X, q, cl = np.asarray(acts, float), np.asarray(levels, float), np.asarray(clusters)
+    kw = {k: v for k, v in (fit_kw or {}).items() if k not in ROW_KW}
     lv = np.unique(q)
     inner = [float(x) for x in lv[1:-1]]
     if len(lv) < 4:  # leaving an interior level out must leave >= 3 levels for a spline that is not a line
@@ -1113,13 +1154,13 @@ def loo_curve(
 
     def parts(idx: np.ndarray) -> np.ndarray:
         """[I, 3]: d_line^2, d_curve^2, noise per left-out level (nan when a level is missing from the resample)."""
-        Xi, qi = X[idx], q[idx]
+        Xi, qi, ci = X[idx], q[idx], cl[idx]
         out = np.full((len(inner), 3), math.nan)
         for j, h in enumerate(inner):
             at, keep = qi == h, qi != h
             if at.sum() < 2 or len(np.unique(qi[keep])) < 3:
                 continue
-            f = steer.fit(Xi[keep], qi[keep], k_pca=k_pca, n_act_pcs=0)
+            f = steer.fit(Xi[keep], qi[keep], k_pca=k_pca, n_act_pcs=0, clusters=ci[keep], seed=seed, **kw)
             mu = Xi[at].mean(0)
             noise = float(((Xi[at] - mu) ** 2).sum()) / (int(at.sum()) * (int(at.sum()) - 1))
             line, curve = steer.target(f, "line_point", h), steer.target(f, "curve", h)
@@ -1149,6 +1190,8 @@ def loo_curve(
         "hi": hi,
         "n_boot": len(draws),
         "k_pca": k_pca,
+        "fit": {"direction": kw.get("direction", "slope"), "curve": kw.get("curve", "crossfit"),
+                "pc_space": "raw" if kw.get("whitener") is None else "spike_whitened"},
         "levels": [float(x) for x in lv],
         "left_out": inner,
         "resampled_within_levels": nested,
@@ -1529,10 +1572,13 @@ def sampled_override(
     a: dict[str, Any], sampled: dict | None, budget: str, *, n_boot: int, seed: int, required: bool = False
 ) -> dict:
     """A7: when the first-token proxy is not calibrated against sampled completions (pipeline.sampled_check), the
-    sampled rate decides the primary pair at the primary `budget`: per level, compare |sampled rate - the level's
-    measured rate| of affine vs curve on the same rows (clusters: the rows' clusters) at the sampled-unit margin
-    (analysis.margin on the measured field), pooled at their mean; the pair's gates (edit scope, in-between,
-    steerability, line hits target) stay those of the proxy analysis. The proxy's comparison is kept under "proxy".
+    sampled rate decides the primary pair at the primary `budget`: per level, affine vs curve on the same rows
+    (clusters: the rows' clusters) at the sampled-unit margin (analysis.margin on the measured field), pooled over the
+    levels at their mean margin, under the analysis's headline metric (review 7, was the per-row error): "bias"
+    (confidence, refusal) compares the population bias |mean(sampled rate) - the level's measured rate| by the
+    cluster bootstrap of that statistic (compare_metric); "row" (and "twin", which has no sampled twins: noted)
+    compares the per-row |sampled rate - measured rate|. The pair's gates (edit scope, in-between, steerability,
+    line hits target) stay those of the proxy analysis. The proxy's comparison is kept under "proxy".
     Calibrated or no check: unchanged. `required` (the steer run had params.sampled, review 5): a missing or failed
     check cannot leave the proxy verdicts standing: the primary pair's results at `budget` (pooled, per level, Holm)
     become SAMPLED_MISSING and the return has "missing": True (exp14 leaves such runs out of Holm). Returns
@@ -1560,15 +1606,26 @@ def sampled_override(
     target, arms = sampled.get("target") or {}, sampled["arms"]
     cl = np.asarray(sampled.get("clusters") or sampled["rows"])
     per_margin = {float(k): v for k, v in (sampled.get("margins") or {}).items()}
-    diffs, clusters = [], []
+    metric = "bias" if a.get("metric") == "bias" else "row"
+    pairs: list[tuple[dict, dict]] = []
 
-    def decide(c: dict, d_aff: np.ndarray, d_cur: np.ndarray, groups: np.ndarray, sesoi: float | None) -> None:
+    def side(rate: np.ndarray, t: float, h: float) -> dict[str, Any]:
+        """An at_budget-like entry of sampled rates against the measured rate t at level h (score / compare_metric)."""
+        d = np.asarray(rate, float) - t
+        return {"signed": d, "error": np.abs(d), "target": np.full(len(d), h), "cluster": cl, "stratum": None,
+                "metric": metric}  # fmt: skip
+
+    def cat(xs: list[dict]) -> dict[str, Any]:
+        return {k: np.concatenate([x[k] for x in xs]) if k != "stratum" and k != "metric" else xs[0][k] for k in xs[0]}
+
+    def decide(c: dict, x: dict | None, y: dict | None, sesoi: float | None) -> None:
         proxy = {k: v for k, v in c.items() if k != "proxy"}
-        if sesoi is None:
+        if sesoi is None or x is None or y is None:
             c.update(verdict="undetermined: proxy not calibrated, no sampled target", proxy=proxy, decided_by="sampled")
             return
-        s = compare(d_aff, d_cur, groups, sesoi, n_boot=n_boot, seed=seed)
+        s = compare_metric(x, y, sesoi, n_boot=n_boot, seed=seed)
         s["raw_verdict"] = s["verdict"]
+        s["metric"] = metric + (" (twin: no sampled twins, per row)" if a.get("metric") == "twin" else "")
         pre, hits = c.get("precheck", {}), c.get("hits_target", {})
         s["verdict"] = gate_verdict(s, local=pre.get("ok"), between=c.get("in_between"),
                                     steerable=(c.get("steerability") or {}).get("steerable"), hits=hits.get("ok"),
@@ -1585,26 +1642,24 @@ def sampled_override(
             continue
         t = target.get(float(h), target.get(str(float(h))))
         if t is None:
-            decide(c, np.zeros(0), np.zeros(0), cl, None)
+            decide(c, None, None, None)
             continue
-        ea = np.abs(np.asarray(arms[ka]["rate"], float) - t)
-        ec = np.abs(np.asarray(arms[kc]["rate"], float) - t)
-        decide(c, ea, ec, cl, per_margin.get(float(h)))
-        diffs.append((ea, ec))
-        clusters.append(cl)
+        x, y = side(arms[ka]["rate"], float(t), float(h)), side(arms[kc]["rate"], float(t), float(h))
+        decide(c, x, y, per_margin.get(float(h)))
+        pairs.append((x, y))
     pooled = entry["comparisons"].get("affine_vs_curve")
     if pooled is not None and pooled.get("verdict") != "unreached":
-        if diffs:
-            decide(pooled, np.concatenate([d[0] for d in diffs]), np.concatenate([d[1] for d in diffs]),
-                   np.concatenate(clusters), sampled.get("margin"))  # fmt: skip
+        if pairs:
+            decide(pooled, cat([x for x, _ in pairs]), cat([y for _, y in pairs]), sampled.get("margin"))
         else:
-            decide(pooled, np.zeros(0), np.zeros(0), cl, None)
+            decide(pooled, None, None, None)
     for x in a.get("holm", []):  # Holm keeps the proxy's p-values: a call now needs the sampled verdict too
         if x["comparison"] == "affine_vs_curve" and x["budget"] == budget and pooled is not None:
             x.update(verdict=pooled["verdict"], line_enough=x["line_enough"] and pooled["verdict"] == "line enough",
                      line_better=x["line_better"] and pooled["verdict"] == "line better",
                      curve_better=x["curve_better"] and pooled["verdict"] == "curve better")  # fmt: skip
-    return {"applied": True, "calibrated": False, "note": "proxy not calibrated: the sampled rate decides"}
+    return {"applied": True, "calibrated": False, "metric": metric,
+            "note": f"proxy not calibrated: the sampled rate decides ({metric} metric)"}  # fmt: skip
 
 
 def guard_correction(ga: dict[str, Any] | None, sampled: dict[str, Any] | None, levels: Sequence[float]) -> dict:

@@ -16,6 +16,11 @@ params.readout_from (budget): Gate B's recommended primary (an exp03 run) picks 
 item filter, task params) and the readout (pipeline.gate_b_params; summary.json gate_b); Gate B "none" keeps the
 spec's own rows (decision, p_call) as the "represented but ignored" study.
 
+params.twin_levels (review 7, budget and lists): every filtered item with a twin is rendered at each of those levels
+(tasks/twins.harvest_twins: one base transcript or list prefix at every level, only the stated budget or list length
+rewritten; items without a twin stay as they are); split.dev_by must then be meta.base (pipeline.check_split_by_base);
+summary.json twins counts the bases and the twinned rows per level.
+
 Marker reads (linepos, abc) whose token runs past the read character are dropped (prompts.make_rows) and counted
 per item and in total: summary.json and harvest.json dropped_reads.
 
@@ -64,12 +69,22 @@ def label_mass(v: np.ndarray) -> dict:
             "n": len(f)}  # fmt: skip
 
 
+def twin_counts(ctx: pipeline.Ctx, h: pipeline.Harvest) -> dict:
+    """Review 7: twinned rows per level, the bases they come from, and how many bases have a row at every level."""
+    tw = np.array([bool(ctx.items[r.item].meta.get("twinned")) for r in h.rows])
+    un = pipeline.base_units(ctx, h.rows)
+    lv = sorted(set(h.levels.tolist()))
+    full = [b for b in set(un[tw].tolist()) if set(h.levels[tw & (un == b)].tolist()) >= set(lv)]
+    return {"levels": [float(x) for x in lv], "twinned_rows": {f"{x:g}": int((tw & (h.levels == x)).sum()) for x in lv},
+            "untwinned_rows": int((~tw).sum()), "bases": len(set(un[tw].tolist())), "bases_at_every_level": len(full)}  # fmt: skip
+
+
 def main(spec: JobSpec, run_dir: Path) -> None:
     log = get_logger(spec.exp)
     p = pipeline.gate_b_params(pipeline.params_of(spec, pipeline.DEFAULTS, pipeline.SMOKE), steering=False)
     seed = spec.seeds[0]
     model, tok, mspec = models.load(spec.model)
-    items = pipeline.task_items(p["task"], task_params(p), p["where"], seed)
+    items = pipeline.task_items(p["task"], task_params(p), p["where"], seed, twin_levels=p["twin_levels"])
     binned = None
     if p["levels_from"]:  # natural variation under one fixed prompt, binned by the measured behaviour
         items, binned = pipeline.measured_binning(items, p["levels_from"], bool(p.get("smoke")))
@@ -153,5 +168,6 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "dropped_reads": h.dropped_reads(),
             "gate_b": p.get("gate_b"),  # budget: Gate B's readout and the rows it chose (params.readout_from)
             "binning": binned,  # levels_from: edges, items per level, dropped and merged bins (review 6)
+            "twins": twin_counts(ctx, h) if p["twin_levels"] else None,  # review 7: bases at every level
         },
     )

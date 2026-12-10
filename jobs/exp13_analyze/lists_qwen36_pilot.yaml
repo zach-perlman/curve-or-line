@@ -34,8 +34,8 @@ decision_rule: >-
   Discreteness (the steer run's dev-row test) is reported beside every curve verdict ("curve better (discrete-like)"),
   never gating. The pooled verdict (mean margin, every level in-between) is the summary and enters Holm with the other
   rungs and models (exp14; the line side and "curve better" are conclusive). An arm capped at lambda 1 below the budget
-  is reported "within budget", not matched. CIs: two-stage cluster bootstrap (10,000 draws) over the rung's clusters
-  within its strata; with fewer than 30 clusters the wider of that and a t interval on cluster means. Per-template
+  is reported "within budget", not matched. CIs: cluster bootstrap (10,000 draws) over the rung's clusters, clusters only
+  (every row of a drawn cluster), within its strata; with fewer than 30 clusters the union of that and a t interval on cluster means. Per-template
   estimates and leave-one-template-out verdicts are reported.
 controls:
   - random (median of 10 directions), unsteered, prompting vs affine; chord, snap, curve_shuffled, oracle vs curve; oracle_shift vs oracle
@@ -52,7 +52,13 @@ layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
   affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported; frozen from steer_lists_qwen36_pick
 pilot_history: []
-deviations: []
+deviations:
+  - date: 2026-12-10
+    note: "Review 7: decision_rule wording corrected to the bootstrap in use, no change to the analysis: clusters only, every row of a drawn cluster (stats.cluster_bootstrap two_stage=False since review 6), and below 30 clusters the union with the t interval (review 5), not the wider of the two."
+  - date: 2026-12-10
+    note: "Review 6 (metric): defaults changed without a spec edit: the headline metric (twin / bias by task), the damage axes [collateral, task] with a verdict only where both agree (params.axes), the positive control descriptive (positive_control.gate false), and the oracle-closes and in-rung sensitivity gates."
+  - date: 2026-12-10
+    note: "Review 7 (method): a default added without a spec edit: beside a curve verdict, affine_norm vs curve (summary magnitude: \"curve's gain is magnitude\" when the norm-matched line matches the curve; descriptive)."
 params:
   steer: results/exp12_steer/*_steer_lists_qwen36_confirm
   positive_control: {source: linepos, run: results/exp01_known_curves/*_known_curves_gemma2_9b}  # countdown rungs (review 5)

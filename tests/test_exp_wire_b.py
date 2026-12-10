@@ -92,6 +92,8 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert hs["per_level"]["0.0"]["split"] == "descriptive" and hs["per_level"]["0.0"]["rows"] >= 2
     assert all(v["rows"] >= 2 for v in hs["per_level"].values()) and hs["dropped_reads"]["total"] == 0
     assert hs["gate_b"]["readout"] == "p_call" and hs["gate_b"]["cue"] == "stated"
+    tw = hs["twins"]  # review 7: every base transcript at every level, only the budget rewritten
+    assert tw["bases"] == tw["bases_at_every_level"] == 8 and tw["untwinned_rows"] == 0
     hf = run(bjob("exp10_harvest/budget_digitfree_qwen36_pilot.yaml"), tmp_path / "hf")  # number-token control
     nb = run(bjob("exp10_harvest/budget_nobudget_qwen36_pilot.yaml"), tmp_path / "nb")  # C5: level = calls made
     g = run(bjob("exp11_geometry/budget_qwen36_pilot.yaml", harvest=str(h), number_control=str(hf), turn_counter=str(nb)),
@@ -169,12 +171,18 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert {"kl_coll_task", "kl_coll_neutral", "kl_coll_qa"} <= set(fz.files) and cs["collateral"]["tokens"] == 2
     assert cs["collateral"]["suffix_tokens"] > 0 and set(cs["anchor_kl_axes"]) == {"task", "neutral", "collateral"}
     assert (c / "loo_curve.json").exists() and "loo_curve" in cs
+    # review 7: the fit's rules and record; twins read off the twinned harvest's own rows; the affine_norm arm
+    assert cs["fit"]["direction"] == "slope" and -1 <= cs["fit"]["cos_slope_median_dom"] <= 1
+    assert cs["fit"]["adjusted"] == {"groups": True, "nuisance_columns": 1} and "excursion" in cs["fit"]
+    assert cs["twins"]["from_harvest"] == 1.0 and "affine_norm" in cs["arms"]
+    assert io.read_json(c / "loo_curve.json").get("fit", {}).get("curve") in ("crossfit", None)
     assert all("twin" in r and "kl_coll_task" in r for r in rows)  # per_item.jsonl: recompute the twin errors
     a = run(bjob("exp13_analyze/budget_qwen36_pilot.yaml", steer=str(c)), tmp_path / "a")
     s = io.read_json(a / "summary.json")
     assert s["metric"] == "twin" and s["axes"] == ["collateral", "task"] and s["axis_agreement"]["axes"] == s["axes"]
     assert set(s["heldout_axes"]) == {"task"} and s["positive_control"]["role"].startswith("descriptive")
     assert "pooled" in s["sensitivity"] and "full_strength" in s["heldout"]["by_budget"]
+    assert set(s["magnitude"]) == {"by", "summary", "curve_gain_is_magnitude"} and s["fit"] == cs["fit"]  # review 7
     pc_ = s["heldout"]["by_budget"]["anchor"]["comparisons"]["affine_vs_curve"]
     assert pc_.get("verdict") == "unreached" or set(pc_["by_axis"]) == {"collateral", "task"}
     cmp = s["heldout"]["by_budget"]["anchor"]["comparisons"]
@@ -691,8 +699,10 @@ def test_the_budget_harvest_follows_gate_b(tmp_path, fake_models, cue, readout, 
     mass = {"p_forced_mass": 0} if name == "p_forced" else {}  # a share readout records its label mass (review 6)
     assert hs["gate_b"]["readout"] == name and hs["nan_readouts"] == {name: 0, **mass}
     if name == "p_forced":  # review 6: every base transcript in all three framings; the level mean is over framings
-        bases = Counter(items[r["item"]].meta["base"] for r in rows)  # smoke per_level 6 subsamples rows (seeded)
-        assert max(bases.values()) <= 3 < len(rows) and {items[r["item"]].meta["framing"] for r in rows} == {0, 1, 2}
+        bases = Counter(
+            items[r["item"]].meta["base"] for r in rows
+        )  # review 7: x 6 smoke levels (twins, per_level null)
+        assert set(bases.values()) == {18} and {items[r["item"]].meta["framing"] for r in rows} == {0, 1, 2}
         lm = hs["label_mass"]["p_forced_mass"]
         assert lm["n"] == len(rows) and 0 < lm["median"] <= 1 and lm["low_threshold"] == 0.5
         assert "readout_p_forced_mass" in hs["per_level"]["1.0"]

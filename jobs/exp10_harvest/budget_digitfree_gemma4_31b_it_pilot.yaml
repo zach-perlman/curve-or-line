@@ -25,6 +25,7 @@ decision_rule: >-
   leakage check passed. exp11's digit run (params.number_control) reads it at its own candidate layers and reports
   number_token_control: the verdict per layer for the digit and the digit-free forms, and curve_only_with_digits.
 controls:
+  - "review 7: the main budget harvest is now twinned (200 bases at k = 1..4, each rendered at every r), so this guard no longer shares its base transcripts; it keeps the pre-review-7 (N, k) grid (the turn count needs k to vary; set forms have no twin). OPEN for Zach: twin the word form too?"
   - "rows follow Gate B (review 4; params.readout_from, by_readout mirroring the main harvest's rows) under the stated cue pinned here, so the guard reads the main harvest's row kind and position (decision, optional check, competing check or forced question). Gate B on the live cue - digit-free forms exist only under the stated cue, so exp11 reports the number-token guard n/a (live cue); Gate B none - the decision rows below"
   - neutral prompts (tasks/neutral.py, 100 prompts x 16 positions) read at every layer as the whitener reference, and
     at their last token as the ACE "off" class; never analysed as task rows
@@ -95,7 +96,7 @@ params:
   per_level: null  # 240 rows per r (160 word over N 9..12, 80 set over N 10 and 12), the same N mix at every r; p_forced x3 framings
   layers: all
   readouts: [p_call]
-  split: {every: 3, offset: 1, extrap: max, descriptive: [0], dev_frac: 0.3, dev_by: item}  # train 1, 3, 4, 6, 7; held out 2, 5; extrap 8; r = 0 descriptive
+  split: {every: 3, offset: 1, extrap: max, descriptive: [0], dev_frac: 0.3, dev_by: meta.base}  # train 1, 3, 4, 6, 7; held out 2, 5; extrap 8; r = 0 descriptive
   cluster: meta.base  # base transcript (every cue / readout rendering of one chain or KB trail)
   strata: template  # 8 templates (5 chain + 3 multi-hop) held fixed in the bootstrap
   neutral_positions: 16

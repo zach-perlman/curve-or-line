@@ -52,12 +52,16 @@ def discoveries(geo: dict[int, dict[str, Any]], key: str, q: float) -> dict[str,
 
 
 def at_layers(pattern: str, layers: list[int], p: dict, seed: int, cluster_by: str) -> tuple[str, dict[int, dict]]:
-    """geometry.analyse (full nulls) of another harvest at `layers`: (its run dir, results per layer)."""
+    """geometry.analyse (full nulls) of another harvest at `layers`: (its run dir, results per layer). A nuisance
+    covariate the guard lacks on some row (review 7: calls made k is the turn-counter guard's own level) is left out
+    of its analysis."""
     d = pipeline.resolve_run(pattern, smoke=bool(p.get("smoke")))
     h = pipeline.load_harvest(d, layers=layers).dial()
     items = {it.id: it for it in read_items(d / "items.jsonl")}
     cl = prompts.cluster_ids(items, h.rows, cluster_by)
-    geo, _ = pipeline.sweep(h, layers, p, seed, clusters=cl, n_null=p["n_null"], n_boot=p["n_boot_geometry"])
+    nz = [k for k in p["nuisance"] or [] if np.isfinite(h.cov(k)).all()]
+    pg = {**p, "nuisance": nz or None}
+    geo, _ = pipeline.sweep(h, layers, pg, seed, clusters=cl, n_null=p["n_null"], n_boot=p["n_boot_geometry"])
     return str(d), geo
 
 

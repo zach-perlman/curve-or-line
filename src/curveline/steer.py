@@ -12,11 +12,19 @@ affine's edit along a seeded random unit direction v: the same reference and ste
 shift edit (pipeline's full-space oracle_shift). target() also serves line_point (the calibrated line as a point),
 used by validate_geometry. Edit functions take fp32 hidden states [n, d] as a numpy array or a torch tensor and
 return the same type (hooks.Edit.fn); torch is imported lazily.
+
+Review 7 (method): u is the least-squares slope of the centroids on the level value (DIRECTIONS; the median-split
+difference of means is the reported secondary); centroids can be fixed-effects adjusted (adjusted_centroids: base or
+stratum means removed, nuisance covariates regressed out); the curve's knots are cross-fitted over two cluster halves
+(CURVE_FITS: a basis chosen on one half, coordinates from the other); its off-line PCs can be chosen in the
+spike-whitened space (pc_space, the `whitener` argument; edits stay raw); norm_fn is the norm-matched line
+(affine_norm: affine, then each row's norm scaled toward the target level's).
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+import math
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -24,19 +32,28 @@ import numpy as np
 from numpy.typing import ArrayLike
 from scipy.interpolate import CubicSpline, PchipInterpolator
 
+from curveline import geometry
+
 __all__ = [
     "ARMS",
+    "CURVE_FITS",
+    "DIRECTIONS",
     "POINTS",
     "SPAN_ARMS",
     "Fit",
+    "Unidentified",
     "add_fn",
+    "adjusted_centroids",
     "affine_coord",
     "arm_fn",
     "compose",
     "fit",
     "geometric_error",
+    "knots_of",
     "leakage_check",
     "matched_fn",
+    "norm_at",
+    "norm_fn",
     "offline_basis",
     "project_fn",
     "random_direction",
@@ -53,6 +70,16 @@ ARMS = ("random", "affine", "curve", "chord", "snap")
 # target points (target); the random point is validate_geometry's null, the random ARM is a projection (arm_fn)
 POINTS = ("line_point", "curve", "chord", "snap_lo", "snap_hi", "random")
 SPAN_ARMS = ("curve", "chord", "snap_lo", "snap_hi")  # projection form on the centroids' PCA span (span_fn)
+# review 7: the line direction u. "slope" (primary): the least-squares slope of the centroids on the level value,
+# u ∝ sum_l w_l (l - lbar_w)(mu_l - mubar_w), w_l = rows per level (the row-level least-squares slope of the
+# activations on the level; equal weights when the levels are balanced, as twins are), so every level enters and far
+# ones weigh more. "median_dom": the pre-review-7 rule, the mean of the centroids above the median level minus those
+# below (a middle level never enters, near and far levels count the same)
+DIRECTIONS = ("slope", "median_dom")
+# review 7: the curve's knots. "crossfit": the off-line basis chosen on one cluster half, centroid coordinates from the
+# other (both ways, averaged, read on the full-data basis); "insample": the pre-review-7 knots, the full-data centroids'
+# own coordinates in the basis chosen on them (inflated by the noise that basis was chosen to capture)
+CURVE_FITS = ("crossfit", "insample")
 
 Edit = Callable[[Any], Any]  # [n, d] numpy array or torch tensor -> same type and shape
 
@@ -62,13 +89,172 @@ class Fit:
     """Everything the arms need, fitted on training items at one layer."""
 
     levels: np.ndarray  # (L,) sorted training levels
-    centroids: np.ndarray  # (L, d) training-level centroids
-    direction: np.ndarray  # (d,) unit difference-of-means direction (upper minus lower half of the levels)
+    centroids: np.ndarray  # (L, d) training-level centroids (fixed-effects adjusted when fit had groups / nuisance)
+    direction: np.ndarray  # (d,) unit line direction u (DIRECTIONS; review 7: the level slope by default)
     pca: np.ndarray  # (k, d) orthonormal span of the curve arm: row 0 = direction, rows 1.. = off-line centroid PCs
     mean: np.ndarray  # (d,) mean of the training centroids: line origin, PCA centre, necessity mean
     steps: dict[float, float]  # level -> (centroid - mean)·direction (calibrated line)
     ref: np.ndarray  # (d,) ACE-style reference point; the affine arm uses only ref·direction
     act_pcs: np.ndarray = field(default_factory=lambda: np.empty((0, 0)))  # (m, d) top PCs of the training rows
+    # (L, k - 1) the curve's knots: each training level's coordinates on pca[1:] (review 7: cross-fitted by default);
+    # None: the in-sample coordinates (centroids - mean) @ pca[1:].T
+    knots: np.ndarray | None = None
+    norms: dict[float, float] = field(default_factory=dict)  # level -> mean row norm of its training rows (norm_fn)
+    norm_mean: float = math.nan  # mean row norm over every training row (norm_fn's source norm when unknown)
+    info: dict[str, Any] = field(default_factory=dict)  # how it was fitted (fit's docstring), for the run's summary
+
+
+class Unidentified(ValueError):
+    """adjusted_centroids: the fixed effects leave some level contrast without within-group variation."""
+
+
+def _onehot(idx: np.ndarray, k: int) -> np.ndarray:
+    out = np.zeros((len(idx), k))
+    out[np.arange(len(idx)), idx] = 1.0
+    return out
+
+
+def adjusted_centroids(
+    acts: ArrayLike,
+    levels: ArrayLike,
+    groups: Sequence[Any] | np.ndarray | None = None,
+    nuisance: ArrayLike | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(levels (L,), centroids (L, d), rows per level (L,)). Without groups and nuisance: the plain level means.
+
+    Review 7: with `groups` (n,) (a twin's base transcript, a stratum; None entries share one pooled group) and / or
+    `nuisance` (n, p) covariates (a centred cubic spline basis each, geometry._nuisance_basis), the level effects m of
+    X ~ level + group + spline(nuisance) by least squares, everything demeaned within groups first (base / stratum
+    fixed effects: what a row's group adds is removed, so transcript content cancels between the levels of one base,
+    and a covariate constant within a group, as calls made k is within a twinned base, drops out). A tiny ridge keeps
+    the solve well-posed (a group seen at one level adds nothing; collinear nuisance columns). Location: centroid_l =
+    m_l + mean_i(x_i - spline_i - m_(l_i)), the level-l centroid of a row with the average group effect; for balanced
+    twins (every base once at every level) the plain level means exactly. Raises Unidentified when no chain of
+    groups spanning two levels connects every level (the within-group level design has rank < L - 1)."""
+    X = np.asarray(acts, float)
+    lv, li = np.unique(np.asarray(levels, float), return_inverse=True)
+    li = li.ravel()
+    L, counts = len(lv), np.bincount(li, minlength=len(lv))
+    if groups is None and nuisance is None:
+        return lv, np.stack([X[li == i].mean(0) for i in range(L)]), counts
+    g = np.zeros(len(X), int)
+    if groups is not None:
+        _, g = np.unique(np.array(["\x00pooled" if x is None else str(x) for x in groups]), return_inverse=True)
+        g = g.ravel()
+    B = np.zeros((len(X), 0))
+    if nuisance is not None:
+        Z = np.asarray(nuisance, float).reshape(len(X), -1)
+        if not np.isfinite(Z).all():
+            raise ValueError("the fit's nuisance covariates are missing (nan) on some rows")
+        B = geometry._nuisance_basis(Z)
+    n_g = np.bincount(g).astype(float)
+
+    def within(A: np.ndarray) -> np.ndarray:
+        s = np.zeros((len(n_g), A.shape[1]))
+        np.add.at(s, g, A)
+        return A - (s / n_g[:, None])[g]
+
+    Dw = within(np.hstack([_onehot(li, L), B]))
+    if np.linalg.matrix_rank(Dw[:, :L]) < L - 1:  # e.g. every group seen at one level only (tiny or smoke data)
+        raise Unidentified("the fixed-effects groups leave a level contrast unidentified (no group spans it)")
+    G = Dw.T @ Dw
+    G[np.diag_indices_from(G)] += 1e-9 * max(float(np.trace(G)), 1.0) / len(G) + 1e-12
+    beta = np.linalg.solve(G, Dw.T @ within(X))
+    m = beta[:L] - beta[:L].mean(0)
+    resid = X - B @ beta[L:] - m[li]
+    return lv, m + resid.mean(0), counts
+
+
+def _directions(lv: np.ndarray, M: np.ndarray, w: np.ndarray) -> dict[str, np.ndarray]:
+    """Both line directions (DIRECTIONS), unit, oriented toward higher levels. slope: sum_l w_l (l - lbar_w)(mu_l -
+    mubar_w) (for two levels exactly the difference of means); median_dom: upper minus lower half by the median."""
+    lbar = float((w * lv).sum() / w.sum())
+    mbar = (w[:, None] * M).sum(0) / w.sum()
+    med = float(np.median(lv))
+    out = {}
+    for name, v in (("slope", ((w * (lv - lbar))[:, None] * (M - mbar)).sum(0)),
+                    ("median_dom", M[lv > med].mean(0) - M[lv < med].mean(0))):  # fmt: skip
+        norm = float(np.linalg.norm(v))
+        if norm == 0:
+            raise ValueError(f"the level centroids give no {name} direction (equal centroids)")
+        out[name] = v / norm
+    return out
+
+
+def _offline_dirs(M: np.ndarray, u: np.ndarray, k: int, whitener: Any = None) -> np.ndarray:
+    """Up to k off-line PCs (rows) of the centred centroids M with u projected out, as raw-space directions (not yet
+    orthonormalised against u: _span_with does that). With `whitener` (geometry.Whitener; review 7, pc_space
+    spike_whitened) the PCs are chosen in the spike-whitened space (u whitened too) and mapped back by the inverse
+    whitener to the raw displacements they stand for. Absolute rank cutoff (review 5): exactly collinear centroids
+    leave only rounding noise off u, which a cutoff relative to the first singular value let into the span."""
+    A = M - M.mean(0)
+    uu = u
+    if whitener is not None:
+        A = geometry.apply_whitener(A, whitener)
+        uu = geometry.apply_whitener(u[None], whitener)[0]
+        uu = uu / np.linalg.norm(uu)
+    off = A - np.outer(A @ uu, uu)
+    _, s, Vt = np.linalg.svd(off, full_matrices=False)
+    rank = int(np.sum(s > 1e-8 * float(np.linalg.norm(A))))
+    V = Vt[: max(0, min(k, rank))]
+    if whitener is not None and len(V):
+        V = geometry.apply_whitener(V, geometry.Whitener(V=whitener.V, f=1.0 / whitener.f))
+    return V
+
+
+def _rms(K: np.ndarray) -> float:
+    """RMS over levels of the norm of a level's off-line coordinates: the curve's off-line excursion."""
+    return float(np.sqrt(np.mean((K**2).sum(1)))) if K.size else 0.0
+
+
+def _crossfit_knots(
+    X: np.ndarray,
+    q: np.ndarray,
+    u: np.ndarray,
+    P: np.ndarray,
+    *,
+    clusters: np.ndarray,
+    groups: np.ndarray | None,
+    nuisance: np.ndarray | None,
+    whitener: Any,
+    half_k: str,
+    seed: int,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Cross-fitted knots (L, len(P)) on the full-data off-line basis P (review 7) and a record of how they were made.
+
+    The rows split into two halves by cluster (geometry._draw_halves: clusters nested in levels split within each
+    level, clusters spanning levels, as twinned bases do, split as wholes; every level in both halves). Each half
+    chooses its own off-line basis Q (orthonormal, ⊥ u; its number of PCs by the noise rule on that half,
+    geometry.offline_rank with its clusters, clipped to 1..len(P), when half_k is "noise", else len(P)), and the OTHER
+    half's centred centroids are projected on it: knots = the mean of (M_B - mean_B) Q_A^T Q_A and (M_A - mean_A)
+    Q_B^T Q_B, read on P. Noise in a half's centroids is independent of the basis it is projected on, so it adds
+    variance but no excursion, whereas in-sample coordinates keep the noise the basis was chosen to capture.
+    Projectors make the halves' signs, order and number of PCs irrelevant (sign alignment is the special case of
+    matching bases)."""
+    design = geometry._design(q, clusters)
+    h = geometry._draw_halves(design, np.ones(design.J), np.random.default_rng(seed))[design.ii]
+    rec: dict[str, Any] = {"half_k": "noise rule per half, 1..len(P)" if half_k == "noise" else "len(P)"}
+    parts = []
+    for side, name in ((1, "A"), (-1, "B")):
+        m = h == side
+        _, Mh, _ = adjusted_centroids(X[m], q[m], None if groups is None else groups[m],
+                                      None if nuisance is None else nuisance[m])  # fmt: skip
+        k, n_above = len(P), None
+        if half_k == "noise":
+            Xr, ur = X[m], u
+            if whitener is not None:
+                Xr, ur = geometry.apply_whitener(Xr, whitener), geometry.apply_whitener(u[None], whitener)[0]
+            try:
+                n_above = int(geometry.offline_rank(Xr, q[m], clusters[m], ur, seed=seed)["n_above"])
+                k = max(1, min(n_above, len(P)))
+            except ValueError as e:  # too few clusters per level in the half for split-half noise: len(P) PCs
+                rec.setdefault("notes", []).append(f"half {name}: the noise rule failed ({e}); {len(P)} PCs")
+        Q = _span_with(u, _offline_dirs(Mh, u, k, whitener))[1:]
+        parts.append((Mh - Mh.mean(0), Q, k, n_above, int(np.unique(clusters[m]).size)))
+    (Ma, Qa, ka, na, ca), (Mb, Qb, kb, nb, cb) = parts
+    K = 0.5 * ((Mb @ Qa.T) @ Qa + (Ma @ Qb.T) @ Qb)
+    rec.update(k_halves=[ka, kb], n_above_halves=[na, nb], clusters_halves=[ca, cb])
+    return K @ P.T, rec
 
 
 def fit(
@@ -79,42 +265,87 @@ def fit(
     ref_mask: ArrayLike | None = None,
     n_act_pcs: int = 50,
     seed: int = 0,
+    direction: str = "slope",
+    curve: str = "crossfit",
+    clusters: ArrayLike | None = None,
+    groups: Sequence[Any] | np.ndarray | None = None,
+    nuisance: ArrayLike | None = None,
+    whitener: Any = None,
+    half_k: str = "noise",
 ) -> Fit:
     """Fit all arms on training rows; rows in ref_mask only set the reference point (default: lowest-level centroid).
+    clusters, groups and nuisance are per row (ref rows included, ignored there).
 
-    direction u = mean of the centroids above the median level minus mean of those below (difference of means, Im &
-    Li); steps s_l = (mu_l - mean)·u, one per training level; pca = the curve's span [u, top k_pca - 1 PCs of the
-    centred centroids with u projected out] (k_pca counts u; fewer rows when the centroids span fewer directions);
-    act_pcs = top n_act_pcs PCs of the training rows (for the random control; seed for the randomized SVD)."""
+    Centroids: adjusted_centroids (plain level means without `groups` / `nuisance`; review 7: base or stratum fixed
+    effects and nuisance covariates removed). direction u (DIRECTIONS; review 7): "slope", the least-squares slope of
+    the centroids on the level value weighted by rows per level, or "median_dom", the old median-split difference of
+    means (Im & Li); info cos_slope_median_dom reports the cosine between the two. steps s_l = (mu_l - mean)·u, one
+    per training level (PCHIP between them, unchanged). pca = the curve's span [u, top k_pca - 1 PCs of the centred
+    centroids with u projected out] (k_pca counts u; fewer rows when the centroids span fewer directions); `whitener`
+    (review 7, pc_space spike_whitened): those PCs chosen in the spike-whitened space, mapped back and orthonormalised
+    against u (edits stay raw). knots (CURVE_FITS; review 7): "crossfit" (_crossfit_knots, halves by `clusters`, else
+    by row; half_k "noise": each half's PCs counted by the noise rule, "fixed": len(pca) - 1) or "insample" (the old
+    coordinates); a split that cannot put every level in both halves falls back to in-sample knots, noted in info.
+    info: the rules used, the cosine of the two directions, the off-line excursion (RMS norm) of the knots and of the
+    in-sample knots, the halves. norms: the mean row norm per training level and overall (norm_fn). act_pcs = top
+    n_act_pcs PCs of the training rows (for the random control; seed for the randomized SVD and the halves)."""
     from sklearn.utils.extmath import randomized_svd
 
+    if direction not in DIRECTIONS:
+        raise ValueError(f"direction must be one of {DIRECTIONS}, got {direction!r}")
+    if curve not in CURVE_FITS:
+        raise ValueError(f"curve must be one of {CURVE_FITS}, got {curve!r}")
     X = np.asarray(acts, float)
     q = np.asarray(levels, float)
     if X.ndim != 2 or q.shape != (len(X),):
         raise ValueError(f"acts must be (n, d) and levels (n,), got {X.shape!r} and {q.shape!r}")
     ref_rows = np.zeros(len(X), bool) if ref_mask is None else np.asarray(ref_mask, bool)
     use = ~ref_rows
-    lv, inv = np.unique(q[use], return_inverse=True)
+    Xu, qu = X[use], q[use]
+    gu = None if groups is None else np.asarray(groups, object)[use]
+    zu = None if nuisance is None else np.asarray(nuisance, float).reshape(len(X), -1)[use]
+    cu = np.arange(len(Xu)) if clusters is None else np.asarray(clusters)[use]
+    adjust_note = None
+    try:
+        lv, M, counts = adjusted_centroids(Xu, qu, gu, zu)
+    except Unidentified as e:  # recorded: plain means, and no adjustment in the halves either
+        adjust_note, gu, zu = f"plain means: {e}", None, None
+        lv, M, counts = adjusted_centroids(Xu, qu)
     if len(lv) < 2:
         raise ValueError(f"need at least 2 training levels, got {len(lv)}")
-    M = np.stack([X[use][inv.ravel() == i].mean(0) for i in range(len(lv))])
     mean = M.mean(0)
-    med = float(np.median(lv))
-    u = M[lv > med].mean(0) - M[lv < med].mean(0)
-    norm = float(np.linalg.norm(u))
-    if norm == 0:
-        raise ValueError("upper and lower level halves have the same mean: no difference-of-means direction")
-    u = u / norm
-    off = (M - mean) - np.outer((M - mean) @ u, u)  # the centroids with the line direction projected out
-    _, s, Vt = np.linalg.svd(off, full_matrices=False)
-    # absolute cutoff: exactly collinear centroids leave only rounding noise off u, which a cutoff relative to s[0]
-    # let into the span (review 5)
-    rank = int(np.sum(s > 1e-8 * float(np.linalg.norm(M - mean))))
-    span = _span_with(u, Vt[: max(0, min(k_pca - 1, rank))])
+    dirs = _directions(lv, M, counts.astype(float))
+    u = dirs[direction]
+    span = _span_with(u, _offline_dirs(M, u, k_pca - 1, whitener))
+    insample = (M - mean) @ span[1:].T
+    knots, cf = insample, None
+    if curve == "crossfit" and len(span) > 1:
+        try:
+            knots, cf = _crossfit_knots(Xu, qu, u, span[1:], clusters=cu, groups=gu, nuisance=zu, whitener=whitener,
+                                        half_k=half_k, seed=seed)  # fmt: skip
+        except ValueError as e:  # a level with < 2 clusters cannot be in both halves
+            cf = {"fallback": f"in-sample knots: {e}"}
     ref = X[ref_rows].mean(0) if ref_rows.any() else M[0]
-    Xc = X[use] - X[use].mean(0)
+    Xc = Xu - Xu.mean(0)
     m = int(min(n_act_pcs, min(Xc.shape) - 1))
     act_pcs = randomized_svd(Xc, m, random_state=seed)[2] if m > 0 else np.empty((0, X.shape[1]))
+    rn = np.linalg.norm(Xu, axis=1)
+    info = {
+        "direction": direction,
+        "direction_weights": "rows per level",
+        "cos_slope_median_dom": float(dirs["slope"] @ dirs["median_dom"]),
+        "curve": curve if cf is None or "fallback" not in cf else "insample (fallback)",
+        "crossfit": cf,
+        "excursion": {"knots": _rms(knots), "insample": _rms(insample)},
+        "pc_space": "raw" if whitener is None else "spike_whitened",
+        "whitened_spikes": 0 if whitener is None else len(whitener.f),
+        "adjusted": {
+            "groups": gu is not None,
+            "nuisance_columns": 0 if zu is None else zu.shape[1],
+            **({"fallback": adjust_note} if adjust_note else {}),
+        },
+        "rows_per_level": {f"{a:g}": int(c) for a, c in zip(lv, counts, strict=True)},
+    }
     return Fit(
         levels=lv,
         centroids=M,
@@ -124,6 +355,10 @@ def fit(
         steps={float(a): float(b) for a, b in zip(lv, (M - mean) @ u, strict=True)},
         ref=ref,
         act_pcs=np.asarray(act_pcs, float),
+        knots=knots,
+        norms={float(a): float(rn[qu == a].mean()) for a in lv},
+        norm_mean=float(rn.mean()),
+        info=info,
     )
 
 
@@ -146,29 +381,37 @@ def _linear_extrapolation(f: Any, lo: float, hi: float, x: float) -> np.ndarray:
     return np.asarray(f(end)) + np.asarray(f.derivative()(end)) * (x - end)
 
 
-def step(fit: Fit, level: float) -> float:
-    """Calibrated step at any level: shape-preserving (monotone) PCHIP through the training steps; beyond the training
-    range, the end secant extended (as chord), not PCHIP's end derivative (review 5: that is 0 for saturating steps and
-    up to 3x the end secant for convex ones). Shared by affine, random and the curve's u-coordinate."""
-    lv = fit.levels
-    s = [fit.steps[float(a)] for a in lv]
-    x = float(level)
+def _pchip(lv: np.ndarray, values: list[float], x: float) -> float:
+    """Shape-preserving (monotone) PCHIP through (lv, values) inside the range; beyond it, the end secant extended (as
+    chord), not PCHIP's end derivative (review 5: that is 0 for saturating values and up to 3x the end secant for
+    convex ones)."""
     if lv[0] <= x <= lv[-1]:
-        return float(PchipInterpolator(lv, s)(x))
+        return float(PchipInterpolator(lv, values)(x))
     j = 0 if x < lv[0] else len(lv) - 1
     k = 1 if j == 0 else j - 1
-    return float(s[j] + (s[j] - s[k]) / (lv[j] - lv[k]) * (x - lv[j]))
+    return float(values[j] + (values[j] - values[k]) / (lv[j] - lv[k]) * (x - lv[j]))
+
+
+def step(fit: Fit, level: float) -> float:
+    """Calibrated step at any level: _pchip through the training steps (beyond the range the end secant). Shared by
+    affine, random and the curve's u-coordinate."""
+    return _pchip(fit.levels, [fit.steps[float(a)] for a in fit.levels], float(level))
+
+
+def knots_of(fit: Fit) -> np.ndarray:
+    """The curve's knots (L, k - 1): fit.knots (review 7: cross-fitted by default), else the in-sample coordinates of
+    the centroids on the off-line basis (a Fit built without knots)."""
+    return fit.knots if fit.knots is not None else (fit.centroids - fit.mean) @ fit.pca[1:].T
 
 
 def _curve(fit: Fit, level: float) -> np.ndarray:
     """Span coordinates (k,) at any level: the line's step on u (coordinate 0: the same PCHIP as affine and line_point)
-    and a natural cubic spline through the training centroids' off-line coordinates (1..)."""
+    and a natural cubic spline through the knots, the training levels' off-line coordinates (1..; knots_of)."""
     lv = fit.levels
-    off = fit.pca[1:]
     c0 = np.array([step(fit, level)])
-    if len(off) == 0:
+    if len(fit.pca) == 1:
         return c0
-    f = CubicSpline(lv, (fit.centroids - fit.mean) @ off.T, bc_type="natural")
+    f = CubicSpline(lv, knots_of(fit), bc_type="natural")
     return np.concatenate([c0, _linear_extrapolation(f, float(lv[0]), float(lv[-1]), float(level))])
 
 
@@ -223,6 +466,40 @@ def affine_coord(fit: Fit, level: float) -> float:
 def ref_step(fit: Fit, level: float) -> float:
     """The calibrated step measured from the reference along u (SPEC's step'): s(level) + (mean - ref)·u."""
     return step(fit, level) + float((fit.mean - fit.ref) @ fit.direction)
+
+
+def norm_at(fit: Fit, level: float | None) -> float:
+    """Review 7, n(level): _pchip through the training levels' mean row norms (beyond the range the end secant); the
+    mean norm of every training row when the level is None (a row whose source level is unknown)."""
+    if level is None:
+        return fit.norm_mean
+    return _pchip(fit.levels, [fit.norms[float(a)] for a in fit.levels], float(level))
+
+
+def norm_fn(fit: Fit, level: float, lam: float, source: float | None = None) -> Edit:
+    """Review 7, the norm-matched line (affine_norm, descriptive): affine's edit toward `level` at lam, then each
+    edited row's norm moved a fraction lam of the way to its target norm ||h|| n(level) / n(source) (norm_at; source
+    None: the population mean norm), h' = h_aff (1 + lam (target / ||h_aff|| - 1)): at lam 1 the row has exactly that
+    norm, at lam 0 it is h. If "curve better" holds but this arm matches the curve, the curve's gain is magnitude."""
+    u = np.asarray(fit.direction, float)
+    coord = affine_coord(fit, level)
+    ratio = norm_at(fit, level) / norm_at(fit, source)
+    cache: dict[Any, Any] = {}
+
+    def fn(h: Any) -> Any:
+        if lam == 0:
+            return h
+        uu = _like(u, h, cache)
+        out = h + lam * (coord - h @ uu)[..., None] * uu
+        if isinstance(h, np.ndarray):
+            n0, n1 = np.linalg.norm(h, axis=-1), np.linalg.norm(out, axis=-1)
+            scale = np.where(n1 > 0, 1 + lam * (ratio * n0 / np.where(n1 > 0, n1, 1.0) - 1), 1.0)
+        else:
+            n0, n1 = h.norm(dim=-1), out.norm(dim=-1)
+            scale = 1 + lam * (ratio * n0 / n1.clamp_min(1e-30) - 1)
+        return out * scale[..., None]
+
+    return fn
 
 
 def arm_fn(fit: Fit, arm: str, level: float, lam: float, rng: int | np.random.Generator | None = None) -> Edit:

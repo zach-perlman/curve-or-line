@@ -46,6 +46,16 @@ the prompting arm's anchor on every axis (summary anchor_kl_axes), and runs the 
 test on the fit rows (loo_curve.json; analysis.loo_curve, descriptive). The pick's sizing and snap choice score dev
 rows by the same headline metric (pipeline.dev_eval scored).
 
+Review 7 (method): every fit follows params direction (default "slope", the least-squares slope of the centroids on
+the level; "median_dom" the old split, its cosine with the slope in summary fit), curve_fit (default "crossfit": the
+curve's knots from one cluster half projected on the other half's basis; "insample"), pc_space ("raw";
+"spike_whitened": the off-line PCs chosen after the neutral-reads spike whitener), fit_fe / fit_nuisance (base or
+stratum fixed effects and nuisance covariates out of the centroids); pipeline.fit_kw. Where bases span levels
+(twinned budgets and lists) the rows steered are whole bases and the fit leaves them out (pipeline.fit_mask_without):
+the pick fits on the other half of the dev bases, the confirm on every training row of a base it does not steer. The
+confirm adds affine_norm (params.affine_norm: affine, then each row's norm scaled toward the target level's; exp13
+reads "curve's gain is magnitude" off it), and a twinned harvest's twins are read off its own rows (twin_values).
+
 Writes self_test.json and, for pick: chosen_layer.json, pick.json, layer_rule.html/.json, summary.json; for confirm /
 explore: frontier.npz (all conditions x rows), per_item.jsonl, neutral_kl.jsonl, table.json, patching.json,
 loo_curve.json, examples.jsonl + examples.html (fixed-seed rows, chosen before any result), summary.json, then
@@ -249,7 +259,7 @@ def run_confirm(
     pipeline.save_eval(run_dir / "frontier.npz", res)
     io.write_json(run_dir / "table.json", out["table"])
     io.write_json(run_dir / "patching.json", out["patching"])
-    loo = loo_curve(ctx, h, layer, out["fit"])
+    loo = loo_curve(ctx, h, layer, out["fit"], out["fit_mask"])
     io.write_json(run_dir / "loo_curve.json", loo)
     tw = {float(t): k for k, t in enumerate(res.get("twin_target", []))}  # review 6: each row's twin per target
     io.write_jsonl(
@@ -365,7 +375,7 @@ def run_confirm(
         "finite_readouts": finite_readouts(res),
         "patching": out["patching"],
         "discreteness": {"status": "pending"},
-        "fit": {"levels": out["fit"].levels, "k_pca": len(out["fit"].pca)},
+        "fit": pipeline.fit_summary(out["fit"]),  # review 7: direction rule and cosine, knots, excursions, halves
         "leakage_check": {"passed": True},
     }
     io.write_json(run_dir / "summary.json", summary)  # before discreteness: its failure cannot lose the run
@@ -386,15 +396,18 @@ def run_confirm(
         export_numbers(run_dir, NUMBER_FILES)
 
 
-def loo_curve(ctx: pipeline.Ctx, h: pipeline.Harvest, layer: int, fit: Any) -> dict:
-    """Review 6: analysis.loo_curve on the confirm's fit rows (training levels, params.fit_on) at the frozen layer and
-    span dimension, clusters as the bootstrap's (params.cluster); a failure is recorded, never fatal."""
-    p, s = ctx.p, h.split
-    mask = s["train"] & (s["dev"] if p["fit_on"] == "dev" else np.ones(len(h.rows), bool))
+def loo_curve(ctx: pipeline.Ctx, h: pipeline.Harvest, layer: int, fit: Any, mask: np.ndarray) -> dict:
+    """Review 6: analysis.loo_curve on the confirm's fit rows (`mask`: training levels, params.fit_on, review 7:
+    without the evaluated bases) at the frozen layer and span dimension, clusters as the bootstrap's
+    (params.cluster), the fit's rules (review 7: direction, knots, PC space; pipeline.fit_kw); a failure is recorded,
+    never fatal."""
+    p = ctx.p
     try:
-        cl = pipeline.units(ctx, [h.rows[i] for i in np.flatnonzero(mask)])["cluster"]
+        rows = [h.rows[i] for i in np.flatnonzero(mask)]
+        cl = pipeline.units(ctx, rows)["cluster"]
+        kw = pipeline.fit_kw(ctx, rows, layer, h)
         return analysis.loo_curve(h.acts[layer][mask], h.levels[mask], cl, k_pca=len(fit.pca),
-                                  n_boot=min(int(p["n_boot"]), 200), seed=ctx.seed)  # fmt: skip
+                                  n_boot=min(int(p["n_boot"]), 200), seed=ctx.seed, fit_kw=kw)  # fmt: skip
     except Exception as e:  # descriptive: never lose the steering results over it
         get_logger("exp12_steer").warning(f"loo_curve failed: {type(e).__name__}: {e}")
         return {"error": f"{type(e).__name__}: {e}"}

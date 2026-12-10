@@ -133,3 +133,19 @@ def test_generate_ids_match_the_decoded_text():
     ids = generate.generate_ids(model, TOK, [r.ids for r in rows], max_new_tokens=4, end=[])
     text = generate.generate(model, TOK, [r.ids for r in rows], max_new_tokens=4)
     assert [TOK.decode(x[0], skip_special_tokens=True) for x in ids] == [t[0] for t in text]
+
+
+def test_massive_activations_flag_a_dimension_hundreds_of_times_the_median():
+    """Review 7 (e): a dimension with |value| ~500x the median at the read token is the top dimension and flags
+    "massive"; the reference rows carry the same spike, which spike_whitener counts. A plain layer flags nothing."""
+    rng = np.random.default_rng(0)
+    plain = rng.normal(size=(200, 64))
+    spiky = plain.copy()
+    spiky[:, 7] = 400 + 5 * rng.normal(size=200)  # a massive activation: large mean and large spread
+    ref = rng.normal(size=(1000, 64))
+    ref[:, 7] *= 50
+    out = day1_checks.massive_activations({3: spiky, 5: plain}, {3: ref, 5: rng.normal(size=(1000, 64))})
+    assert out["3"]["top_dims"][0] == 7 and out["3"]["ratio"][0] > 100 and out["3"]["massive"]
+    assert out["3"]["n_spikes"] >= 1 and out["3"]["spike_dims"][0] == 7 and len(out["3"]["top_dims"]) == 10
+    assert not out["5"]["massive"] and out["5"]["n_spikes"] == 0 and out["5"]["ratio"][0] < 5
+    assert "n_spikes" not in day1_checks.massive_activations({3: spiky})["3"]

@@ -164,11 +164,18 @@ class Fit:                     # everything the arms need, fitted on training it
     ref: np.ndarray            # ACE-style reference point (e.g. mean of the "off" class); affine uses ref·direction
     # pca = the curve's span: row 0 is u itself, then the top k-1 PCs of the centroids with u projected out, so the
     # curve's span contains the line's direction (curve ⊇ line) and the two differ only off u
-def fit(acts: np.ndarray, levels: np.ndarray, *, k_pca: int, ref_mask=None) -> Fit
+def fit(acts: np.ndarray, levels: np.ndarray, *, k_pca: int, ref_mask=None, direction="slope", curve="crossfit",
+        clusters=None, groups=None, nuisance=None, whitener=None) -> Fit
     # k_pca: frozen by the pick (pipeline.curve_k / span_k on the dev training-level rows): k = 1 + n, n = the number
     # of off-line PCs kept, clipped to 1..k_max - 1. geometry.offline_rank keeps an off-line PC (an eigenvalue of the
     # centred level centroids with u projected out; at most L - 2 of them) when its eigenvalue exceeds the 95th
     # percentile, over 50 split-half noise draws, of the LARGEST split-half noise eigenvalue (u projected out too)
+    # review 7: direction "slope" = u ∝ sum_l w_l (l - lbar)(mu_l - mubar), w_l = rows per level ("median_dom": the
+    # old split; their cosine in Fit.info); centroids adjusted_centroids (groups: base / stratum fixed effects;
+    # nuisance: covariates regressed out); curve "crossfit" = knots from one cluster half projected on the other
+    # half's basis (each half's PC count by the noise rule), averaged, read on the full-data basis ("insample": the
+    # old knots); whitener = off-line PCs chosen in the spike-whitened space, edits raw (pipeline params direction,
+    # curve_fit, fit_fe, fit_nuisance, pc_space; fit_kw)
 def target(fit: Fit, point: str, level: float, rng=None) -> np.ndarray   # target points (POINTS)
     # curve: mean + span coordinates [step(level), natural spline of the off-line coordinates] @ pca (the u
     #   coordinate uses the same PCHIP step as affine, so curve and affine agree on u at every level; beyond the
@@ -186,7 +193,9 @@ def arm_fn(fit, arm, level, lam, rng=None) -> Callable    # every arm as a lambd
 # form), oracle_shift (the full-space centroid shift h + lam (mu_target - mu_row level), add_fn: what any edit at
 # this layer and position can do), curve_shuffled (the curve of a fit on shuffled labels, its own span, a negative
 # control), misaimed (review 6: affine aimed at the neighbouring training level, the sensitivity check's mis-aimed
-# line); with params.scope the @scope variants, with params.source the @source variants.
+# line), affine_norm (review 7: affine, then each row's norm scaled toward ||h|| n(target) / n(source), steer.norm_fn;
+# descriptive: "curve's gain is magnitude" when it matches the curve); with params.scope the @scope variants, with
+# params.source the @source variants.
 def replace_fn(target: np.ndarray, lam: float) -> Callable   # h' = (1 - lam) h + lam * target
 def add_fn(direction: np.ndarray, alpha: float) -> Callable  # h' = h + alpha v (oracle_shift, scope / Simplex edits)
 def offline_basis(fit) -> np.ndarray                         # the span minus u (pca[1:]): the patch test's subspace
@@ -365,9 +374,21 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   effect (review 5), 300 rows up to every test row) and
   chooses snap's neighbour, both at the dev anchor (the prompting arm's KL on dev rows, pipeline.dev_anchor; 0.2
   nats without one).
-- Geometry guards (review 4): nuisance removal inside the analysis is on (params.nuisance: budget len_approx, lists
-  e = items so far); lists get the organisation test additive f(K) + g(e) vs one-hot(items left); the Gemma budget
-  geometry gets the digit-free and no-budget controls too.
+- Geometry guards (review 4): nuisance removal inside the analysis is on (params.nuisance: budget len_approx and,
+  review 7, calls made k; lists e = items so far); lists get the organisation test additive f(K) + g(e) vs
+  one-hot(items left); the Gemma budget geometry gets the digit-free and no-budget controls too.
+- Steering fit (review 7, 10 Dec 2026; INTERFACE_NOTES.md "[review 7: method]"): u is the least-squares slope of the
+  training centroids on the level value (rows per level as weights; the median-split difference of means reported
+  as a cosine, params.direction median_dom to switch); the curve's knots are cross-fitted over two halves of the base
+  transcripts (meta.base, else items), the basis from one half and the coordinates from the other, averaged
+  (params.curve_fit insample keeps the old knots); centroids after base fixed effects (twinned budgets and lists) or
+  stratum fixed effects (confidence: source; refusal: source and category), with calls made k (budget) and items so
+  far e (lists) regressed out where rows are not twinned; the off-line PCs may be chosen in the spike-whitened space
+  (params.pc_space, switched on if day 1 finds massive activations at the read token). Twins for fitting: the budget
+  and lists harvests render each base transcript (budget: built at r = 8, k = 1..4) or instructed list prefix at
+  every level with only the budget or the list length rewritten (params.twin_levels); dev / test split by base,
+  evaluation rows are whole bases and the fit never contains an evaluated base. affine_norm (the norm-matched line)
+  runs beside the arms; affine_norm vs curve is reported beside a curve verdict, never changing it.
 - Decision (review 3, order and line side review 4; metric, damage axis and gates review 6, 10 Dec 2026,
   INTERFACE_NOTES.md "[review 6: metric]"): a verdict per held-out level, margin X = half the behaviour step from
   that level to its nearest training level, read off the line through its bracketing training levels (pooled: their
@@ -402,7 +423,8 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   of 4 random-orthogonal directions with their spread reported, and its minima must beat a shifted-knot null, knots
   displaced by half a level, by >= 0.5 of the knots). First-token proxies (p_refuse, p_abstain) are
   checked against sampled completions (params.sampled, A7): uncalibrated, the sampled rate decides (at sampled-unit
-  margins frozen by the pick on dev rows); [review 6: stats] 8 replies per row of the target's own window (refusal 256
+  margins frozen by the pick on dev rows; review 7: under the headline metric, the population bias for confidence
+  and refusal); [review 6: stats] 8 replies per row of the target's own window (refusal 256
   tokens, confidence 32; the guard reads 64 everywhere), calibrated iff for affine and curve the sampled rates'
   reliability is >= 0.2, r / sqrt(reliability) >= 0.7 and |bias| <= the pooled margin; with
   params.sampled set but no usable sampled check (missing or failed), the primary verdicts read "undetermined:

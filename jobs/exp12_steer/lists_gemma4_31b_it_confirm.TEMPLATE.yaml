@@ -36,7 +36,11 @@ layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
   affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported; frozen from steer_lists_gemma4_31b_it_pick's chosen_layer.json
 pilot_history: []
-deviations: []
+deviations:
+  - date: 2026-12-10
+    note: "Review 6 (metric): defaults changed without a spec edit: the headline metric (params.metric null: twin for lists), the misaimed arm (params.misaimed true, the in-rung sensitivity check) and collateral KL over teacher-forced replies on task, neutral and QA rows (params.collateral)."
+  - date: 2026-12-10
+    note: "Review 7 (method): defaults changed without a spec edit: the fit's level-slope direction (params.direction slope; the median split reported as a cosine), cross-fitted curve knots (curve_fit crossfit), base fixed effects on the twinned instructed lists and items so far e regressed out of the un-twinned exhaustion lists (fit_fe / fit_nuisance task); the test rows steered are whole lists (meta.base), never in the fit; the affine_norm arm (params.affine_norm true, descriptive)."
 params:
   stage: confirm
   pick: results/exp12_steer/*_steer_lists_gemma4_31b_it_pick
