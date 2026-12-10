@@ -22,7 +22,7 @@ Each session below lists its jobs as `make run JOB=...` lines: that is what the 
 | --- | --- | --- | --- |
 | W0 | dry run on a cheap CUDA-13 GPU (`make dryrun`) | | read the core code (hooks, cache, steer, readouts, tasks/budget); push the pins |
 | W1 day 1 | 1. `make day1` (day1.yaml) | **B** | sanity per model; Gate B on both models picks the budget readout and the lead model; the day-1 quick jobs |
-| W1 days 2-5 | explore week (`make run` explore specs); 2. week1.yaml + the lead's budget_pilot | **A**, **C** | Gate A on months; the budget pick; write and commit the budget confirm spec (design frozen); quick take |
+| W1 days 2-5 | explore week (`make run` explore specs); 2. week1.yaml + the lead's budget_pilot | A (descriptive), **C** | Gate A on months (descriptive); the budget pick; write and commit the budget confirm spec (design frozen); quick take |
 | W2 | 3. the lead's budget_confirm | | the budget result (exp13); draft post 1 |
 | W3 | 4. lists.yaml, then lists_confirm.yaml | | post 1 out; the lists result |
 | W4 | 5. rung2.yaml, then rung2_confirm.yaml | | hand labels; confidence and refusal results |
@@ -61,15 +61,16 @@ Gates, as the plan doc states them:
   Qwen3.6-27B leads: `budget_pilot_qwen36` and `budget_confirm_qwen36` in W1 / W2, the `gemma4_31b_it` ones in W5.
   Gemma-4-31B-it leads: swap the two names (commands below). Lists, confidence and refusal stay with Qwen3.6-27B as
   the lead either way. Day 1 checks the cache on both models, so either chain can start in week 1.
-- **Gate A (week 1): exp01 months on Qwen3.6-27B** gates: months called curved (not a line plus an end hinge), the
-  patch test beyond random, both planted lines not curved, the planted arc curved (`summary.json` `gate_A`). Gate A
-  stays months on Qwen3.6-27B. The Gemma-2-9B run (Simplex's line position and the Simplex check) is not a Gate A
-  gate, but since review 5 its line position is a gate INPUT for the countdown rungs: budget and lists exp13
-  (`params.positive_control {source: linepos}`) let a line-side verdict stand only if line position reads "curve
-  better" at the rung's own primary budget and its planted arc is curved (confidence and refusal keep months). The
-  lanes preflight refuses a plan whose exp13 positive-control run has neither finished nor is in the plan.
-  Qwen3-8B-Base is a report. If Gate A fails, no "line enough" can stand anywhere: redesign the test before any
-  confirm.
+- **Gate A (week 1): exp01 months on Qwen3.6-27B. DESCRIPTIVE since review 6 (10 Dec 2026): it no longer gates
+  anything.** It still reports months called curved (not a line plus an end hinge), the patch test beyond random,
+  both planted lines not curved and the planted arc curved (`summary.json` `gate_A`). The Gemma-2-9B run (Simplex's
+  line position and the Simplex check) is the countdown rungs' positive control (budget and lists exp13
+  `params.positive_control {source: linepos}`; confidence and refusal use months): exp13 re-reads it at the rung's
+  own primary budget and reports it with role "descriptive (review 6: never gating)"; the in-rung sensitivity check
+  ("metric blind", SPEC "Decision") gates instead, and `params.positive_control.gate: true` would restore the review-5
+  rule. The lanes preflight still refuses a plan whose exp13 positive-control run has neither finished nor is in the
+  plan (it is still reported). Qwen3-8B-Base is a report. (Until review 6 a failed Gate A blocked every "line
+  enough", and line position was a gate input for the countdown rungs.)
 - **Gate C (end of week 1): confirm specs committed, design frozen.** Copy the lead's budget confirm TEMPLATE, set
   `params.layer` from the pick's `chosen_layer.json` (n_eval, margins, k and snap are read from it), fill
   `pilot_history`, commit. Every later confirm spec (lists, confidence, refusal, the replica's) is written the same
@@ -192,21 +193,21 @@ Read, in order:
    times slower: see the cost note).
 3. Gate B (above): the two exp03 runs; which model leads budgets; whether a model's budget steering stops ("none").
 4. The quick jobs: e2 (R^2 by layer at the decision token vs the question, the centroid PCA, kappa with its nulls),
-   e3 (months: does the curve arm beat the affine arm at small KL?), e4 (does anything steer P(call) toward r = 1 and
-   4 before the KL gets large?), e5 (items per middle bin for confidence and refusal). Write the exploration memo.
+   e3 (months: does the curve arm beat the affine arm at small KL?), e4 (does anything steer P(call) toward r = 2 and
+   5 before the KL gets large?), e5 (items per middle bin for confidence and refusal). Write the exploration memo.
 
 ## Explore week and session 2 (W1 days 2-5): week1.yaml + the lead's budget pilot
 Further explore specs (`explore: true`, any tree, `runs/explore/`) as the memo asks: `make run JOB=jobs/explore/...`
-(budget them at ~4 GPU-h; see the time table). Then Gate A and the lead's budget pilot, merged into one session:
+(budget them at ~4 GPU-h; see the time table). Then Gate A (descriptive) and the lead's budget pilot, merged into one session:
 ```bash
 make lanes PLAN="configs/plans/week1.yaml configs/plans/budget_pilot_qwen36.yaml"          # Qwen3.6-27B leads
 make lanes PLAN="configs/plans/week1.yaml configs/plans/budget_pilot_gemma4_31b_it.yaml"   # Gemma-4-31B-it leads
 ```
 week1.yaml runs:
 ```bash
-make run JOB=jobs/exp01_known_curves/qwen36.yaml           # Gate A (big lane, fills the pilot's gaps)
+make run JOB=jobs/exp01_known_curves/qwen36.yaml           # Gate A, descriptive (big lane, fills the pilot's gaps)
 make run JOB=jobs/exp02_examples/budget_qwen36.yaml        # raw budget examples
-make run JOB=jobs/exp01_known_curves/gemma2_9b.yaml        # small lane: line position, budget/lists' positive control
+make run JOB=jobs/exp01_known_curves/gemma2_9b.yaml        # small lane: line position, budget/lists' positive control (descriptive)
 make run JOB=jobs/exp01_known_curves/qwen3_8b_base.yaml    # small lane (report)
 ```
 budget_pilot_qwen36.yaml runs (W1 when Qwen leads, W5 when it is the replica):
@@ -240,9 +241,9 @@ make lanes PLAN=configs/plans/budget_confirm_gemma4_31b_it.yaml    # Gemma-4-31B
 They run (both jobs `when: gate_b`):
 ```bash
 make run JOB=jobs/exp12_steer/budget_qwen36_confirm.yaml          # big lane, 100 GB
-make run JOB=jobs/exp13_analyze/budget_qwen36_pilot.yaml          # cpu lane: the confirm and Gate A's months
+make run JOB=jobs/exp13_analyze/budget_qwen36_pilot.yaml          # cpu lane: the confirm and line position (descriptive)
 make run JOB=jobs/exp12_steer/budget_gemma4_31b_it_confirm.yaml   # big lane, 105 GB
-make run JOB=jobs/exp13_analyze/budget_gemma4_31b_it_pilot.yaml   # cpu lane: the confirm and Gemma's months
+make run JOB=jobs/exp13_analyze/budget_gemma4_31b_it_pilot.yaml   # cpu lane: the confirm and line position (descriptive)
 ```
 Read `gate_note.md` of exp13; copy it into the doc tab and docs/gates/. VERIFIED.md cards after you rerun the
 recompute script and read the examples. The lists pilot can follow in the same rental (`make lanes

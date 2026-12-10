@@ -1,3 +1,4 @@
+# Phase 1 (docs/PIPELINE.md, "Phases").
 # Dry run on a cheap CUDA-13 GPU (make dryrun, step 0 before renting the H200): the lanes runner end to end on the
 # 0.8B, one GPU job (small lane) beside one CPU job (cpu lane, no GPU visible). make dryrun runs it with --smoke.
 session: dryrun

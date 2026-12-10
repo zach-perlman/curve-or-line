@@ -1,3 +1,4 @@
+# Phase 1 (docs/PIPELINE.md, "Phases"); its Gemma block (sanity, cache check, Gate B) runs here: Gate B picks the lead.
 # W1 day 1 on the H200 (docs/RUNBOOK.md, session 1): sanity on every session model, the cache check on both big
 # models, Gate B (exp03, frozen specs) on both, and the day-1 quick jobs (explore e2-e5), side by side, unattended.
 #   make day1                                  setup, then this plan in tmux (it stops when done: read, stop the box)
