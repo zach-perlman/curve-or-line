@@ -75,7 +75,7 @@ def gate_note(
 
 
 def geometry_panel(results: dict[int, dict], layer: int | None, train_levels: Sequence[float]) -> dict[str, Any]:
-    """pages.explorer geometry panel from geometry.analyse results per layer (INTERFACE_NOTES [geom])."""
+    """pages.explorer geometry panel from geometry.analyse results per layer (docs/SPEC.md, geometry)."""
     train = {float(x) for x in train_levels}
     return {
         "layer": layer,

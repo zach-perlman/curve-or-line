@@ -108,11 +108,12 @@ SYNC_FILTER='+ /results/***
 
 # Rules that keep refusal completions on the box: every directory with LOCAL_ONLY.txt, and the completion files of
 # any run dir whose path names refusal (exp08 writes completions.jsonl, *_samples.jsonl, handlabel.csv without the
-# marker). Printed as rsync filter rules, computed on the box at call time.
+# marker), whether a results/<exp>/<run> dir or an explore runs/explore/<exp>/<run> dir one level deeper. Printed as
+# rsync filter rules, computed on the box at call time.
 local_only_rules() {
   on_box "cd $(q "$BOX_DIR") && {
     find results runs log cache -name LOCAL_ONLY.txt -printf 'dir %h\n' 2>/dev/null || true
-    find results runs -mindepth 2 -maxdepth 2 -type d -path '*refusal*' -printf 'refusal %p\n' 2>/dev/null || true
+    find results runs -mindepth 2 -maxdepth 3 -type d -path '*refusal*' -printf 'refusal %p\n' 2>/dev/null || true
   }" | while read -r kind path; do
     [[ "$path" =~ ^(results|runs|log|cache)/[A-Za-z0-9._/+=-]+$ && "$path" != *..* ]] \
       || die "unexpected path from the box: $(q "$path")"

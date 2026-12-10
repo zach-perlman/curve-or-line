@@ -1,7 +1,7 @@
 """Rates, paired cluster bootstrap (clusters within strata), TOST / superiority decisions, multiplicity, and the
 Rogan-Gladen correction of a scorer's rate.
 
-Decision convention (research report, "Statistics that can say 'a line is enough'"): diff = error_line - error_curve
+Decision convention (docs/SPEC.md, "Decision"): diff = error_line - error_curve
 per item on held-out levels, so positive means the curve is better. 'line enough' = the 90% CI lies inside ±SESOI
 (TOST); 'curve better' = the lower 95% bound exceeds SESOI; otherwise 'undetermined' (a reportable outcome).
 Few clusters (< SMALL_G): the percentile bootstrap is too narrow, so a t interval on cluster means (df = G - 1) is

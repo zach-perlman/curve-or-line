@@ -151,6 +151,7 @@ def test_pull_never_copies_local_only_dirs_or_refusal_completions_and_restore_pu
         "results/exp08_refusal_gate/20261206-020000_measure_qwen36/guard_requests.jsonl",
         "results/exp08_refusal_gate/20261206-020000_measure_qwen36/handlabel.csv",
         "results/exp12_steer/20261206-050000_refusal_qwen36_pick/steer_samples.jsonl",
+        "runs/explore/exp08_refusal_gate/20261206-060000_e5_refusal/completions.jsonl",  # explore runs sit one level deeper
     ]
     other = ["log/lanes.lock", "cache/smoke/exp00/x.json", ".env", "data/raw/xstest_prompts.csv"]
     for rel in keep + local + other:
