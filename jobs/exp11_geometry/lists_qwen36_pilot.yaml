@@ -26,7 +26,7 @@ controls:
   - "line-null and linear-score null for kappa, 1000 draws at the candidates; spike whitener on neutral prompts only"
   - "kappa without each end level (line + hinge rival)"
   - "organisation test additive f(K) + g(e) vs one-hot(K - e)"
-  - "nuisance removed inside the analysis (geometry.analyse nuisance = e: a spline fitted jointly with the level means, its estimation error carried into the noise)"
+  - "nuisance removed inside the analysis (geometry.analyse nuisance = e, items so far: a spline fitted jointly with the level means, its estimation error carried into the noise; review 7: constant within a twinned instructed list, so it acts through the exhaustion lists)"
 n:
   n_null_sweep: 700  # review 6: >= 700 null draws, so the sweep's 95th percentile is stable
   n_null: 1000

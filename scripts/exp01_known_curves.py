@@ -57,9 +57,11 @@ DEFAULTS: dict[str, Any] = {
     "min_layer": None,  # candidate layers at or above it only (Gemma-2-9B linepos: r is formed from layer 15 on)
     "simplex": None,  # {level_key, level_range, row_where, per_level, layers, inject_layers, w_star, next_len, ...}
     # review 6: the known curves keep their pre-review-6 steering (no collateral KL, no misaimed arm): their frontier
-    # is the descriptive positive control, read on params.kl_axis with the per-row metric
+    # is the descriptive positive control, read on params.kl_axis with the per-row metric. Review 7: no affine_norm
+    # arm either; their fits follow the review-7 rules (level-slope direction, cross-fitted knots), as the rungs' do
     "collateral": None,
     "misaimed": False,
+    "affine_norm": False,
 }
 # Simplex (Michaud et al., 2 Dec 2026), Gemma-2-9B prose, c 10-150 (review 3, method_papers.md: computed from their
 # committed JSON): corrected kappa, raw kappa, (w, c) cell variance share grouped by r and by c, and the injection.

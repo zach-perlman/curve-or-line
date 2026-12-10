@@ -29,7 +29,7 @@ controls:
   - "number-token control: the digit-free forms (word, set) analysed at these layers"
   - "turn counter (C5): the no-budget harvest (same transcripts, no budget; level = calls made k) at these layers; flag if the same curve appears"
   - "organisation test additive f(N) + g(k) vs one-hot(N - k)"
-  - "nuisance removed inside the analysis (geometry.analyse nuisance = len_approx: a spline fitted jointly with the level means, its estimation error carried into the noise)"
+  - "nuisance removed inside the analysis (geometry.analyse nuisance = len_approx and, review 7, calls made k: a spline fitted jointly with the level means, its estimation error carried into the noise; in the twinned harvest both are constant within a base and independent of r)"
 n:
   n_null_sweep: 700  # review 6: >= 700 null draws, so the sweep's 95th percentile is stable
   n_null: 1000
@@ -54,7 +54,7 @@ params:
   n_candidates: 6
   bh_q: 0.1  # PROPOSED: FDR of the exploratory sweep
   organisation: {"additive": ["N", "k"]}
-  nuisance: ["len_approx"]
+  nuisance: ["len_approx", "k"]  # review 7: calls made k too
   number_control: "results/exp10_harvest/*_harvest_budget_digitfree_gemma4_31b_it_pilot"
   turn_counter: "results/exp10_harvest/*_harvest_budget_nobudget_gemma4_31b_it_pilot"
   readout_from: "results/exp03_budget_gate/*_budget_gate_gemma4_31b_it"  # Gate B: the harvest must have been made under the same choice (checked; runs on 'none')

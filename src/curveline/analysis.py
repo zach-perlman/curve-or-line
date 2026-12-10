@@ -19,7 +19,8 @@ LAMBDA_ARMS = steer.ARMS  # steer.arm_fn families (random runs as random_0..k, s
 # pipeline.extra_arms: oracle (the true centroid's span coordinates), oracle_shift (h - mu(row level) + mu(target), the
 # full space), curve_shuffled (negative control), the edit-scope variants (layers L..L+4 x the last 3 tokens) and the
 # source-token arms (the edit at the token that states the quantity, e.g. the budget digit)
-EXTRA_ARMS = ("oracle", "oracle_shift", "curve_shuffled", "misaimed")  # misaimed: review 6's in-rung check
+# misaimed: review 6's in-rung check; affine_norm: review 7's norm-matched line (descriptive: magnitude)
+EXTRA_ARMS = ("oracle", "oracle_shift", "curve_shuffled", "misaimed", "affine_norm")
 SCOPE_ARMS = ("affine@scope", "curve@scope", "oracle@scope")
 SOURCE_ARMS = ("affine@source", "curve@source")
 ARMS = ("unsteered", "prompting", *LAMBDA_ARMS, *EXTRA_ARMS, *SCOPE_ARMS, *SOURCE_ARMS)
@@ -41,7 +42,10 @@ COMPARISONS = {
     "oracle_vs_curve": ("oracle", "curve"),
     "oracle_shift_vs_oracle": ("oracle_shift", "oracle"),
     "snap_vs_oracle": ("snap", "oracle"),  # A4's literal in-between rule, reported beside analysis.in_between
+    "affine_norm_vs_curve": ("affine_norm", "curve"),  # review 7: does the norm-matched line match the curve?
 }
+# review 7: beside a "curve better" verdict, what the same decision says of affine_norm vs the curve (magnitude())
+MAGNITUDE = {"line enough": "curve's gain is magnitude", "curve better": "the curve beats the norm-matched line"}
 PARTS = {"snap": ("snap_lo", "snap_hi")}  # arms evaluated as parts; analysis keeps the better part per target
 # review 6 (metric): the headline metric per task. "twin": per row |steered value - its twin's unsteered value| (the
 # same transcript with the quantity rewritten to the target: tasks/twins.py); "bias": the population bias |mean
@@ -1000,12 +1004,16 @@ def _budget_entry(
         entry["comparisons"][name] = _gated(m, name, sesoi, between=between, pre=pre[name]["pooled"],
                                             steer_gate=gate, n_boot=n_boot, seed=seed, strict=strict, closes=closes,
                                             sens=sens.get("pooled"))  # fmt: skip
+        if name == "affine_vs_curve" and "affine_norm" in m:
+            entry["comparisons"][name]["magnitude"] = magnitude(m, sesoi, n_boot=n_boot, seed=seed)
         for h in levels:
             sub = {a: _subset_pairs(v, h) for a, v in m.items()}
             mh = margins.get(h, sesoi)
             ch = oracle_closes(sub, BOUND[name], mh, n_boot=n_boot, seed=seed) if checks else None
             c = _gated(sub, name, mh, between=(in_between or {}).get(h), pre=pre[name][h], steer_gate=gate,
                        n_boot=n_boot, seed=seed, strict=strict, closes=ch, sens=sens.get(h))  # fmt: skip
+            if name == "affine_vs_curve" and "affine_norm" in sub:
+                c["magnitude"] = magnitude(sub, mh, n_boot=n_boot, seed=seed)
             entry["per_level"].setdefault(f"{h:g}", {})[name] = c
     if (
         "error_row" in m.get("affine", {})
@@ -1052,8 +1060,9 @@ def shuffled_check(m: dict[str, dict], *, n_boot: int, seed: int) -> dict[str, A
 
 def label_discreteness(a: dict[str, Any], verdict: str | None) -> None:
     """Discreteness (exp12's Spokes-style test on dev rows) beside every curve verdict, never gating: each gated
-    comparison gets "discreteness" and a display "label" ("curve better (discrete-like)"; other verdicts unchanged).
-    `a` is changed in place; its "verdict" fields stay as they are (exp14 and Holm read them)."""
+    comparison gets "discreteness" and a display "label" ("curve better (discrete-like)"; other verdicts unchanged;
+    review 7: "curve better (discrete-like; curve's gain is magnitude)" when magnitude() says so). `a` is changed in
+    place; its "verdict" fields stay as they are (exp14 and Holm read them)."""
     disc = verdict or "discreteness n/a"
     for entry in a["by_budget"].values():
         for block in (entry["comparisons"], *entry.get("per_level", {}).values()):
@@ -1061,7 +1070,24 @@ def label_discreteness(a: dict[str, Any], verdict: str | None) -> None:
                 c = block.get(name)
                 if c is not None:
                     c["discreteness"] = disc
-                    c["label"] = f"{c['verdict']} ({disc})" if c.get("verdict") == "curve better" else c.get("verdict")
+                    mag = (c.get("magnitude") or {}).get("note")
+                    extra = f"; {mag}" if mag == MAGNITUDE["line enough"] else ""
+                    c["label"] = (
+                        f"{c['verdict']} ({disc}{extra})" if c.get("verdict") == "curve better" else c.get("verdict")
+                    )
+
+
+def magnitude(m: dict[str, dict], sesoi: float, *, n_boot: int, seed: int) -> dict[str, Any]:
+    """Review 7, descriptive (never changes a verdict): the headline decision (compare_metric at the same margin)
+    applied to affine_norm vs the curve, read beside a "curve better" verdict of affine vs curve (label_discreteness,
+    exp13 summary magnitude). affine_norm is the line with each row's norm scaled toward the target level's
+    (steer.norm_fn): equivalent to the curve (TOST within the margin): "curve's gain is magnitude"; the curve beats it
+    too: "the curve beats the norm-matched line" (the gain is direction); else "unresolved"; "n/a" without the arm."""
+    if "affine_norm" not in m or "curve" not in m or m["affine_norm"]["unreached"] or m["curve"]["unreached"]:
+        return {"note": "n/a: no affine_norm arm reached at this budget"}
+    c = compare_metric(m["affine_norm"], m["curve"], sesoi, n_boot=n_boot, seed=seed)
+    return {"note": MAGNITUDE.get(c["verdict"], "unresolved"), "affine_norm_vs_curve": c, "sesoi": sesoi,
+            "role": "descriptive (review 7): is the curve's gain over the line the row norm?"}  # fmt: skip
 
 
 def combine_axes(a: dict[str, Any], b: dict[str, Any], names: tuple[str, str] = ("collateral", "task")) -> dict:
