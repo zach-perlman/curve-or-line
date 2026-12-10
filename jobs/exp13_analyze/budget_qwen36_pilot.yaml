@@ -4,43 +4,78 @@ model: qwen3.6-27b
 confirmatory: true
 gpu_gb: 0
 question: >-
-  At each held-out level (2, 5; 8 as extrapolation) of calls left r = N - k (1..8, r = 0 descriptive only; under the cue and readout Gate B recommends) in Qwen3.6-27B, is one direction enough (affine vs curve within that level's margin) or does following the curve win, at matched or within-budget next-token KL on the task rows?
+  At each held-out level (2, 5; 8 as extrapolation, analysed apart) of calls left r = N - k (1..8, r = 0 descriptive only; under the cue and readout Gate B recommends) in Qwen3.6-27B, does one direction set the level (the dial: the line lands the rows of every source level on their own twins within that level's margin, at the matched damage of the prompting arm), and where it does not, why: does following the curve win, is the level switch-like, or is the edit too weak at that damage?
 why_it_matters: >-
-  The rung's headline: a per-level verdict behind pre-checks that rule out vacuous outcomes (an edit too local to move behaviour, no in-between target, no level-specific steering, both arms missing the target).
+  The rung's headline is the dial: whether one residual direction sets calls left to an in-between level it was not fitted on, from every training level it starts at. The line-vs-curve verdicts, behind pre-checks that rule out vacuous outcomes (an edit too local, no in-between target, a blind metric, no level-specific steering, both arms missing the target), are read as the explanation of a miss.
 hypotheses:
+  dial:
+    prediction: "PRIMARY (dial.hits_target, the dial first). At the primary budget on both damage axes, every held-out level reads 'line hits the target': at every source level with >= dial_min_rows rows the 90% CI of the line's mean signed deviation from the rows' own twins lies inside +-margin, the unsteered rows miss, and snap and the misaimed line do not hit."
+    numbers: {per_source_signed_deviation: "90% CI inside +-margin at every source level"}
+    prior: null  # PROPOSED: Zach's prior for the dial
+  calls_left:
+    prediction: "Budget only (dial.by_family.calls_left, descriptive): the k-family's rows also hit their k-cut siblings (N kept, the transcript cut), not only their rewrite twins; 'sets the stated number, not calls left' otherwise, and the write-up then says the direction may set the stated number."
+    numbers: {k_family_vs_siblings: "hits as on the rewrite twins"}
+    prior: null  # PROPOSED: Zach's prior
   line_enough:
-    prediction: PRIMARY. pooled affine - curve within +-margin (90% CI) with every gate passed.
+    prediction: "Explanation, not the headline: pooled affine - curve within +-margin (90% CI) with every gate passed, on both damage axes."
     numbers: {affine_minus_curve: "within +-margin"}
     prior: 0.4
   curve_better:
-    prediction: the pooled lower 95% bound of affine - curve exceeds the margin.
+    prediction: "Explanation of a miss: the pooled lower 95% bound of affine - curve exceeds the margin on both damage axes, and the patch test's sufficiency passes."
     numbers: {ci95_low: "> margin"}
     prior: 0.15
 decision_rule: >-
-  At the anchored budget (the prompting arm's mean next-token KL on the task rows at the held-out levels) and per
-  held-out level (margin = half that level's behaviour step to its nearest training level, frozen by the pick), in
-  order: "unreached" (a budget below the lambda grid); "no in-between target" (the pick's in-between test failed);
-  "edit too local" (the full oracle edit, lambda 1: lower 95% bound of unsteered error minus oracle error not above the
-  margin); then stats.decide on affine - curve: "curve better" if its lower 95% bound exceeds the margin, "line better"
-  if its upper 95% bound is below -margin, "line enough" if the 90% CI lies inside +-margin. The line side ("line
-  enough" and "line better" alike) also needs the steerability gate (the better arm's contrast efficacy over the
-  held-out targets has a lower 95% bound above 0; else "not steerable", which also replaces "undetermined"), the line
-  hitting the target (upper 90% bound of affine error - oracle error below the margin; else "both miss the target")
-  and the positive control (pipeline.controls_at, params.positive_control: the Gemma-2-9B exp01 run's line-position comparison (a
-  real countdown, curved from layer 15) re-read at THIS budget reads
-  "curve better" and its planted arc is curved; else "undetermined: positive control not passed"); otherwise
-  "undetermined". Sanity check per budget: if the shuffled curve does not do worse than the curve (lower 95% bound of
-  curve_shuffled - curve error above 0; PROPOSED), that budget's results become "invalid: shuffled curve not worse".
-  Discreteness (the steer run's dev-row test) is reported beside every curve verdict ("curve better (discrete-like)"),
-  never gating. The pooled verdict (mean margin, every level in-between) is the summary and enters Holm with the other
-  rungs and models (exp14; the line side and "curve better" are conclusive). An arm capped at lambda 1 below the budget
-  is reported "within budget", not matched. CIs: cluster bootstrap (10,000 draws) over the rung's clusters, clusters only
-  (every row of a drawn cluster), within its strata; with fewer than 30 clusters the union of that and a t interval on cluster means. Per-template
-  estimates and leave-one-template-out verdicts are reported. Budget: readout = Gate B's recommended primary (params.readout_from, checked against the steer run); Gate B "none": no analysis.
+  Damage axes (params.axes): collateral KL (per-token KL over teacher-forced unsteered replies: task rows after the
+  readout token, neutral and QA prompts) PRIMARY, next-token KL at the readout on the task rows CO-PRIMARY; each axis
+  has its own anchor (the prompting arm's KL on that axis at the held-out levels: the steer run's anchor_kl_axes), the
+  primary budget is the anchor, and a dial answer or verdict stands only where both axes give the same one ("axes
+  disagree" otherwise). Headline metric: twin (each steered row against its own twin, the same transcript with the
+  budget rewritten to the target, read unsteered). Margin X per held-out level = half that level's behaviour step to
+  its nearest training level, frozen by the pick (pooled: their mean).
+  (1) THE DIAL, first, at the primary budget. (a) Does the line hit each held-out target? Reported only where the
+  pick's in-between test passed ("no in-between target" otherwise; a missing test: undetermined). For each source level
+  (the training level a steered row comes from) with at least dial_min_rows rows (PROPOSED: 10; fewer: left out and
+  reported), one cluster bootstrap of the line's mean signed deviation from the rows' own twins: "hit" if its 90% CI
+  lies inside +-X, "miss" if its Bonferroni interval (1 - 0.10 / the dial's (level, source level) cells) lies wholly
+  outside +-X, else undetermined (an underpowered source level is never a miss). A level reads "line hits the target"
+  iff every tested source level hits, the unsteered rows miss (else "already on it" or undetermined) and snap and the
+  misaimed line, both aimed at the neighbouring training level, do not hit (else "dial blind"; one missing: undetermined);
+  "line misses the target" iff some source level misses; else undetermined. Pooled: a dial iff every held-out level
+  hits (intersection-union, no correction). Reported beside it: the share of rows within +-X of their own twin and the
+  review-8 test (one mean over every source level, descriptive). The same per twin family (N: the budget rewritten at
+  fixed calls made; k: N fixed, the transcript cut), and the k-family also against its k-cut siblings read off the
+  harvest: hitting the rewrite twins but missing the siblings reads "sets the stated number, not calls left". (b) line
+  vs prompting: stats.decide on score(prompting) - score(affine) at the pooled margin. (c) line vs oracle (the
+  headroom): score(affine) - score(oracle), within the margin iff its upper 90% bound is below it.
+  (2) THE EXPLANATION, read when (a) is not a hit: the line-vs-curve verdicts of affine vs curve per held-out level (its
+  margin) and pooled (the mean margin), in order: "unreached" (a budget below the lambda grid); "no in-between target"
+  (the pick's in-between test: both steps from the bracketing training levels above a quarter of the gap, the gap's
+  lower 95% bound above 0, bootstrapped paired over twinned bases); "edit too local" (the full oracle edit, lambda 1,
+  does not move behaviour by the margin, or the oracle does not close the margin of the gap at the matched damage);
+  "metric blind" (snap does not read worse than the oracle by the interval); then stats.decide on affine - curve:
+  "curve better" if its lower 95% bound exceeds the margin, "line better" if its upper 95% bound is below -margin, "line
+  enough" if the 90% CI lies inside +-margin. The line side also needs the steerability gate (contrast efficacy, else
+  "not steerable") and the line hitting the target (upper 90% bound of affine - oracle below the margin, else "both
+  miss the target"); "curve better" also needs the patch test's sufficiency (scored by the twin metric; else "curve
+  better (off-line part not sufficient)"). Sanity check per budget: if the shuffled curve does not do worse than the
+  curve (lower 95% bound of curve_shuffled - curve above 0; PROPOSED), that budget's results become "invalid: shuffled
+  curve not worse". The reading: curvature ("curve better"), switch-like (no in-between target, or the discreteness
+  test reads discrete-like), weak edit (edit too local, not steerable, unreached, or the oracle missing wherever the line
+  misses), else unexplained. The full-strength comparison (lambda 1, KL unmatched) is co-primary for the verdicts. The
+  positive control (the Gemma-2-9B exp01 run's line-position comparison re-read at this budget), discreteness, line
+  aim (misaimed vs affine) and affine_norm vs curve are descriptive, never gating. Confirmatory: a missing in-between
+  test, edit-scope pre-check, oracle-closes or sensitivity check reads "undetermined: check missing". No Holm here:
+  exp14's Holm across rungs x models corrects the pooled line-vs-curve verdicts. An arm capped at lambda 1 below the
+  budget is reported "within budget", not matched. CIs: cluster bootstrap (10,000 draws) over the rung's clusters
+  (bases), clusters only (every row of a drawn cluster), within its strata (templates); with fewer than 30 clusters the
+  union of that and a t interval on cluster means. Per-template estimates and leave-one-template-out verdicts are
+  reported. Budget: readout = Gate B's recommended primary (params.readout_from, checked against the steer run); Gate B
+  "none": no analysis.
 controls:
   - random (median of 10 directions), unsteered, prompting vs affine; chord, snap, curve_shuffled, oracle vs curve; oracle_shift vs oracle
-  - QA accuracy and neutral-prompt KL per arm beside the task KL
-  - the patch test (from the steer run) and discreteness (dev rows)
+  - the dial's known-bad arms, snap and misaimed (aimed at the neighbouring training level), must not hit
+  - QA accuracy per arm; collateral KL (task, neutral and QA sets) and readout-position KL on the task rows
+  - the patch test (from the steer run, twin metric) and discreteness (dev rows)
   - extrapolation level analysed apart
 n:
   test_rows: "the confirm's n_eval"
@@ -61,11 +96,14 @@ deviations:
     note: "Review 7 (method): a default added without a spec edit: beside a curve verdict, affine_norm vs curve (summary magnitude: \"curve's gain is magnitude\" when the norm-matched line matches the curve; descriptive)."
   - date: 2026-12-11
     note: "Review 8 (verdict): defaults changed without a spec edit: 'metric blind' gates on snap vs oracle only (misaimed vs affine is reported as line aim, descriptive); summary.json and the gate note lead with the dial (does the line hit each held-out target: TOST of its signed deviation within +-margin, unsteered rows must miss; line vs prompting; line vs oracle), the line-vs-curve verdicts unchanged and read as its explanation; no Holm in this run (params.family accepted and unused; exp14's Holm across rungs and models is the correction); the exp01 positive-control run optional."
+  - date: 2026-12-10
+    note: "Review 9 (verdict), written before any confirmatory number: this spec was confirmatory but not yet approved, so question, why_it_matters, hypotheses, decision_rule and controls were rewritten to the code, and params.dial_min_rows added. Changed: the dial is the PRIMARY hypothesis (was line_enough PRIMARY); line_enough and curve_better are the explanation (their priors unchanged); a calls_left hypothesis (descriptive) added; dial (a) is a hit test per source level, three-valued (hit / miss / undetermined; a miss needs a Bonferroni interval outside +-margin), behind the in-between test, with snap and misaimed as known-bad arms ('dial blind'), per twin family and against the k-cut siblings (was one pooled TOST, whose source levels cancel: a line at lambda ~0.4 passed); damage on collateral KL (primary) with readout-position KL co-primary, each with its own anchor (was 'the anchored budget, the prompting arm's next-token KL on the task rows'); the positive control descriptive (was gating); the oracle-closes and metric-blind gates written in; the in-between gap bootstrapped paired over twinned bases; the patch test scored by the twin metric. New values marked PROPOSED: dial_min_rows 10 and the two new priors."
 params:
   steer: results/exp12_steer/*_steer_budget_qwen36_confirm
-  positive_control: {source: linepos, run: results/exp01_known_curves/*_known_curves_gemma2_9b}  # countdown rungs (review 5)
-  kl_axis: task
+  positive_control: {source: linepos, run: results/exp01_known_curves/*_known_curves_gemma2_9b}  # countdown rungs (review 5); descriptive
+  kl_axis: task  # only the positive control's axis and the anchor of a steer run without anchor_kl_axes; damage axes: params.axes (default collateral, task)
   primary_budget: anchor
   family: [[affine_vs_curve, anchor]]  # this run's primary pair; Holm across rungs and models in exp14
   readout_from: results/exp03_budget_gate/*_budget_gate_qwen36  # Gate B: must match the steer run's; refuses 'none'
+  dial_min_rows: 10  # PROPOSED (review 9): rows a source level needs for its own TOST in dial (a); fewer: left out
   n_boot: 10000
