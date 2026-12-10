@@ -197,35 +197,36 @@ def _dial(res: dict, metric: str = "twin") -> dict:
 
 
 def test_the_dial_asks_whether_the_line_hits_each_held_out_target():
-    """Review 8, the headline: a line on its twins hits both targets (snap, a level step off, misses); a line biased
-    by 2X misses (the known-bad arm); a snap that hits too blinds the test; prompting 2X off loses to steering."""
-    good = {"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0), "snap_lo": on(2 * X), "snap_hi": on(2 * X)}
+    """Review 8, the headline: a line on its twins hits both targets (the unsteered rows, 4X off, miss); a line
+    biased by 2X misses (the known-bad arm); unsteered rows already on target make a hit vacuous; prompting 2X off
+    loses to steering; the same test on the population bias for confidence and refusal."""
+    good = {"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0)}
     d = _dial(_with_prompting(_res(good), 2 * X))
     hit = d["hits_target"]
     assert hit["answer"] == analysis.HITS and d["answer"].startswith("dial:")
-    assert all(r["answer"] == analysis.HITS and not r["snap"]["hits"] for r in hit["per_level"].values())
+    assert all(r["answer"] == analysis.HITS and not r["unsteered"]["hits"] for r in hit["per_level"].values())
     assert hit["per_level"]["1"]["affine"]["level"] == 0.9 and hit["per_level"]["1"]["margin"] == X
     assert d["vs_prompting"]["answer"] == "steering beats prompting" and d["vs_prompting"]["estimate"] > X
     assert d["vs_oracle"]["within_margin"] and abs(d["vs_oracle"]["mean"]) < 0.1 * X
     biased = _dial(_res({**good, "affine": on(2 * X)}))
     assert biased["hits_target"]["answer"] == analysis.MISSES and biased["answer"].startswith("no dial")
     assert not biased["vs_oracle"]["within_margin"] and biased["vs_prompting"]["answer"].startswith("n/a")
-    blind = _dial(_res({**good, "snap_lo": on(0.0), "snap_hi": on(0.0)}))
-    assert {r["answer"] for r in blind["hits_target"]["per_level"].values()} == {analysis.SNAP_HITS}
-    assert blind["hits_target"]["answer"] == "undetermined"
+    flat = _res(good)  # the unsteered rows read their twins already: nothing for the line to do
+    for t, h in enumerate(TARGETS):
+        flat["value"][(flat["arm"] == "unsteered") & (flat["target"] == h)] = flat["twin"][t]
+    already = _dial(flat)
+    assert {r["answer"] for r in already["hits_target"]["per_level"].values()} == {analysis.ALREADY}
+    assert already["hits_target"]["answer"] == "undetermined"
     kw = {"sd": 2 * X, "n": 400}  # the population bias (confidence, refusal): the same test on mean(value - b*)
     mean_at = {s: (lambda lam, twin, rng, s=s: twin + lam * s) for s in (0.0, 2 * X)}
-    snap = {"snap_lo": mean_at[2 * X], "snap_hi": mean_at[2 * X]}
-    pop = _dial(_res({"affine": mean_at[0.0], "oracle": mean_at[0.0], **snap}, **kw), "bias")
+    pop = _dial(_res({"affine": mean_at[0.0], "oracle": mean_at[0.0]}, **kw), "bias")
     assert pop["hits_target"]["answer"] == analysis.HITS
-    off = _dial(_res({"affine": mean_at[2 * X], "oracle": mean_at[0.0], **snap}, **kw), "bias")
+    off = _dial(_res({"affine": mean_at[2 * X], "oracle": mean_at[0.0]}, **kw), "bias")
     assert off["hits_target"]["answer"] == analysis.MISSES
-    no_snap = _dial(_res({"affine": mean_at[0.0], "oracle": mean_at[0.0]}, **kw), "bias")
-    assert no_snap["hits_target"]["per_level"]["1"]["answer"] == "undetermined: no snap check"
 
 
 def test_the_dial_stands_only_where_the_axes_agree_and_the_explanation_reads_the_verdicts():
-    good = {"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0), "snap_lo": on(2 * X), "snap_hi": on(2 * X)}
+    good = {"affine": on(0.0), "curve": on(0.0), "oracle": on(0.0)}
     a, b = _dial(_res(good)), _dial(_res({**good, "affine": on(2 * X)}))
     same = analysis.combine_dial({"collateral": a, "task": a})
     assert same["answer"] == a["answer"] and same["hits_target"]["by_axis"] == {"collateral": analysis.HITS,

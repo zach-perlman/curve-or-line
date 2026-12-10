@@ -1321,7 +1321,7 @@ def prompting_minus_best(m: dict[str, dict[str, Any]], *, n_boot: int, seed: int
 
 
 # review 8, the dial headline ("dials or switches": can one direction set a held-out in-between level?)
-HITS, MISSES, SNAP_HITS = "line hits the target", "line misses the target", "blind: snap hits the target too"
+HITS, MISSES, ALREADY = "line hits the target", "line misses the target", "undetermined: unsteered rows already on it"
 VS_PROMPTING = {"curve better": "steering beats prompting", "line better": "prompting beats steering",
                 "line enough": "steering and prompting equivalent"}  # stats.decide on prompting - affine  # fmt: skip
 
@@ -1343,9 +1343,11 @@ def dial(
 ) -> dict[str, Any]:
     """Review 8, the dial headline at one budget (exp13: the primary budget, i.e. the matched damage), in order:
     (a) does the line hit each held-out target? on_target of affine at every level within that level's margin X
-    (pooled: every level must hit, an intersection-union test, so no correction), beside the same test of snap (the
-    neighbouring training centroid: a known-bad arm that must MISS, else "blind"), the oracle (ceiling) and the
-    unsteered rows (context); (b) line vs prompting (does steering beat just telling the model?): stats.decide on
+    (pooled: every level must hit, an intersection-union test, so no correction), beside the same test of the
+    unsteered rows (which must MISS: rows already on the target on average would make a hit vacuous, ALREADY) and the
+    oracle (ceiling). A population-level test: it does not see rows scattered around the target (a KL-truncated edit
+    from rows at different levels), which (c) does; and snap is no known-bad arm for it, since at a matched budget a
+    truncated step toward the far neighbour can land on the target on average. (b) line vs prompting (does steering beat just telling the model?): stats.decide on
     score(prompting) - score(affine) at the pooled margin (VS_PROMPTING), with the prompting arm's KL status; (c) line
     vs oracle (the headroom left): score(affine) - score(oracle), 90% interval, within_margin iff its upper bound is
     below the margin (hits_target's rule). Descriptive of the line alone: no line-vs-curve verdict changes."""
@@ -1355,21 +1357,21 @@ def dial(
     for h in sorted(m["affine"]["status"]):
         X = (margins or {}).get(h, sesoi)
         row: dict[str, Any] = {"margin": X}
-        for arm in ("affine", "snap", "oracle", "unsteered"):
+        for arm in ("affine", "unsteered", "oracle"):
             if arm in m:
                 row[arm] = on_target(m[arm], h, X, n_boot=n_boot, seed=seed)
-        line, snap = row["affine"]["hits"], (row.get("snap") or {}).get("hits")
+        line, floor = row["affine"]["hits"], (row.get("unsteered") or {}).get("hits")
         row["answer"] = (
             "undetermined: unreached" if line is None else MISSES if not line else
-            "undetermined: no snap check" if snap is None else SNAP_HITS if snap else HITS
+            "undetermined: no unsteered rows" if floor is None else ALREADY if floor else HITS
         )  # fmt: skip
         per[f"{h:g}"] = row
     answers = [r["answer"] for r in per.values()]
     pooled = HITS if answers and all(a == HITS for a in answers) else MISSES if MISSES in answers else "undetermined"
     out: dict[str, Any] = {
         "hits_target": {"answer": pooled, "per_level": per, "rule": "TOST: the line's signed deviation from the "
-                        "target (twin or b*), 90% CI inside +-X per held-out level; pooled = every level; snap must "
-                        "miss"},
+                        "target (twin or b*), 90% CI inside +-X per held-out level; pooled = every level; the "
+                        "unsteered rows must miss"},
     }  # fmt: skip
     if "prompting" in m and not m["prompting"]["unreached"] and not m["affine"]["unreached"]:
         c = compare_metric(m["prompting"], m["affine"], sesoi, n_boot=n_boot, seed=seed)

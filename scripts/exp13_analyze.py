@@ -60,9 +60,9 @@ for confidence and refusal).
 
 Review 8 (verdict; "dials or switches"): summary.json and the gate note LEAD with the dial (dial_report: analysis.dial
 at the primary budget on each damage axis, its answers standing where the axes agree): (a) does the line hit each
-held-out target (TOST of its signed deviation within +-X; snap must miss), (b) line vs prompting, (c) line vs oracle;
-then the explanation (analysis.explanation): the line-vs-curve verdicts above, unchanged, read as why the line
-misses (curvature, switch, weak edit). "Metric blind" reads snap vs oracle only; misaimed vs affine is reported as
+held-out target (TOST of its signed deviation within +-X; unsteered rows must miss), (b) line vs prompting, (c) line
+vs oracle; then the explanation (analysis.explanation): the line-vs-curve verdicts above, unchanged, read as why the
+line misses (curvature, switch, weak edit). "Metric blind" reads snap vs oracle only; misaimed vs affine is reported as
 line aim. No Holm here (above). The exp01 positive-control run is optional.
 
 Writes summary.json, frontier.html/.json, explorer.html, gate_note.md.
@@ -216,14 +216,14 @@ def dial_lines(dial: dict[str, Any], expl: dict[str, Any], budget: str) -> list[
     """The gate note's first lines (review 8): the dial's three answers, then the explanation's reading."""
     hit = dial.get("hits_target") or {}
     per = "; ".join(
-        f"level {h}: line {report.fmt(r.get('affine'))} (90% CI) vs +-{r['margin']:.4g} -> {r['answer']}, snap hits "
-        f"{(r.get('snap') or {}).get('hits')}, oracle hits {(r.get('oracle') or {}).get('hits')}"
+        f"level {h}: line {report.fmt(r.get('affine'))} (90% CI) vs +-{r['margin']:.4g} -> {r['answer']}, unsteered "
+        f"hits {(r.get('unsteered') or {}).get('hits')}, oracle hits {(r.get('oracle') or {}).get('hits')}"
         for h, r in hit.get("per_level", {}).items()
     )
     vp, vo = dial.get("vs_prompting") or {}, dial.get("vs_oracle") or {}
     return [
         (f"DIAL (a): does the line hit each held-out target at {budget}? TOST of its signed deviation from the target "
-         "within +-X (dial.hits_target; snap must miss)", f"{hit.get('answer', dial.get('note'))}; {per}"),
+         "within +-X (dial.hits_target; the unsteered rows must miss)", f"{hit.get('answer', dial.get('note'))}; {per}"),
         (f"DIAL (b): line vs prompting at {budget}, matched damage (dial.vs_prompting; prompting KL "
          f"{vp.get('prompting_kl')})", f"{vp.get('answer')}: {report.fmt(vp) if 'verdict' in vp else ''}"),
         (f"DIAL (c): line vs oracle, the headroom left (dial.vs_oracle: {vo.get('diff', 'n/a')}, 90% CI)",

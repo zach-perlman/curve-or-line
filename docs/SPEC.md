@@ -447,7 +447,9 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   at the primary budget (the matched damage), on each damage axis, standing only where the axes agree
   (analysis.dial, combine_dial): (a) does the line hit each held-out target? TOST of the line's signed deviation from
   the target (value - twin for budgets / lists; the population bias mean - b* for confidence / refusal), 90% CI
-  inside +-X per level, pooled = every level, and snap must miss the same test (else "blind"); (b) line vs prompting
+  inside +-X per level, pooled = every level, and the unsteered rows must miss the same test (else a hit is vacuous;
+  a population-level test: row scatter shows in (c), and snap is no known-bad arm for it at a matched budget, where a
+  truncated step toward the far neighbour can land on the target on average); (b) line vs prompting
   (stats.decide on score(prompting) - score(affine) at X: does steering beat telling the model?); (c) line vs
   oracle (score(affine) - score(oracle), 90% CI: the headroom left). Then the EXPLANATION (analysis.explanation),
   read when the line misses: the line-vs-curve verdicts below, unchanged, read as curvature ("curve better", patch
@@ -455,8 +457,8 @@ discreteness (sensitivity/occupancy), decision card. Both must open as Claude ar
   steerable, unreached). Verdict flow (review 6), unchanged: metric (twin / bias) -> per axis (collateral, readout
   KL) and budget: unreached -> in-between -> edit too local (pre-check, oracle closes) -> metric blind -> not
   steerable -> TOST / superiority -> line hits target -> shuffled curve -> sampled check -> patch sufficiency -> axes
-  agree? -> discreteness label -> Holm (exp14) -> Gate D. Day-1 checks (curveline.day1_checks, RUNBOOK) look at the spread, the KL share, the read
-  position and the proxy before the first steering run; they gate nothing.
+  agree? -> discreteness label -> Holm (exp14) -> Gate D. Day-1 checks (curveline.day1_checks, RUNBOOK) look at
+  the spread, the KL share, the read position and the proxy before the first steering run; they gate nothing.
 - Verification: VERIFIED.md cards + standalone recompute scripts (stdlib only, no repo imports) + ~10 fixed-seed
   examples per claim; job YAML with pilot history and deviations log.
 - Steered generation through HF hooks only; vLLM only for unsteered sampling (prefix caching off).
