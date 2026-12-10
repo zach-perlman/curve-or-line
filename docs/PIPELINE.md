@@ -83,7 +83,8 @@ are the RUNBOOK's estimates for budgets on Qwen3.6-27B.
 - Run: `exp11_geometry` (CPU), `jobs/exp11_geometry/<task>_<model>_pilot.yaml`.
 - In -> out: the harvests -> `summary.json` and figures: curvature (kappa) against what noise alone gives, whether
   calls left or the budget and calls made organise the averages, how well each layer predicts the level
-  (cross-validated R²), six candidate layers.
+  (cross-validated R²), six candidate layers; for budgets, whether the two twin families (budget rewritten vs
+  transcript cut) give the same direction, i.e. calls left rather than the number in the prompt (carried to exp13).
 - Feeds: the pick's candidate layers; the descriptive "is it curved?" (the guards check number tokens and turn
   counting). Time: CPU, beside the GPU; not measured yet, and on the critical path before the pick.
 

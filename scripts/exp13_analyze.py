@@ -263,6 +263,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     pipeline.check_gate_b(p, sdir, "steer run")
     res = pipeline.load_eval(sdir / "frontier.npz")
     s12 = io.read_json(sdir / "summary.json")
+    agree = s12.get("family_agreement")  # review 8 (budget): cos(u_N, u_k) and its reading; a confirm takes the pick's
+    if agree is None and s12.get("pick") and (Path(s12["pick"]) / "chosen_layer.json").exists():
+        agree = io.read_json(Path(s12["pick"]) / "chosen_layer.json").get("family_agreement")
     table = io.read_json(sdir / "table.json")
     mg = s12.get("margin") or {}
     sesoi = analysis.sesoi_of(spec, mg)
@@ -429,6 +432,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "loo_curve": loo,
             "magnitude": magnitude_report(a, main_budget),  # review 7: is the curve's gain the row norm? (affine_norm)
             "fit": s12.get("fit"),  # review 7: the steer run's fit rules (direction and its cosine, knots, PC space)
+            "family_agreement": agree,  # review 8 (budget): does u code calls left or the stated number? (None: other tasks)
             "extrapolation": ext,
             "frontier": fr,
             "anchor_kl": s12["anchor_kl"],
@@ -473,6 +477,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
          f"{(s12.get('fit') or {}).get('direction')}, cos {(s12.get('fit') or {}).get('cos_slope_median_dom')}, "
          f"{(s12.get('fit') or {}).get('curve')}, excursion {(s12.get('fit') or {}).get('excursion')}, "
          f"{(s12.get('fit') or {}).get('pc_space')}"),
+        ("budget direction (review 8): the twin families' agreement cos(u_N, u_k) and its pre-stated reading; "
+         "'stated number and calls made coded separately' means the write-up says u may track the stated number",
+         str((agree or {}).get("reading", "n/a (not a budget run)"))),
         ("leave-one-training-level-out: the curve's relative gain over the line predicting left-out training "
          "centroids (loo_curve; descriptive)",
          f"{loo.get('relative_gain')} [{loo.get('lo')}, {loo.get('hi')}]" if "relative_gain" in loo else str(loo)),

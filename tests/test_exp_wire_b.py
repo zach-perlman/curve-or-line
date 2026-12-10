@@ -215,6 +215,7 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     sup = s["rows_for_superiority"]["affine_vs_curve"]
     assert "note" in sup or (sup["margin"] == s["sesoi"] and sup["n_targets"] == 1)
     assert "shuffled_check" in s["heldout"]["by_budget"]["anchor"] and "label" in cmp["affine_vs_curve"]
+    assert s["family_agreement"] == chosen["family_agreement"]  # review 8: the pick's twin-family reading reaches exp13
     up = s["underpowered"]  # the pick's advance flag, surfaced; the observed margin / SE beside it
     assert up["advance"] == power["per_level"] and set(up["observed"]) == {"2"} and "k" in up["observed"]["2"]
     assert "UNDERPOWERED in advance" in (a / "gate_note.md").read_text()
