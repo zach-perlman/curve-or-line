@@ -3,22 +3,18 @@
 Results Zach recomputed from the raw run files. Agents never edit this file.
 
 ## How to read
-
-- *Level*: the value of the graded quantity (tool calls left, list items left, ...). *Held-out level*: a level no fit
-  saw (every third interior level; budgets r = 2 and 5).
-- *Arms*: affine (the line), curve, and the controls (unsteered, prompting, random direction, oracle, snap, ...:
-  docs/PIPELINE.md, "The arms"). Dial (a) reads the line at full strength (lambda 1), not at matched damage; line vs
-  prompting and the random controls are compared at matched damage (the same collateral KL and readout KL); line vs
-  oracle and line vs curve at both.
-- *Score*: budgets and lists score each steered row against its twin (the same prompt rewritten to the target level,
-  read unsteered): error |value - twin|, signed bias beside it. Confidence and refusal score the population bias
-  |mean(steered) - b*| against the target behaviour b*. The margin X: half the behaviour step between the held-out
-  level and its nearest training level; with training levels two apart that is a quarter of the gap between the two
-  bracketing training levels.
-- *Headline*: the dial first: (a) at full strength, does the line hit each held-out level from every source level
-  (90% CI of its signed deviation inside +-X, while the unsteered rows miss and snap and the misaimed line do not
-  hit), (b) line vs prompting at matched damage, (c) line vs oracle. Then line vs curve as the explanation: "line
-  enough" = the 90% CI of line minus curve error inside +-X; "curve better" = its lower 95% bound above X.
+Terms as in [docs/PIPELINE.md](docs/PIPELINE.md), "Words used below"; the exact rules in docs/SPEC.md, "Verdicts".
+- *Level*: the value of the graded quantity; a *held-out level* is one no fit saw (budgets r = 2 and 5).
+- *Arms*: affine (the line), curve, and the controls (PIPELINE, "The arms"). Dial (a) reads the line at full strength
+  (lambda 1); line vs prompting and the random controls are compared at matched damage (the same collateral KL and
+  readout KL); line vs oracle and line vs curve at both.
+- *Score*: budgets and lists: each steered row against its twin, error |value - twin|, signed bias beside it.
+  Confidence and refusal: the population bias |mean(steered) - b*| against the target behaviour b*, per (target,
+  source level) cell, averaged over the cells. The margin X is half the behaviour step to the nearest training level.
+- *Headline*: the dial first: (a) does the line hit each held-out level from every source level (90% CI of its signed
+  deviation inside +-X, while the unsteered rows miss and snap and the misaimed line do not hit), (b) line vs
+  prompting, (c) line vs oracle. Then line vs curve as the explanation: "line enough" = the 90% CI of line minus curve
+  error inside +-X; "curve better" = its lower 95% bound above X.
 - *Numbers*: 19/63 = 19 of 63 items; [20-42%] = 95% CI (cluster bootstrap: whole clusters resampled within strata,
   e.g. base transcripts within templates for budgets) unless a card says otherwise.
 - *Limits*: what stops the claim from generalising.
