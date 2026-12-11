@@ -194,9 +194,9 @@ confirm uses every dev training-level row. A confirm takes the harvest, geometry
 **Headline metric** (`analysis.headline`): budgets and lists score each steered row against its own twin, error
 |value - twin| with the signed bias beside it. Confidence and refusal score the population bias |mean(steered) - b*|
 per (target, source level) cell, b* the target behaviour, as the mean of |bias| over the cells, wherever they are
-scored: the line-vs-curve verdicts, `hits_target`, `sensitivity`, `oracle_closes` and `controls.condition_score`.
-The patch test's sufficiency score (`passes._bias_sufficiency`) and the prompting arm's aim score
-(`pipeline._aim_score`) still score per target on main: being changed to per cell. Rows with no twin are nan and
+scored: the line-vs-curve verdicts, `hits_target`, `sensitivity`, `oracle_closes`, `controls.condition_score`, the
+patch test's sufficiency score (`passes._bias_sufficiency`) and the prompting arm's aim score (`pipeline._aim_score`).
+Rows with no twin are nan and
 drop out. The per-row distance to the level's mean behaviour is a labelled secondary, never a
 verdict. Margin X per held-out level: [PIPELINE](PIPELINE.md) "Words used below"; the step is read off the line through
 the bracketing training levels' unsteered dev behaviour (`analysis.margin`); pooled X = the mean.
