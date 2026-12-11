@@ -13,8 +13,8 @@ we edit the activation so the model behaves as if r were a level the fit never s
 - **Curve**: let the path bend through a few extra directions, following the averages.
 - First question (the **dial**): does the line alone set each held-out level? If it misses, line vs curve explains
   why: the quantity is curved (the curve fixes it), it is a switch (nothing does), or the edit is too weak.
-- **Line enough**: at a held-out level, the 90% CI of (line error - curve error) lies within +-X, the margin defined
-  below. **Curve better**: the lower 95% bound of that difference is above X. Otherwise no verdict.
+- **Line enough**: the 90% CI of (line error - curve error) lies within +-X (the margin, below). **Curve better**: its
+  lower 95% bound is above X. Otherwise no verdict.
 
 ## Words used below
 Each is checked against the code it names.
@@ -107,31 +107,31 @@ RUNBOOK's cost table).
 
 1. **Sanity** (`exp00_sanity`, then `make check-cache`): a zero edit changes nothing, an injected vector reads back,
    known facts are right, thinking is off (`sanity.json`, `rendered.txt`). The cache check compares the prompt cache
-   (one read of a long prompt, reused for every edit) with whole-prompt passes. A failed sanity run skips that model; a
-   failed cache check makes its steering slower.
+   (one read of a long prompt, reused for every edit) with whole-prompt passes; a failure makes that model's steering
+   slower.
 2. **Behaviour gate** (Gate B, `exp03_budget_gate`): does unsteered behaviour move with calls left? Agent transcripts
    at N 9..12, r 1..8 under six cues -> `summary.json` `recommended_primary` (cue and readout), each readout's slope
    and gaps, and `dial_power` (is the dial test likely to have power at that readout?). The choice feeds every later
-   budget stage (`params.readout_from`); "none" stops budget steering. Other rungs fill this slot: lists exp04 (which
-   lists the model writes out exactly), confidence exp07 and refusal exp08 (a measure run that bins items by sampled
-   behaviour, and a prompt ladder for the prompting arm; exp08 also writes the hand-label sheet).
+   budget stage (`params.readout_from`). Other rungs fill this slot: lists exp04 (which lists the model writes out
+   exactly), confidence exp07 and refusal exp08 (a measure run that bins items by sampled behaviour, and a prompt ladder
+   for the prompting arm; exp08 also writes the hand-label sheet).
 3. **Harvest** (`exp10_harvest`): every base rendered at every level of its twin family -> `acts_L*.npz`,
    `items.jsonl`, `readouts.npz`, the splits. Budgets add two guard harvests: digit-free (the budget in words) and
    no-budget (no budget stated).
-4. **Geometry** (`exp11_geometry`, CPU, on the critical path before the pick): curvature against what noise alone
-   gives, how well each layer predicts the level, six candidate layers; for budgets, family agreement and the guards
-   (number tokens, turn counting).
+4. **Geometry** (`exp11_geometry`, on the critical path before the pick): curvature against what noise alone gives,
+   how well each layer predicts the level, six candidate layers; for budgets, family agreement and the guards (number
+   tokens, turn counting).
 5. **Pick** (`exp12_steer`, `stage: pick`, dev rows) -> `chosen_layer.json`: layer, margins X, in-between test, k,
    confirm size, snap neighbours, power flags, read-vs-write cosines, the budget prompting note or the confidence /
    refusal prompt rungs. Then **Gate C**: Zach writes the confirm spec from its TEMPLATE and commits it.
 6. **Confirm** (`exp12_steer`, `stage: confirm`, test rows) -> `frontier.npz` (every arm x lambda x held-out level:
    readout, twin, KL on each damage axis), `per_item.jsonl`, `patching.json`, `discreteness.json`, `sampled.json`,
    `loo_curve.json`, the descriptive passes (steered generation for budgets, cross-talk for confidence).
-7. **Analyse** (`exp13_analyze`, CPU) -> `summary.json` (the dial, the explanation, the controls block),
-   `gate_note.md`, `explorer.html`. Zach recomputes before anything goes into VERIFIED.md.
-8. **Summary** (`exp14_summary`, CPU): Holm across rungs x models (a stricter bar because many verdicts are tested at
-   once), then Gate D per rung: "replicated" / "not replicated" / "inconclusive". A rung is claimed for both models
-   only if replicated. Beside it, descriptive: whether the dial's (a) answer replicates.
+7. **Analyse** (`exp13_analyze`) -> `summary.json` (the dial, the explanation, the controls block), `gate_note.md`,
+   `explorer.html`. Zach recomputes before anything goes into VERIFIED.md.
+8. **Summary** (`exp14_summary`): Holm (a stricter bar because many verdicts are tested at once), then Gate D per rung:
+   "replicated" / "not replicated" / "inconclusive"; a rung is claimed for both models only if replicated. Beside it,
+   descriptive: whether the dial's (a) answer replicates.
 
 Beside the flow: exp01 known curves (months, line position, a planted line and arc: does the pipeline find published
 curves? descriptive), exp02 raw-example pages, explore specs and kernels, and the day-1 checks. Every gate and analysis
