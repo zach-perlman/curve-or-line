@@ -19,7 +19,8 @@ otherwise (gated, undetermined or unreached). The write-up claims a rung's headl
 its verdicts rest on an unchecked first-token proxy) is EXCLUDED: outside Holm, its rung "inconclusive" in Gate D,
 listed loudly in note.md and summary.json "excluded". A model whose Gate B recommended "none" has no budget steering
 runs (lanes: not_needed): its budget rung reads "not steerable (Gate B: no readout)", outside Holm, and Gate D for
-budgets is then "inconclusive".
+budgets is then "inconclusive" A model with no Gate B run is not "none":
+its runs are read as usual.
 
 Writes summary.json and note.md.
 """
@@ -152,10 +153,13 @@ GATE_B_NONE = "not steerable (Gate B: no readout)"
 
 def no_readout(key: str, recs: dict[str, dict[str, Any]]) -> bool:
     """A budget rung whose model's Gate B recommended "none": its pick, confirm and exp13 do not run (lanes marks them
-    not_needed), so the rung reads GATE_B_NONE, never "missing"."""
+    not_needed), so the rung reads GATE_B_NONE, never "missing". A model without a Gate B run (not in recs: no
+    params.replication, or its exp03 run missing) is not "none": False."""
     rung, _, model = key.partition("/")
-    rec = recs.get(model) or {}
-    return rung == "budget" and (rec.get("readout") in pipeline.GATE_B_NONE or rec.get("cue") in pipeline.GATE_B_NONE)
+    if rung != "budget" or model not in recs:
+        return False
+    rec = recs[model] or {}
+    return rec.get("readout") in pipeline.GATE_B_NONE or rec.get("cue") in pipeline.GATE_B_NONE
 
 
 def main(spec: JobSpec, run_dir: Path) -> None:
