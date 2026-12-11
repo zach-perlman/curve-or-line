@@ -31,7 +31,9 @@ What may share the card (an H200 shows ~140 GiB; GiB of bf16 weights in brackets
     not big + big   Qwen3.6 and Gemma-4 together hold 110 GiB of weights before activations, KV caches and two CUDA
                     contexts, and both are bandwidth-bound: one lane, one at a time.
     vLLM            sampling a big model runs in the big lane, its gpu_memory_utilization set from the job's gpu_gb
-                    (curveline.gpu), so a small job still fits beside it; the guard (1.5 GiB) runs inside such a job.
+                    (curveline.gpu): exp07 / exp08 declare 128 (their plans hold no small-lane job, so they run
+                    alone and vLLM gets the KV room), the e5 explore specs 110 (day1.yaml's small sanity jobs, <= 22,
+                    still fit beside them); the guard (1.5 GiB) runs inside such a job, after the sampling.
     cpu             geometry and analysis use no GPU at all and run beside everything.
 Sharing pays when one job leaves the card idle; it does not create compute: two decoders on one card split its
 bandwidth. The big wins are the prefix cache (perf) and overlapping downloads, CPU stages and small jobs with GPU work.
