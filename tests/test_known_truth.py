@@ -54,8 +54,8 @@ LEVELS = np.arange(1.0, 9.0)
 TRAIN, HELD = [1.0, 3.0, 4.0, 6.0, 7.0], [2.0, 5.0]
 LAMS = [0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
 KL_SCALE, SIG_R, JITTER, SNR = 0.01, 0.05, 0.05, 16.0  # KL proxy; readout noise; per-row jitter off the twin
-SMALL = {"d": 128, "bases": 100, "eval_bases": 30, "n_boot": 400}
-FULL = {"d": 512, "bases": 200, "eval_bases": 60, "n_boot": 2000}  # the first check's size
+SMALL: dict[str, Any] = {"d": 128, "bases": 100, "eval_bases": 30, "n_boot": 400}
+FULL: dict[str, Any] = {"d": 512, "bases": 200, "eval_bases": 60, "n_boot": 2000}  # the first check's size
 
 
 def world(kind: str, seed: int, d: int, bases: int) -> dict[str, Any]:
