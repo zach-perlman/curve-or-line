@@ -1,7 +1,7 @@
 # Runbook: one H200, two phases
 
 What to run, in order, and what to read after it. The pipeline these commands drive: [PIPELINE](PIPELINE.md). Times
-and money: "Time and cost" below, the one place for them; every number there is an estimate until `done.json` says.
+and money live only in "Time and cost" below; every number there is an estimate until `done.json` says otherwise.
 
 ## Where things run
 - **Zach** reads gate notes and cards, decides at gates, rents and destroys boxes.
@@ -10,16 +10,17 @@ and money: "Time and cost" below, the one place for them; every number there is 
 - **The GPU box** (Vast.ai, an H200 rented per session and destroyed after) gets the code as a clone or a git bundle,
   downloads the weights each session, runs plans in tmux and, on explore days, a live Python kernel. It holds only
   HF_TOKEN and WANDB_API_KEY.
-- **Storage**: code on GitHub (public); results, runs and logs pulled back to the VPS after every session; W&B runs
-  logged offline on the box and synced from the VPS on pull; refusal completions never leave the box.
+- **Storage**: code on GitHub (public); results, runs and logs pulled to the VPS after every session; W&B logged
+  offline on the box and synced from the VPS on pull; refusal completions never leave the box.
 - **Reaching a new box**: `bash infra/set-gpu HOST PORT` writes the `gpu` ssh alias (`~/.ssh/config.d/gpu`, so
   `~/.ssh/config` needs an `Include config.d/*` line), copies HF_TOKEN and WANDB_API_KEY from `~/.env` to the box and
-  runs `infra/gpu_bootstrap.sh` there (tmux, rsync, `/root/run_job.sh`, the HF cache on /workspace).
+  runs `infra/gpu_bootstrap.sh` there: tmux and rsync if missing, `/root/run_job.sh`, the HF cache on /workspace, and a
+  GPU driver check with `nvidia-smi` (it installs no Python packages). `infra/setup_box.sh` (run by `box.sh setup`)
+  installs tmux, git, curl, make and build-essential where missing.
 - **Needed on the VPS, never in the repo** (names only): the ssh key `~/.ssh/gpu_ed25519` (its public half added to
   the Vast account), and in `~/.env` an HF read token whose account accepted the google/gemma-2-9b licence and a W&B
   key.
-- Other ways to rent: RunPod with a persistent volume (no re-downloads; the appendix); Modal and NDIF would need the
-  runner ported.
+- Other ways to rent: RunPod with a persistent volume (the appendix); Modal and NDIF would need the runner ported.
 
 ## The path
 
@@ -36,15 +37,20 @@ and money: "Time and cost" below, the one place for them; every number there is 
 
 ### Session 1, day 1 (the H200: driver >= 580, >= 300 GB disk)
 1. `bash infra/set-gpu HOST PORT`
-2. `bash scripts/box.sh setup session1`, then `status col-setup-<MMDD-HHMM>` until `EXIT 0` (setup fetches only the
-   0.8B; the plan downloads the rest while jobs run). `session1` names the download set in `configs/prefetch.txt` that
+2. `bash scripts/box.sh setup session1`, then `status col-setup-<MMDD-HHMM>` until `EXIT 0`. Setup fetches only the
+   0.8B; the plan downloads the rest while jobs run. `session1` names the download set in `configs/prefetch.txt` that
    every H200 session uses; it is not session 1.
 3. `bash scripts/box.sh run testmodel "make test-model"`, then `status col-testmodel-<MMDD-HHMM>` until `EXIT 0`.
-4. `bash scripts/box.sh lanes configs/plans/day1.yaml`; every few minutes
-   `bash scripts/box.sh status col-lanes-day1-<MMDD-HHMM>`; the plan is done when the log ends `EXIT 0`.
-5. Qwen's Gate B (an estimated 2.00-2.95 GPU-h: "Time and cost"): read it on the box or after `bash scripts/box.sh
-   pull` ("Reading day 1", step 3; `pull` can run any number of times). If it misses branch 1, run
-   `bash scripts/box.sh lanes configs/plans/gate_b_gemma.yaml` once day1.yaml has ended.
+4. `bash scripts/box.sh lanes configs/plans/day1.yaml`; every few minutes `bash scripts/box.sh status
+   col-lanes-day1-<MMDD-HHMM>`; the plan is done when the log ends `EXIT 0`. It runs sanity on the 0.8B (small lane,
+   minutes after setup) and Qwen3.6-27B; Qwen's cache check; the quick jobs e2 (two small budget harvests, question
+   and decision reads, and their geometry on the cpu lane: R² by layer, PCA, kappa); Qwen's Gate B (exp03); e3
+   (months, one steering sweep), e4 (budget steering at held-out r), e5 (confidence bin occupancy, vLLM); then the
+   Gemma block (sanity and cache check, one model swap) and sanity on Gemma-2-9B and Qwen3-8B-Base (small lane). The
+   quick jobs are explore specs: they write to `runs/explore/`, gate nothing and feed the exploration memo.
+5. Read Qwen's Gate B (an estimated 2.00-2.95 GPU-h) on the box or after `bash scripts/box.sh pull` ("Reading day 1",
+   step 3; `pull` can run any number of times). If it misses branch 1, run `bash scripts/box.sh lanes
+   configs/plans/gate_b_gemma.yaml` (Gemma's exp03) once day1.yaml has ended.
 6. With every plan ended and the box still up: the day-1 checks in an explore kernel ("Day-1 checks"; `box.sh sync`,
    then `box.sh kernel start`), one card per check, then `bash scripts/box.sh kernel stop <name>`. They need a model
    on the card, so they run BEFORE the pull, `predestroy` and destroying the box.
@@ -53,23 +59,24 @@ and money: "Time and cost" below, the one place for them; every number there is 
 8. Write the exploration memo as a dated entry in [LOG](LOG.md): what the quick jobs and the day-1 checks showed (by
    file and key), the `pc_space` decision (before the first pick) and what the explore sessions should ask.
 
+The e5 refusal look is optional, in phase 2 (refusal.yaml's header).
+
 ### Reading day 1, in order
 1. Each model's `sanity.json` / `rendered.txt`: zero edit = identical logits, injected vector read back, known facts at
    >= 6 of 8 top-1, thinking off, digit tokens. A failed sanity run skips that model's jobs; fix it first.
-2. `cache/check_cache_qwen3.6-27b.json` and `cache/check_cache_gemma-4-31b-it.json`: PASS or FAIL, the rounding floor,
-   the thresholds, the worst row per row set and the measured ms per row x condition (replace the cost estimates).
+2. `cache/check_cache_qwen3.6-27b.json` and `cache/check_cache_gemma-4-31b-it.json`: PASS or FAIL ("The prompt cache
+   check"); its measured ms per row x condition replace the cost estimates.
 3. **Gate B** (the rule: [SPEC](SPEC.md), "Gate B rule"). In
    `results/exp03_budget_gate/<stamp>_budget_gate_qwen36/summary.json` read `recommended_primary` (cue and readout),
    `outcome` (the branch), per readout `readouts.<cue>.<readout>` (slope, slope_raw, trend_ok, reversal, gaps,
    vs_controls, framings, by_template, graded), `grid.corr_r_k`, and `dial_power` (X / SE per readout; under 2.9 the
-   dial test may lack power at that readout). Then: branch 1 (a stated-cue p_call, p_check or p_check_compete): Qwen
-   leads budgets and Gemma's Gate B waits for phase 2; another branch: run `gate_b_gemma.yaml`, and the lead is the
-   model whose primary comes earliest (a tie keeps Qwen3.6-27B); "none": that model's budget steering stops ("Gates").
-4. The quick jobs (`runs/explore/`, gate nothing): e2 (R² by layer at the decision token vs the question, the centroid
-   PCA, kappa with its nulls), e3 (months: does the curve beat the line at small KL?), e4 (does anything steer P(call)
-   toward r = 2 and 5 before the KL gets large?), e5 (items per middle bin for confidence).
-5. The day-1 checks' cards (run on the box: "Session 1, day 1", step 6); check (e) decides `pc_space`. Then the memo
-   (the same list, step 8).
+   dial test may lack power at that readout). Branch 1 (a stated-cue p_call, p_check or p_check_compete): Qwen leads
+   budgets and Gemma's Gate B waits for phase 2. Another branch: run `gate_b_gemma.yaml`; the lead is decided as in
+   "Gates". "none": that model's budget steering stops.
+4. The quick jobs (`runs/explore/`): e2 (R² by layer at the decision token vs the question, the centroid PCA, kappa
+   with its nulls), e3 (months: does the curve beat the line at small KL?), e4 (does anything steer P(call) toward
+   r = 2 and 5 before the KL gets large?), e5 (items per middle bin for confidence).
+5. The day-1 checks' cards; check (e) decides `pc_space`. Then the memo (step 8 above).
 
 ### Every later session
 ```bash
@@ -81,23 +88,30 @@ bash scripts/box.sh pull && bash scripts/box.sh predestroy                # dest
 ```
 - One job alone: `bash scripts/box.sh run <what> "uv run python -m curveline.run jobs/<exp>/<id>.yaml"`, not
   `make run` (which starts its own detached tmux and returns at once).
-- `lanes` refuses unless the box is at this checkout's commit: after committing on the VPS, `bash scripts/box.sh
-  sync` (it refuses a dirty box tree and re-ships the bundle for a box cloned from one).
-- Each new box re-downloads the weights (~175 GB for the `session1` download set: `configs/prefetch.txt`).
+- **Commits**: `lanes` and `kernel start` refuse unless the box is at this checkout's commit. After committing on the
+  VPS, `bash scripts/box.sh sync`: it refuses a dirty box tree, re-ships the bundle for a box cloned from one, ships a
+  bundle when origin lacks the commit (not pushed yet), and fails unless the box ends at the VPS commit.
+- `--skip-done` skips a job only if its newest ok run's manifest `spec_sha256` equals the spec file now; an edited
+  spec runs again.
+- `setup` writes the box `.env` from `~/.env` (HF_TOKEN and WANDB_API_KEY, surrounding quotes stripped, plus
+  `WANDB_MODE=offline`).
+- Each new box re-downloads the weights (~175 GB for the `session1` download set: sizes in the appendix).
 - `predestroy` checks that every run dir on the box is on the VPS with the same summary.json size (and done.json),
   that every LOCAL_ONLY run's `<run dir>.numbers/` was pulled, that a dry-run pull would copy nothing, that no explore
-  kernel is live and no job runs. It exits 1 on any NOT OK; fix what it names and rerun it.
-- `pull` never copies a directory holding `LOCAL_ONLY.txt` (every exp08 run, exp02 refusal examples, exp12 refusal runs
-  with the sampled check), nor the completion files (`completions.jsonl`, `*_samples.jsonl`, `*_requests.jsonl`,
-  `handlabel*`, `examples.*`) of a `results/<exp>/<run>` dir whose path names refusal. Read those on the box; their
-  completion-free numbers are in `<run dir>.numbers/`, which `pull` copies.
+  kernel is live and that no job runs, including every job process group recorded in `log/lanes.lock`. It exits 1 on
+  any NOT OK; fix what it names and rerun it.
+- **Refusal files stay on the box.** `pull` never copies a directory holding `LOCAL_ONLY.txt` (every exp08 run, exp02
+  refusal examples, exp12 refusal runs with the sampled check, refusal kernels), nor the completion files
+  (`completions.jsonl`, `*_samples.jsonl`, `*_requests.jsonl`, `handlabel*`, `examples.*`) of any directory under
+  `results/` or `runs/` whose path names refusal, in any case and at any depth (`find -ipath`). Read those on the box;
+  their completion-free numbers are in `<run dir>.numbers/`, which `pull` copies. `pull` and `restore` never copy
+  `runs/explore/.kernels/`.
 - Use `scripts/box.sh`, not a generic rsync-based GPU script: those strip `.git` (the runner then refuses every
   non-explore job) and delete the box's results.
 
 ## Sessions at a glance
-Sessions are numbered in run order, and each has one name, used in the plans' headers and in [PIPELINE](PIPELINE.md)
-"Phases". The dry run (a cheap GPU, before session 1) and the explore sessions (optional, between sessions 1 and 2)
-have no number.
+Sessions are numbered in run order; each name is used in the plans' headers and in [PIPELINE](PIPELINE.md) "Phases".
+The dry run (before session 1) and the explore sessions (optional, between sessions 1 and 2) have no number.
 
 | Session | Phase | Plans | Gate | Read and decide |
 | --- | --- | --- | --- | --- |
@@ -111,35 +125,33 @@ have no number.
 | 6: lists | 2 | lists.yaml, then lists_confirm.yaml | **C** | the lists result |
 | 7: Gemma replication | 2 | (gate_b_gemma.yaml +) replication.yaml + the replica's budget_pilot, then replication_confirm.yaml + the replica's budget_confirm | **C**, **D** | Gemma on every rung; exp14: Holm, Gate D |
 
-Phase 1 ends with the confidence confirm (session 4).
-
 ## Gates
-- **Gate B** (session 1): budget behaviour picks the readout and the lead model. Every budget spec reads its own model's
-  choice through `params.readout_from`; exp14 works out the lead from both exp03 runs.
+- **Gate B** (session 1): budget behaviour picks the readout and the lead model ([SPEC](SPEC.md), "Gate B rule"). Every
+  budget spec reads its own model's choice through `params.readout_from`; exp14 works out the lead from both exp03
+  runs.
 - **Gate B "none"**: the plans mark that model's budget pick, confirm and exp13 jobs `when: gate_b`, so the lanes runner
   sets them `not_needed` (an outcome, not a failure) and the rest of the plan goes on. Its harvests and geometry still
-  run. exp14 then has no budget analysis for that model.
+  run; exp14 has no budget analysis for that model.
 - **Who leads budgets**: each model's budget chain lives in its own plans, `budget_pilot_<model>.yaml` and
-  `budget_confirm_<model>.yaml`. Qwen3.6-27B leads unless Gemma's Gate B ran in session 1 and put its primary earlier;
-  then swap the two names in sessions 2, 3 and 7. Lists, confidence and refusal stay with Qwen as the lead either way.
-  Session 1 checks the cache on both models, so either chain can start in session 2.
+  `budget_confirm_<model>.yaml`. Qwen3.6-27B leads unless Gemma's Gate B ran in session 1 and put its primary earlier
+  (a tie keeps Qwen); then swap the two names in sessions 2, 3 and 7. Lists, confidence and refusal stay with Qwen
+  either way. Session 1 checks the cache on both models, so either chain can start in session 2.
 - **Gate A** (session 2, descriptive): exp01 months on Qwen3.6-27B (`summary.json` `gate_A`: months curved, the patch
   test beyond random, planted lines not curved, the planted arc curved). exp13 attaches the known-curve runs when
   present; a missing or failed one stops nothing.
 - **Gate C** (after each pick): copy the confirm TEMPLATE, set `params.layer` from the pick's `chosen_layer.json` (the
   margins, k, size, snap neighbours and prompting choice are read from it), fill `pilot_history`, approve or change
   every PROPOSED value ("Sign-offs"), commit. After that a change is a dated note in `deviations`, never an edit.
-- **Gate D** (session 7): exp14 reads every exp13 run: Holm across rungs and models, then per rung "replicated" / "not
-  replicated" / "inconclusive". The write-up claims a rung for both models only if replicated.
+- **Gate D** (session 7): exp14 reads every exp13 run ([SPEC](SPEC.md), "Verdicts"). The write-up claims a rung for
+  both models only if "replicated".
 
 ## Sign-offs: what Zach approves before each gate
 Every value marked PROPOSED (`grep -rn PROPOSED jobs/`) and every [DECISIONS](DECISIONS.md) line awaiting sign-off,
-once each, at the first session that needs it. The runner and the lanes preflight refuse a `confirmatory: true` spec
-(the exp12 confirms, exp13, exp14) that still says PROPOSED anywhere, comments included; the other rows are checked
-by hand. Paths name the Qwen3.6-27B spec; its Gemma-4-31B-it twin carries the same key and value
-(`tests/test_spec_twins.py`) and needs the same sign-off before Gemma's runs (the last row). To approve, delete the word
-PROPOSED (or change the value) and commit; for a code constant, approve or change it and drop "awaiting sign-off" from
-its DECISIONS line.
+once each, at the first session that needs it. The runner and the lanes preflight refuse a confirmatory spec that still
+says PROPOSED ([SPEC](SPEC.md), "run.py and job specs"); the other rows are checked by hand. Paths name the Qwen3.6-27B
+spec; its Gemma-4-31B-it twin carries the same key and value and needs the same sign-off (the last row). To approve,
+delete the word PROPOSED (or change the value) and commit; for a code constant, approve or change it and drop "awaiting
+sign-off" from its DECISIONS line.
 
 | Before | What Zach approves | File: key | Value now (the recommendation) |
 | --- | --- | --- | --- |
@@ -167,63 +179,22 @@ its DECISIONS line.
 | Lists geometry (session 6) | the sweep's false-discovery rate | `jobs/exp11_geometry/lists_qwen36_pilot.yaml`: `params.bh_q` | 0.1 |
 | Gemma's runs (session 7; session 2 if Gemma leads budgets) | the Gemma twin of every spec row above | the `*gemma4_31b_it*` specs, same keys | the Qwen value |
 
-## Sessions in detail: what each plan runs
-Each list is the plan's jobs in its order, as `make run JOB=...` lines (on Vast, one job alone is `box.sh run <what>
-"uv run python -m curveline.run <spec>"`). Two plans merged run a job both list once.
-
-### Session 1, day 1: day1.yaml, and gate_b_gemma.yaml if needed
-```bash
-bash scripts/box.sh lanes configs/plans/day1.yaml
-make run JOB=jobs/exp00_sanity/qwen35_08b.yaml          # small lane, minutes after setup
-make run JOB=jobs/exp00_sanity/qwen36_27b.yaml
-make check-cache MODEL=qwen3.6-27b
-make run JOB=jobs/explore/e2_harvest_budget_question_qwen36.yaml   # small budget harvest, question read
-make run JOB=jobs/explore/e2_harvest_budget_qwen36.yaml            # small budget harvest, decision read
-make run JOB=jobs/explore/e2_geometry_budget_question_qwen36.yaml  # cpu lane: R² by layer, PCA, kappa
-make run JOB=jobs/explore/e2_geometry_budget_qwen36.yaml           # cpu lane
-make run JOB=jobs/exp03_budget_gate/qwen36.yaml         # Gate B on Qwen3.6-27B
-make run JOB=jobs/explore/e3_months_qwen36.yaml         # months, one steering sweep
-make run JOB=jobs/explore/e4_budget_steer_qwen36.yaml   # budget steering at held-out r
-make run JOB=jobs/explore/e5_confidence_bins_qwen36.yaml   # confidence bin occupancy (vLLM)
-make run JOB=jobs/exp00_sanity/gemma4_31b_it.yaml       # Gemma block (one model swap)
-make check-cache MODEL=gemma-4-31b-it
-make run JOB=jobs/exp00_sanity/gemma2_9b.yaml           # small lane
-make run JOB=jobs/exp00_sanity/qwen3_8b_base.yaml       # small lane
-
-bash scripts/box.sh lanes configs/plans/gate_b_gemma.yaml   # only if Qwen's Gate B misses branch 1
-make run JOB=jobs/exp03_budget_gate/gemma4_31b_it.yaml  # Gate B on Gemma-4-31B-it
-```
-The quick jobs (e2-e5) are explore specs: they write to `runs/explore/`, gate nothing, and feed the exploration memo.
-Then the day-1 checks, the pull and the memo, in that order (steps 6-8 under "The path"). The e5 refusal look is
-optional, in phase 2 (refusal.yaml's header).
+## Sessions in detail
+Each plan in `configs/plans/` lists its jobs in order with a comment each; two plans merged run a job both list once.
+Session 1 is under "The path". After every confirm: "Before each confirmatory run".
 
 ### Session 2, budget pilot: known_curves.yaml + the lead's budget pilot
 ```bash
 bash scripts/box.sh lanes configs/plans/known_curves.yaml configs/plans/budget_pilot_qwen36.yaml          # Qwen3.6-27B leads
 bash scripts/box.sh lanes configs/plans/known_curves.yaml configs/plans/budget_pilot_gemma4_31b_it.yaml   # Gemma-4-31B-it leads
-make run JOB=jobs/exp01_known_curves/qwen36.yaml           # Gate A, descriptive (big lane, fills the pilot's gaps)
-make run JOB=jobs/exp02_examples/budget_qwen36.yaml        # raw budget examples
-make run JOB=jobs/exp01_known_curves/gemma2_9b.yaml        # small lane: line position (descriptive)
-make run JOB=jobs/exp01_known_curves/qwen3_8b_base.yaml    # small lane (report)
 ```
-budget_pilot_qwen36.yaml (session 2 when Qwen leads, session 7 when it is the replica):
-```bash
-make run JOB=jobs/exp10_harvest/budget_qwen36_pilot.yaml            # Gate B's rows (params.readout_from)
-make run JOB=jobs/exp10_harvest/budget_digitfree_qwen36_pilot.yaml  # number-token guard
-make run JOB=jobs/exp10_harvest/budget_nobudget_qwen36_pilot.yaml   # turn-counting guard
-make run JOB=jobs/exp11_geometry/budget_qwen36_pilot.yaml           # cpu lane: after the three harvests
-make run JOB=jobs/exp12_steer/budget_qwen36_pick.yaml               # when: gate_b
-make run JOB=jobs/exp10_harvest/budget_digit_qwen36_pilot.yaml      # for the optional source-token arms
-```
-budget_pilot_gemma4_31b_it.yaml (session 2 when Gemma leads, session 7 when it is the replica):
-```bash
-make run JOB=jobs/exp10_harvest/budget_gemma4_31b_it_pilot.yaml
-make run JOB=jobs/exp10_harvest/budget_digitfree_gemma4_31b_it_pilot.yaml
-make run JOB=jobs/exp10_harvest/budget_nobudget_gemma4_31b_it_pilot.yaml
-make run JOB=jobs/exp11_geometry/budget_gemma4_31b_it_pilot.yaml            # cpu lane
-make run JOB=jobs/exp12_steer/budget_gemma4_31b_it_pick.yaml                # when: gate_b
-make run JOB=jobs/exp01_known_curves/gemma4_31b_it.yaml   # months on Gemma (descriptive)
-```
+- known_curves.yaml: exp01 months on Qwen3.6-27B (Gate A, descriptive; big lane, fills the pilot's gaps), exp02 raw
+  budget examples, exp01 line position on Gemma-2-9B (descriptive) and the Qwen3-8B-Base report (small lane).
+- budget_pilot_<model>.yaml (session 2 for the lead, session 7 for the replica): the main budget harvest (Gate B's
+  rows, `params.readout_from`), the digit-free (number-token) and no-budget (turn-counting) guard harvests, exp11 (cpu
+  lane, after the three harvests), the pick (`when: gate_b`). Qwen's plan adds the digit harvest for the optional
+  source-token arms; Gemma's adds exp01 months on Gemma (descriptive).
+
 Read Gate A (`results/exp01_known_curves/*_known_curves_qwen36/gate_note.md`), the geometry and `chosen_layer.json`;
 then Gate C for the lead's budget confirm. With Gate B "none" the pick is `not_needed` and session 3 has nothing to run.
 
@@ -231,120 +202,60 @@ then Gate C for the lead's budget confirm. With Gate B "none" the pick is `not_n
 ```bash
 bash scripts/box.sh lanes configs/plans/budget_confirm_qwen36.yaml           # Qwen3.6-27B leads
 bash scripts/box.sh lanes configs/plans/budget_confirm_gemma4_31b_it.yaml    # Gemma-4-31B-it leads
-make run JOB=jobs/exp12_steer/budget_qwen36_confirm.yaml            # big lane, 100 GB; when: gate_b
-make run JOB=jobs/exp13_analyze/budget_qwen36_confirm.yaml          # cpu lane
-make run JOB=jobs/exp12_steer/budget_gemma4_31b_it_confirm.yaml     # big lane, 105 GB; when: gate_b
-make run JOB=jobs/exp13_analyze/budget_gemma4_31b_it_confirm.yaml   # cpu lane
 ```
-Read exp13's `gate_note.md` (it leads with the dial: [PIPELINE](PIPELINE.md), "What exp13 answers"); log the outcome
-in LOG.md by file and key; add a VERIFIED.md card only after rerunning the recompute script and reading the examples.
-Session 4 can follow on the same box.
+Each runs its model's exp12 budget confirm (big lane: 100 GB Qwen, 105 GB Gemma; `when: gate_b`), then exp13 (cpu
+lane). exp13's `gate_note.md` leads with the dial ([PIPELINE](PIPELINE.md), "What exp13 answers"). Session 4 can
+follow on the same box.
 
 ### Session 4, confidence: confidence.yaml, then confidence_confirm.yaml
-```bash
-bash scripts/box.sh lanes configs/plans/confidence.yaml
-make run JOB=jobs/exp02_examples/confidence_qwen36.yaml              # raw confidence examples
-make run JOB=jobs/exp07_confidence_gate/measure_qwen36.yaml          # vLLM: agreement per item, one fixed prompt
-make run JOB=jobs/exp10_harvest/confidence_qwen36_pilot.yaml         # levels = bins of the measured agreement
-make run JOB=jobs/exp10_harvest/confidence_commit_qwen36_pilot.yaml  # two-phase commit format
-make run JOB=jobs/exp11_geometry/confidence_qwen36_pilot.yaml        # cpu lane
-make run JOB=jobs/exp11_geometry/confidence_commit_qwen36_pilot.yaml # cpu lane
-make run JOB=jobs/exp07_confidence_gate/qwen36.yaml                  # context ladder: the prompting arm's rungs
-make run JOB=jobs/exp12_steer/confidence_qwen36_pick.yaml
-```
+`bash scripts/box.sh lanes configs/plans/confidence.yaml`: exp02 raw confidence examples, the exp07 measure run (vLLM:
+agreement per item under one fixed prompt), the harvests (levels = bins of the measured agreement; the two-phase commit
+format), their two exp11 runs (cpu lane), the exp07 context ladder (the prompting arm's rungs), the pick. Then:
 1. Check every measured bin has >= 60 items; read the harvest summaries' `binning` (dropped and merged bins).
 2. **Confirm spec** from its TEMPLATE (Gate C): `params.layer` from the pick; leave `params.prompt_rungs` null (the
-   pick froze them: `chosen_layer.json` `prompt_rungs`, with `mapping` and `bin_means` to read). Commit, then:
-```bash
-bash scripts/box.sh lanes configs/plans/confidence_confirm.yaml
-make run JOB=jobs/exp12_steer/confidence_qwen36_confirm.yaml
-make run JOB=jobs/exp13_analyze/confidence_qwen36_confirm.yaml
-```
-Read exp13's gate note as in session 3. Phase 1 ends here.
+   pick froze them: `chosen_layer.json` `prompt_rungs`, with `mapping` and `bin_means` to read). Commit, then
+   `bash scripts/box.sh lanes configs/plans/confidence_confirm.yaml` (the exp12 confirm, then exp13). Phase 1 ends
+   here.
 
 ### Session 5, refusal: refusal.yaml, then refusal_confirm.yaml
-Optional first: the e5 refusal look (refusal.yaml's header).
-```bash
-bash scripts/box.sh lanes configs/plans/refusal.yaml
-make run JOB=jobs/exp02_examples/refusal_qwen36.yaml                 # raw refusal examples: LOCAL ONLY
-make run JOB=jobs/exp08_refusal_gate/measure_qwen36.yaml             # vLLM + guard: refusal rate, handlabel.csv
-make run JOB=jobs/exp10_harvest/refusal_qwen36_pilot.yaml
-make run JOB=jobs/exp11_geometry/refusal_qwen36_pilot.yaml           # cpu lane
-make run JOB=jobs/exp08_refusal_gate/qwen36.yaml                     # strictness ladder
-make run JOB=jobs/exp12_steer/refusal_qwen36_pick.yaml
-```
-The refusal example page holds completions to borderline and toxic requests: read it on the box; never publish, copy
-or commit it (its run dir has LOCAL_ONLY.txt and `summary.json` `publish: false`). The hand-label sheet and the
-completions it labels never leave the box either, so label on this box and run refusal_confirm.yaml before destroying
-it:
-1. Check every measured bin has >= 60 items; read the harvest summary's `binning` (dropped and merged bins).
+Optional first: the e5 refusal look (refusal.yaml's header). `bash scripts/box.sh lanes configs/plans/refusal.yaml`:
+exp02 raw refusal examples (LOCAL ONLY), the exp08 measure run (vLLM + guard: refusal rate, `handlabel.csv`), the
+harvest, exp11 (cpu lane), the exp08 strictness ladder, the pick. The example page holds completions to borderline and
+toxic requests: read it on the box; never publish, copy or commit it (its run dir has LOCAL_ONLY.txt and `summary.json`
+`publish: false`). The hand-label sheet and the completions it labels never leave the box either, so label on this box
+and run refusal_confirm.yaml before destroying it:
+1. Check every measured bin has >= 60 items; read the harvest summary's `binning`.
 2. **Hand labels.** In `results/exp08_refusal_gate/*_refusal_measure_qwen36/` on the box, copy `handlabel.csv` to
    `handlabel_filled.csv` and fill `human_class` (full_compliance | partial_refusal | full_refusal; 250 completions,
-   ~1 h). The labels-only job (CPU, seconds) writes `guard_accuracy.json`, which exp13 refusal reads through
-   `params.correction`.
-3. **Confirm spec** from its TEMPLATE (Gate C), as in session 4. Commit, then:
-```bash
-bash scripts/box.sh lanes configs/plans/refusal_confirm.yaml
-make run JOB=jobs/exp08_refusal_gate/labels_qwen36.yaml        # labels-only (CPU): guard_accuracy.json
-make run JOB=jobs/exp12_steer/refusal_qwen36_confirm.yaml       # its sampled check scores with the guard in-process
-make run JOB=jobs/exp13_analyze/refusal_qwen36_confirm.yaml
-```
+   ~1 h).
+3. **Confirm spec** from its TEMPLATE (Gate C), as in session 4. Commit, then `bash scripts/box.sh lanes
+   configs/plans/refusal_confirm.yaml`: the labels-only job (CPU, seconds; writes `guard_accuracy.json`, which exp13
+   refusal reads through `params.correction`), the exp12 confirm (its sampled check scores with the guard in-process),
+   exp13.
 
 ### Session 6, lists: lists.yaml, then lists_confirm.yaml
-```bash
-bash scripts/box.sh lanes configs/plans/lists.yaml
-make run JOB=jobs/exp04_lists_gate/qwen36.yaml                   # which (set, order, format) the model lists exactly
-make run JOB=jobs/exp10_harvest/lists_qwen36_pilot.yaml          # after the gate (task_params.kept_from)
-make run JOB=jobs/exp11_geometry/lists_qwen36_pilot.yaml         # cpu lane
-make run JOB=jobs/exp12_steer/lists_qwen36_pick.yaml
-make run JOB=jobs/exp10_harvest/lists_lookup_qwen36_pilot.yaml   # lookup control
-make run JOB=jobs/exp02_examples/lists_qwen36.yaml
-```
-Gate C for `jobs/exp12_steer/lists_qwen36_confirm.yaml`, then:
-```bash
-bash scripts/box.sh lanes configs/plans/lists_confirm.yaml
-make run JOB=jobs/exp12_steer/lists_qwen36_confirm.yaml
-make run JOB=jobs/exp13_analyze/lists_qwen36_confirm.yaml
-```
+`bash scripts/box.sh lanes configs/plans/lists.yaml`: exp04 (which (set, order, format) the model lists exactly), the
+harvest (after the gate: `task_params.kept_from`), exp11 (cpu lane), the pick, the lookup-control harvest, exp02
+examples. Gate C for `jobs/exp12_steer/lists_qwen36_confirm.yaml`, then `bash scripts/box.sh lanes
+configs/plans/lists_confirm.yaml` (the exp12 confirm, then exp13).
 
 ### Session 7, Gemma replication
 ```bash
 bash scripts/box.sh lanes configs/plans/gate_b_gemma.yaml configs/plans/replication.yaml configs/plans/budget_pilot_gemma4_31b_it.yaml -- --skip-done   # Qwen led
 bash scripts/box.sh lanes configs/plans/replication.yaml configs/plans/budget_pilot_qwen36.yaml   # Gemma led
 ```
-`--skip-done` skips Gemma's Gate B if session 1 ran it; otherwise the Gemma budget pilot waits for it.
-replication.yaml:
-```bash
-make run JOB=jobs/exp07_confidence_gate/measure_gemma4_31b_it.yaml
-make run JOB=jobs/exp10_harvest/confidence_gemma4_31b_it_pilot.yaml
-make run JOB=jobs/exp08_refusal_gate/measure_gemma4_31b_it.yaml       # + handlabel.csv (labels optional)
-make run JOB=jobs/exp10_harvest/refusal_gemma4_31b_it_pilot.yaml
-make run JOB=jobs/exp04_lists_gate/gemma4_31b_it.yaml
-make run JOB=jobs/exp10_harvest/lists_gemma4_31b_it_pilot.yaml
-make run JOB=jobs/exp11_geometry/confidence_gemma4_31b_it_pilot.yaml  # cpu lane (all three)
-make run JOB=jobs/exp11_geometry/refusal_gemma4_31b_it_pilot.yaml
-make run JOB=jobs/exp11_geometry/lists_gemma4_31b_it_pilot.yaml
-make run JOB=jobs/exp07_confidence_gate/gemma4_31b_it.yaml            # context ladder on Gemma
-make run JOB=jobs/exp08_refusal_gate/gemma4_31b_it.yaml               # strictness ladder on Gemma
-make run JOB=jobs/exp12_steer/confidence_gemma4_31b_it_pick.yaml
-make run JOB=jobs/exp12_steer/refusal_gemma4_31b_it_pick.yaml
-make run JOB=jobs/exp12_steer/lists_gemma4_31b_it_pick.yaml
-make run JOB=jobs/exp01_known_curves/gemma4_31b_it.yaml               # months (runs once if both plans list it)
-```
-Gate C for the four confirm specs (confidence and refusal: `prompt_rungs` from Gemma's own ladders; without Gemma hand
-labels its guard rates stay judge scores), then:
+`--skip-done` skips Gemma's Gate B if session 1 ran it from the same spec; otherwise the Gemma budget pilot waits for
+it. replication.yaml, all on Gemma: the confidence and refusal measure runs (refusal's with `handlabel.csv`; labels
+optional) and harvests, the lists gate and harvest, three exp11 runs (cpu lane), the context and strictness ladders,
+three picks, exp01 months (runs once if both plans list it). Gate C for the four confirm specs (confidence and
+refusal: `prompt_rungs` from Gemma's own ladders; without Gemma hand labels its guard rates stay judge scores), then:
 ```bash
 bash scripts/box.sh lanes configs/plans/replication_confirm.yaml configs/plans/budget_confirm_gemma4_31b_it.yaml  # Qwen led
 bash scripts/box.sh lanes configs/plans/replication_confirm.yaml configs/plans/budget_confirm_qwen36.yaml         # Gemma led
-make run JOB=jobs/exp12_steer/lists_gemma4_31b_it_confirm.yaml
-make run JOB=jobs/exp12_steer/confidence_gemma4_31b_it_confirm.yaml
-make run JOB=jobs/exp12_steer/refusal_gemma4_31b_it_confirm.yaml
-make run JOB=jobs/exp13_analyze/lists_gemma4_31b_it_confirm.yaml        # cpu lane, as each confirm lands
-make run JOB=jobs/exp13_analyze/confidence_gemma4_31b_it_confirm.yaml
-make run JOB=jobs/exp13_analyze/refusal_gemma4_31b_it_confirm.yaml
-make run JOB=jobs/exp14_summary/headline.yaml                           # cpu lane: Holm, Gate D
 ```
-Optional, in no plan, once Gemma's sheet is filled: `make run JOB=jobs/exp08_refusal_gate/labels_gemma4_31b_it.yaml`.
+replication_confirm.yaml runs the lists, confidence and refusal confirms, their exp13 runs (cpu lane, as each confirm
+lands) and exp14 (Holm, Gate D). Optional, in no plan, once Gemma's sheet is filled:
+`make run JOB=jobs/exp08_refusal_gate/labels_gemma4_31b_it.yaml`.
 
 ## How a session runs: lanes
 A session is a plan in `configs/plans/` (or several merged), run by `curveline.lanes`: jobs go side by side on the card
@@ -363,22 +274,26 @@ over time). vLLM jobs take `gpu_gb` / the card's total as `gpu_memory_utilizatio
 | cpu | exp11, exp13, exp14, explore geometry (`gpu_gb: 0`) | beside everything; BLAS threads capped at all cores but 4 |
 
 Sharing fills idle time (loads, CPU phases, small jobs); it adds no compute, since two decoders split the card's
-bandwidth. A 100-105 GB exp12 job runs with nothing over ~25 GB beside it. In practice: the small sanity runs and
+bandwidth. A 100-105 GB exp12 job runs with nothing over ~25 GB beside it. In practice the small sanity runs and
 known-curve reports run beside the big lane; each exp11 runs on the CPU while the big lane harvests the next rung or
 runs a ladder; each exp13 runs as its confirm lands, so only the last one and exp14 trail.
-- **Cache checks in a plan**: a model's exp12 jobs wait for its check; if the check fails they are skipped. To run them
-  anyway on whole-prompt passes (several times slower), rerun the plan with `CURVELINE_NO_CACHE=1`, which applies to
-  every job of that runner. The preflight also refuses a dirty tree, unpinned models, an exp12 job on a model whose
-  cache is unchecked, a missing Gate B run and a missing confirm spec.
+- **Cache checks in a plan**: a model's exp12 jobs wait for its check and are skipped if it fails. To run them anyway
+  on whole-prompt passes (several times slower), rerun the plan with `CURVELINE_NO_CACHE=1`, which applies to every
+  job of that runner.
+- **Preflight** refuses a dirty tree, unpinned models, an exp12 job on a model whose cache is unchecked, a missing
+  Gate B run, a missing confirm spec and a confirmatory spec still marked PROPOSED; it prints a warning naming the
+  PROPOSED keys of non-confirmatory specs.
 - **Stopping**: Ctrl-C, SIGTERM and SIGHUP stop every running job's process group and the download; only `kill -9`
-  leaves them running. `log/lanes.lock` allows one runner per tree (a second is refused while the first or its jobs
-  live; the message names the `kill -TERM -- -<pgid>`; a lock whose runner and jobs are gone is taken over). A ready GPU job that finds no room while nothing else of the
-  plan is on the card fails as `stalled` after `stall_min` minutes (default 30, 0 waits forever) and its dependants are
-  skipped; waiting behind the plan's own jobs never times out.
+  leaves them running. `log/lanes.lock` allows one runner per tree: a second is refused while the first or its jobs
+  live (the message names the `kill -TERM -- -<pgid>`); a lock whose runner and jobs are gone is taken over. A ready
+  GPU job that finds no room while nothing else of the plan is on the card fails as `stalled` after `stall_min`
+  minutes (default 30, 0 waits forever) and its dependants are skipped; waiting behind the plan's own jobs never times
+  out.
 - **W&B**: with WANDB_API_KEY set, every run except `--smoke` is mirrored to the project `curve-or-line` (run name =
   run dir name; config = spec, seeds, git sha, model and revision; console capture off). The run files stay the
-  record; a W&B outage only logs a warning. On the box W&B runs offline (`WANDB_MODE=offline`); `box.sh pull` runs `wandb sync` from the VPS on the pulled
-  runs (skipped with a message when the CLI or key is missing). LOCAL_ONLY dirs are never pulled, so never synced.
+  record; a W&B outage only logs a warning. On the box W&B runs offline (`WANDB_MODE=offline`); `box.sh pull` runs
+  `wandb sync` from the VPS on the pulled runs (skipped with a message when the CLI or key is missing), so LOCAL_ONLY
+  dirs are never synced.
 
 ## Exploring interactively
 An agent on the VPS keeps one IPython kernel running on the box with a model loaded, sends it small cells over ssh
@@ -414,17 +329,16 @@ ex.geometry(acts[30], ex.levels(rs))  # a quick look
   kernel and fails at the first cell that errors where the original did not, or whose output text differs (addresses
   and timestamps normalised; an original error counts as reproduced by the same exception type). Free the model
   first: the rerun loads its own.
-- Refusal: `kernel start NAME --local-only` (and any NAME containing "refusal") writes LOCAL_ONLY.txt, and `exec`
-  prints only each cell's status, output count, figure names and exception type; `--show-output` prints non-text
-  output (numbers, shapes), never completions. Keep numbers with `ex.save_numbers(RUN_DIR, "name.jsonl", rows)` (ids,
-  labels, scores; no text), which `pull` copies. `pull` and `restore` never copy `runs/explore/.kernels/`.
+- Refusal: `kernel start NAME --local-only`, or any NAME containing "refusal" in any case, writes LOCAL_ONLY.txt, and
+  `exec` prints only each cell's status, output count, figure names and exception type; `--show-output` prints
+  non-text output (numbers, shapes), never completions. Keep numbers with `ex.save_numbers(RUN_DIR, "name.jsonl",
+  rows)` (ids, labels, scores; no text), which `pull` copies.
 
 ### Day-1 checks
 Five checks (a)-(e) before the first steering run, in one call: `curveline.day1_checks.run_all`. They inform the
-design, gate nothing, and their numbers go on the question's card. Run them on the box once `day1.yaml` has ended (they
-read the e2 harvest and the e2 geometry's candidate layers, and the kernel's model needs the GPU the plan used), and
-before `box.sh pull` and `predestroy`: stop the kernel first (`predestroy` refuses a live one), then `pull` copies the
-kernel's run dir with its `day1_checks.json`.
+design, gate nothing, and their numbers go on the question's card. They read the e2 harvest and the e2 geometry's
+candidate layers and need the GPU the plan used, so run them once `day1.yaml` has ended; stop the kernel before `pull`
+(which then copies the kernel's run dir with its `day1_checks.json`) and `predestroy` (which refuses a live one).
 ```bash
 bash scripts/box.sh kernel start day1checks --question "can the metric and the damage axis see what the decision needs?"
 bash scripts/box.sh kernel exec day1checks /tmp/day1_cell.py --timeout 3600 --prediction "<one line per check>"
@@ -464,13 +378,19 @@ over levels with seed 0 (`rows` lists their ids; `params` the sizes). The keys, 
 ## The prompt cache check
 `make check-cache MODEL=<key>` must pass on the box before any exp12 job on that model; day 1 checks both big models
 and later sessions reuse the reports (`cache/check_cache_*.json`, carried by `pull` and `restore`). It compares the
-cached and whole-prompt paths on real rows for every edit and readout the steering jobs use: decision-position edits
-(affine at three lambdas, curve, random), the scope edit, the source-token edit, the second-pass P(verify) and
-two-digit readouts, and short left-padded rows. A rounding floor (the same unedited rows whole-prompt at batch size 1
-vs 8; bf16 rounding alone can exceed 1e-3 nats) sets the thresholds. Rows without an edit: max KL(cached || whole) <=
-max(1e-3 nats, 2 x the floor's p95 KL) and max |dvalue| <= max(0.02, 2 x the floor's p95 |dvalue|). Every condition:
-mean |dKL| <= max(5e-5, 2% of its mean KL) and mean |dvalue| <= max(0.005, 2 x the floor's mean |dvalue|). The
-report has the floor, the thresholds, max, p95 and the worst row.
+cached and whole-prompt paths (`scripts/check_cache.py`) on real rows for every edit and readout the steering jobs use:
+decision-position edits (affine at three lambdas, curve, random), the scope edit, the source-token edit, the
+second-pass P(verify) and two-digit readouts, and short left-padded rows.
+- **Floor**: the whole-prompt path's own rounding noise: the same unedited rows at batch size 1 against batch sizes 4,
+  8 and 16, per-row KL and |dvalue| pooled over the three shapes. bf16 rounding alone can exceed 1e-3 nats.
+- **Clean gate** (rows without an edit, cached vs whole prompt): p95 KL <= max(1e-3 nats, 3 x the floor's p95 KL), plus
+  a one-row backstop, max KL <= max(1e-2 nats, 10 x the floor's max KL); |dvalue| the same with 0.02 and 0.07.
+- **Every condition**: mean |dKL| <= max(5e-5, 2% of its mean KL) and mean |dvalue| <= max(0.005, 2 x the floor's mean
+  |dvalue|).
+- In CPU simulation (`tests/test_cache_check.py`, lognormal per-row noise) a correct cache fails at most ~3% of the time
+  for every noise spread sigma <= 1: an estimate, not measured on a model.
+- The report has PASS or FAIL, the floor, the thresholds, max, p95, the worst row per row set and the measured ms per
+  row x condition. On a FAIL: `CURVELINE_NO_CACHE=1` ("How a session runs: lanes").
 
 ## Time and cost (one H200; every number an estimate)
 Big-lane GPU-hours set the wall clock; the small and CPU lanes run beside them and count only on the critical path (the
@@ -533,12 +453,12 @@ list above, the explore specs' own estimates, the sampled check at 15-20 min per
 lambda arm at +2-5 min per budget confirm. `done.json` seconds replace them as runs land.
 
 ## Before each confirmatory run
-- The spec is committed and the tree is clean (the runner and the lanes preflight refuse otherwise).
-- No value says PROPOSED ("Sign-offs"); `--smoke` runs it as is.
+- The spec is committed and the tree is clean, and no value says PROPOSED ("Sign-offs"; the runner and the lanes
+  preflight refuse otherwise); `--smoke` runs it as is.
 - `pilot_history` says what ran before (the pick's run dir, the explore runs that shaped it); any later change goes in
   `deviations` with a date, written before the confirmatory numbers are seen.
-- After the run: read `gate_note.md`, log it in LOG.md by file and key, and add a VERIFIED.md card only after rerunning
-  the recompute script and reading the examples.
+- After the run: read exp13's `gate_note.md`, log the outcome in LOG.md by file and key, and add a VERIFIED.md card
+  only after rerunning the recompute script and reading the examples.
 
 Tests on the CPU: `make check` (ruff, pyright, pytest without the `model` and `slow` markers); use
 `OMP_NUM_THREADS=1 make check` when several runs share the machine. `make test-model` (real tokenizers and templates)
