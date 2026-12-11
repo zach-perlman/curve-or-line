@@ -6,9 +6,11 @@
 #                                              its .env (HF_TOKEN and WANDB_API_KEY from ~/.env only, and
 #                                              WANDB_MODE=offline), run infra/setup_box.sh
 #   bash scripts/box.sh sync                   fast-forward the box checkout to this checkout's branch (refuses a
-#                                              dirty box tree; re-ships the bundle for a box cloned from one)
+#                                              dirty box tree; re-ships the bundle for a box cloned from one, ships one
+#                                              when origin lacks this commit; fails unless the box ends at this commit)
 #   bash scripts/box.sh lanes <plan.yaml...> [-- lanes args]   the lanes runner in the foreground of
 #                                              /root/run_job.sh: its log ends "EXIT <code> <time>" when the plan ends
+#                                              (lanes and kernel start refuse unless the box is at this commit)
 #   bash scripts/box.sh run <what> "<cmd>"     a one-off command in BOX_DIR as job col-<what>-<MMDD-HHMM> (e.g.
 #                                              run testmodel "make test-model"), .env loaded
 #   bash scripts/box.sh kernel start NAME [--local-only] [--question TEXT] | exec NAME [FILE|-] [--prediction TEXT]
@@ -162,18 +164,38 @@ cmd_setup() {
 }
 
 cmd_sync() {
-  local b box_origin
+  local b box_origin here src=origin
   b=$(branch)
+  here=$(git -C "$REPO" rev-parse HEAD)
   on_box test -d "$(q "$BOX_DIR/.git")" || die "no checkout at $BOX:$BOX_DIR: bash scripts/box.sh setup first"
   [ -z "$(on_box "git -C $(q "$BOX_DIR") status --porcelain")" ] \
     || die "the box tree is dirty (git -C $BOX_DIR status on the box); commit or discard there first"
   warn_dirty_vps
   box_origin=$(on_box "git -C $(q "$BOX_DIR") remote get-url origin")
-  [ "$box_origin" != "$BOX_BUNDLE" ] || ship_bundle  # a box cloned from a bundle: the bundle is its origin
-  # fetch first, so a branch the box has not seen yet can be checked out
-  on_box "cd $(q "$BOX_DIR") && git fetch -q origin $(q "$b") && git checkout -q $(q "$b") \
+  if [ "$box_origin" = "$BOX_BUNDLE" ]; then
+    ship_bundle  # a box cloned from a bundle: the bundle is its origin
+  elif ! on_box "cd $(q "$BOX_DIR") && GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' \
+      timeout $(q "${CLONE_TIMEOUT:-120}") git fetch -q origin $(q "$b") && git cat-file -e $(q "$here^{commit}")" \
+      2>/dev/null; then
+    # origin (GitHub) lacks this checkout's commit (not pushed yet) or its branch: ship them as a bundle instead
+    echo "!! origin cannot give the box ${here:0:10} on $b (not pushed yet?): shipping the branch as a bundle" >&2
+    ship_bundle
+    src="$BOX_BUNDLE"
+  fi
+  # fetch first, so a branch the box has not seen yet can be checked out (a bundle fetch sets no origin/<branch>)
+  on_box "cd $(q "$BOX_DIR") && git fetch -q $(q "$src") $(q "$b") && { git rev-parse -q --verify \
+    $(q "refs/heads/$b") >/dev/null && git checkout -q $(q "$b") || git checkout -q -b $(q "$b") FETCH_HEAD; } \
     && git merge -q --ff-only FETCH_HEAD"
+  same_commit " after sync: the box has commits this checkout lacks (git -C $BOX_DIR log on the box), or origin could" \
+    "not give it this commit (push first: git push)"
   say "$BOX:$BOX_DIR at $(on_box "git -C $(q "$BOX_DIR") log --oneline -1")"
+}
+
+same_commit() {  # same_commit [hint...]: die unless the box checkout is at this checkout's HEAD (jobs record it)
+  local here there hint="${*:-: bash scripts/box.sh sync}"
+  here=$(git -C "$REPO" rev-parse HEAD)
+  there=$(on_box "git -C $(q "$BOX_DIR") rev-parse HEAD") || die "no checkout at $BOX:$BOX_DIR: setup first"
+  [ "$here" = "$there" ] || die "the box is at ${there:0:10}, this checkout at ${here:0:10}$hint"
 }
 
 cmd_lanes() {
@@ -184,10 +206,7 @@ cmd_lanes() {
   [ ${#plans[@]} -gt 0 ] || usage
   for p in "${plans[@]}"; do [ -f "$REPO/$p" ] || die "no plan $p in $REPO"; done
   need_bootstrap
-  local here there
-  here=$(git -C "$REPO" rev-parse HEAD)
-  there=$(on_box "git -C $(q "$BOX_DIR") rev-parse HEAD") || die "no checkout at $BOX:$BOX_DIR: setup first"
-  [ "$here" = "$there" ] || die "the box is at ${there:0:10}, this checkout at ${here:0:10}: bash scripts/box.sh sync"
+  same_commit
   warn_live_kernels
   local cmd="$BOX_ENV exec uv run python -m curveline.lanes"
   for p in "${plans[@]}" ${args[@]+"${args[@]}"}; do cmd+=" $(q "$p")"; done
@@ -228,6 +247,7 @@ cmd_kernel() {
       [ $# -ge 1 ] || usage
       shift
       local session="col-kernel-$name" log="runs/explore/.kernels/$name.log" t0 out
+      same_commit  # the kernel's manifest and notebook record the box's commit: it must be this checkout's
       on_box "tmux has-session -t $(q "=$session")" 2>/dev/null && die "$session already runs on $BOX"
       on_box "cd $(q "$BOX_DIR") && mkdir -p runs/explore/.kernels && tmux new-session -d -s $(q "$session") \
         $(q "$(kernel_py start "$name" --foreground "$@") >> $(q "$log") 2>&1")"

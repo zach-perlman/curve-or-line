@@ -199,6 +199,55 @@ def test_setup_falls_back_to_a_bundle_when_the_box_cannot_clone_origin_and_sync_
     assert head.stdout.strip() == "feature" and (world["box"] / "configs" / "plans" / "known_curves.yaml").exists()
 
 
+def _head(repo: Path) -> str:
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True,
+                          check=True).stdout.strip()  # fmt: skip
+
+
+def test_sync_ships_a_bundle_when_origin_lacks_the_commit(world):
+    """A box cloned from a network origin (GitHub) that lacks this checkout's commit (committed, not pushed) or its
+    branch: sync ships them as a bundle and ends at this checkout's commit, instead of leaving the box behind."""
+    env, vps, b = world["env"], world["vps"], world["box"]
+    bare = world["tmp"] / "origin.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(vps), str(bare)], check=True, env=env)
+    subprocess.run(["git", "clone", "-q", str(bare), str(b)], check=True, env=env)  # as setup's network clone
+    put(vps / "jobs" / "x.yaml", "id: x\n")
+    commit(world, "confirm spec")  # committed on the VPS, not pushed
+    r = box(world, "sync")
+    assert "not pushed yet" in r.stderr and "bundle" in r.stderr and _head(b) == _head(vps)
+    box(world, "lanes", "configs/plans/day1.yaml")  # the box is at this commit: lanes starts
+    subprocess.run(["git", "-C", str(vps), "checkout", "-qb", "feature"], check=True, env=env)  # never pushed
+    put(vps / "jobs" / "y.yaml", "id: y\n")
+    commit(world, "feature spec")
+    box(world, "sync")
+    head = subprocess.run(["git", "-C", str(b), "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True)
+    assert head.stdout.strip() == "feature" and _head(b) == _head(vps)
+    put(vps / "jobs" / "z.yaml", "id: z\n")
+    commit(world, "pushed spec")
+    subprocess.run(["git", "-C", str(vps), "push", "-q", str(bare), "feature"], check=True, env=env)
+    r = box(world, "sync")  # origin has it now: no bundle
+    assert "bundle" not in r.stderr and _head(b) == _head(vps)
+
+
+def test_sync_fails_unless_the_box_ends_at_this_commit(world):
+    """A box branch ahead of this checkout (a commit made on the box): the fast-forward is a no-op and sync fails,
+    saying so, rather than leave the box at a commit the VPS does not have."""
+    box(world, "setup")
+    put(world["box"] / "boxonly.txt")
+    subprocess.run(["git", "-C", str(world["box"]), "add", "."], check=True, env=world["env"])
+    subprocess.run(["git", "-C", str(world["box"]), "commit", "-qm", "on the box"], check=True, env=world["env"])
+    r = box(world, "sync", ok=False)
+    assert "after sync" in r.stderr and "git push" in r.stderr and _head(world["box"]) != _head(world["vps"])
+
+
+def test_kernel_start_refuses_unless_the_box_is_at_this_commit(world):
+    box(world, "setup")
+    put(world["vps"] / "x.txt")
+    commit(world, "x")  # not synced
+    r = box(world, "kernel", "start", "k1", ok=False)
+    assert "box.sh sync" in r.stderr and not (world["box"] / "runs" / "explore").exists()
+
+
 def test_run_starts_a_one_off_job_with_the_box_env(world):
     box(world, "setup")
     box(world, "run", "testmodel", "make test-model")
