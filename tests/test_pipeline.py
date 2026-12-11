@@ -1714,11 +1714,21 @@ def test_source_arm_steers_the_stated_budget_at_the_digit(tmp_path):
         assert abs((aff - curve[int(want)]) @ u) < 0.2 * abs((curve[12] - curve[9]) @ u)  # the line moves N' along u
     assert n_in > 0
     res = {"arm": np.array(["curve@source", "affine"]), "target": np.array([t, t]),
-           **{k: np.ones((2, len(eval_rows))) for k in ("value", "error", "kl_task")}}  # fmt: skip
+           **{k: np.ones((2, len(eval_rows))) for k in ("value", "error", "kl_task")},
+           "kl_coll_task": np.where(np.arange(len(eval_rows)) % 2, 2.0, 0.0)[None].repeat(2, 0),
+           "kl_coll_neutral": np.zeros((2, 3)), "kl_coll_qa": np.zeros((2, 4))}  # fmt: skip
+    ok = np.isfinite(res["value"][0]).copy()
     edited = pipeline.mask_source(res, src)
     assert edited == {"curve@source": {"4": n_in}} and int(np.isfinite(res["value"][0]).sum()) == n_in
-    assert np.isfinite(res["value"][1]).all()  # other arms keep every row
+    assert np.isfinite(res["value"][1]).all() and ok.all()  # other arms keep every row
     assert analysis._kl_axis(res, 0, "task") == 1.0 and analysis.bracket([math.nan, math.nan], 0.1)[0] == "unreached"
+    # the collateral axis too: the task rows' collateral KL on the edited rows only, the neutral and QA sets (no
+    # source token, never edited, KL 0 by construction) left out instead of averaged in as zeros
+    edit = np.isfinite(res["value"][0])
+    assert (np.isfinite(res["kl_coll_task"][0]) == edit).all() and np.isfinite(res["kl_coll_task"][1]).all()
+    assert np.isnan(res["kl_coll_neutral"][0]).all() and np.isnan(res["kl_coll_qa"][0]).all()
+    assert (res["kl_coll_neutral"][1] == 0).all()
+    assert analysis._kl_axis(res, 0, "collateral") == pytest.approx(res["kl_coll_task"][0][edit].mean())
 
 
 def test_the_pre_check_reads_the_full_oracle_edit_not_the_budget():

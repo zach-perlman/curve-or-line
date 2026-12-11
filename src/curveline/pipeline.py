@@ -1852,7 +1852,8 @@ def source_edits(source: dict[str, Any], arm: str, layer: int) -> Any:
     """(target, lam) -> per-row edits of `arm` at the source token (source_arms): toward the source level
     target + the row's shift (budget: N' = r* + k), on that token only (Scope at its offset, span 1); None (no edit)
     for a row without the token or whose source level falls outside the harvested range (mask_source then blanks its
-    readouts). Neutral and QA rows have no source token: no edit ("other": None, so their KL is 0 by construction)."""
+    readouts). Neutral and QA rows have no source token: no edit ("other": None, so their readout-position KL is 0 by
+    construction; mask_source blanks their collateral sets)."""
     fs = source["fit"]
 
     def at(t: float, lam: float) -> dict:
@@ -1879,17 +1880,23 @@ def source_level(source: dict[str, Any], t: float, i: int) -> float | None:
 
 
 def mask_source(res: dict[str, Any], source: dict[str, Any] | None) -> dict[str, dict[str, int]]:
-    """Blank (nan) value, error and task KL of the source arms on rows they did not edit (no source token, or a
-    source level outside the harvested range), so every comparison of them runs on the edited rows only. Returns the
-    edited rows per arm and target."""
+    """Blank (nan) the source arms' numbers on rows they did not edit, so every comparison of them, on any damage axis,
+    runs on the edited rows only: value, error, task KL and the collateral KL of the task rows (kl_coll_task) on the
+    task rows without a source token or whose source level falls outside the harvested range; every other collateral
+    set (kl_coll_neutral, kl_coll_qa: every kl_coll_* key) whole, since no neutral or QA prompt has a source token
+    (analysis.collateral_axis then averages the task set alone, as it leaves out the prompting arm's QA set). Returns
+    the edited rows per arm and target."""
     if not source:
         return {}
     edited: dict[str, dict[str, int]] = {}
+    coll = [k for k in res if k.startswith("kl_coll_") and k != "kl_coll_task"]
     for c in np.flatnonzero(np.isin(res["arm"], SOURCE_ARMS)):
         t = float(res["target"][c])
         ok = np.array([a is not None and source_level(source, t, i) is not None for i, a in enumerate(source["at"])])
-        for key in ("value", "error", "kl_task"):
+        for key in ("value", "error", "kl_task", *(("kl_coll_task",) if "kl_coll_task" in res else ())):
             res[key][c, ~ok] = math.nan
+        for key in coll:
+            res[key][c] = math.nan
         edited.setdefault(str(res["arm"][c]), {})[f"{t:g}"] = int(ok.sum())
     return edited
 
