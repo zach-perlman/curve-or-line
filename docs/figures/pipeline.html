@@ -223,35 +223,50 @@
     multi-hop transcripts cut at a decision point.</p>
 
   <h3>Levels: which values of <span class="m">r</span> are fitted, and which are targets</h3>
-  <div class="svgw"><svg viewBox="0 0 560 92" width="560" height="92" role="img" aria-label="Budget levels">
-<line x1="24" y1="30" x2="536" y2="30" stroke="#999"/>
-<path d="M34,24 L46,36 M46,24 L34,36" stroke="#6f6f6f" stroke-width="2.2"/>
-<text class="sv" x="40" y="56" text-anchor="middle">0</text>
-<circle cx="100" cy="30" r="8" fill="#2f69a3"/>
-<text class="sv" x="100" y="56" text-anchor="middle">1</text>
-<circle cx="160" cy="30" r="8" fill="#fff" stroke="#2f69a3" stroke-width="2.4"/>
-<text class="sv" x="160" y="56" text-anchor="middle">2</text>
-<circle cx="220" cy="30" r="8" fill="#2f69a3"/>
-<text class="sv" x="220" y="56" text-anchor="middle">3</text>
-<circle cx="280" cy="30" r="8" fill="#2f69a3"/>
-<text class="sv" x="280" y="56" text-anchor="middle">4</text>
-<circle cx="340" cy="30" r="8" fill="#fff" stroke="#2f69a3" stroke-width="2.4"/>
-<text class="sv" x="340" y="56" text-anchor="middle">5</text>
-<circle cx="400" cy="30" r="8" fill="#2f69a3"/>
-<text class="sv" x="400" y="56" text-anchor="middle">6</text>
-<circle cx="460" cy="30" r="8" fill="#2f69a3"/>
-<text class="sv" x="460" y="56" text-anchor="middle">7</text>
-<circle cx="520" cy="30" r="8" fill="#fff" stroke="#2f69a3" stroke-width="1.6" stroke-dasharray="3 2.5"/>
-<text class="sv" x="520" y="56" text-anchor="middle">8</text>
-<text class="sv" x="18" y="34" text-anchor="end" font-style="italic">r</text>
-<circle cx="20" cy="78" r="6" fill="#2f69a3"/><text class="sv" x="32" y="82">train 1, 3, 4, 6, 7</text>
-<circle cx="170" cy="78" r="6" fill="#fff" stroke="#2f69a3" stroke-width="2"/><text class="sv" x="182" y="82">held out 2, 5</text>
-<circle cx="290" cy="78" r="6" fill="#fff" stroke="#2f69a3" stroke-width="1.4" stroke-dasharray="3 2"/><text class="sv" x="302" y="82">extrapolation 8</text>
-<path d="M420,73 l10,10 M430,73 l-10,10" stroke="#6f6f6f" stroke-width="2"/><text class="sv" x="438" y="82">0 descriptive</text>
+  <div class="svgw"><svg viewBox="0 0 560 140" width="560" height="140" role="img" aria-label="Budget levels in the two held-out rotations: A holds out 2 and 5, B holds out 3 and 6">
+<text class="sv" x="88" y="34" text-anchor="end">rotation A</text>
+<line x1="96" y1="30" x2="540" y2="30" stroke="#999"/>
+<path d="M104,24 L116,36 M116,24 L104,36" stroke="#6f6f6f" stroke-width="2.2"/>
+<circle cx="162" cy="30" r="8" fill="#2f69a3"/>
+<circle cx="214" cy="30" r="8" fill="#fff" stroke="#2f69a3" stroke-width="2.4"/>
+<circle cx="266" cy="30" r="8" fill="#2f69a3"/>
+<circle cx="318" cy="30" r="8" fill="#2f69a3"/>
+<circle cx="370" cy="30" r="8" fill="#fff" stroke="#2f69a3" stroke-width="2.4"/>
+<circle cx="422" cy="30" r="8" fill="#2f69a3"/>
+<circle cx="474" cy="30" r="8" fill="#2f69a3"/>
+<circle cx="526" cy="30" r="8" fill="#fff" stroke="#2f69a3" stroke-width="1.6" stroke-dasharray="3 2.5"/>
+<text class="sv" x="88" y="70" text-anchor="end">rotation B</text>
+<line x1="96" y1="66" x2="540" y2="66" stroke="#999"/>
+<path d="M104,60 L116,72 M116,60 L104,72" stroke="#6f6f6f" stroke-width="2.2"/>
+<circle cx="162" cy="66" r="8" fill="#2f69a3"/>
+<circle cx="214" cy="66" r="8" fill="#2f69a3"/>
+<circle cx="266" cy="66" r="8" fill="#fff" stroke="#2f69a3" stroke-width="2.4"/>
+<circle cx="318" cy="66" r="8" fill="#2f69a3"/>
+<circle cx="370" cy="66" r="8" fill="#2f69a3"/>
+<circle cx="422" cy="66" r="8" fill="#fff" stroke="#2f69a3" stroke-width="2.4"/>
+<circle cx="474" cy="66" r="8" fill="#2f69a3"/>
+<circle cx="526" cy="66" r="8" fill="#fff" stroke="#2f69a3" stroke-width="1.6" stroke-dasharray="3 2.5"/>
+<text class="sv" x="110" y="96" text-anchor="middle">0</text>
+<text class="sv" x="162" y="96" text-anchor="middle">1</text>
+<text class="sv" x="214" y="96" text-anchor="middle">2</text>
+<text class="sv" x="266" y="96" text-anchor="middle">3</text>
+<text class="sv" x="318" y="96" text-anchor="middle">4</text>
+<text class="sv" x="370" y="96" text-anchor="middle">5</text>
+<text class="sv" x="422" y="96" text-anchor="middle">6</text>
+<text class="sv" x="474" y="96" text-anchor="middle">7</text>
+<text class="sv" x="526" y="96" text-anchor="middle">8</text>
+<text class="sv" x="88" y="96" text-anchor="end" font-style="italic">r</text>
+<circle cx="20" cy="124" r="6" fill="#2f69a3"/><text class="sv" x="32" y="128">train</text>
+<circle cx="90" cy="124" r="6" fill="#fff" stroke="#2f69a3" stroke-width="2"/><text class="sv" x="102" y="128">held out (A: 2, 5; B: 3, 6)</text>
+<circle cx="290" cy="124" r="6" fill="#fff" stroke="#2f69a3" stroke-width="1.4" stroke-dasharray="3 2"/><text class="sv" x="302" y="128">extrapolation 8</text>
+<path d="M420,119 l10,10 M430,119 l-10,10" stroke="#6f6f6f" stroke-width="2"/><text class="sv" x="438" y="128">0 descriptive</text>
 </svg></div>
   <p style="font-size:13px">Fits use train levels only. Held-out levels are the in-between targets (each has train
-    levels on both sides). <span class="m">r</span> = 0 is harvested and reported but never fitted or tested: "no
-    calls left" is a stop switch, not a point on a dial. Lists: items left 0..6, held out 1 and 4, extrapolation 6.</p>
+    levels on both sides). Budgets run two pre-registered rotations of the same harvest, each with its own geometry,
+    pick, confirm and analysis: A holds out 2 and 5 (train 1, 3, 4, 6, 7), B holds out 3 and 6 (train 1, 2, 4, 5, 7).
+    Together they test four interior levels. <span class="m">r</span> = 0 is harvested and reported but never fitted
+    or tested: "no calls left" is a stop switch, not a point on a dial. Lists: items left 0..6, held out 1 and 4,
+    extrapolation 6.</p>
 
   <h3>Twin families: separating calls left from the number written</h3>
   <div class="fam">
@@ -716,11 +731,12 @@
       controls block (F, G, H) → summary.json and a gate note. Zach recomputes before anything counts.</div>
     <div class="ar"><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg></div>
     <div class="st ver"><h4><span class="gate">Gate D</span>exp14<span class="where">CPU</span></h4>Holm across rungs ×
-      models, each verdict's p the max over the two damage axes. Gate D: does Gemma replicate Qwen per rung? Also
-      reports dial replication.</div>
+      models × rotations, each verdict's p the max over the two damage axes. Gate D: does Gemma replicate Qwen per rung
+      and rotation? Also reports dial replication, and the budget dial pooled over both rotations.</div>
 
     <div class="bracket" style="grid-column: 5 / 16"></div>
-    <div class="bracketlab" style="grid-column: 5 / 16">harvest to analyse: once per rung × model</div>
+    <div class="bracketlab" style="grid-column: 5 / 16">harvest to analyse: once per rung × model (budgets: exp11
+      to exp13 once per rotation, on one harvest)</div>
   </div>
   <div class="phases">
     <div class="box"><b>Phase 1, sessions 1–4: budgets and confidence on Qwen3.6-27B.</b> Session 1 (day 1): sanity,

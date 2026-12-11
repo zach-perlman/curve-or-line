@@ -22,8 +22,12 @@ Each is checked against the code it names.
   levels are the in-between targets (every third interior level, `tasks/base.split_levels`); the **extrapolation**
   level lies past the train range and is reported apart; a **descriptive** level is harvested and reported, never
   fitted or tested. Budgets (r): train 1, 3, 4, 6, 7; held out 2, 5; extrapolation 8; r = 0 ("no calls left")
-  descriptive, because it is a stop switch, not a point on a dial. Lists (items left 0..6): held out 1, 4;
-  extrapolation 6. Confidence and refusal: bins of measured behaviour, bins 1 and 4 of six held out.
+  descriptive, because it is a stop switch, not a point on a dial. Budgets also run a second pre-registered
+  **rotation** of the same harvest (rotation B: train 1, 2, 4, 5, 7; held out 3, 6; extrapolation and r = 0 as
+  above; `params.split.heldout`, `pipeline.rotate`, which keeps the harvest's dev / test bases) with its own geometry,
+  pick, confirm and analysis, so four interior levels are tested, each between two training levels. Lists (items
+  left 0..6): held out 1, 4; extrapolation 6. Confidence and refusal: bins of measured behaviour, bins 1 and 4 of six
+  held out.
 - **Rung**: one graded quantity studied: rung 0 the known curves (months, line position), the countdown rungs
   (budgets, lists), rung 2 (confidence, refusal); length and ABC tunes parked (code kept, never run). A **ladder
   rung** is one prompt of exp07 / exp08's prompt ladder, which gives the prompting arm its targets.
@@ -41,13 +45,22 @@ Each is checked against the code it names.
 - **Curve**: moves the coordinates in span [u, k - 1 off-line PCs of the centroids] onto a natural spline through the
   train centroids. Its u-coordinate is affine's, so the two differ only off u. k - 1 is the number of off-line PCs
   above split-half noise (`geometry.offline_rank`), frozen by the pick.
-- **Twin**: the same prompt rewritten so its level is the target, read without an edit (`tasks/twins.py`). Budgets and
-  lists score a steered row against its own twin. Confidence and refusal have no twins: they score the population
-  bias |mean(steered) - b*| against the target behaviour b*, per (target, source level) cell, averaged over the cells.
+- **Twin**: the same transcript at another level, read without an edit (`tasks/twins.py`). Budgets and lists score a
+  steered row against its own twin at the target: the stated quantity rewritten, nothing else. The harvest renders
+  every base at every level, but only the N-family's twins (below) change just the stated budget; a k-family base is
+  cut after more or fewer calls, so what it shows differs between levels (each cut padded to the base's one length).
+  The fit's base fixed effects remove each transcript's overall offset, not that content or level-specific quirks.
+  Why twins: if the spread within a level is much wider than the gap between levels, a per-row distance to the
+  level's mean cannot see a line biased by a whole step. That spread is an assumption until day-1 check (a) measures
+  it on the real model (RUNBOOK, "Day-1 checks"); the twin metric is safe either way. Confidence and refusal have no
+  twins: they score the population bias |mean(steered) - b*| against the target behaviour b*, per (target, source
+  level) cell, averaged over the cells.
 - **N-family and k-family**: the budget harvest's two kinds of twins (100 base transcripts each). An N-family base
   keeps its calls made k and rewrites the budget to N' = k + r; a k-family base keeps its budget N and is cut after
-  k = N - r calls. Pooling both separates calls left from the number written in the prompt. **Family agreement**
-  (exp11) compares the directions fitted on each family alone.
+  k = N - r calls. Each family has its own confound: in the N-family calls left moves with the written number, in the
+  k-family with calls made (how far along the transcript is). Calls left is the only thing the two share.
+  **Family agreement** (exp11) compares the directions fitted on each family alone, so it is the real test: agreement
+  means calls left; disagreement means the written number and calls made are coded separately.
 - **k-cut sibling**: a k-family row's second reference beside its twin: the same base, N kept, cut after N - r calls
   for the target r. Only the sibling moves calls left at a fixed stated number. Code names: "k-cut twins"
   (`tasks/budget.py` `kcut_levels`), "sibling" (`pipeline.sibling_values`, `signed_sib`, `dial.by_family.k_sibling`).
@@ -68,10 +81,10 @@ Each is checked against the code it names.
   the budget is "unreached" there. The **anchor** budget is the prompting arm's own KL on that axis.
 - **Gates**: stop-and-read points where a written rule decides whether the next step runs: **A** exp01 known curves
   (descriptive); **B** exp03 budget behaviour picks the readout and lead model; **C** the confirm spec committed
-  (design frozen); **D** exp14, does Gemma replicate Qwen per rung.
+  (design frozen); **D** exp14, does Gemma replicate Qwen per rung (budgets: per rotation).
 - **Harvest** (exp10): activations at the read positions for a list of layers, unsteered readouts, levels and the
-  splits. **Pick** (exp12, dev rows): freezes layer, margins X, k, confirm size, snap neighbours and the prompting
-  arm's wording in `chosen_layer.json`. **Confirm** (exp12, test rows, `confirmatory: true`): every arm at the frozen
+  splits. **Pick** (exp12, dev rows): freezes layer, margins X, k, confirm size, snap neighbours, the prompting
+  arm's wording and the levels in `chosen_layer.json`. **Confirm** (exp12, test rows, `confirmatory: true`): every arm at the frozen
   choices. **Dev / test rows**: dev rows choose settings; test rows only score the frozen choice. Budgets split by
   base transcript.
 - **Sampled check**: first-token readouts against real sampled replies of the steered model; where they disagree,
@@ -100,10 +113,10 @@ Each is checked against the code it names.
      v
 7 analyse         exp13  CPU  the dial, then line vs curve per held-out level (one per rung x model)
      v
-8 summary         exp14  CPU  Holm across rungs x models; Gate D
+8 summary         exp14  CPU  Holm across rungs x models x rotations; Gate D
 ```
 Stages 3-7 run once per rung and model (`scripts/expNN_*.py`, specs `jobs/expNN_*/<id>.yaml`; GPU times in the
-RUNBOOK's cost table).
+RUNBOOK's cost table); for budgets stages 4-7 run once per rotation (A and B) on one harvest.
 
 1. **Sanity** (`exp00_sanity`, then `make check-cache`): a zero edit changes nothing, an injected vector reads back,
    known facts are right, thinking is off (`sanity.json`, `rendered.txt`). The cache check compares the prompt cache
@@ -129,9 +142,10 @@ RUNBOOK's cost table).
    `loo_curve.json`, the descriptive passes (steered generation for budgets, cross-talk for confidence).
 7. **Analyse** (`exp13_analyze`) -> `summary.json` (the dial, the explanation, the controls block), `gate_note.md`,
    `explorer.html`. Zach recomputes before anything goes into VERIFIED.md.
-8. **Summary** (`exp14_summary`): Holm (a stricter bar because many verdicts are tested at once), then Gate D per rung:
-   "replicated" / "not replicated" / "inconclusive"; a rung is claimed for both models only if replicated. Beside it,
-   descriptive: whether the dial's (a) answer replicates.
+8. **Summary** (`exp14_summary`): Holm (a stricter bar because many verdicts are tested at once) over every run, both
+   budget rotations included, then Gate D per rung and rotation: "replicated" / "not replicated" / "inconclusive"; a
+   rung is claimed for both models only if replicated. Beside it, descriptive: whether the dial's (a) answer
+   replicates, and the budget dial pooled over both rotations ("hits" only if every level of both hits).
 
 Beside the flow: exp01 known curves (months, line position, a planted line and arc: does the pipeline find published
 curves? descriptive), exp02 raw-example pages, explore specs and kernels, and the day-1 checks. Every gate and analysis

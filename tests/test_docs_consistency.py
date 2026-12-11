@@ -142,7 +142,25 @@ def test_budget_spec_prose_names_the_current_held_out_levels(path):
 def test_spec_and_pipeline_state_the_same_budget_levels():
     for doc in ("SPEC.md", "PIPELINE.md"):
         text = " ".join((ROOT / "docs" / doc).read_text().split())
-        assert LEVELS_TEXT in text, doc
+        assert LEVELS_TEXT in text and LEVELS_TEXT_B in text, doc
+
+
+def test_the_pipeline_figure_draws_both_budget_rotations():
+    """docs/figures/pipeline.html panel B: one row of levels per rotation, the held-out circles where the specs hold out."""
+    html = (ROOT / "docs" / "figures" / "pipeline.html").read_text()
+    panel = html[
+        html.index('aria-label="Budget levels') : html.index("</svg>", html.index('aria-label="Budget levels'))
+    ]
+    rows = re.findall(r'<text class="sv" x="88" y="(\d+)" text-anchor="end">rotation ([AB])</text>', panel)
+    assert [r for _, r in rows] == ["A", "B"]
+    for (y, name), held in zip(rows, (HELD, HELD_B), strict=True):
+        cy = int(y) - 4  # the row's circles: open (white fill, solid stroke) at its held-out levels
+        hollow = re.findall(
+            rf'<circle cx="(\d+)" cy="{cy}" r="8" fill="#fff" stroke="#2f69a3" stroke-width="2.4"/>', panel
+        )
+        assert [(int(x) - 110) / 52 for x in hollow] == held, name
+    text = " ".join(html.split())
+    assert "A holds out 2 and 5 (train 1, 3, 4, 6, 7), B holds out 3 and 6 (train 1, 2, 4, 5, 7)" in text
 
 
 def _markdown() -> list[Path]:

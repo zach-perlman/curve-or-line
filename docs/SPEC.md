@@ -23,9 +23,18 @@ know what the code must do; look up the reference part only when changing code.
 
 ### Levels
 All come from `params.split` (every third interior level held out, offset 1; extrapolation = the max for budgets and
-lists; descriptive [0] for budgets); `tests/test_docs_consistency.py` checks that the budget specs agree.
+lists; descriptive [0] for budgets; a rotation's `heldout` instead of every third); `tests/test_docs_consistency.py`
+checks that the budget specs agree.
 - Budgets (calls left r): train 1, 3, 4, 6, 7; held out 2, 5; extrapolation 8; r = 0 descriptive (harvested and
   reported, never in a fit, a held-out test or the exp11 geometry).
+- Budgets, a second pre-registered held-out rotation of the same harvest, rotation B: train 1, 2, 4, 5, 7; held out
+  3, 6; extrapolation 8 and r = 0 as above. Its exp11, pick, confirm and exp13 specs (`*_rotb_*`) set
+  `params.split.heldout: [3, 6]`; `pipeline.rotate` re-derives the train / held-out masks from the harvest's rows,
+  keeps its dev / test bases, extrapolation and descriptive rows (never re-split) and reruns the leakage check, and
+  every fit asserts rotation B's training levels. exp11 records the levels (candidates.json `split`), the pick checks
+  them against its geometry run and freezes them (chosen_layer.json `split`), the confirm refuses other held-out
+  levels than its pick's, and exp13 checks the steer run's. Gate B's gap checks stay on 2 and 5; gradedness at 3 and
+  6 is the pick's in-between test ("no in-between target"). With rotation A, four interior levels are tested.
 - Lists (items left 0..6): train 0, 2, 3, 5; held out 1, 4; extrapolation 6.
 - Confidence and refusal: up to six equal-count bins of the measured value (>= 60 items each; a thin end bin dropped, a
   thin interior bin merged into its smaller neighbour: `pipeline.binning`), bins 1 and 4 of six held out (with five or
@@ -50,11 +59,12 @@ lists; descriptive [0] for budgets); `tests/test_docs_consistency.py` checks tha
   S = N + 8 + (1..3) links and every cut is padded to its base's one length target; the approximate length counts each
   call's JSON plus `CALL_OVERHEAD` = 24 tokens. A model-specific token remainder per level is reported
   (`twins.families.k.len_tokens_slope`), not removed. Check transcripts cannot be cut: p_check rows are N-family only.
+  Every base is at every level, so both held-out rotations (Levels) read this one harvest: no new harvest for B.
 - Guards, twinned like the main harvest: digit-free (the budget in words on every base, and the set form on k-cut bases
   of N 10 and 12; 1,800 rows) and no-budget (the 100 k-cut bases with no budget, at the pseudo-level r = N - k; 900
   rows). Number-token and turn-counting controls for exp11; under a live-cue Gate B the digit-free guard is n/a.
 - Family agreement (exp11, descriptive, per candidate layer; the pick reports it at its layer): u_N and u_k fitted on
-  each family alone with base fixed effects; the raw and the noise-corrected cos(u_N, u_k), 95% intervals over 1,000
+  each family alone with base fixed effects, on the training levels of the run's rotation; the raw and the noise-corrected cos(u_N, u_k), 95% intervals over 1,000
   base resamples. Corrected lower bound >= 0.5 reads "calls-left direction"; otherwise "stated number and calls made
   coded separately", and the write-up says the direction may track the stated number.
 - exp11's budget nuisance is the approximate length alone (`len_approx`); calls made k is not regressed out, since it
@@ -176,9 +186,11 @@ dev anchor KL, the prompting arm's KL on dev rows, else 0.2 nats; the rule at 0.
 per held-out level; the in-between test; k; the confirm size (80% power for the dev affine - curve difference to exceed
 the margin, times the dev clusters' design effect, at least 300 rows, at most every test row); snap's neighbour per
 target; power flags (a level is UNDERPOWERED when its margin is under 2.9 SE of affine - curve at the confirm's size;
-reported, never gating); the prompting phrasing or rungs; family agreement; read-vs-write cosines. The k frozen for the
-confirm uses every dev training-level row. A confirm takes the harvest, geometry and every frozen choice from
-`params.pick`, and refuses a spec that names others.
+reported, never gating); the prompting phrasing or rungs; family agreement; read-vs-write cosines; the levels (`split`:
+train and held-out, and the rotation's override). The k frozen for the confirm uses every dev training-level row. A
+confirm takes the harvest, geometry and every frozen choice from `params.pick`, and refuses a spec that names others
+or holds out other levels (`params.split.heldout`). Budgets run one pick per rotation (A: held out 2, 5; B: 3, 6), each
+on its own exp11 run's candidate layers.
 
 ### Damage
 - Collateral KL is the primary axis: the mean per-token KL over a teacher-forced 16-token continuation of the model's
@@ -269,13 +281,19 @@ left-out interior training centroid.
 **Positive controls** (exp01 months for confidence and refusal; Gemma-2-9B line position for budgets and lists) are
 descriptive, attached by exp13 when present; a missing or failed exp01 run stops nothing.
 
-**exp14**: Holm across rungs x models on p_equiv (line enough, < 0.05), p_line_better and p_superior (< 0.025); each p
-is the larger over the two damage axes, leaving out a task axis that was not sampled ("task axis not sampled"). A
-verdict that fails reads "undetermined (Holm)". exp13 has no Holm of its own. Gate D per rung: "replicated" / "not
+**exp14**: Holm across rungs x models x rotations (budgets' rotation B runs keyed `budget/<model>/B`) on p_equiv
+(line enough, < 0.05), p_line_better and p_superior (< 0.025); each p is the larger over the two damage axes, leaving
+out a task axis that was not sampled ("task axis not sampled"). A verdict that fails reads "undetermined (Holm)". exp13
+has no Holm of its own. Gate D per rung and rotation (`gate_D` "budget" and "budget/B"): "replicated" / "not
 replicated" / "inconclusive" for the replica against the reference (budgets: the Gate B lead); the conclusive sides
 are the line side and "curve better"; a rung missing either model's run has no Gate D entry. Beside it, descriptive
 and leaving the rule unchanged: "dial replicated / not replicated / inconclusive", the dial's (a) answer per held-out
-level in both models.
+level in both models; and the budget dial pooled over both rotations (`pooled_dial`), per model: "hits" iff both
+rotations' runs are present, not excluded and not read on an uncalibrated first-token proxy, and every held-out level
+they test (2, 5, 3, 6) reads hit in dial (a) at lambda 1; "misses" iff some tested level of a usable run reads miss;
+else "undetermined"; with the reference's pooled reading against the replica's (both hits or both misses: "dial
+replicated"; hits against misses: "dial not replicated"; else "dial inconclusive"). The write-up says the line hits
+the budget levels only where the pooled reading is "hits".
 
 ### Controls (descriptive)
 exp13 attaches these under `summary.json` `controls` (`curveline.controls`); none changes a verdict, and a part that
@@ -393,6 +411,7 @@ class Item:
     meta: dict                 # condition labels: cue, regime, order, rung, category, base, ...
 def write_items(path, items) / read_items(path) -> list[Item]
 def split_levels(levels, every=3, offset=1) -> tuple[set, set]          # train, held-out
+def rotate_levels(train, held, heldout) -> tuple[list, list]           # a rotation's train, held-out (None: as given)
 ```
 Every task module exposes `build(params: dict, seed: int) -> list[Item]`. Builders are pure and deterministic given
 `seed`; dataset loaders take a local path or download on the box, at pinned commits, never at import.

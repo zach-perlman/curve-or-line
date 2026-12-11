@@ -19,6 +19,7 @@ decision adds or replaces a line. "Awaiting sign-off" marks a coded default Zach
 | --- | --- |
 | Held-out levels = every third interior level | Each held-out level has training levels on both sides, as an in-between target needs |
 | Budget level r = 0 descriptive only | "No calls left" is a stop switch; as a training level it would bend the line next to a held-out level |
+| Budgets add a second held-out rotation on the same harvest (B: held out 3, 6; train 1, 2, 4, 5, 7), its own exp11-13, in exp14's Holm; the dial "hits" only if every level of both rotations hits (approved by Zach, 2026-12-11) | Rotation A tests two of the five interior levels (2-6); with B, four are tested, each between training neighbours, at no harvest cost (every base is at every level) |
 | Budget harvest in two twin families (N and k), pooled with base fixed effects | Within one family calls left and the stated number move one-for-one; two families tell them apart |
 | k-cut bases padded to one length per base, the model-specific remainder reported (awaiting sign-off) | Prompt length must not move with r; exact equalisation needs per-model padding, which would make the two models' items differ |
 | Guard harvests twinned like the main harvest; the no-budget guard on the k-cut bases only | Like-with-like controls; an N-family rewrite means nothing without a stated budget |
@@ -81,7 +82,7 @@ decision adds or replaces a line. "Awaiting sign-off" marks a coded default Zach
 | Family agreement: the noise-corrected cos(u_N, u_k) lower bound >= 0.5 reads "calls-left direction" | 0.5 asks for a majority-shared direction; noise shrinks the raw cosine, and in a CPU simulation only the corrected rule passes a real shared direction |
 | exp11's budget geometry keeps calls made in (nuisance = approximate length only) | With calls made regressed out, exp11 would read the level only at fixed calls made, i.e. from the stated number |
 | Positive controls (months, line position) are descriptive; a missing exp01 run stops nothing | A control from another task or model cannot show the test sees a curve on the rung's own rows |
-| No Holm in exp13; exp14 applies Holm across rungs x models on the larger p of the two damage axes, then Gate D | exp13's family held one comparison; a verdict needs both axes |
+| No Holm in exp13; exp14 applies Holm across rungs x models x rotations on the larger p of the two damage axes, then Gate D per rotation | exp13's family held one comparison; a verdict needs both axes |
 | Gate D's dial line ("dial replicated / not replicated / inconclusive") is descriptive | Gate D's pre-registered rule is the line-vs-curve verdict |
 | Worlds whose answer is known run through the real fit, arms and verdict flow in the tests | Only a known world can show a gate misfiring, e.g. a metric-blind check that measures the line instead of the metric |
 
