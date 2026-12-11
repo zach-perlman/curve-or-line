@@ -1,7 +1,10 @@
 # Runbook: one H200, two phases
 
-What to run, in order, and what to read after it. The pipeline these commands drive: [PIPELINE](PIPELINE.md). Times
-and money live only in "Time and cost" below; every number there is an estimate until `done.json` says otherwise.
+What to run, in order, and what to read after it; [PIPELINE](PIPELINE.md) explains the pipeline these commands drive.
+Read the top part, "Where things run" to "Sign-offs", before a session. The reference part below it is for looking
+up: the gates, each session in detail, the checklist before a confirm, the lanes runner, exploring interactively and
+the day-1 checks, the cache check, time and cost, and the RunPod appendix. Times and money live only in "Time and
+cost"; every number there is an estimate until `done.json` says otherwise.
 
 ## Where things run
 - **Zach** reads gate notes and cards, decides at gates, rents and destroys boxes.
@@ -122,26 +125,6 @@ The dry run (before session 1) and the explore sessions (optional, between sessi
 | 6: lists | 2 | lists.yaml, then lists_confirm.yaml | **C** | the lists result |
 | 7: Gemma replication | 2 | (gate_b_gemma.yaml +) replication.yaml + the replica's budget_pilot, then replication_confirm.yaml + the replica's budget_confirm | **C**, **D** | Gemma on every rung; exp14: Holm, Gate D |
 
-## Gates
-- **Gate B** (session 1): budget behaviour picks the readout and the lead model ([SPEC](SPEC.md), "Gate B rule"). Every
-  budget spec reads its own model's choice through `params.readout_from`; exp14 works out the lead from both exp03
-  runs.
-- **Gate B "none"**: the plans mark that model's budget pick, confirm and exp13 jobs `when: gate_b`, so the lanes runner
-  sets them `not_needed` (an outcome, not a failure) and the rest of the plan goes on. Its harvests and geometry still
-  run; exp14 has no budget analysis for that model.
-- **Who leads budgets**: each model's budget chain lives in its own plans, `budget_pilot_<model>.yaml` and
-  `budget_confirm_<model>.yaml`. Qwen3.6-27B leads unless Gemma's Gate B ran in session 1 and put its primary earlier
-  (a tie keeps Qwen); then swap the two names in sessions 2, 3 and 7. Lists, confidence and refusal stay with Qwen
-  either way. Session 1 checks the cache on both models, so either chain can start in session 2.
-- **Gate A** (session 2, descriptive): exp01 months on Qwen3.6-27B (`summary.json` `gate_A`: months curved, the patch
-  test beyond random, planted lines not curved, the planted arc curved). exp13 attaches the known-curve runs when
-  present; a missing or failed one stops nothing.
-- **Gate C** (after each pick): copy the confirm TEMPLATE, set `params.layer` from the pick's `chosen_layer.json` (the
-  margins, k, size, snap neighbours and prompting choice are read from it), fill `pilot_history`, approve or change
-  every PROPOSED value ("Sign-offs"), commit. After that a change is a dated note in `deviations`, never an edit.
-- **Gate D** (session 7): exp14 reads every exp13 run ([SPEC](SPEC.md), "Verdicts"). The write-up claims a rung for
-  both models only if "replicated".
-
 ## Sign-offs: what Zach approves before each gate
 Every value marked PROPOSED (`grep -rn PROPOSED jobs/`) and every [DECISIONS](DECISIONS.md) line awaiting sign-off,
 once each, at the first session that needs it. The runner and the lanes preflight refuse a confirmatory spec that still
@@ -175,6 +158,28 @@ sign-off" from its DECISIONS line.
 | Lists gate (session 6) | which lists count as kept | `jobs/exp04_lists_gate/qwen36.yaml`: `params.min_kept_sets`, `min_kept_K`, `K_range`, `min_instructed_exact` (and `decision_rule`) | 8, 4, [7, 50], 0.8 |
 | Lists geometry (session 6) | the sweep's false-discovery rate | `jobs/exp11_geometry/lists_qwen36_pilot.yaml`: `params.bh_q` | 0.1 |
 | Gemma's runs (session 7; session 2 if Gemma leads budgets) | the Gemma twin of every spec row above | the `*gemma4_31b_it*` specs, same keys | the Qwen value |
+
+# Reference (look up when needed)
+
+## Gates
+- **Gate B** (session 1): budget behaviour picks the readout and the lead model ([SPEC](SPEC.md), "Gate B rule"). Every
+  budget spec reads its own model's choice through `params.readout_from`; exp14 works out the lead from both exp03
+  runs.
+- **Gate B "none"**: the plans mark that model's budget pick, confirm and exp13 jobs `when: gate_b`, so the lanes runner
+  sets them `not_needed` (an outcome, not a failure) and the rest of the plan goes on. Its harvests and geometry still
+  run; exp14 has no budget analysis for that model.
+- **Who leads budgets**: each model's budget chain lives in its own plans, `budget_pilot_<model>.yaml` and
+  `budget_confirm_<model>.yaml`. Qwen3.6-27B leads unless Gemma's Gate B ran in session 1 and put its primary earlier
+  (a tie keeps Qwen); then swap the two names in sessions 2, 3 and 7. Lists, confidence and refusal stay with Qwen
+  either way. Session 1 checks the cache on both models, so either chain can start in session 2.
+- **Gate A** (session 2, descriptive): exp01 months on Qwen3.6-27B (`summary.json` `gate_A`: months curved, the patch
+  test beyond random, planted lines not curved, the planted arc curved). exp13 attaches the known-curve runs when
+  present; a missing or failed one stops nothing.
+- **Gate C** (after each pick): copy the confirm TEMPLATE, set `params.layer` from the pick's `chosen_layer.json` (the
+  margins, k, size, snap neighbours and prompting choice are read from it), fill `pilot_history`, approve or change
+  every PROPOSED value ("Sign-offs"), commit. After that a change is a dated note in `deviations`, never an edit.
+- **Gate D** (session 7): exp14 reads every exp13 run ([SPEC](SPEC.md), "Verdicts"). The write-up claims a rung for
+  both models only if "replicated".
 
 ## Sessions in detail
 Each plan in `configs/plans/` lists its jobs in order with a comment each; two plans merged run a job both list once.
@@ -214,8 +219,8 @@ it, exp11, the context ladder, the pick). Then:
 ### Session 5, refusal: refusal.yaml, then refusal_confirm.yaml
 Optional first: the e5 refusal look (refusal.yaml's header). `bash scripts/box.sh lanes configs/plans/refusal.yaml`
 (examples, the measure run with `handlabel.csv`, the harvest, exp11, the strictness ladder, the pick). The example page
-holds completions to borderline and toxic requests: read it on the box; never publish, copy or commit it (LOCAL_ONLY.txt,
-`summary.json` `publish: false`). The hand-label sheet and its completions stay on the box too, so label on this box
+holds completions to borderline and toxic requests: read it on the box; never publish, copy or commit it
+(LOCAL_ONLY.txt, `summary.json` `publish: false`). The hand-label sheet and its completions stay on the box too, so label on this box
 and run refusal_confirm.yaml before destroying it:
 1. Check every measured bin has >= 60 items; read the harvest summary's `binning`.
 2. **Hand labels.** In `results/exp08_refusal_gate/*_refusal_measure_qwen36/` on the box, copy `handlabel.csv` to
@@ -228,8 +233,9 @@ and run refusal_confirm.yaml before destroying it:
 
 ### Session 6, lists: lists.yaml, then lists_confirm.yaml
 `bash scripts/box.sh lanes configs/plans/lists.yaml` (exp04: which (set, order, format) the model lists exactly; the
-harvest of the kept lists; exp11; the pick; the lookup-control harvest; examples). Gate C for `jobs/exp12_steer/lists_qwen36_confirm.yaml`, then `bash scripts/box.sh lanes
-configs/plans/lists_confirm.yaml` (the exp12 confirm, then exp13).
+harvest of the kept lists; exp11; the pick; the lookup-control harvest; examples). Gate C for
+`jobs/exp12_steer/lists_qwen36_confirm.yaml`, then `bash scripts/box.sh lanes configs/plans/lists_confirm.yaml` (the
+exp12 confirm, then exp13).
 
 ### Session 7, Gemma replication
 ```bash
@@ -244,8 +250,20 @@ refusal: `prompt_rungs` from Gemma's own ladders; without Gemma hand labels its 
 bash scripts/box.sh lanes configs/plans/replication_confirm.yaml configs/plans/budget_confirm_gemma4_31b_it.yaml  # Qwen led
 bash scripts/box.sh lanes configs/plans/replication_confirm.yaml configs/plans/budget_confirm_qwen36.yaml         # Gemma led
 ```
-replication_confirm.yaml runs the three confirms, each exp13 as its confirm lands, and exp14 (Holm, Gate D). Optional, in no plan, once Gemma's sheet is filled:
-`make run JOB=jobs/exp08_refusal_gate/labels_gemma4_31b_it.yaml`.
+replication_confirm.yaml runs the three confirms, each exp13 as its confirm lands, and exp14 (Holm, Gate D).
+Optional, in no plan, once Gemma's sheet is filled: `make run JOB=jobs/exp08_refusal_gate/labels_gemma4_31b_it.yaml`.
+
+## Before each confirmatory run
+- The spec is committed and the tree is clean, and no value says PROPOSED ("Sign-offs"; the runner and the lanes
+  preflight refuse otherwise); `--smoke` runs it as is.
+- `pilot_history` says what ran before (the pick's run dir, the explore runs that shaped it); any later change goes in
+  `deviations` with a date, written before the confirmatory numbers are seen.
+- After the run: read exp13's `gate_note.md`, log the outcome in LOG.md by file and key, and add a VERIFIED.md card
+  only after rerunning the recompute script and reading the examples.
+
+Tests on the CPU: `make check` (ruff, pyright, pytest without the `model` and `slow` markers); use
+`OMP_NUM_THREADS=1 make check` when several runs share the machine. `make test-model` (real tokenizers and templates)
+runs on the box. Parked rungs (length, ABC) stay out of every plan; their specs say [PARKED].
 
 ## How a session runs: lanes
 `curveline.lanes` runs a plan (or several merged): jobs go side by side on the card by their declared `gpu_gb`, CPU
@@ -453,18 +471,6 @@ lambda arm at +2-5 min per budget confirm. The confirms' sampled check now runs 
 generation prefills each prompt once, and vLLM gets a larger memory share: these should cut steered generation about
 2-3x and vLLM sampling about 1.35-1.7x (estimates, not yet in the table's hours). Day 1's memory probe and `done.json`
 seconds replace them as runs land.
-
-## Before each confirmatory run
-- The spec is committed and the tree is clean, and no value says PROPOSED ("Sign-offs"; the runner and the lanes
-  preflight refuse otherwise); `--smoke` runs it as is.
-- `pilot_history` says what ran before (the pick's run dir, the explore runs that shaped it); any later change goes in
-  `deviations` with a date, written before the confirmatory numbers are seen.
-- After the run: read exp13's `gate_note.md`, log the outcome in LOG.md by file and key, and add a VERIFIED.md card
-  only after rerunning the recompute script and reading the examples.
-
-Tests on the CPU: `make check` (ruff, pyright, pytest without the `model` and `slow` markers); use
-`OMP_NUM_THREADS=1 make check` when several runs share the machine. `make test-model` (real tokenizers and templates)
-runs on the box. Parked rungs (length, ABC) stay out of every plan; their specs say [PARKED].
 
 ## Appendix: RunPod (`make day1`, a persistent volume)
 For a box you ssh into and run from directly. On the box, `make lanes PLAN="a.yaml b.yaml" [ARGS=--skip-done]`
