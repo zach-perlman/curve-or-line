@@ -2028,6 +2028,32 @@ def test_a_one_level_pick_fold_sizes_its_curve_without_the_rows_it_scores():
     assert old_bent["n_above"] != old["n_above"]  # would have read the bend
 
 
+def test_fit_fallbacks_reach_ctx_fallbacks_not_only_fit_info():
+    """Both fallbacks that used to be invisible are recorded (ctx.fallbacks, exp12's summary fallbacks): in-sample
+    knots (one item per level: no two clusters per cross-fit half) and plain-mean centroids, in the fit and in the
+    oracle's true centroids (the confidence fixed effect, source, here moves with the level's parity, so no source
+    spans the step from 2 to 3: unidentified). Once per record; a fit that falls back on nothing records nothing."""
+    ctx, h = _one_level_harvest(per_level=1)
+    ctx.p = {**ctx.p, "k_pca": 3}
+    train = h.split["train"]
+    fit = pipeline._fit(ctx, h, 0, train, label="fold 0")
+    assert fit.info["curve"] == "insample (fallback)" and "fallback" in fit.info["adjusted"]
+    kinds = {r["kind"]: r for r in ctx.fallbacks}
+    assert set(kinds) == {"knots", "fit_centroids"} and kinds["knots"]["used"] == "in-sample knots"
+    assert kinds["knots"]["fit"] == "fold 0" and kinds["knots"]["layer"] == 0 and kinds["knots"]["rows"] == train.sum()
+    pipeline.true_centroids(ctx, h, 0, [0.0, 2.0, 3.0, 5.0])
+    assert ctx.fallbacks[-1]["kind"] == "true_centroids" and ctx.fallbacks[-1]["used"] == "plain means"
+    n = len(ctx.fallbacks)
+    pipeline.true_centroids(ctx, h, 0, [0.0, 2.0, 3.0, 5.0])
+    pipeline._fit(ctx, h, 0, train, label="fold 0")
+    assert len(ctx.fallbacks) == n  # once per record
+    ok, oh = _one_level_harvest(per_level=20)
+    ok.p = {**ok.p, "k_pca": 3, "fit_fe": None}
+    assert pipeline._fit(ok, oh, 0, oh.split["train"]).info["curve"] == "crossfit"
+    pipeline.true_centroids(ok, oh, 0, [0.0, 2.0])
+    assert ok.fallbacks == []
+
+
 def test_a_confirmatory_confirm_raises_on_cross_fit_leakage_before_any_model_pass(monkeypatch):
     """The confirm re-checks the cross-fit it got (crossfit_leakage) and, in a confirmatory run, raises before the
     model is touched (ctx.model is None here) when a fold's fit holds a row it scores."""

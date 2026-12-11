@@ -7,6 +7,7 @@ from __future__ import annotations
 import csv
 import importlib.util
 import random
+import shutil
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
@@ -263,6 +264,21 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert "UNDERPOWERED in advance" in (a / "gate_note.md").read_text()
     html = (a / "explorer.html").read_text()
     assert "Steering frontier" in html and (a / "gate_note.md").read_text().startswith("# Gate note draft")
+    # fit fallbacks: the confirm lists its own (pick and descriptive steps theirs apart); a confirmatory exp13 reads
+    # every gated result as "undetermined: check missing" when the steer run's list is not empty
+    assert isinstance(cs["fallbacks"], list) and isinstance(cs["fallbacks_descriptive"], list)
+    assert isinstance(io.read_json(pk / "summary.json")["fallbacks"], list)
+    fb = tmp_path / "confirm_fb"
+    shutil.copytree(c, fb)
+    knots = {"kind": "knots", "used": "in-sample knots", "why": "test", "fit": "fold 0", "layer": chosen["layer"]}
+    io.write_json(fb / "summary.json", {**cs, "fallbacks": [knots]})
+    afb = run(bjob("exp13_analyze/budget_qwen36_confirm.yaml", steer=str(fb)), tmp_path / "a_fb")
+    sf = io.read_json(afb / "summary.json")
+    assert sf["heldout"]["fallbacks"] == [knots] and sf["decision"]["confirmatory"]
+    gated = [blk[n] for e in sf["heldout"]["by_budget"].values() for blk in (e["comparisons"], *e["per_level"].values())
+             for n in analysis.GATED if n in blk]  # fmt: skip
+    assert gated and not [g for g in gated if g["verdict"] in set(analysis.RESULTS) - {"undetermined: check missing"}]
+    assert [g for g in gated if "fallback_verdict" in g] or all(g["verdict"] not in analysis.RESULTS for g in gated)
 
     monkeypatch.setattr(pipeline, "discreteness_dev", oom)
     c2 = run(confirm, tmp_path / "confirm_oom")  # run() would raise if main() did

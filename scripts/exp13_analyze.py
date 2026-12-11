@@ -389,6 +389,17 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     for block in (*by_axis.values(), ext):
         if block is not None and pc.get("gate"):
             analysis.positive_control(block, control, gate=True)
+    # the steer run's fit fallbacks (exp12 summary fallbacks: in-sample knots, plain-mean centroids) touch the curve or
+    # the oracle that every gated verdict reads: shown with each block; in a confirmatory run, after the sampled check
+    # and before the axes combine, each gated result (analysis.RESULTS) reads "undetermined: check missing"
+    fallbacks = s12.get("fallbacks") or []
+    for block in (*by_axis.values(), ext) if fallbacks else ():
+        if block is not None:
+            block["fallbacks"] = fallbacks
+            for entry in block["by_budget"].values() if spec.confirmatory else ():
+                for cmp in (entry["comparisons"], *entry.get("per_level", {}).values()):
+                    for c in (cmp[n] for n in analysis.GATED if cmp.get(n, {}).get("verdict") in analysis.RESULTS):
+                        c.update(verdict="undetermined: check missing", fallback_verdict=c["verdict"])
     patch = io.read_json(sdir / "patching.json")
     sufficiency = analysis.patch_sufficiency(a, patch)  # "curve better" needs the off-line part to be sufficient
     for block in (*list(by_axis.values())[1:], ext):

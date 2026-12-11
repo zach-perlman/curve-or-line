@@ -660,7 +660,7 @@ class Ctx:
     fallbacks: list[dict[str, Any]] = field(default_factory=list)  # note_fallback: every fit rule that fell back
 
 
-def note_fallback(ctx: Ctx, kind: str, used: str, why: str, **where: Any) -> None:
+def note_fallback(ctx: Ctx, kind: str, used: str, why: str, /, **where: Any) -> None:
     """Record that a fit rule fell back (`kind`: what fell back, `used`: what was used instead, `why`, and where: the
     fit, layer, ...) in ctx.fallbacks, once per distinct record; exp12 writes the confirm's to summary.json fallbacks,
     where a confirmatory exp13 reads them."""
@@ -668,6 +668,19 @@ def note_fallback(ctx: Ctx, kind: str, used: str, why: str, **where: Any) -> Non
     if rec not in ctx.fallbacks:
         ctx.fallbacks.append(rec)
         get_logger("pipeline").warning(f"fit fallback: {rec}")
+
+
+def note_fit_fallbacks(ctx: Ctx, fit: steer.Fit, /, **where: Any) -> steer.Fit:
+    """note_fallback for each fallback steer.fit records only in fit.info: in-sample knots ("knots": a level without
+    two clusters in each cross-fit half) and plain-mean centroids ("fit_centroids": the fixed effects leave a level
+    contrast unidentified). Returns the fit."""
+    cf = fit.info.get("crossfit") or {}
+    if "fallback" in cf:
+        note_fallback(ctx, "knots", "in-sample knots", str(cf["fallback"]), **where)
+    adj = (fit.info.get("adjusted") or {}).get("fallback")
+    if adj:
+        note_fallback(ctx, "fit_centroids", "plain means", str(adj), **where)
+    return fit
 
 
 def row_ok(row: Row, where: dict[str, Any] | None) -> bool:
@@ -1057,7 +1070,8 @@ def whitener_of(ctx: Ctx, h: Harvest, layer: int) -> Any:
 def true_centroids(ctx: Ctx, h: Harvest, layer: int, levels: Sequence[float]) -> dict[float, np.ndarray]:
     """The real centroid of every harvested row at each level (the oracle arms' targets, the patch test's target acts;
     their only use of held-out rows): plain means, or (params.fit_fe / fit_nuisance) adjusted as the fit's centroids
-    are (steer.adjusted_centroids over the rows of these levels)."""
+    are (steer.adjusted_centroids over the rows of these levels; where those leave a level contrast unidentified, plain
+    means, noted: note_fallback "true_centroids")."""
     want = sorted({float(x) for x in levels})
     m = np.isin(h.levels, want)
     if fit_adjust(ctx) == (None, None):
@@ -1065,7 +1079,8 @@ def true_centroids(ctx: Ctx, h: Harvest, layer: int, levels: Sequence[float]) ->
     kw = fit_kw(ctx, [h.rows[i] for i in np.flatnonzero(m)])
     try:
         lv, M, _ = steer.adjusted_centroids(h.acts[layer][m], h.levels[m], kw.get("groups"), kw.get("nuisance"))
-    except steer.Unidentified:  # as the fit: plain means when the fixed effects leave a level contrast unidentified
+    except steer.Unidentified as e:  # as the fit: plain means when the fixed effects leave a contrast unidentified
+        note_fallback(ctx, "true_centroids", "plain means", str(e), layer=layer, levels=want)
         return {t: h.acts[layer][h.levels == t].mean(0) for t in want}
     return {float(a): M[i] for i, a in enumerate(lv)}
 
@@ -1134,16 +1149,18 @@ def span_k(ctx: Ctx, X: np.ndarray, q: np.ndarray, rows: Sequence[Row], whitener
             "noise": r["noise"], "pc_space": "raw" if whitener is None else "spike_whitened"}  # fmt: skip
 
 
-def _fit(ctx: Ctx, h: Harvest, layer: int, mask: np.ndarray, *, own_k: bool = False) -> steer.Fit:
+def _fit(ctx: Ctx, h: Harvest, layer: int, mask: np.ndarray, *, own_k: bool = False, label: str = "fit") -> steer.Fit:
     """fit_arms on the rows in mask (span dimension curve_k, or with own_k fit_k: from these rows alone; the fit rules
-    of fit_kw), after checking they are training-level rows and none is held out."""
+    of fit_kw), after checking they are training-level rows and none is held out; its fallbacks noted
+    (note_fit_fallbacks, as `label`)."""
     s = h.split
     steer.leakage_check(
         h.ids[mask], h.ids[s["heldout"] | s["extrap"]], fit_levels=h.levels[mask], train_levels=s["train_levels"]
     )
     k = (fit_k(ctx, h, layer, mask) if own_k else curve_k(ctx, h, layer))["k"]
     kw = fit_kw(ctx, [h.rows[i] for i in np.flatnonzero(mask)], layer, h)
-    return fit_arms(h.acts[layer][mask], h.levels[mask], h.off(layer), k_pca=k, seed=ctx.seed, **kw)
+    fit = fit_arms(h.acts[layer][mask], h.levels[mask], h.off(layer), k_pca=k, seed=ctx.seed, **kw)
+    return note_fit_fallbacks(ctx, fit, fit=label, layer=layer, rows=int(mask.sum()))
 
 
 def fit_summary(fit: steer.Fit) -> dict[str, Any]:
@@ -1205,7 +1222,7 @@ def dev_eval(
     idx, rows, ros = _eval_rows(ctx, h, dev_train, p["n_pick"], ctx.seed, max_share=0.5)
     fold, masks = crossfit(ctx, h, dev_train, idx)
     by = h.by(p["behaviour_by"])
-    fits = [_fit(ctx, h, layer, mk, own_k=True) for mk in masks]  # each fold's curve sized on its own rows
+    fits = [_fit(ctx, h, layer, mk, own_k=True, label=f"pick fold {k}") for k, mk in enumerate(masks)]  # own k
     res = steer_eval(
         ctx.model,
         ctx.tok,
@@ -1804,6 +1821,7 @@ def extra_arms(
     np.random.default_rng(ctx.seed + 99).shuffle(lv)
     kw = fit_kw(ctx, [h.rows[i] for i in np.flatnonzero(mask)], layer, h)
     shuf = fit_arms(h.acts[layer][mask], lv, h.off(layer), k_pca=len(fit.pca), seed=ctx.seed, **kw)
+    note_fit_fallbacks(ctx, shuf, fit="curve_shuffled", layer=layer, rows=int(mask.sum()))
     train = [float(q) for q in h.split["train_levels"]]
     allc = true_centroids(ctx, h, layer, [*train, *targets])
     true = {float(t): allc[float(t)] for t in targets}
@@ -1940,6 +1958,7 @@ def source_arms(ctx: Ctx, h: Harvest, layer: int, rows: Sequence[Row], fit_mask:
     kw = {"direction": ctx.p["direction"], "curve": ctx.p["curve_fit"],
           "clusters": base_units(ctx, [hs.rows[i] for i in np.flatnonzero(m)])}  # fmt: skip
     fs = fit_arms(hs.acts[layer][m], hs.levels[m], hs.off(layer), k_pca=k["k"], seed=ctx.seed, **kw)
+    note_fit_fallbacks(ctx, fs, fit="source", layer=layer, rows=int(m.sum()))
     by_item = {r.item: r for r in hs.rows}
     pos = [by_item[r.item].read_at if r.item in by_item and by_item[r.item].ids == r.ids else None for r in rows]
     shift = [0.0 if cfg.get("shift") is None else float(r.cov.get(cfg["shift"], math.nan)) for r in rows]
@@ -1978,9 +1997,11 @@ def confirm(
     params.confirmatory_spec). res["family"] (each eval row's twin family, "" for none) and, for
     the budget's k-family, res["sibling"] / "sibling_target" (its k-cut siblings, sibling_values; exp13's dial per
     family); random_pc joins the arms (params.random_pc_dirs directions; a second null beside random, exp13
-    controls)."""
+    controls). "fallbacks": every fit rule that fell back here (note_fallback; ctx.fallbacks starts empty): exp12
+    writes them to summary.json, where a confirmatory exp13 blocks the verdicts they touch."""
     p = ctx.p
     s = h.split
+    ctx.fallbacks.clear()  # the confirm's own (the descriptive passes after it note theirs apart)
     idx, rows, ros = _eval_rows(ctx, h, s["test"] & s["train"], p["n_eval"], ctx.seed)
     # where bases span levels (twins, lists) the eval rows are whole bases; two folds, each half of the evaluated units
     # (bases, else clusters) scored by a fit on every other training row
@@ -1989,7 +2010,7 @@ def confirm(
     cf = crossfit_summary(ctx, h, pool, idx, fold, masks)
     if p.get("confirmatory_spec") and not cf["leakage_check"]["passed"]:
         raise ValueError(f"cross-fit leakage in a confirmatory run: {cf['leakage_check']}")
-    fits = [_fit(ctx, h, layer, mk) for mk in masks]
+    fits = [_fit(ctx, h, layer, mk, label=f"fold {k}") for k, mk in enumerate(masks)]
     fit, fit_mask = fits[0], masks[0]
     u = units(ctx, rows)
     held = list(s["heldout_levels"])
@@ -2007,7 +2028,7 @@ def confirm(
         missing = [ly for ly in want if ly not in h.acts]
         if missing:
             raise ValueError(f"params.scope needs the harvest's reads at layers {missing}")
-        scope = {ly: [_fit(ctx, h, ly, mk) for mk in masks] for ly in want}
+        scope = {ly: [_fit(ctx, h, ly, mk, label=f"scope fold {k}") for k, mk in enumerate(masks)] for ly in want}
     sources = [source_arms(ctx, h, layer, rows, mk) for mk in masks]
     source = sources[0]
     if source is not None:  # every fold edits (and mask_source blanks) the source levels inside all folds' ranges
@@ -2109,6 +2130,7 @@ def confirm(
         "fold": fold,
         "fit_masks": masks,
         "crossfit": cf,  # the fit and evaluation sizes per fold, the leakage check
+        "fallbacks": list(ctx.fallbacks),  # the fits' and oracle targets' fallbacks (note_fallback)
         "k": curve_k(ctx, h, layer),
         "rows": rows,
         "ros": ros,
@@ -2278,7 +2300,7 @@ def read_write(ctx: Ctx, h: Harvest, layer: int) -> dict[str, Any]:
     m = h.split["dev"] & h.split["train"]
     idx = np.flatnonzero(m)
     rows = [h.rows[i] for i in idx]
-    fit = _fit(ctx, h, layer, m)
+    fit = _fit(ctx, h, layer, m, label="discreteness")
     groups = fit_kw(ctx, rows, layer, h).get("groups")
     ro = readouts_of(ctx.tok, ctx.spec, ctx.items, rows[:1], ctx.p["readout"])[0]
     rd = readout_direction(ctx.model, ro)
