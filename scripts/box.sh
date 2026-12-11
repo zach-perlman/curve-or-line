@@ -396,6 +396,12 @@ tmux ls -F "#{session_name}" 2>/dev/null | while read -r t; do
   elif [ "${t#col-}" != "$t" ]; then echo "job $t"; fi
 done
 [ -f log/lanes.lock ] && alive "$(pid_of log/lanes.lock)" && echo "job lanes-runner(log/lanes.lock)"
+# Every job process group the lock names (lanes.check_lock): a runner killed by SIGKILL leaves its jobs running.
+group_alive() { [ "$1" -gt 1 ] && { e=$(kill -0 -- "-$1" 2>&1) || case "$e" in *ermitted*) ;; *) false ;; esac; }; }
+[ -f log/lanes.lock ] && tr "\n" " " < log/lanes.lock | sed -n "s/.*\"jobs\": *{\([^}]*\)}.*/\1/p" \
+  | { grep -oE "\"[^\"]+\": *[0-9]+" || true; } | sed "s/\"\([^\"]*\)\": *\([0-9]*\)/\1 \2/" | while read -r j g; do
+  group_alive "$g" && echo "job lanes-job:$j(pgid-$g)"
+done
 true
 '
 
@@ -447,7 +453,8 @@ cmd_predestroy() {
   else notok "explore kernel(s) live: $kernels(bash scripts/box.sh kernel stop NAME)"; fi
   jobs=$(awk '$1 == "job" { print $2 }' <<<"$inv" | sort -u | tr '\n' ' ')
   if [ -z "$jobs" ]; then echo "OK      no job running"
-  else notok "job(s) running: $jobs(bash scripts/box.sh status <job>)"; fi
+  else notok "job(s) running: $jobs(bash scripts/box.sh status <job>; lanes-job: a process group log/lanes.lock names)"
+  fi
   if [ "$bad" = 1 ]; then
     echo "!! NOT OK: do not destroy the box yet" >&2
     return 1

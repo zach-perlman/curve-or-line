@@ -383,6 +383,29 @@ def test_predestroy_says_what_destroying_the_box_would_lose(world):
     assert "NOT OK  job(s) running: col-lanes-day1-1210-0100 (" in out  # finished jobs and other sessions: not listed
 
 
+@pytest.mark.parametrize("one_line", [False, True])
+def test_predestroy_sees_lane_jobs_left_running_by_a_dead_runner(world, one_line):
+    """A runner killed by SIGKILL leaves its jobs' process groups running; the lock still names them (lanes writes it
+    with indent 2), and predestroy checks each group, as lanes.check_lock does, not only the runner's pid."""
+    import json
+
+    b = world["box"]
+    (b / ".git").mkdir(parents=True)
+    job = subprocess.Popen(["sleep", "120"], start_new_session=True)  # its own process group, as lanes starts jobs
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    lock = {"pid": dead.pid, "plan": "day1", "since": "x", "jobs": {"budget_gate_qwen36": job.pid, "gone": dead.pid}}
+    put(b / "log" / "lanes.lock", json.dumps(lock, indent=None if one_line else 2))
+    try:
+        out = box(world, "predestroy", ok=False).stdout
+        assert f"NOT OK  job(s) running: lanes-job:budget_gate_qwen36(pgid-{job.pid}) (" in out
+        assert "gone" not in out and "lanes-runner" not in out
+    finally:
+        job.kill()
+        job.wait()
+    assert "OK      no job running" in box(world, "predestroy").stdout
+
+
 def test_pins_copies_the_box_revisions_and_shows_the_diff(world):
     box(world, "setup", "session1")
     put(world["box"] / "configs" / "revisions.json", '{"qwen36": "abc123"}\n')
