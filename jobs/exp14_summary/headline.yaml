@@ -18,7 +18,8 @@ hypotheses:
 decision_rule: >-
   Holm across all runs in params.runs (rungs x models), separately for equivalence (p_equiv, from the TOST bootstrap
   and the small-G t check), superiority (p_superior, H0 diff <= margin) and line superiority (p_line_better, H0 diff
-  >= -margin): a run's gated pooled "line enough" counts only with p_equiv_holm < 0.05, "curve better" only with
+  >= -margin), each p-value the larger of the two damage axes' (collateral and readout-position KL: a verdict needs
+  both; a task axis not sampled, where the collateral verdict stands alone, is left out): a run's gated pooled "line enough" counts only with p_equiv_holm < 0.05, "curve better" only with
   p_superior_holm < 0.025 and "line better" only with p_line_better_holm < 0.025, else "undetermined (Holm)"; gated,
   invalid and unreached verdicts stay. The line side is "line enough" or "line better", both gated alike (steerability,
   line hits the target). A run whose steer run required the sampled check but has no usable one (exp13 summary

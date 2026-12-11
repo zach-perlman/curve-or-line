@@ -1,4 +1,5 @@
-"""exp14 (scripts/exp14_summary.py) on written exp13 summaries: a model without a Gate B run (CPU, no model)."""
+"""exp14 (scripts/exp14_summary.py) on written exp13 summaries: Holm on the larger p-value over the damage axes and a
+model without a Gate B run (CPU, no model)."""
 
 from __future__ import annotations
 
@@ -7,7 +8,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from curveline import io
+from curveline import analysis, io
 from curveline.run import load_spec
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +55,29 @@ def _main(tmp_path: Path, runs: dict[str, str], replication: dict | None) -> dic
     out.mkdir(parents=True)
     E14.main(spec, out)
     return {"summary": io.read_json(out / "summary.json"), "note": (out / "note.md").read_text()}
+
+
+def test_holm_reads_the_larger_p_value_over_the_damage_axes(tmp_path):
+    """A verdict needs both axes, so Holm must too (bug-hunt probe 5): a run whose collateral p_equiv is 0.001 and task
+    p_equiv 0.045 has p 0.045, which fails Holm over three runs (0.135); reading the primary axis only passed it. A
+    task axis that was not sampled, where the primary verdict stands alone, is left out (its p are the proxy's)."""
+    rows = {}
+    for i, (pc, pt) in enumerate([(0.001, 0.045), (0.5, 0.5), (0.5, 0.5)]):
+        v = "line enough" if i == 0 else "undetermined"
+        rows[f"rung{i}/m"] = E14.headline(Path(_write(tmp_path / f"r{i}", _summary(_cmp(v, pc), _cmp(v, pt)))))
+    r0 = rows["rung0/m"]
+    assert r0["p_equiv"] == 0.045 and r0["p_by_axis"] == {"collateral": {"p_equiv": 0.001, "p_superior": 0.9,
+                                                                         "p_line_better": 0.9},
+                                                          "task": {"p_equiv": 0.045, "p_superior": 0.9,
+                                                                   "p_line_better": 0.9}}  # fmt: skip
+    fam = E14.holm_family(rows)
+    assert fam["rung0/m"]["p_equiv_holm"] == 0.135 and fam["rung0/m"]["verdict"] == "undetermined (Holm)"
+    alone = _summary({**_cmp("line enough", 0.001), "axis_note": "task axis not sampled"},
+                     {**_cmp(analysis.SAMPLED_NOT_RUN, 0.3)})  # fmt: skip
+    r = E14.headline(Path(_write(tmp_path / "alone", alone)))
+    assert r["p_equiv"] == 0.001 and set(r["p_by_axis"]) == {"collateral"}
+    one_axis = E14.headline(Path(_write(tmp_path / "one", _summary(_cmp("line enough", 0.002)))))
+    assert one_axis["p_equiv"] == 0.002 and set(one_axis["p_by_axis"]) == {"collateral"}
 
 
 def test_a_model_without_a_gate_b_run_is_read_as_usual(tmp_path):

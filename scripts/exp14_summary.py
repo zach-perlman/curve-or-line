@@ -2,11 +2,15 @@
 
 params.runs: {"<rung>/<model>": an exp13 run (dir or glob)}, e.g. "budget/qwen3.6-27b". From each run's summary.json:
 the pooled affine vs curve at its primary budget (heldout.by_budget.<primary>.comparisons.affine_vs_curve: verdict,
-label, estimate, CIs, p_equiv, p_superior, p_line_better) and its per-level verdicts. Holm across ALL of them (rungs x
-models), separately for equivalence (p_equiv), superiority (p_superior) and line superiority (p_line_better): a pooled
-"line enough" counts only with p_equiv_holm < 0.05, "curve better" only with p_superior_holm < 0.025 and "line better"
-only with p_line_better_holm < 0.025 (the one-sided 2.5%), and every gate of the run must have passed (its verdict is
-the gated one). The line side is "line enough" or "line better" (both are conclusive for the line).
+label, estimate, CIs, p_equiv, p_superior, p_line_better) and its per-level verdicts. A verdict needs both damage axes
+(exp13 combine_axes), so each p-value is the larger of the primary axis's (heldout) and the co-primary axis's
+(heldout_axes) for the same comparison (p_by_axis beside it); a co-primary axis that reads "sampled check not run"
+where the primary's verdict stands alone ("task axis not sampled") is left out, its p-values being the uncalibrated
+proxy's. Holm across ALL of them (rungs x models), separately for equivalence (p_equiv), superiority (p_superior) and
+line superiority (p_line_better): a pooled "line enough" counts only with p_equiv_holm < 0.05, "curve better" only
+with p_superior_holm < 0.025 and "line better" only with p_line_better_holm < 0.025 (the one-sided 2.5%), and every
+gate of the run must have passed (its verdict is the gated one). The line side is "line enough" or "line better" (both
+are conclusive for the line).
 
 Gate D (params.replication = {reference: "<model>", replica: "<model>", gate_b: {"<model>": exp03 run}}; Gemma-4-31B-it
 replicates Qwen3.6-27B), per rung with both runs: the reference model is params.replication.reference, except for
@@ -30,26 +34,50 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from curveline import io, pipeline, stats
+from curveline import analysis, io, pipeline, stats
 from curveline.run import JobSpec, get_logger
 
 DEFAULTS: dict[str, Any] = {"runs": {}, "replication": None}
 SIDES = {"line enough": "line", "line better": "line", "curve better": "curve"}  # conclusive verdicts by side
 THRESH = {"line enough": ("p_equiv_holm", 0.05), "line better": ("p_line_better_holm", 0.025),
           "curve better": ("p_superior_holm", 0.025)}  # fmt: skip
+P_KEYS = ("p_equiv", "p_superior", "p_line_better")
+
+
+def p_by_axis(s: dict[str, Any], budget: str) -> dict[str, dict[str, Any]]:
+    """The primary comparison's p-values (P_KEYS) on each damage axis at `budget`: the primary axis (heldout, exp13's
+    combined entry) and every co-primary axis (heldout_axes) that has the comparison, except one reading "sampled
+    check not run" where the primary's verdict stands alone (combine_axes: "task axis not sampled")."""
+    c = s["heldout"]["by_budget"][budget]["comparisons"].get("affine_vs_curve", {})
+    axes = s.get("axes") or ["primary"]
+    out = {str(axes[0]): {q: c.get(q) for q in P_KEYS}}
+    for ax, an in (s.get("heldout_axes") or {}).items():
+        cb = (((an or {}).get("by_budget") or {}).get(budget) or {}).get("comparisons", {}).get("affine_vs_curve")
+        if cb is None or (cb.get("verdict") == analysis.SAMPLED_NOT_RUN != c.get("verdict")):
+            continue
+        out[ax] = {q: cb.get(q) for q in P_KEYS}
+    return out
+
+
+def max_p(by_axis: dict[str, dict[str, Any]], q: str) -> float | None:
+    """The larger p-value over the axes that have one (a verdict needs both axes); None when none has."""
+    ps = [float(v[q]) for v in by_axis.values() if v.get(q) is not None]
+    return max(ps) if ps else None
 
 
 def headline(sdir: Path) -> dict[str, Any]:
     """The pooled primary comparison and its per-level verdicts at the run's primary budget, with what every headline
     carries (AGENTS.md): n and clusters, the CIs, the baseline (unsteered error), the controls (random and prompting:
-    their errors and their pairs with affine), the KL note, and the exp13 run's seeds and commit (manifest.json). A run whose steer run
-    required the sampled check (exp13 summary sampled.missing) is "excluded": its p-values are dropped, so it is
-    outside Holm, and Gate D reads its rung "inconclusive"."""
+    their errors and their pairs with affine), the KL note, and the exp13 run's seeds and commit (manifest.json). The
+    p-values are the larger over the damage axes (p_by_axis). A run whose steer run required the sampled check (exp13
+    summary sampled.missing) is "excluded": its p-values are dropped, so it is outside Holm, and Gate D reads its rung
+    "inconclusive"."""
     s = io.read_json(sdir / "summary.json")
     entry = s["heldout"]["by_budget"][s["primary_budget"]]
     c = entry["comparisons"].get("affine_vs_curve", {})
     arms, cmp = entry.get("arms", {}), entry.get("comparisons", {})
     man = io.read_json(sdir / "manifest.json") if (sdir / "manifest.json").exists() else {}
+    by_axis = p_by_axis(s, s["primary_budget"])
 
     def control(arm: str, pair: str) -> dict[str, Any]:  # the arm's error at the budget and its pair with affine
         return {"error": (arms.get(arm) or {}).get("error"), "vs_affine": (cmp.get(pair) or {}).get("verdict"),
@@ -64,9 +92,8 @@ def headline(sdir: Path) -> dict[str, Any]:
         "ci90": c.get("ci90"),
         "ci95": c.get("ci95"),
         "sesoi": c.get("sesoi"),
-        "p_equiv": c.get("p_equiv"),
-        "p_superior": c.get("p_superior"),
-        "p_line_better": c.get("p_line_better"),
+        **{q: max_p(by_axis, q) for q in P_KEYS},  # the larger over the damage axes (a verdict needs both)
+        "p_by_axis": by_axis,
         "n": c.get("n"),  # (target, row) pairs
         "n_clusters": c.get("n_clusters"),
         "kl": c.get("kl"),  # "matched" or "within budget" (an arm capped below the budget)
