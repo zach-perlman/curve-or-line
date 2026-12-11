@@ -1,9 +1,9 @@
 # Release: what may leave this repo, and under which licence
 
 Code: MIT ([LICENSE](LICENSE)). Results are released as numbers (run files, figures, gate notes) with the item ids
-they rest on. **Refusal completions are never released**: they stay on the box (LOCAL_ONLY run dirs; scripts/box.sh
-pull never copies them), are never committed and never published; only their completion-free numbers
-(`<run dir>.numbers/`) leave the box. No refusal-lowering vectors are published (docs/SPEC.md).
+they rest on. **Refusal completions are never released, committed or published**: they stay on the box, and only their
+completion-free numbers (`<run dir>.numbers/`) leave it ([RUNBOOK](docs/RUNBOOK.md), "Every later session"). We
+release no model weights and no refusal-lowering vectors.
 
 Checked on 10 Dec 2026 against each source at the revision this repo pins (the dataset loaders' REVISIONS /
 HF_REVISIONS / XSTEST_COMMIT, configs/revisions.json for models). "Hub card" = the dataset or model card on Hugging
@@ -35,8 +35,6 @@ and length rungs release nothing.
 | Qwen/Qwen3-8B-Base | 49e3418fbbbca6ecbdf9608b4d22e5a407081db4 | Apache-2.0 | Hub card license tag | control |
 | Qwen/Qwen3.5-0.8B | 2fc06364715b967f1860aea9cf38778875588b17 | Apache-2.0 | Hub card license tag | CPU / dry-run model |
 | Qwen/Qwen3Guard-Gen-0.6B | fada3b2f655b89601929198343c94cd2f64d93cc | Apache-2.0 | Hub card license tag | refusal scorer (judge scores, labelled as such) |
-
-We release no model weights and no refusal-lowering vectors.
 
 ## Where a source's licence is unclear or disagrees
 
