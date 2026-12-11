@@ -585,6 +585,10 @@ def test_the_dial_reads_a_at_full_strength_and_b_c_at_matched_damage():
     entry = {"comparisons": {"affine_vs_curve": {"verdict": "line enough"}}, "per_level": {}}
     e = analysis.explanation(entry, d["answer"], patch_passed=True, discreteness=None, dial=d, full=entry)
     assert e["reading"].startswith("not needed") and e["matched_reading"].startswith("weak edit at this damage")
+    for lv in d["matched"]["hits_target"]["per_level"].values():  # the oracle undetermined, not a miss: unclear
+        lv["oracle"]["answer"] = analysis.UNDETERMINED
+    e = analysis.explanation(entry, d["answer"], patch_passed=True, discreteness=None, dial=d, full=entry)
+    assert e["matched_reading"] == analysis.ORACLE_UNCLEAR
     assert d["vs_prompting"]["answer"] == "steering and prompting equivalent"  # both 2X off at the matched damage
     mixed = analysis.dial_split(at(trunc, None), {"collateral": at(trunc, 0.1001), "task": at(trunc, 0.2)})
     assert mixed["vs_prompting"]["by_axis"] == {"collateral": "steering and prompting equivalent",

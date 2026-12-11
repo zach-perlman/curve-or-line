@@ -1720,6 +1720,20 @@ def _ceiling(block: dict[str, Any] | None) -> bool:
     return bool(rows) and all((r.get("oracle") or {}).get("answer") == MISS for r in rows)
 
 
+ORACLE_UNCLEAR = (
+    "undetermined: the oracle's reach at this damage is unclear (the line does not hit; the oracle undetermined)"
+)
+
+
+def _oracle_unclear(block: dict[str, Any] | None) -> bool:
+    """Where the line does not hit (dial_hits block), the oracle never hits and is undetermined somewhere: whether the
+    damage itself is the limit cannot be told (not a weak edit, which needs the oracle to miss)."""
+    rows = [r for r in (block or {}).get("per_level", {}).values()
+            if "affine" in r and r["affine"].get("answer") != HIT]  # fmt: skip
+    got = [(r.get("oracle") or {}).get("answer") for r in rows]
+    return bool(rows) and all(a in (MISS, UNDETERMINED) for a in got) and UNDETERMINED in got
+
+
 def explanation(
     entry: dict[str, Any],
     dial_answer: str,
@@ -1736,13 +1750,14 @@ def explanation(
     (a) at lambda 1 from the full-strength verdicts (`full`: by_budget's full_strength entry; `entry` without it), with
     a weak edit also when, wherever the line does not hit at lambda 1, the full oracle edit misses (_ceiling);
     "matched_reading" sits beside (a@matched): the line hits at matched damage too, or "weak edit at this damage" when
-    the oracle misses wherever the line does (the budget truncates every edit form: in the line world at the anchor,
+    the oracle misses wherever the line does, or ORACLE_UNCLEAR instead of "unexplained" when, where the line does not
+    hit, the oracle is undetermined (never a hit) (the budget truncates every edit form: in the line world at the anchor,
     rows from the far source levels stay short of level 2, the oracle's too), or the matched verdicts' reading. A
     summary beside the verdicts: it changes none of them."""
     disc = f" (discreteness: {discreteness})" if discreteness else ""
     split = dial is not None and "matched" in dial
 
-    def read(e: dict[str, Any], hit: bool, ceiling: bool, weak: str) -> str:
+    def read(e: dict[str, Any], hit: bool, ceiling: bool, weak: str, unclear: bool = False) -> str:
         v = (e["comparisons"].get("affine_vs_curve") or {}).get("verdict", "n/a")
         if hit:
             return "not needed: the line hits every held-out target"
@@ -1756,6 +1771,8 @@ def explanation(
             return "switch-like: no in-between target (the level has no behaviour of its own)"
         if discreteness == "discrete-like":
             return "switch-like: the discreteness test reads discrete-like"
+        if unclear:
+            return ORACLE_UNCLEAR
         return f"unexplained: line vs curve reads {v}"
 
     top = (dial or {}).get("hits_target")
@@ -1784,7 +1801,8 @@ def explanation(
         mt = (dial or {})["matched"].get("hits_target") or {}
         mc = _ceiling(mt)
         out["matched_reading"] = read(entry, is_hits(mt.get("answer")), mc, "weak edit at this damage: where the line "
-                                      "does not hit at matched damage, the oracle misses too (a@matched)") + disc  # fmt: skip
+                                      "does not hit at matched damage, the oracle misses too (a@matched)",
+                                      _oracle_unclear(mt)) + disc  # fmt: skip
         out["weak_edit"]["oracle_misses_where_the_line_does_matched"] = mc
         if full:
             fc = full["comparisons"].get("affine_vs_curve") or {}
