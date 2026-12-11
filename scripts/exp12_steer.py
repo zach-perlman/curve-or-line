@@ -19,6 +19,11 @@ snap's neighbour per confirm target (pipeline.choose_snap, on dev rows), and eac
 family_agreement: cos(u_N, u_k) and its reading) at the chosen layer, summary.json per candidate layer too
 (pipeline.agreement_at; descriptive, computed by exp11, never by the pick).
 
+Rotation (params.split.heldout, budgets' rotation B: held out 3, 6): pick and confirm re-derive the train / held-out
+masks of the same harvest (pipeline.rotate; dev / test bases, extrapolation and descriptive levels kept); the pick
+checks that its exp11 run used the same levels and freezes them (chosen_layer.json split), and the confirm refuses
+other held-out levels than its pick's.
+
 confirm (params.pick, params.layer): the harvest, geometry, margins, k, size (params.n_eval null) and snap neighbours
 come from the pick run's chosen_layer.json, never from globs of their own, and params.layer must equal its layer; all
 are checked before the model loads. Fit on training-level rows (leakage-checked), then test rows at training levels are
@@ -114,7 +119,9 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
     """{harvest, geometry, pick, margin, n_eval, snap, k_pca, k_forced, sampled_margin, prompt_rungs, power} of a
     confirm stage, from the pick run's chosen_layer.json (the margin, confirm size, snap neighbours, prompting rungs and
     advance TOST power it froze; prompt_rungs: the pick's mapping, else the spec's own); raises before any model loads
-    if params.layer is unset or differs from the pick's, if params name a harvest or geometry, if params.n_eval is null
+    if params.layer is unset or differs from the pick's, if params.split.heldout gives other held-out levels than the
+    pick froze (chosen_layer.json split; a pick without one: the harvest's own), if params name a harvest or geometry,
+    if params.n_eval is null
     and the pick froze none, or if params.prompt_rungs is a rule or differs from the pick's mapping. prompt_phrasing:
     the pick's (chosen_layer.json prompt_phrasing.value; 0, the default note, from a pick that froze none); a spec's
     own int must match it."""
@@ -128,6 +135,11 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
     chosen = io.read_json(pdir / "chosen_layer.json")
     if int(p["layer"]) != int(chosen["layer"]):
         raise ValueError(f"params.layer {p['layer']} differs from {pdir}/chosen_layer.json layer {chosen['layer']}")
+    want = pipeline.rotated_levels(Path(chosen["harvest"]), p["split"]["heldout"])
+    frozen = (chosen.get("split") or {}).get("heldout_levels", pipeline.rotated_levels(Path(chosen["harvest"]), None))
+    if [float(x) for x in frozen] != want:
+        raise ValueError(f"params.split.heldout gives held-out levels {want}, but {pdir}/chosen_layer.json froze "
+                         f"{frozen}: a confirm keeps its pick's rotation")  # fmt: skip
     if p["n_eval"] is None and chosen.get("n_eval") is None:
         raise ValueError(f"params.n_eval is null but {pdir}/chosen_layer.json froze no n_eval")
     if isinstance(p["prompt_rungs"], dict) and "from" in p["prompt_rungs"]:
@@ -154,16 +166,23 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
 
 def pick_inputs(p: dict) -> dict[str, Path]:
     """{harvest, geometry} of a pick stage: each glob resolves to its own newest finished run, so they are checked to
-    belong together: candidates.json's `harvest` (written by the exp11 run) must be the harvest used here; raises
-    before any model loads."""
+    belong together: candidates.json's `harvest` (written by the exp11 run) must be the harvest used here, and its
+    held-out levels (candidates.json split; an exp11 run without one: the harvest's own) those of this pick's rotation
+    (params.split.heldout); raises before any model loads."""
     smoke = bool(p.get("smoke"))
     hdir, gdir = pipeline.resolve_run(p["harvest"], smoke), pipeline.resolve_run(p["geometry"], smoke)
-    named = io.read_json(gdir / "candidates.json").get("harvest")
+    cand = io.read_json(gdir / "candidates.json")
+    named = cand.get("harvest")
     if named is None or Path(named).resolve() != Path(hdir).resolve():
         raise ValueError(
             f"{gdir}/candidates.json was computed on harvest {named}, but params.harvest resolves to {hdir}: point "
             "params.harvest and params.geometry at runs that belong together"
         )
+    want = pipeline.rotated_levels(hdir, p["split"]["heldout"])
+    got = (cand.get("split") or {}).get("heldout_levels", pipeline.rotated_levels(hdir, None))
+    if [float(x) for x in got] != want:
+        raise ValueError(f"{gdir} chose its candidate layers with held-out levels {got}, this pick holds out {want} "
+                         "(params.split.heldout): point params.geometry at the exp11 run of the same rotation")  # fmt: skip
     return {"harvest": hdir, "geometry": gdir}
 
 
@@ -178,7 +197,7 @@ def finite_readouts(res: dict) -> dict:
 
 def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: JobSpec) -> None:
     cand = io.read_json(gdir / "candidates.json")
-    h = pipeline.load_harvest(hdir, layers=cand["layers"])
+    h = pipeline.load_harvest(hdir, layers=cand["layers"], heldout=ctx.p["split"]["heldout"])  # the rotation's levels
     io.write_json(run_dir / "self_test.json", passes.self_test(ctx.model, ctx.tok, h.rows, h.layers[0]))
     rungs = pipeline.resolve_prompt_rungs(ctx, h)  # before the pick: its dev anchor needs the prompting arm
     phrasing = pipeline.aim_phrasing(ctx, h)  # the budget note's phrasing, on dev rows, before the anchor
@@ -218,6 +237,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "secondary": out["secondary"],  # the rule at 0.05 nats: reported, never used
             "harvest": str(hdir),
             "geometry": str(gdir),
+            "split": pipeline.split_record(h.split),  # the levels (rotation) frozen; the confirm checks them
             "margin": out["margin"],  # frozen before any confirm: margins per level, pooled value, in-between test
             "k_pca": k["k"],  # the curve's span dimension (u included), by the noise rule on dev rows
             "k_forced": bool(k.get("k_forced")),  # no off-line PC above noise: one forced in, a degenerate comparison
@@ -280,6 +300,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "read_write": rw,
             "harvest": str(hdir),
             "geometry": str(gdir),
+            "split": pipeline.split_record(h.split),
             "family_agreement": agree_summary,  # budget: chosen and candidate layers (None: other tasks)
             "fallbacks": ctx.fallbacks,  # every fit rule that fell back in the pick (pipeline.note_fallback)
         },
@@ -294,7 +315,8 @@ def run_confirm(
     layer = int(p["layer"])
     scope = [layer + j for j in range(int(p["scope"].get("layers", 5)))] if p["scope"] else []
     have = set(io.read_json(hdir / "harvest.json")["layers"])
-    h = pipeline.load_harvest(hdir, layers=sorted(ly for ly in {layer, *scope} if ly in have))
+    h = pipeline.load_harvest(hdir, layers=sorted(ly for ly in {layer, *scope} if ly in have),
+                              heldout=p["split"]["heldout"])  # the pick's rotation (checked: confirm_inputs)  # fmt: skip
     pipeline.resolve_prompt_rungs(ctx, h)  # the pick's mapping (confirm); explore may resolve a rule here
     if p["prompt_phrasing"] == "pick":  # explore only (a confirm takes the pick's): chosen here on dev rows
         pipeline.aim_phrasing(ctx, h)
@@ -397,6 +419,7 @@ def run_confirm(
         "targets": out["targets"],
         "heldout_levels": out["heldout_levels"],
         "extrap_level": out["extrap_level"],
+        "split": pipeline.split_record(h.split),  # the levels; heldout_override: the rotation (exp13, exp14)
         "anchor_kl": out["anchor_kl"],
         "anchor_kl_axes": out["anchor_kl_axes"],  # the prompting arm's KL on every axis (exp13's anchors)
         "metric": out["metric"],  # the headline metric exp13 scores by

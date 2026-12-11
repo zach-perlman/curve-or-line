@@ -2,6 +2,8 @@
 where it does not, why: is a line enough there, or does the curve win?
 
 Reads an exp12 confirm (or explore) run (params.steer) and, for the geometry panel, the exp11 run that run's pick used.
+params.split.heldout names the held-out rotation the steer run must have used (budgets' rotation B: 3, 6; null: the
+harvest's own split); a mismatch raises (check_rotation), and summary.json split records the levels.
 Per arm and damage axis (params.axes, primary first: collateral KL, the per-token KL over teacher-forced replies on task
 rows after the readout token, neutral and QA prompts; then the task rows' readout-position KL, co-primary; the frontier
 on the primary one): errors read at the spec's kl_budgets plus "anchor" (the prompting arm's mean KL on that axis at the
@@ -134,6 +136,19 @@ def sizing(res: dict[str, Any], m: dict[str, dict[str, Any]], sesoi: float, seed
         out[name] = {"pairs": pairs, "rows": math.ceil(pairs / T), "pilot_pairs": int(ok.sum())}
         sup[name] = analysis.superiority_rows(d.reshape(T, n), sesoi, T)
     return {"equivalence": out, "superiority": sup}
+
+
+def check_rotation(heldout: Any, s12: dict[str, Any], sdir: Path) -> dict[str, Any]:
+    """The steer run's levels (its summary split; an older run without one: its held-out levels, no override) after
+    checking they are this spec's rotation: params.split.heldout set -> the steer run held out exactly those levels;
+    null -> the steer run used its harvest's own split (no override). Raises otherwise, before any analysis."""
+    split = s12.get("split") or {"heldout_levels": s12["heldout_levels"], "heldout_override": None}
+    got = split.get("heldout_override")
+    want = None if heldout is None else sorted(float(x) for x in heldout)
+    if (want is None) != (got is None) or (want is not None and want != [float(x) for x in s12["heldout_levels"]]):
+        raise ValueError(f"params.split.heldout {want} does not match the steer run {sdir}: held-out levels "
+                         f"{s12['heldout_levels']}, rotation override {got}")  # fmt: skip
+    return split
 
 
 def power_report(s12: dict[str, Any], a: dict[str, Any], budget: str) -> dict[str, Any]:
@@ -331,6 +346,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     pipeline.check_gate_b(p, sdir, "steer run")
     res = pipeline.load_eval(sdir / "frontier.npz")
     s12 = io.read_json(sdir / "summary.json")
+    split = check_rotation(p["split"]["heldout"], s12, sdir)
     agree = s12.get("family_agreement")  # budget: cos(u_N, u_k) and its reading; a confirm takes the pick's
     if agree is None and s12.get("pick") and (Path(s12["pick"]) / "chosen_layer.json").exists():
         agree = io.read_json(Path(s12["pick"]) / "chosen_layer.json").get("family_agreement")
@@ -495,6 +511,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "dial": dial,  # the headline first: does one direction set each held-out level? (analysis.dial)
             "explanation": expl,  # the line-vs-curve verdicts (heldout, unchanged) read as why it misses
             "steer_run": str(sdir),
+            "split": split,  # the steer run's levels; heldout_override: the rotation (exp14 groups by it)
             "layer": int(res["layer"]),
             "sesoi": sesoi,
             "margin": s12.get("margin"),

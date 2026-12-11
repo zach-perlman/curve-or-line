@@ -1,4 +1,4 @@
-"""Item record shared by every task, its JSONL round trip, and the held-out-level split.
+"""Item record shared by every task, its JSONL round trip, and the held-out-level split (and its rotations).
 
 Conventions (see docs/SPEC.md):
 - One Item is one prompt. Chat items set `messages` (OpenAI style, tool calls with dict arguments); raw-text items
@@ -114,6 +114,26 @@ def split_levels_extrap(
     ext = u[-1] if side == "max" else u[0]
     train, held = split_levels(u[:-1] if side == "max" else u[1:], every, offset)
     return train, held, ext
+
+
+def rotate_levels(
+    train: Iterable[float], held: Iterable[float], heldout: Iterable[float] | None
+) -> tuple[list[float], list[float]]:
+    """(train, held-out) levels of another pre-registered held-out rotation (params.split.heldout) of a split that gave
+    `train` and `held`: the same dial levels (train + held-out; the extrapolation and descriptive levels never take
+    part), with `heldout` held out and the rest trained on. None: the split as it was (rotation A). Raises if `heldout`
+    is empty or names a level that is not one of those dial levels, or if a held-out level is not strictly inside the
+    new training range. Budgets' rotation B: train 1, 3, 4, 6, 7 / held out 2, 5 -> train 1, 2, 4, 5, 7 / held out 3, 6."""
+    tr, he = sorted({float(x) for x in train}), sorted({float(x) for x in held})
+    if heldout is None:
+        return tr, he
+    new = sorted({float(x) for x in heldout})
+    dial = set(tr) | set(he)
+    if not new or not set(new) <= dial:
+        raise ValueError(f"held-out rotation {new} must be a non-empty subset of the dial levels {sorted(dial)} "
+                         "(the extrapolation and descriptive levels never rotate)")  # fmt: skip
+    t2, h2 = _interior(dial - set(new), set(new))
+    return sorted(t2), sorted(h2)
 
 
 def _interior(train: set[float], held: set[float]) -> tuple[set[float], set[float]]:

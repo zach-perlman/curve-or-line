@@ -167,6 +167,7 @@ def splits(
     descriptive: Sequence[float] = (),
     dev_frac: float = 0.3,
     dev_by: str = "item",
+    heldout: Sequence[float] | None = None,
     seed: int = 0,
     units: Sequence[str] | np.ndarray | None = None,
 ) -> dict[str, Any]:
@@ -175,8 +176,9 @@ def splits(
     harvested and reported, never trained on, held out or extrapolated to. Dev/test splits whole units: `units`
     (cluster_ids of params.split.dev_by: "item", "template" or an Item field such as "meta.base", so all renderings of
     one problem fall on one side), else items or templates by `dev_by`. Units that sit at one level are split per level
-    (stratified); units spanning levels form one stratum with at least one unit on each side. Raises if a held-out,
-    extrapolation or descriptive row id is also a training row id."""
+    (stratified); units spanning levels form one stratum with at least one unit on each side. `heldout` (a rotation,
+    base.rotate_levels) holds out those dial levels instead of every `every`-th one; dev/test does not depend on it.
+    Raises if a held-out, extrapolation or descriptive row id is also a training row id."""
     lv = levels_of(rows)
     desc_lv = sorted({float(x) for x in descriptive} & set(lv.tolist()))
     dial = lv[~np.isin(lv, desc_lv)]
@@ -184,7 +186,8 @@ def splits(
         train_lv, held_lv, ext = base.split_levels_extrap(dial, every, offset, side=extrap)
     else:
         (train_lv, held_lv), ext = base.split_levels(dial, every, offset), None
-    train, heldout = np.isin(lv, sorted(train_lv)), np.isin(lv, sorted(held_lv))
+    train_lv, held_lv = base.rotate_levels(train_lv, held_lv, heldout)
+    train, held = np.isin(lv, train_lv), np.isin(lv, held_lv)
     ext_mask = lv == ext if ext is not None else np.zeros(len(rows), bool)
     desc = np.isin(lv, desc_lv)
     if units is None:
@@ -202,10 +205,10 @@ def splits(
         dev_units |= {us[int(i)] for i in rng.permutation(len(us))[:k]}
     dev = np.array([u in dev_units for u in units])
     ids = np.array([r.id for r in rows])
-    steer.leakage_check(ids[train], ids[heldout | ext_mask | desc])
+    steer.leakage_check(ids[train], ids[held | ext_mask | desc])
     return {
         "train": train,
-        "heldout": heldout,
+        "heldout": held,
         "extrap": ext_mask,
         "descriptive": desc,
         "dev": dev,

@@ -17,8 +17,10 @@ Conventions
   layer rule, the random arm's calibration, anchor_kl); exp13 reads params.axes instead (collateral primary, task
   co-primary, each with its own anchor from anchor_kl_axes), its frontier on the primary one.
 - Levels are floats; `level_bin` / `level_range` coarsen and clip them before any split. Held-out levels come from
-  tasks.base.split_levels(_extrap); dev/test is a seeded split of items (or templates), stratified by level. Steering
-  fits use training-level rows only; held-out and extrapolation rows are checked absent (steer.leakage_check).
+  tasks.base.split_levels(_extrap), or a pre-registered rotation (params.split.heldout: rotate re-derives the masks
+  of the same harvest, its dev / test bases kept); dev/test is a seeded split of items (or templates), stratified by
+  level. Steering fits use training-level rows only; held-out and extrapolation rows are checked absent
+  (steer.leakage_check).
 - Errors are readouts.target_error of a row's readout against the mean readout of REAL unsteered rows at the target
   level (readouts.behaviour_table over all harvested rows). Readout means are non-negative (probabilities, counts, a
   month index), so target_error of a zero readout is the target behaviour itself (target_values). That per-row error
@@ -142,7 +144,18 @@ DEFAULTS: dict[str, Any] = {
     "by_readout": None,
     "layers": "all",
     "readouts": [],
-    "split": {"every": 3, "offset": 1, "extrap": None, "descriptive": [], "dev_frac": 0.3, "dev_by": "item"},
+    # the harvest's split (exp10); `heldout` is a pre-registered held-out rotation: in exp10 it replaces every / offset,
+    # in exp11-13 (budgets' rotation B: [3, 6]) it re-derives the train / held-out masks of the harvest's own run, its
+    # dev / test bases, extrapolation and descriptive levels unchanged (rotate); null = the harvest's own split
+    "split": {
+        "every": 3,
+        "offset": 1,
+        "extrap": None,
+        "descriptive": [],
+        "dev_frac": 0.3,
+        "dev_by": "item",
+        "heldout": None,
+    },
     # twins for fitting: every item with a twin rendered at each of these levels (tasks/twins.harvest_twins: one base
     # transcript / list prefix at every level, only the stated quantity rewritten); None: no twins
     "twin_levels": None,
@@ -759,7 +772,42 @@ def save_harvest(run_dir: Path, h: Harvest, items: Sequence[Item]) -> None:
     )
 
 
-def load_harvest(run_dir: Path, layers: Sequence[int] | None = None) -> Harvest:
+def rotate(h: Harvest, heldout: Sequence[float] | None) -> Harvest:
+    """The harvest under a pre-registered held-out rotation (params.split.heldout; None: its own split, unchanged):
+    the train / held-out masks and level lists re-derived from the same rows by base.rotate_levels (budgets' rotation
+    B: held out 3, 6, train 1, 2, 4, 5, 7). The dev / test masks (the harvest's own base split, never redrawn), the
+    extrapolation and the descriptive levels stay as harvested; the leakage check reruns on the new sets, and
+    split["rotation"] records the override beside the harvest's own held-out levels."""
+    if heldout is None:
+        return h
+    s = h.split
+    train_lv, held_lv = base.rotate_levels(s["train_levels"], s["heldout_levels"], heldout)
+    train, held = np.isin(h.levels, train_lv), np.isin(h.levels, held_lv)
+    steer.leakage_check(h.ids[train], h.ids[held | s["extrap"] | s["descriptive"]])
+    rec = {"heldout": held_lv, "harvest_heldout": [float(x) for x in s["heldout_levels"]]}
+    return replace(h, split={**s, "train": train, "heldout": held, "train_levels": train_lv, "heldout_levels": held_lv,
+                             "rotation": rec})  # fmt: skip
+
+
+def split_record(split: dict[str, Any]) -> dict[str, Any]:
+    """The levels a run used (summary.json / chosen_layer.json / candidates.json `split`): train, held-out,
+    extrapolation and descriptive levels, and `heldout_override`, the rotation's held-out levels (None: the
+    harvest's own split, rotation A)."""
+    return {"train_levels": [float(x) for x in split["train_levels"]],
+            "heldout_levels": [float(x) for x in split["heldout_levels"]],
+            "extrap_level": split.get("extrap_level"), "descriptive_levels": split.get("descriptive_levels", []),
+            "heldout_override": (split.get("rotation") or {}).get("heldout")}  # fmt: skip
+
+
+def rotated_levels(run_dir: Path, heldout: Sequence[float] | None) -> list[float]:
+    """The held-out levels a harvest run (its harvest.json) has under the rotation `heldout`, without loading it."""
+    info = io.read_json(Path(run_dir) / "harvest.json")
+    return base.rotate_levels(info["train_levels"], info["heldout_levels"], heldout)[1]
+
+
+def load_harvest(run_dir: Path, layers: Sequence[int] | None = None, heldout: Sequence[float] | None = None) -> Harvest:
+    """A harvest run's rows, reads at `layers` (None: all) and splits, under the held-out rotation `heldout` (rotate;
+    None: its own split)."""
     info = io.read_json(run_dir / "harvest.json")
     meta = io.load_npz(run_dir / "meta.npz")
     use = list(info["layers"]) if layers is None else [int(x) for x in layers]
@@ -769,7 +817,7 @@ def load_harvest(run_dir: Path, layers: Sequence[int] | None = None) -> Harvest:
     split["descriptive"] = np.zeros(len(meta["levels"]), bool) if desc is None else desc.astype(bool)
     split.update({k: v for k, v in info.items() if k in ("train_levels", "heldout_levels", "extrap_level")})
     split["descriptive_levels"] = info.get("descriptive_levels", [])
-    return Harvest(
+    h = Harvest(
         rows=load_rows(run_dir / "rows.jsonl"),
         neutral=load_rows(run_dir / "neutral_rows.jsonl"),
         layers=use,
@@ -779,6 +827,7 @@ def load_harvest(run_dir: Path, layers: Sequence[int] | None = None) -> Harvest:
         split=split,
         dropped=info.get("dropped_reads", {}).get("per_item", {}),
     )
+    return rotate(h, heldout)
 
 
 def _limit_threads(n: int) -> None:

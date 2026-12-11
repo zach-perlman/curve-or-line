@@ -12,6 +12,7 @@ from curveline.tasks.base import (
     heldout_ids,
     prefill_offsets,
     read_items,
+    rotate_levels,
     split_levels,
     split_levels_extrap,
     subsample,
@@ -96,6 +97,20 @@ def test_split_levels_extrap_holds_out_only_interior_levels(n, side):
 
 def test_split_levels_extrap_on_the_budget_levels():
     assert split_levels_extrap(range(9)) == ({0.0, 2.0, 3.0, 5.0, 6.0, 7.0}, {1.0, 4.0}, 8.0)
+
+
+def test_rotate_levels_gives_the_budget_rotations():
+    """Rotation A is the split itself; rotation B holds out 3 and 6 of the same dial levels (1..7: the extrapolation
+    level 8 and the descriptive r = 0 never take part); a level outside them, an empty rotation or a held-out end
+    level raise."""
+    train, held = [1, 3, 4, 6, 7], [2, 5]
+    assert rotate_levels(train, held, None) == ([1.0, 3.0, 4.0, 6.0, 7.0], [2.0, 5.0])
+    assert rotate_levels(train, held, [6, 3]) == ([1.0, 2.0, 4.0, 5.0, 7.0], [3.0, 6.0])
+    for bad in ([8], [0], [3, 8], []):
+        with pytest.raises(ValueError, match="dial levels"):
+            rotate_levels(train, held, bad)
+    with pytest.raises(ValueError, match="strictly inside"):
+        rotate_levels(train, held, [1, 4])
 
 
 def test_heldout_ids():

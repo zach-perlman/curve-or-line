@@ -93,6 +93,39 @@ def test_splits_hold_out_levels_and_split_items():
     assert not s["descriptive"].any() and s["descriptive_levels"] == []  # none asked: nothing set aside
 
 
+def test_a_rotation_re_derives_the_masks_of_the_same_harvest(tmp_path):
+    """params.split.heldout (budgets' rotation B: 3, 6): pipeline.rotate re-derives train / held-out from the same
+    rows; dev / test, the extrapolation and the descriptive levels stay as harvested; load_harvest applies it, and the
+    record names the override; prompts.splits takes the same rotation at harvest time with the same dev / test."""
+    rows = [prompts.Row(f"b{j}@{lv}", f"b{j}@{lv}", f"t{j % 3}", "decision", float(lv), [1])
+            for lv in range(9) for j in range(10)]  # fmt: skip
+    units = np.array([r.id.split("@")[0] for r in rows])  # bases span levels
+    split = prompts.splits(rows, extrap="max", descriptive=[0], dev_frac=0.3, seed=0, units=units)
+    h = pipeline.Harvest(rows, [], [0], {0: np.zeros((len(rows), 2))}, {0: np.zeros((1, 2))}, {}, split)
+    assert pipeline.rotate(h, None) is h and "rotation" not in split
+    b = pipeline.rotate(h, [3, 6])
+    s = b.split
+    assert s["train_levels"] == [1.0, 2.0, 4.0, 5.0, 7.0] and s["heldout_levels"] == [3.0, 6.0]
+    assert set(h.levels[s["train"]].tolist()) == {1.0, 2.0, 4.0, 5.0, 7.0}
+    assert set(h.levels[s["heldout"]].tolist()) == {3.0, 6.0}
+    for k in ("dev", "test", "extrap", "descriptive"):
+        assert (s[k] == split[k]).all(), k  # never redrawn
+    assert s["extrap_level"] == 8.0 and s["descriptive_levels"] == [0.0]
+    assert s["rotation"] == {"heldout": [3.0, 6.0], "harvest_heldout": [2.0, 5.0]}
+    assert pipeline.split_record(s)["heldout_override"] == [3.0, 6.0]
+    assert pipeline.split_record(split)["heldout_override"] is None
+    assert b.dial().split["heldout_levels"] == [3.0, 6.0] and 0.0 not in b.dial().levels
+    with pytest.raises(ValueError, match="dial levels"):
+        pipeline.rotate(h, [8])
+    at = prompts.splits(rows, extrap="max", descriptive=[0], dev_frac=0.3, seed=0, units=units, heldout=[3, 6])
+    assert (at["dev"] == split["dev"]).all() and (at["train"] == s["train"]).all()
+    pipeline.save_harvest(tmp_path, h, [])
+    assert pipeline.load_harvest(tmp_path, heldout=[3, 6]).split["heldout_levels"] == [3.0, 6.0]
+    assert pipeline.load_harvest(tmp_path).split["heldout_levels"] == [2.0, 5.0]
+    assert pipeline.rotated_levels(tmp_path, [6, 3]) == [3.0, 6.0] and pipeline.rotated_levels(tmp_path, None) == [
+        2.0, 5.0]  # fmt: skip
+
+
 def test_harvest_dial_rows_and_behaviour_buckets():
     """Harvest.dial() drops the descriptive-level rows (what exp11's geometry reads); Harvest.by gives no buckets when
     no row has the covariate (behaviour_by "framing" on non-forced budget rows) and raises when only some rows do."""
