@@ -20,9 +20,10 @@ Conventions
   draws come in the same order, so a fixed seed gives the same samples unless rounding moves a draw across a token
   boundary. Order rows so that repeats of a prompt share chunks (descriptive.steered_generation: row-major).
 - Batch size: bs, lowered to what memory.generate_row_bytes (the longest prompt + max_new_tokens) says the budget
-  holds (memory.budget; the GPU only). A CUDA out-of-memory error halves it and retries the chunk from the same RNG
-  state (memory.chunks); later chunks stay at the halved size, so after an OOM the draws differ from a run without
-  one (same distribution).
+  holds (memory.budget; the GPU only), logged when lowered. The chunks set which draws each row gets, so sampling
+  repeats for a fixed seed, bs, budget (the job's gpu_gb) and machine. A CUDA out-of-memory error halves the batch
+  and retries the chunk from the same RNG state (memory.chunks); later chunks stay at the halved size, so after an
+  OOM the draws differ from a run without one (same distribution).
 """
 
 from __future__ import annotations
@@ -250,7 +251,7 @@ def generate(
     """n continuations per prompt ([len(texts)][n] strings), edits active on prompt and generated positions. Rows are
     the prompts repeated n times; edits_for(rows) gets each chunk's rows as indices into `texts` and returns that
     chunk's edits (rows/start relative to the chunk). Sampling is seeded once (torch.manual_seed(seed)): repeatable
-    for a fixed seed, bs and machine. share: prompt sharing (module docstring)."""
+    for a fixed seed, bs, memory budget and machine (module docstring). share: prompt sharing (module docstring)."""
     new = _new_ids(model, tok, texts, max_new_tokens=max_new_tokens, temperature=temperature, n=n, seed=seed,
                    edits_for=edits_for, bs=bs, stop=stop, bos=bos, share=share)  # fmt: skip
     return [[_cut(tok.decode(x, skip_special_tokens=True), stop) for x in row] for row in new]

@@ -259,7 +259,7 @@ def _first_steps(model, tok, texts, edits_for, *, share: bool, n: int, bs: int):
     return calls, first[0]
 
 
-@pytest.mark.parametrize("family", ["qwen3_5", "gemma4", "gemma4_w16", "llama"])
+@pytest.mark.parametrize("family", ["qwen3_5", "gemma4", "gemma4_w16", "gemma4_mm", "llama"])
 def test_prompt_shared_generation_matches_the_unshared_first_step(family):
     """Prefilling each prompt once and copying its cache to every condition x sample gives every condition the
     unshared path's first-step next-token distribution (fp32: within 1e-4 in log-prob), and prefills each distinct
