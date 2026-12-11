@@ -1519,14 +1519,18 @@ def _aim_goals(ctx: Ctx, h: Harvest, idx: np.ndarray, rows: Sequence[Row], targe
                      for t in targets])  # fmt: skip
 
 
-def _aim_score(values: np.ndarray, goal: np.ndarray, metric: str) -> float:
-    """The dial's score of one prompting condition (analysis.score's rule): |mean(value - goal)| for "bias", else
-    mean |value - goal|; inf without a finite pair."""
+def _aim_score(values: np.ndarray, goal: np.ndarray, metric: str, sources: np.ndarray | None = None) -> float:
+    """The dial's score of one prompting condition (analysis.score's rule): for "bias" the mean over the rows' source
+    levels (`sources`: the dev rows' own levels; None: one cell) of |mean(value - goal)|, else mean |value - goal|;
+    inf without a finite pair."""
     d = np.asarray(values, float) - np.asarray(goal, float)
-    d = d[np.isfinite(d)]
-    if not len(d):
+    ok = np.isfinite(d)
+    if not ok.any():
         return math.inf
-    return float(abs(d.mean())) if metric == "bias" else float(np.abs(d).mean())
+    if metric != "bias":
+        return float(np.abs(d[ok]).mean())
+    src = np.zeros(len(d)) if sources is None else np.asarray(sources, float)
+    return float(np.mean([abs(d[ok & (src == q)].mean()) for q in np.unique(src[ok])]))
 
 
 def _aim_inputs(ctx: Ctx, h: Harvest) -> tuple[np.ndarray, list[Row], list, list[float]] | None:
@@ -1546,7 +1550,7 @@ def aim_rungs(ctx: Ctx, h: Harvest, cands: Sequence[Any]) -> dict[str, Any] | No
     """Each held-out bin's ladder rung among `cands` (params.prompt_aim "readout"), chosen on DEV training-level rows by
     the readout the dial scores: the rung whose prompting rows (every dev row under that rung's prompt) score best
     against the bin's goal under the dial's metric (_aim_score; bias for confidence and refusal: |mean readout - the
-    bin's target behaviour|), ties to the earlier candidate. One forward per (rung, dev row). The held-out bins enter
+    bin's target behaviour| per source level, averaged), ties to the earlier candidate. One forward per (rung, dev row). The held-out bins enter
     only as targets, as in choose_snap. None without a model or usable rows."""
     got = _aim_inputs(ctx, h) if ctx.model is not None else None
     if got is None:
@@ -1554,11 +1558,12 @@ def aim_rungs(ctx: Ctx, h: Harvest, cands: Sequence[Any]) -> dict[str, Any] | No
     idx, rows, ros, held = got
     mod = TASKS[ctx.items[rows[0].item].task]
     metric, goals = metric_name(ctx), _aim_goals(ctx, h, idx, rows, held)
+    src = np.array([r.level for r in rows], float)  # each dev row's source level (bias: one cell per level)
     scores: dict[str, dict[str, float]] = {}
     for r in cands:
         v = measure(ctx.model, ctx.tok, _aim_rows(ctx, rows, lambda it, r=r: mod.prompt_arm(it, r)), ros=ros,
                     bs=ctx.p["bs"], max_bs=ctx.p["plain_bs"])["value"]  # fmt: skip
-        scores[str(r)] = {f"{t:g}": _aim_score(v, goals[j], metric) for j, t in enumerate(held)}
+        scores[str(r)] = {f"{t:g}": _aim_score(v, goals[j], metric, src) for j, t in enumerate(held)}
     mapping = {str(int(t)): min(cands, key=lambda r: scores[str(r)][f"{t:g}"]) for t in held}
     return {"mapping": mapping, "scores": scores, "metric": metric, "n_rows": len(rows),
             "rows": "dev training-level rows (params.n_pick)", "rule": "per held-out bin, the candidate rung with the "
@@ -1589,13 +1594,14 @@ def aim_phrasing(ctx: Ctx, h: Harvest) -> dict[str, Any] | None:
     idx, rows, ros, held = got
     mod = TASKS[task]
     metric, goals = metric_name(ctx), _aim_goals(ctx, h, idx, rows, held)
+    src = np.array([r.level for r in rows], float)  # each dev row's source level (bias: one cell per level)
     scores: dict[str, Any] = {}
     for k in range(len(notes)):
         per = {}
         for j, t in enumerate(held):
             arm = _aim_rows(ctx, rows, lambda it, k=k, t=t: mod.prompt_arm(it, int(t), phrasing=k))
             v = measure(ctx.model, ctx.tok, arm, ros=ros, bs=ctx.p["bs"], max_bs=ctx.p["plain_bs"])["value"]
-            per[f"{t:g}"] = _aim_score(v, goals[j], metric)
+            per[f"{t:g}"] = _aim_score(v, goals[j], metric, src)
         scores[str(k)] = {"per_target": per, "mean": float(np.mean(list(per.values())))}
     best = min(range(len(notes)), key=lambda k: (scores[str(k)]["mean"], k))
     ctx.p["prompt_phrasing"] = best

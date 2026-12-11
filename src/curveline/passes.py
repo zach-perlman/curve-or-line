@@ -1017,6 +1017,7 @@ def patching(
     nec_fold: np.ndarray | None = None,
     metric: str = "row",
     goal: np.ndarray | None = None,
+    levels: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Is the off-line part the reason (Method tab, measurement 3)? Sufficiency, on every row and target: the
     one-direction edit to the target (affine, lam 1) plus a swap of the off-line coordinates (steer.offline_basis) to
@@ -1035,8 +1036,9 @@ def patching(
     [nec_rows] (None: fold 0's fit for every one); the caller gives each fold only held-out rows of bases outside that
     fold's fit (pipeline.necessity_rows). Sufficiency (and beyond_random) is scored by the run's headline `metric`
     (analysis.headline): "twin" = per row |readout - its twin's unsteered readout at the target| (`goal` [targets,
-    rows], the confirm's twin readouts), "bias" = the population bias |mean(readout - b*)| per target
-    (_bias_sufficiency: differences of that statistic, cluster bootstrap), "row" (exp01) = the per-row |readout - mean
+    rows], the confirm's twin readouts), "bias" = the population bias |mean(readout - b*)| per (target, source level)
+    cell, averaged over the cells (_bias_sufficiency: differences of that statistic, cluster bootstrap; `levels` [rows]
+    the rows' source levels, default each row's .level), "row" (exp01) = the per-row |readout - mean
     real readout at the target|; with another metric the per-row one is reported beside it as "sufficiency_row"
     (secondary, never gating). Necessity stays on the per-row metric (descriptive)."""
     if metric not in ("row", "twin", "bias"):
@@ -1129,7 +1131,9 @@ def patching(
         bstar = [target_values(table, lv, by) for lv in lvs]
         dev = [{"s0": wrap(v0 - b), **{k: wrap(g[k] - b) for k in ("line", "swap")},
                 **{w: [wrap(v - b) for v in g[w]] for w in PATCH_NULLS}} for g, b in zip(got, bstar, strict=True)]  # fmt: skip
-        out["sufficiency"].update(_bias_sufficiency(dev, cl_s, st_s, n_boot=n_boot, seed=seed))
+        src = (np.asarray(levels, float) if levels is not None else
+               np.array([float(getattr(r, "level", math.nan)) for r in rows]))  # fmt: skip
+        out["sufficiency"].update(_bias_sufficiency(dev, cl_s, st_s, n_boot=n_boot, seed=seed, sources=src))
     else:
         groups.append(("sufficiency", per_row(row_error if metric == "row" else twin_error), cl_s, st_s))
     if metric != "row":  # the per-row metric beside the headline, never gating
@@ -1170,11 +1174,19 @@ PATCH_METRIC = {
 
 
 def _bias_sufficiency(
-    dev: list[dict[str, Any]], clusters: np.ndarray, strata: np.ndarray | None, *, n_boot: int, seed: int
+    dev: list[dict[str, Any]],
+    clusters: np.ndarray,
+    strata: np.ndarray | None,
+    *,
+    n_boot: int,
+    seed: int,
+    sources: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """patching's sufficiency under the population-bias metric. `dev`: per target, each edit's per-row signed
-    deviation from b* (s0 unsteered, line, swap, the random steps per null, PATCH_NULLS); B(x) = |mean over rows of
-    x| at a target. Statistics, each the mean over targets: line = B(s0) - B(line); offline = B(line) - B(swap);
+    deviation from b* (s0 unsteered, line, swap, the random steps per null, PATCH_NULLS); `sources` [rows]: each row's
+    source level (None or nan: one cell per target). B(x) = |mean over rows of x| in a (target, source level) cell (per
+    cell, as analysis.score: rows from below and above a target would cancel in one pooled mean). Statistics, each the
+    mean over the cells: line = B(s0) - B(line); offline = B(line) - B(swap);
     random_<null> = B(line) - mean over directions of B(random); offline_minus_random_<null> = mean B(random) -
     B(swap); one cluster bootstrap (clusters within strata) for all of them (paired draws), percentile 95%
     intervals."""
@@ -1183,7 +1195,10 @@ def _bias_sufficiency(
             np.concatenate([d["swap"] for d in dev])]  # fmt: skip
     cols += [np.concatenate([d[w][j] for d in dev]) for w in PATCH_NULLS for j in range(J[w])]
     n = len(dev[0]["s0"])
-    rows = np.stack([*cols, np.repeat(np.arange(len(dev)), n)], 1)
+    src = np.zeros(n) if sources is None else np.where(np.isnan(np.asarray(sources, float)), -np.inf, sources)
+    cell = np.unique(np.stack([np.repeat(np.arange(len(dev)), n), np.tile(src, len(dev))], 1), axis=0,
+                     return_inverse=True)[1].ravel()  # fmt: skip
+    rows = np.stack([*cols, cell], 1)
     names = ["line", "offline", *[f"random_{w}" for w in PATCH_NULLS],
              *[f"offline_minus_random_{w}" for w in PATCH_NULLS]]  # fmt: skip
 
