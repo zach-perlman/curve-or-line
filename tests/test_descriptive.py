@@ -4,6 +4,7 @@ model, no network). The full passes run in tests/test_exp_wire_b.py."""
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -77,7 +78,8 @@ def test_each_unsteered_episode_is_capped_at_its_own_level_plus_extra_steps(item
     ctx = Ctx(None, None, QWEN, {it.id: it for it in items}, {"steered_generation": cfg, "bs": 4}, 0)
     out = {"rows": rows, "res": {"layer": 1}, "fits": [None], "fold": None, "heldout_levels": [2.0],
            "units": {"cluster": np.array([r.template for r in rows])}}  # fmt: skip
-    gen = descriptive.steered_generation(ctx, SimpleNamespace(split={"train_levels": [0.0, 1.0, 3.0]}), out, [])
+    h = cast(Any, SimpleNamespace(split={"train_levels": [0.0, 1.0, 3.0]}))  # what the pass reads of a Harvest
+    gen = descriptive.steered_generation(ctx, h, out, [])
     assert gen is not None
     ep, lv, item_of = gen["episodes"]["conditions"], gen["levels"], {r.id: r.item for r in rows}
     own = [int(lv[r]) + 3 for r in gen["episode_rows"]]
