@@ -99,6 +99,21 @@ def test_setup_ships_a_bundle_and_only_two_secrets(world):
         "WANDB_MODE=offline"]  # fmt: skip
 
 
+def test_setup_strips_quotes_from_the_secrets(world):
+    """KEY="v" and KEY='v' in ~/.env reach the box .env as KEY=v (the Makefile's `include .env` keeps quotes as part
+    of the value); an empty quoted value counts as missing; no value is ever printed (box() checks the output)."""
+    home_env = world["tmp"] / "home" / ".env"
+    put(home_env, 'HF_TOKEN="hf_secret_value"\nWANDB_API_KEY=\'wandb_secret_value\'  \nOTHER="x"\n')
+    r = box(world, "setup")
+    assert "missing" not in r.stderr
+    assert sorted((world["box"] / ".env").read_text().split()) == [
+        "HF_TOKEN=hf_secret_value", "WANDB_API_KEY=wandb_secret_value", "WANDB_MODE=offline"]  # fmt: skip
+    put(home_env, 'HF_TOKEN=""\nWANDB_API_KEY="wandb_secret=value"\n')
+    r = box(world, "setup")
+    assert "HF_TOKEN is missing or empty" in r.stderr and "WANDB_API_KEY is missing" not in r.stderr
+    assert "WANDB_API_KEY=wandb_secret=value" in (world["box"] / ".env").read_text().split()
+
+
 def test_sync_fast_forwards_and_refuses_a_dirty_box(world):
     box(world, "setup")
     put(world["vps"] / "configs" / "plans" / "known_curves.yaml", "jobs: []\n")

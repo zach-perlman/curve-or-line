@@ -3,8 +3,8 @@
 # infra/set-gpu HOST PORT writes, after which /root/run_job.sh exists on the box).
 #   bash scripts/box.sh setup [SESSION]        clone the repo to /workspace/curve-or-line (if absent; this branch as a
 #                                              git bundle when origin is not a URL or the box cannot clone it), write
-#                                              its .env (HF_TOKEN and WANDB_API_KEY from ~/.env only, and
-#                                              WANDB_MODE=offline), run infra/setup_box.sh
+#                                              its .env (HF_TOKEN and WANDB_API_KEY from ~/.env only, surrounding
+#                                              quotes stripped, and WANDB_MODE=offline), run infra/setup_box.sh
 #   bash scripts/box.sh sync                   fast-forward the box checkout to this checkout's branch (refuses a
 #                                              dirty box tree; re-ships the bundle for a box cloned from one, ships one
 #                                              when origin lacks this commit; fails unless the box ends at this commit)
@@ -149,9 +149,10 @@ cmd_setup() {
     fi
   fi
   # The box .env gets the two secrets it needs and nothing else from ~/.env; values go over stdin, never echoed.
-  # Other lines already there (HF_HOME etc., written by setup_box.sh) are kept.
+  # Other lines already there (HF_HOME etc., written by setup_box.sh) are kept. Surrounding quotes come off each
+  # value (KEY="v" or KEY='v' -> KEY=v): the box Makefile's `include .env` would keep them as part of the value.
   local secrets
-  secrets=$(grep -E "$SECRETS_RE" "$HOME/.env" || true)
+  secrets=$(grep -E "$SECRETS_RE" "$HOME/.env" | sed -E "s/^([A-Z_]+)=([\"'])(.*)\2[[:space:]]*$/\1=\3/" || true)
   for key in HF_TOKEN WANDB_API_KEY; do
     grep -qE "^$key=." <<<"$secrets" || echo "!! $key is missing or empty in ~/.env" >&2
   done
