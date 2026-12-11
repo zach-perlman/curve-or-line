@@ -273,3 +273,25 @@ def test_run_all_records_a_failing_check_and_runs_the_rest(day1_kernel, monkeypa
     with pytest.raises(ValueError, match=r"harvested with qwen3\.6-27b, not gemma-4-31b-it"):
         day1_checks.run_all(model, tok, replace(models.MODELS["gemma-4-31b-it"], revision="test"), HARVEST, 1,
                             run_dir=run_dir)  # fmt: skip
+
+
+def test_memory_probe_runs_every_enlarged_batch_and_writes_its_file(day1_kernel):
+    """memory_probe on the CPU (no memory numbers there): every probe runs without an error at the sizes asked,
+    memory_probe.json holds the returned dict, the steered probe runs prompt-shared and not (its speedup recorded),
+    and the sizes default to where the jobs set them (pipeline.DEFAULTS, the confirm templates)."""
+    run_dir, h = day1_kernel
+    model, tok, spec = explore.load("qwen3.6-27b")
+    assert day1_checks._probe_sizes(spec) == {"plain": 128, "sampled": 128, "steered": 32, "free": 32,
+                                              "conditions": 24}  # fmt: skip
+    sizes = {"sampled": 8, "steered": 8, "free": 4, "conditions": 4}
+    out = day1_checks.memory_probe(model, tok, spec, HARVEST, run_dir=run_dir, sizes=sizes, long_rows=8,
+                                   sampled_tokens=3, steered_tokens=3)  # fmt: skip
+    assert out["errors"] == [] and io.read_json(run_dir / day1_checks.PROBE_OUT) == io.jsonable(out)
+    assert set(out["probes"]) == {"plain_short", "plain_long", "sampled", "steered_shared", "steered_unshared", "free",
+                                  "cache"}  # fmt: skip
+    assert out["probes"]["free"] == {"skipped": "no budget chain decision rows in the harvest"}  # e2's toy items
+    assert out["probes"]["plain_short"]["batches"] == [len([r for r in h.neutral if r.read_at == -1])]  # one forward
+    assert out["probes"]["sampled"]["batches"] == [8] and out["probes"]["sampled"]["rows"] == 8
+    assert out["probes"]["steered_shared"]["rows"] == 2 * 7 * 8 and out["steered_speedup"] > 0
+    assert all(p["peak_gb"] is None and p["fits"] is None for k, p in out["probes"].items() if k != "free")
+    assert out["cap"] == {"skipped": "no CUDA"} and out["gpu_gb"] == 100.0 and out["all_fit"]
