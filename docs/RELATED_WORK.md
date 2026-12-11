@@ -1,7 +1,8 @@
 # Related work
 
-Each work was checked against its source on 9 Dec 2026; treat every claim as unverified until reproduced. "LLM-judged"
-marks weaker evidence. Each line says what the work shows, then (→) how it relates to us.
+Each work was checked against its source on 9 Dec 2026 (On the Clock again on 11 Dec 2026); treat every claim as
+unverified until reproduced. "LLM-judged" marks weaker evidence. Each line: what the work shows, then (→) how it
+relates to us.
 
 ## The gap
 Ordered quantities form curved centroid geometry in models up to 70B, moving activations to on-curve points changes
@@ -9,7 +10,7 @@ outputs, and prompting often beats steering. Whether a curve beats a line, and w
 is contested. We found no work that aims one direction at a held-out level at matched KL, against a curve, at 27-31B.
 
 ## Closest work
-- [Chai, "Tracking and Controlling Budget Awareness in Coding Agents"](https://wenhaochai.com/exps/budget-signal.html) (blog, Nov 2026; code private): 144 coding runs with a 5-hour budget on three open agents; no hidden clock beyond visible time cues; prompting "5 min left" raised wrap-up to 25% (+23 pts), "4 h" and "2 h" did nothing. Steering a "final submission soon" direction (DeepSeek, layer 19, strength as % of residual norm): ±10% changed nothing, +31% ended 5.6% of turns, +62% and +124% ended all 232; no dose produced a real submission; a random direction, tried only at +124%, sent every sample to the token limit. → An event, not a count, with no held-out levels and no damage matching; we use a fine strength grid, KL-matched random controls and a dial-vs-switch test, and run steered episodes to check the agent really acts on the edit.
+- [Chai, "Tracking and Controlling Budget Awareness in Coding Agents"](https://wenhaochai.com/exps/budget-signal.html) (blog, Nov 2026; code private): 144 coding runs with a 5-hour budget on three open agents; no hidden clock beyond visible time cues; prompting "5 min left" raised wrap-up to 25% (+23 pts), "4 h" and "2 h" did nothing. Steering a "final submission soon" direction (DeepSeek, layer 19, strength as % of residual norm): ±10% changed nothing, +31% ended 5.6% of turns, +62% and +124% ended all 232; no dose produced a real submission; a random direction, tried only at +124%, sent every sample to the token limit. → An event, not a count, with no held-out levels or damage matching; we use a fine strength grid, KL-matched random controls, a dial-vs-switch test and steered episodes to check the agent acts on the edit.
 - [Heinzerling & Inui, Dec 2026](https://arxiv.org/abs/2612.06321): at matched edit norms, steering to held-out numeric values hits 51-62%; edits toward the target's real activation hit >99% on sums; Qwen3.6-27B; linear edits only, no KL, no curve. → The closest new work; our oracle arm is their real-activation edit.
 - [Miao & Ungar 2026](https://arxiv.org/abs/2603.25052): one direction fit on the extremes steers to a target confidence, each question's strength read off a validation curve (MATH calibration error 14.9 → 3.7, Llama-3.1-8B). Not held out, no KL. → The closest "line to an in-between level" result.
 - [Shan et al. 2026](https://arxiv.org/abs/2609.38958) ([code](https://github.com/Twist-Shan/CoT_NIAH_Counting)): count states trace a curve; with thinking off, linear steering did not reliably move the answer, answer-token patching did. → The closest precedent to our question.
@@ -35,7 +36,7 @@ is contested. We found no work that aims one direction at a held-out level at ma
 - [AxBench 2025](https://arxiv.org/abs/2501.17148) and [Krishnan et al., Dec 2026](https://arxiv.org/abs/2612.09615): prompting beats steering; rankings change with the concepts and strengths picked. → Our prompting arm; quantities and strengths fixed in advance.
 
 ## Agents, budgets and lists
-- [CARE-PO 2026](https://arxiv.org/abs/2611.12125): stating a call budget slightly raised Qwen3.5-9B's calls and lowered success. [On the Clock (Wang et al.) 2026](https://arxiv.org/abs/2610.10833): Qwen3.6-27B overran a prompt-only time budget (161%); in-context clocks raised on-time finishes 15% → 62%. → Stated budgets may not move behaviour: why Gate B tests behaviour first and tries a live counter.
+- [CARE-PO 2026](https://arxiv.org/abs/2611.12125): stating a call budget slightly raised Qwen3.5-9B's calls and lowered success. [On the Clock (Wang et al.) 2026](https://arxiv.org/abs/2610.10833): with a 15-minute budget stated only in the prompt, Qwen3.6-27B used 161% of it on five MLE-Bench Lite tasks; in-context clocks raised on-time finishes 15% → 62% (Table 2). → Stated budgets may not move behaviour: why Gate B tests behaviour first and tries a live counter.
 - [BATS 2025](https://arxiv.org/abs/2511.17006) ([code](https://github.com/google-research/budget-aware-agent)): a per-tool used/remaining line lets an agent with 10 searches match ReAct with 100 (LLM-judged). → Our live-counter cue.
 - [Ramp Labs 2026](https://labs.ramp.com/research/coding-agents-ignore-spend/): agents never mentioned a live token counter; forced at the limit, GPT-5.4 approved more spend 97% of the time with approval as the default, 79% with a neutral framing. → Check behaviour before steering; ask the forced choice in three framings.
 - [Chen et al. 2026](https://arxiv.org/abs/2608.25198): one direction moves Qwen3-4B's tool-call rate 0.07 → 0.82, with malformed calls at higher strength; no KL. [Fischl-Lanzoni et al., Nov 2026](https://arxiv.org/abs/2611.14996): a "task badness" direction cuts cheating with dose on Qwen3.6-27B and Gemma-4-31B. → A line works for a rate; strength ranges on our models; we check steered calls are well formed.

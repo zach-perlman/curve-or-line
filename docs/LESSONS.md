@@ -6,7 +6,7 @@ starting work (AGENTS.md). Keep it under 40 lines: merge related lines, and drop
 ## Design and statistics
 - 2026-12-09: Simulate a gate's pass rate on CPU (flat, graded, noisy) before trusting it; the first Gate B rule and the ladders' 0.02 monotone tolerance almost never passed real graded effects.
 - 2026-12-10: Feed every new metric or gate a known-bad arm (a deliberately biased line, snap) and a world whose answer is known, and check it fails; per-row distance to the level's mean target let a line biased by twice the margin pass, and only a toy curved world showed the misaimed-line check measured the line, not the metric.
-- 2026-12-10: Test a pooled statistic per subgroup when subgroups can pull in opposite directions; one pooled dial test passed a line whose rows from r = 1 were still ~2.4 levels short, cancelled by rows from above.
+- 2026-12-10: Test a pooled statistic per subgroup when subgroups can pull in opposite directions; one pooled dial test passed a line whose rows from r = 1 were still short (~2.4 levels, an estimate from arithmetic, not a run), cancelled by rows from above.
 - 2026-12-10: Measure damage on something the effect can't move by itself (later tokens, neutral prompts); KL at the readout token mostly re-measured the readout it was matched against.
 - 2026-12-10: Keep switch-like levels out of line and curve fits; r = 0 ("no calls left") was a training level and bent the line next to a held-out level.
 - 2026-12-10: When two design variables move together, estimate each with the other held fixed; calls left and calls made moved almost in lockstep on N 9-12, and later the stated budget and calls left moved one-for-one within a twin base.
