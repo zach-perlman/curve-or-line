@@ -76,8 +76,9 @@ ARMS = ("random", "affine", "curve", "chord", "snap")
 POINTS = ("line_point", "curve", "chord", "snap_lo", "snap_hi", "random")
 SPAN_ARMS = ("curve", "chord", "snap_lo", "snap_hi")  # projection form on the centroids' PCA span (span_fn)
 # a second null for the line (params.random_pc_dirs): a random direction in the span of the top PC_NULL_K activation PCs
-# of the training rows (u projected out), on affine's schedule, read at affine's KL budget (arm_fn); not in ARMS: it
-# runs as random_pc_0 .. like random (passes.steer_eval)
+# of the training rows (u projected out; one seeded full-space draw per direction, so every fold's fit takes the same
+# one: pc_direction), on affine's schedule, read at affine's KL budget (arm_fn); not in ARMS: it runs as random_pc_0 ..
+# like random (passes.steer_eval)
 RANDOM_PC = "random_pc"
 PC_NULL_K = 8
 # the line direction u. "slope" (primary): the least-squares slope of the centroids on the level value,
@@ -647,19 +648,24 @@ def norm_fn(fit: Fit, level: float, lam: float, source: float | None = None) -> 
 
 
 def pc_direction(fit: Fit, rng: int | np.random.Generator, k: int = PC_NULL_K) -> np.ndarray:
-    """The random_pc null: a seeded random unit vector (d,) drawn uniformly from the part of the span of the top k
-    activation PCs of the training rows (fit.act_pcs[:k], orthonormal) orthogonal to u: an in-distribution,
-    high-variance direction that is not the line's. Raises when there are no PCs or no room orthogonal to u."""
+    """The random_pc null: one seeded Gaussian vector g ~ N(0, I_d), drawn in the full space and so the same for every
+    fit given the seed (the two cross-fit folds take one direction, up to the difference of their PCs), projected onto
+    the span of the top k activation PCs of the training rows (fit.act_pcs[:k], orthonormal), with u's part in that span
+    removed, then normalised: a unit vector (d,) uniform over the part of that span orthogonal to u, an
+    in-distribution, high-variance direction that is not the line's. Raises when there are no PCs or no room
+    orthogonal to u."""
     P = np.asarray(fit.act_pcs[:k], float)
     if len(P) == 0:
         raise ValueError("random_pc needs the training rows' activation PCs (fit.act_pcs is empty)")
-    a = P @ np.asarray(fit.direction, float)  # u's coordinates on the PCs: the coefficients c with c·a = 0 are u⊥
-    _, s, Vt = np.linalg.svd(a[None, :], full_matrices=True)
-    room = Vt[int(np.sum(s > 1e-10)) :]
-    if len(room) == 0:
+    g = np.random.default_rng(rng).standard_normal(P.shape[1])  # fold-independent: drawn before any fit's basis
+    a, c = P @ np.asarray(fit.direction, float), P @ g  # u's and g's coordinates on the PCs
+    if float(a @ a) > 1e-20:
+        c = c - (c @ a) / (a @ a) * a  # off u: c·a = 0 makes (c @ P)·u = 0, inside the span
+    v = c @ P
+    norm = float(np.linalg.norm(v))
+    if norm < 1e-10 * float(np.linalg.norm(g)):
         raise ValueError("no activation-PC direction orthogonal to u for random_pc")
-    v = (np.random.default_rng(rng).standard_normal(len(room)) @ room) @ P
-    return v / np.linalg.norm(v)
+    return v / norm
 
 
 def arm_fn(fit: Fit, arm: str, level: float, lam: float, rng: int | np.random.Generator | None = None) -> Edit:

@@ -53,13 +53,17 @@ Fit: every fit follows params direction (default "slope", the least-squares slop
 knots from one cluster half projected on the other half's basis; "insample"), pc_space ("raw"; "spike_whitened": the
 off-line PCs chosen after the neutral-reads spike whitener), fit_fe / fit_nuisance (base or stratum fixed effects and
 nuisance covariates out of the centroids); pipeline.fit_kw. Where bases span levels (twinned budgets and lists) the rows
-steered are whole bases and the fit leaves them out (pipeline.fit_mask_without): the pick fits on the other half of the
-dev bases, the confirm on every training row of a base it does not steer. Both are two-fold cross-fitted by base
-(pipeline.crossfit): each half of the steered bases is scored by arms fitted on every other training row of the pool
-(the pick: dev rows; the confirm: params.fit_on), the other half's included; summary crossfit gives the sizes per fold;
-the reported fit (summary fit, loo_curve, discreteness) is fold 0's. The confirm adds affine_norm (params.affine_norm:
-affine, then each row's norm scaled toward the target level's; exp13 reads "curve's gain is magnitude" off it), and a
-twinned harvest's twins are read off its own rows (twin_values).
+steered are whole bases. Pick and confirm are two-fold cross-fitted by unit (pipeline.crossfit; the base where bases
+span levels, else the bootstrap cluster, as for confidence and refusal items at one level each): each half of the
+steered units is scored by arms fitted on every other training row of the pool (the pick: dev rows; the confirm:
+params.fit_on), the other half's included, its own units left out (pipeline.fit_mask_without); summary crossfit gives
+the sizes per fold and summary leakage_check the check that no evaluated row or unit is in its fold's fit
+(pipeline.crossfit_leakage; a confirmatory confirm raises on a failure); the reported fit (summary fit, loo_curve,
+discreteness) is fold 0's. Summary fallbacks lists every fit rule the confirm's fits and oracle targets fell back from
+(pipeline.note_fallback: in-sample knots, plain-mean centroids), which a confirmatory exp13 reads; fallbacks_descriptive
+the descriptive steps' own. The confirm adds affine_norm (params.affine_norm: affine, then each row's norm scaled toward
+the target level's; exp13 reads "curve's gain is magnitude" off it), and a twinned harvest's twins are read off its own
+rows (twin_values).
 
 Patch test and sampled check: the patch test is scored by the headline metric (patching.json metric; twin: each patch
 row's own twins, bias: the population bias), the per-row metric beside it (patching.json sufficiency_row, never gating);
@@ -277,6 +281,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "harvest": str(hdir),
             "geometry": str(gdir),
             "family_agreement": agree_summary,  # budget: chosen and candidate layers (None: other tasks)
+            "fallbacks": ctx.fallbacks,  # every fit rule that fell back in the pick (pipeline.note_fallback)
         },
     )
 
@@ -386,7 +391,7 @@ def run_confirm(
         "geometry": str(gdir) if gdir else None,
         "pick": str(pdir) if pdir else None,
         "n_fit_rows": out["n_fit"],  # fold 0's fit (crossfit has every fold's)
-        "crossfit": out["crossfit"],  # two-fold cross-fitting by base, fit and evaluation sizes per fold
+        "crossfit": out["crossfit"],  # two-fold cross-fitting by unit, fit and evaluation sizes per fold
         "n_eval_rows": len(rows),
         "n_eval_templates": len(set(res["template"])),
         "targets": out["targets"],
@@ -428,7 +433,11 @@ def run_confirm(
         "patching": out["patching"],
         "discreteness": {"status": "pending"},
         "fit": pipeline.fit_summary(out["fit"]),  # direction rule and cosine, knots, excursions, halves
-        "leakage_check": {"passed": True},
+        # no evaluated row or cross-fit unit in its fold's fit (pipeline.crossfit_leakage; confirmatory: raised if not)
+        "leakage_check": out["crossfit"]["leakage_check"],
+        # the confirm's fits and oracle targets that fell back (in-sample knots, plain-mean centroids:
+        # pipeline.note_fallback); a confirmatory exp13 reads every verdict they touch as "undetermined: check missing"
+        "fallbacks": out["fallbacks"],
     }
     io.write_json(run_dir / "summary.json", summary)  # before discreteness: its failure cannot lose the run
     log.info(f"{p['stage']} at layer {layer}: {len(rows)} rows x {len(res['arm'])} conditions")
@@ -445,6 +454,8 @@ def run_confirm(
         summary["sampled"] = sampled(ctx, h, out, budgets, inputs["margin"], run_dir, inputs.get("sampled_margin"))
     for name, fn in (("steered_generation", descriptive.steered_generation), ("crosstalk", descriptive.crosstalk)):
         summary[name] = descriptive_pass(name, fn, ctx, h, out, budgets, run_dir)  # budget / confidence
+    # the descriptive steps' own (discreteness, steered generation): reported, never read by exp13
+    summary["fallbacks_descriptive"] = [f for f in ctx.fallbacks if f not in out["fallbacks"]]
     io.write_json(run_dir / "summary.json", summary)
     if (run_dir / "LOCAL_ONLY.txt").exists():  # refusal: the run dir stays on the box; its numbers go beside it
         export_numbers(run_dir, NUMBER_FILES)

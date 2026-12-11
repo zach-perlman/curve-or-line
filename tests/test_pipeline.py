@@ -1714,11 +1714,21 @@ def test_source_arm_steers_the_stated_budget_at_the_digit(tmp_path):
         assert abs((aff - curve[int(want)]) @ u) < 0.2 * abs((curve[12] - curve[9]) @ u)  # the line moves N' along u
     assert n_in > 0
     res = {"arm": np.array(["curve@source", "affine"]), "target": np.array([t, t]),
-           **{k: np.ones((2, len(eval_rows))) for k in ("value", "error", "kl_task")}}  # fmt: skip
+           **{k: np.ones((2, len(eval_rows))) for k in ("value", "error", "kl_task")},
+           "kl_coll_task": np.where(np.arange(len(eval_rows)) % 2, 2.0, 0.0)[None].repeat(2, 0),
+           "kl_coll_neutral": np.zeros((2, 3)), "kl_coll_qa": np.zeros((2, 4))}  # fmt: skip
+    ok = np.isfinite(res["value"][0]).copy()
     edited = pipeline.mask_source(res, src)
     assert edited == {"curve@source": {"4": n_in}} and int(np.isfinite(res["value"][0]).sum()) == n_in
-    assert np.isfinite(res["value"][1]).all()  # other arms keep every row
+    assert np.isfinite(res["value"][1]).all() and ok.all()  # other arms keep every row
     assert analysis._kl_axis(res, 0, "task") == 1.0 and analysis.bracket([math.nan, math.nan], 0.1)[0] == "unreached"
+    # the collateral axis too: the task rows' collateral KL on the edited rows only, the neutral and QA sets (no
+    # source token, never edited, KL 0 by construction) left out instead of averaged in as zeros
+    edit = np.isfinite(res["value"][0])
+    assert (np.isfinite(res["kl_coll_task"][0]) == edit).all() and np.isfinite(res["kl_coll_task"][1]).all()
+    assert np.isnan(res["kl_coll_neutral"][0]).all() and np.isnan(res["kl_coll_qa"][0]).all()
+    assert (res["kl_coll_neutral"][1] == 0).all()
+    assert analysis._kl_axis(res, 0, "collateral") == pytest.approx(res["kl_coll_task"][0][edit].mean())
 
 
 def test_the_pre_check_reads_the_full_oracle_edit_not_the_budget():
@@ -1887,7 +1897,8 @@ def test_twinned_harvest_splits_samples_and_fits_by_base():
 def test_the_fit_is_two_fold_cross_fitted_by_base():
     """Each half of the evaluated bases is scored by arms fitted on the pool minus that half's bases, the other
     half's training rows included, so the fits grow; no base is in both a fit and the rows it scores; one fold where
-    there is nothing to cross (no evaluated base in the pool: fit_on dev; units at one level)."""
+    there is nothing to cross (no evaluated base in the pool: fit_on dev). Units at one level are crossed too, by the
+    bootstrap cluster."""
     ctx, h = _twinned_harvest(n_cell=4)
     base = pipeline.base_units(ctx, h.rows)
     train = h.split["train"]
@@ -1906,11 +1917,157 @@ def test_the_fit_is_two_fold_cross_fitted_by_base():
     assert (again == fold).all()  # a fixed, seeded split
     one_fold, one_mask = pipeline.crossfit(ctx, h, train & h.split["dev"], idx)  # fit_on dev
     assert len(one_mask) == 1 and (one_fold == 0).all() and (one_mask[0] == (train & h.split["dev"])).all()
-    s = pipeline.crossfit_summary(ctx, h, idx, fold, masks)
+    s = pipeline.crossfit_summary(ctx, h, train, idx, fold, masks)
     assert s["folds"] == 2 and sum(s["n_eval"]) == len(idx) and s["n_fit"] == [int(m.sum()) for m in masks]
     assert sum(s["n_eval_bases"]) == len(set(base[idx])) and s["n_fit_bases"][0] == len(set(base[masks[0]]))
-    level_one = train & (h.levels == 1.0)  # units at one level (as confidence / refusal items): nothing to cross
-    assert len(pipeline.crossfit(ctx, h, level_one, np.flatnonzero(level_one & h.split["test"]))[1]) == 1
+    assert s["unit"].startswith("base") and s["leakage_check"]["passed"]
+    level_one = train & (h.levels == 1.0)  # units at one level (as confidence / refusal items): crossed by cluster
+    ev1 = np.flatnonzero(level_one & h.split["test"])
+    f1, m1 = pipeline.crossfit(ctx, h, level_one, ev1)
+    assert len(m1) == 2 and all(not (m1[k][ev1[f1 == k]]).any() for k in (0, 1))
+
+
+def _one_level_harvest(per_level: int = 30, shared: int = 0) -> tuple[pipeline.Ctx, pipeline.Harvest]:
+    """A confidence-like harvest without a model: items at one measured level each (no meta.base), one per template
+    (the source record, the spec's bootstrap cluster), split by item as the confidence / refusal specs do; the first
+    `shared` templates hold two items at different levels. acts = a straight level code plus noise."""
+    q = np.tile(np.arange(6.0), per_level)
+    tpl = [f"rec{j}" for j in range(len(q))]
+    for j in range(shared):
+        tpl[2 * j + 1] = tpl[2 * j]  # one record, two items (levels 2j % 6 and (2j + 1) % 6)
+    items = [Item(id=f"c{j}", task="confidence", template=tpl[j], text="x", levels={"measured": float(v)},
+                  level_key="measured", meta={"source": f"s{j % 2}"}) for j, v in enumerate(q)]  # fmt: skip
+    rows = [prompts.Row(f"r{j}", it.id, it.template, "decision", float(v), [1], -1)
+            for j, (it, v) in enumerate(zip(items, q, strict=True))]  # fmt: skip
+    ctx = pipeline.Ctx(None, None, QWEN, {it.id: it for it in items},
+                       {**pipeline.DEFAULTS, "cluster": "template", "strata": "meta.source"}, 0)  # fmt: skip
+    split = prompts.splits(
+        rows, every=3, offset=1, dev_frac=0.3, seed=0, units=prompts.cluster_ids(ctx.items, rows, "item")
+    )
+    rng = np.random.default_rng(0)
+    X = np.outer(q, np.eye(8)[0]) + 0.3 * rng.normal(size=(len(q), 8))
+    return ctx, pipeline.Harvest(rows, [], [0], {0: X}, {0: rng.normal(size=(40, 8))}, {"p": q / 5}, split)
+
+
+def _one_level_eval(h: pipeline.Harvest, mask: np.ndarray, n: int | None) -> np.ndarray:
+    """_eval_rows' rows for units at one level (spread over the levels), without its readouts."""
+    idx = np.flatnonzero(mask)
+    return idx[prompts.per_level(h.levels[idx], n, 0, total=True)]
+
+
+def test_one_level_items_are_cross_fitted_by_their_cluster_in_the_pick_and_the_confirm():
+    """Confidence and refusal items sit at one level each: the evaluated items are split into two folds by the
+    bootstrap cluster (template), and each fold's fit leaves its own fold's items out (before: one fit over the whole
+    pool, every scored item in its own fit). Confirm (fit on every training row) and pick (dev rows, n_pick of them):
+    two folds, no evaluated row or template in its fold's fit, the other fold's rows in it; the leakage check passes
+    and a leaky fit fails it; two items of one template land in one fold and leave its fit together."""
+    ctx, h = _one_level_harvest()
+    train, tpl = h.split["train"], h.templates
+    idx = _one_level_eval(h, h.split["test"] & train, None)  # confirm, fit_on all
+    fold, masks = pipeline.crossfit(ctx, h, train, idx)
+    assert len(masks) == 2 and set(fold.tolist()) == {0, 1}
+    for k in (0, 1):
+        mine, other = idx[fold == k], idx[fold != k]
+        assert not masks[k][mine].any() and masks[k][other].all() and not set(tpl[mine]) & set(tpl[masks[k]])
+        assert masks[k].sum() == train.sum() - len(mine)
+    s = pipeline.crossfit_summary(ctx, h, train, idx, fold, masks)
+    assert s["unit"] == "cluster (template)" and s["leakage_check"]["passed"] and s["folds"] == 2
+    assert all(v == 0 for d in s["leakage_check"]["per_fold"] for v in d.values())
+    leaky = [masks[0] | np.isin(np.arange(len(h.rows)), idx), masks[1]]  # known-bad: fold 0 fitted on its own rows
+    bad = pipeline.crossfit_leakage(ctx, h, train, idx, fold, leaky)
+    assert not bad["passed"] and bad["per_fold"][0]["eval_rows_in_fit"] == (fold == 0).sum() > 0
+    dev_train = h.split["dev"] & train  # the pick
+    pidx = _one_level_eval(h, dev_train, 24)
+    pf, pm = pipeline.crossfit(ctx, h, dev_train, pidx)
+    assert len(pm) == 2 and all(not pm[k][pidx[pf == k]].any() for k in (0, 1))
+    assert pipeline.crossfit_summary(ctx, h, dev_train, pidx, pf, pm)["leakage_check"]["passed"]
+    ctx2, h2 = _one_level_harvest(shared=10)  # two items per record for the first 10 records
+    t2 = h2.templates
+    i2 = _one_level_eval(h2, h2.split["train"] & h2.split["test"], None)
+    f2, m2 = pipeline.crossfit(ctx2, h2, h2.split["train"], i2)
+    for t in set(t2[i2].tolist()):
+        assert len(set(f2[t2[i2] == t].tolist())) == 1  # one record, one fold
+    assert all(not set(t2[i2[f2 == k]]) & set(t2[m2[k]]) for k in (0, 1))
+
+
+def test_one_level_halves_keep_every_level_and_a_level_that_cannot_be_crossed_raises():
+    """Units at one level are halved within each level, so with two units per level both folds' fits keep every level;
+    a level with a single evaluated unit cannot be crossed: a full run raises, a smoke run keeps the one in-sample fit
+    and records the fallback."""
+    ctx, h = _one_level_harvest(per_level=2)
+    pool = h.split["train"]
+    idx = np.flatnonzero(pool)
+    _, masks = pipeline.crossfit(ctx, h, pool, idx)
+    assert len(masks) == 2 and all(set(h.levels[m].tolist()) == set(h.levels[pool].tolist()) for m in masks)
+    lone = pool & ~((h.levels == 0.0) & (np.arange(len(h.rows)) % 12 != 0))  # one unit left at level 0
+    with pytest.raises(ValueError, match="too few units per level"):
+        pipeline.crossfit(ctx, h, lone, np.flatnonzero(lone))
+    smoke = pipeline.Ctx(None, None, QWEN, ctx.items, {**ctx.p, "smoke": True}, 0)
+    f1, m1 = pipeline.crossfit(smoke, h, lone, np.flatnonzero(lone))
+    assert len(m1) == 1 and (m1[0] == lone).all() and not f1.any()
+    assert [r["kind"] for r in smoke.fallbacks] == ["crossfit"]
+    assert not pipeline.crossfit_leakage(smoke, h, lone, np.flatnonzero(lone), f1, m1)["passed"]
+
+
+def test_a_one_level_pick_fold_sizes_its_curve_without_the_rows_it_scores():
+    """fit_k in the pick: with one-level items a fold's curve dimension comes from its own fit rows, which no longer
+    hold the rows it scores: a bend planted in the rows fold 0 scores leaves fold 0's k exactly as it was (before the
+    fix those rows were in fold 0's one fit)."""
+    ctx, h = _one_level_harvest(per_level=40)
+    dev_train = h.split["dev"] & h.split["train"]
+    idx = _one_level_eval(h, dev_train, 40)
+    fold, masks = pipeline.crossfit(ctx, h, dev_train, idx)
+    scored = np.isin(np.arange(len(h.rows)), idx[fold == 0])
+    assert not (scored & masks[0]).any()
+    X = h.acts[0].copy()
+    X[scored, 1] += 40.0 * (h.levels[scored] - 2.5) ** 2
+    bent = pipeline.Harvest(h.rows, [], [0], {0: X}, h.ref, h.values, h.split)
+    clean = pipeline.Ctx(None, None, QWEN, ctx.items, ctx.p, 0)
+    assert pipeline.fit_k(ctx, bent, 0, masks[0]) == pipeline.fit_k(clean, h, 0, masks[0])
+    old_bent, old = pipeline.fit_k(ctx, bent, 0, dev_train), pipeline.fit_k(clean, h, 0, dev_train)  # the old one fit
+    assert old_bent["n_above"] != old["n_above"]  # would have read the bend
+
+
+def test_fit_fallbacks_reach_ctx_fallbacks_not_only_fit_info():
+    """Both fallbacks that used to be invisible are recorded (ctx.fallbacks, exp12's summary fallbacks): in-sample
+    knots (one item per level: no two clusters per cross-fit half) and plain-mean centroids, in the fit and in the
+    oracle's true centroids (the confidence fixed effect, source, here moves with the level's parity, so no source
+    spans the step from 2 to 3: unidentified). Once per record; a fit that falls back on nothing records nothing."""
+    ctx, h = _one_level_harvest(per_level=1)
+    ctx.p = {**ctx.p, "k_pca": 3}
+    train = h.split["train"]
+    fit = pipeline._fit(ctx, h, 0, train, label="fold 0")
+    assert fit.info["curve"] == "insample (fallback)" and "fallback" in fit.info["adjusted"]
+    kinds = {r["kind"]: r for r in ctx.fallbacks}
+    assert set(kinds) == {"knots", "fit_centroids"} and kinds["knots"]["used"] == "in-sample knots"
+    assert kinds["knots"]["fit"] == "fold 0" and kinds["knots"]["layer"] == 0 and kinds["knots"]["rows"] == train.sum()
+    pipeline.true_centroids(ctx, h, 0, [0.0, 2.0, 3.0, 5.0])
+    assert ctx.fallbacks[-1]["kind"] == "true_centroids" and ctx.fallbacks[-1]["used"] == "plain means"
+    n = len(ctx.fallbacks)
+    pipeline.true_centroids(ctx, h, 0, [0.0, 2.0, 3.0, 5.0])
+    pipeline._fit(ctx, h, 0, train, label="fold 0")
+    assert len(ctx.fallbacks) == n  # once per record
+    ok, oh = _one_level_harvest(per_level=20)
+    ok.p = {**ok.p, "k_pca": 3, "fit_fe": None}
+    assert pipeline._fit(ok, oh, 0, oh.split["train"]).info["curve"] == "crossfit"
+    pipeline.true_centroids(ok, oh, 0, [0.0, 2.0])
+    assert ok.fallbacks == []
+
+
+def test_a_confirmatory_confirm_raises_on_cross_fit_leakage_before_any_model_pass(monkeypatch):
+    """The confirm re-checks the cross-fit it got (crossfit_leakage) and, in a confirmatory run, raises before the
+    model is touched (ctx.model is None here) when a fold's fit holds a row it scores."""
+    ctx, h = _twinned_harvest(n_cell=4)
+    real = pipeline.crossfit
+
+    def leaky(ctx_: Any, h_: Any, pool: np.ndarray, idx: np.ndarray) -> tuple[np.ndarray, list[np.ndarray]]:
+        fold, masks = real(ctx_, h_, pool, idx)
+        return fold, [masks[0] | np.isin(np.arange(len(h_.rows)), idx), *masks[1:]]
+
+    monkeypatch.setattr(pipeline, "crossfit", leaky)
+    ctx.p = {**ctx.p, "confirmatory_spec": True, "n_eval": None}
+    with pytest.raises(ValueError, match="cross-fit leakage"):
+        pipeline.confirm(ctx, h, 0, "budget", floor=0.0)
 
 
 def test_necessity_rows_come_from_bases_outside_their_folds_fit():

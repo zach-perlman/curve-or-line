@@ -33,7 +33,7 @@ from curveline.readouts import Readout
 
 EditFn = Callable[[Any], Any]
 USE_CACHE = os.environ.get("CURVELINE_NO_CACHE", "").strip().lower() not in ("1", "true", "yes")
-RANDOM_PC_SEED = 1000  # random_pc direction k is seeded seed + 1000 + k (random's are seed + k)
+RANDOM_PC_SEED = 1000  # random_pc direction k is seeded seed + 1000 + k in every fold (random's are seed + k)
 # the patch test's norm-matched nulls (steer.random_direction): the first two gate beyond_random; inside_pc8
 # (the random_pc arm's space, the top PCs only) is descriptive
 PATCH_NULLS = ("inside", "outside", "inside_pc8")
