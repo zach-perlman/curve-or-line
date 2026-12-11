@@ -16,7 +16,7 @@ Solo project by Zach Perlman on Qwen3.6-27B, replicated on Gemma-4-31B-it. Statu
 | No in-between target, or step-like behaviour | A switch, not a dial | Graded control isn't available; report the behaviour |
 
 ## Which doc for what
-Pick your purpose and read down its list in order. Times are rough.
+Pick your purpose and read its list in order. Times are rough.
 
 | Purpose | Read, in order | Time |
 | --- | --- | --- |
@@ -27,29 +27,22 @@ Pick your purpose and read down its list in order. Times are rough.
 | (e) Verify a result yourself | 1. [VERIFIED](VERIFIED.md) "How to read" and "How to add a card"; 2. [verification/README.md](verification/README.md); 3. the run's job spec: `decision_rule`, `deviations`; 4. the run dir: `manifest.json`, `summary.json`, `gate_note.md`, `examples.html`; 5. [AGENTS](AGENTS.md) "Report format" and "Evidence norms" | 1 h per card |
 | (f) Change or add an arm or a rung | 1. PIPELINE "The arms"; 2. SPEC "Arms" and "tasks/base.py"; 3. `src/curveline/steer.py` (`ARMS`, `arm_fn`) and `pipeline.extra_arms`; 4. one spec chain, e.g. `jobs/exp12_steer/budget_qwen36_pick.yaml`, and `tests/test_spec_twins.py`; 5. AGENTS "Experiments"; 6. `tests/test_known_truth.py` (add a world), then one line in DECISIONS | 1.5 h |
 
-You can skip the Gemma-4-31B-it job specs: `tests/test_spec_twins.py` checks that each mirrors its Qwen3.6-27B twin
-apart from a listed set of keys (GPU memory, the model's wording, Gemma's layer count, ...).
+You can skip the Gemma-4-31B-it job specs: `tests/test_spec_twins.py` checks each mirrors its Qwen3.6-27B twin apart
+from a listed set of keys (GPU memory, the model's wording, Gemma's layer count, ...).
 
 ## Every doc, in reading order
-1. This page: the question, the outcomes, where to go (5 min).
-2. [docs/PIPELINE.md](docs/PIPELINE.md): the design in plain words, with a glossary, the flow, the arms and the risks (25 min).
-3. [docs/RELATED_WORK.md](docs/RELATED_WORK.md): prior work and how this project relates to each (15 min).
-4. [docs/DECISIONS.md](docs/DECISIONS.md): every design choice in force, with its reason (15 min).
-5. [docs/SPEC.md](docs/SPEC.md): the exact rules and the code's contract (45 min).
-6. [docs/RUNBOOK.md](docs/RUNBOOK.md): what to run, what to read after it, and what it costs (40 min).
-7. [AGENTS.md](AGENTS.md): the working rules for agents and humans (10 min).
-8. [VERIFIED.md](VERIFIED.md) and [verification/README.md](verification/README.md): what counts as established, and
-   how a result is recomputed (10 min).
-9. [docs/LOG.md](docs/LOG.md) (what was run and decided, newest first) and [docs/LESSONS.md](docs/LESSONS.md) (past
-   mistakes as rules) (5 min).
-10. [RELEASE.md](RELEASE.md): what may be released, under which licence (5 min).
+[PIPELINE](docs/PIPELINE.md) (the design in plain words, 25 min) · [RELATED_WORK](docs/RELATED_WORK.md) (prior work,
+15 min) · [DECISIONS](docs/DECISIONS.md) (each choice and why, 15 min) · [SPEC](docs/SPEC.md) (exact rules and the code's
+contract, 45 min) · [RUNBOOK](docs/RUNBOOK.md) (what to run, read and pay, 40 min) · [AGENTS](AGENTS.md) (working
+rules, 10 min) · [VERIFIED](VERIFIED.md) and [verification/](verification/README.md) (what counts as established, 10
+min) · [LOG](docs/LOG.md) and [LESSONS](docs/LESSONS.md) (what ran; past mistakes as rules, 5 min) ·
+[RELEASE](RELEASE.md) (what may be released, 5 min).
 
 ## Rules
-Agents and humans follow [AGENTS.md](AGENTS.md): a manifest before every run, results never overwritten, approved
-specs never edited (dated deviations instead), and nothing counts as a result until it is in VERIFIED.md. Explore runs
-(`runs/explore/`) inform the design; only committed, pre-registered runs (`results/`) back a claim. History lives in
-git, not in the docs.
+[AGENTS.md](AGENTS.md): a manifest before every run, results never overwritten, approved specs never edited (dated
+deviations instead), nothing counts until it is in VERIFIED.md. Explore runs (`runs/explore/`) inform the design; only
+committed, pre-registered runs (`results/`) back a claim. History lives in git, not in the docs.
 
 ## Licence
-MIT. Datasets and models keep their own licences ([RELEASE.md](RELEASE.md)). Raw refusal completions are never
-committed or released.
+MIT. Datasets and models keep their own licences; raw refusal completions are never committed or released
+([RELEASE.md](RELEASE.md)).
