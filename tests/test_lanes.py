@@ -439,7 +439,7 @@ GEMMA_LEADS = {"budget_pilot": ["known_curves", "budget_pilot_gemma4_31b_it"],
                "replication_confirm": ["replication_confirm", "budget_confirm_qwen36"]}  # fmt: skip
 
 
-def test_every_repo_plan_loads_and_the_runbook_lists_its_jobs(monkeypatch):
+def test_every_repo_plan_loads_and_the_runbook_names_its_plans(monkeypatch):
     plans = _plans_with_templates(monkeypatch)
     files = {p.stem for p in (ROOT / "configs" / "plans").glob("*.yaml")}
     assert {f for v in [*SESSIONS.values(), *GEMMA_LEADS.values()] for f in v} | {"dryrun"} == files
@@ -447,10 +447,11 @@ def test_every_repo_plan_loads_and_the_runbook_lists_its_jobs(monkeypatch):
     for name, plan in plans.items():
         for j in plan.jobs:
             if isinstance(j.spec, lanes.CacheCheck):
-                assert f"make check-cache MODEL={j.spec.model}" in runbook, (name, j.id)
-            elif name != "dryrun":
-                rel = j.path.relative_to(ROOT).as_posix().replace(".TEMPLATE.yaml", ".yaml")
-                assert f"JOB={rel}" in runbook, (name, rel)
+                assert "make check-cache MODEL=" in runbook, (name, j.id)  # the RUNBOOK documents the command once
+            elif name != "dryrun":  # each plan is the one list of its jobs; the RUNBOOK names the plan, not every job
+                assert j.path.exists() or j.path.with_name(j.path.name.replace(".yaml", ".TEMPLATE.yaml")).exists(), (
+                    j.path
+                )
     for session in [*SESSIONS.values(), *GEMMA_LEADS.values()]:
         assert " ".join(f"configs/plans/{f}.yaml" for f in session) in runbook, session  # the RUNBOOK's command
     merged = {k: load_plan([ROOT / "configs" / "plans" / f"{f}.yaml" for f in v], ROOT) for k, v in SESSIONS.items()}

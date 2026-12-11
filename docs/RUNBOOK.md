@@ -243,7 +243,8 @@ bash scripts/box.sh lanes configs/plans/gate_b_gemma.yaml configs/plans/replicat
 bash scripts/box.sh lanes configs/plans/replication.yaml configs/plans/budget_pilot_qwen36.yaml   # Gemma led
 ```
 `--skip-done` skips Gemma's Gate B if session 1 ran it from the same spec; otherwise the Gemma budget pilot waits for
-it. replication.yaml runs Gemma's confidence, refusal and lists pilots up to their picks (refusal hand labels
+it. replication.yaml runs Gemma's confidence, refusal and lists pilots up to their picks, including Gemma's context and
+strictness ladders and its three exp11 geometry runs (refusal hand labels
 optional), and exp01 months (once if both plans list it). Gate C for the four confirm specs (confidence and
 refusal: `prompt_rungs` from Gemma's own ladders; without Gemma hand labels its guard rates stay judge scores), then:
 ```bash
@@ -287,7 +288,7 @@ path, plain passes, generation: [SPEC](SPEC.md) "Memory, batches and retries").
 | cpu | exp11, exp13, exp14, explore geometry (`gpu_gb: 0`) | beside everything; BLAS threads capped at all cores but 4 |
 
 Sharing fills idle time (loads, CPU phases, small jobs) but adds no compute: two decoders split the card's bandwidth.
-A 100-105 GB exp12 job runs with nothing over ~25 GB beside it. Small jobs run beside the big lane; each exp11 runs
+A 100-105 GB exp12 job runs with nothing over ~30 GB beside it. Small jobs run beside the big lane; each exp11 runs
 while the big lane harvests the next rung or runs a ladder; each exp13 runs as its confirm lands, so only the last one
 and exp14 trail.
 - **Cache checks in a plan**: a model's exp12 jobs wait for its check and are skipped if it fails. To run them anyway

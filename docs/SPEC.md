@@ -92,7 +92,8 @@ The one full statement (exp03, `scripts/exp03_budget_gate.py`; approved by Zach 
 ### Lists
 Closed sets the model enumerates exactly (exp04 keeps them: `kept_sets.json`); instructed and any-order lists primary,
 canonical and alphabetical the lookup control; levels balanced (`max_left`). exp11 tests the organisation additive
-f(K) + g(e) vs one-hot(items left), with items so far e as its nuisance. p_end counts ".", "\n\n" and, for comma
+f(K) + g(e) vs one-hot(items left), with items so far e as its nuisance. The lists harvest reads exp04's kept (set,
+order, format) conditions through `task_params.kept_from`. p_end counts ".", "\n\n" and, for comma
 lists, " and". Each instructed list prefix is rendered at every level with only the list length rewritten.
 
 ### Confidence and refusal
@@ -253,7 +254,7 @@ primary (collateral) axis's matched lambda (`pipeline.sampled_axis`): 100 rows, 
 reliability is >= 0.2, r / sqrt(reliability) >= 0.7 and |bias| <= the pooled margin. Uncalibrated, the sampled rate
 re-decides the verdict on that axis behind every gate; it replaces only the verdict and its decision fields, and the
 gates' fields stay. A `sampled.json` without arms (the readout is not a first-token proxy) is no check. Missing or
-failed with `params.sampled` set: "undetermined: sampled check missing"; exp14 leaves the run out of Holm and Gate D.
+failed with `params.sampled` set: "undetermined: sampled check missing"; exp14 leaves the run out of Holm, and its rung reads "inconclusive" in Gate D, with a note.
 
 **Patch test** (`passes.patching`): sufficiency swaps in the curve's off-line part on top of the line and must beat
 norm-matched random steps (inside the top-k PCs, outside them, and inside the top 8 PCs with the spans projected out,

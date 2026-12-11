@@ -63,7 +63,7 @@ pin:                ## pin every model of SESSION (default session1; Hub API onl
 vllm-smoke:         ## one request through the vLLM venv with exp07/exp08's exact arguments (Qwen3.5-0.8B, an 8 GB share)
 	CURVELINE_GPU_GB=8 uv run python -m curveline.sample smoke qwen3.5-0.8b
 
-check-cache:        ## box check of the prompt cache on MODEL (~5 GPU-min); must PASS before any exp12 job on it
+check-cache:        ## box check of the prompt cache on MODEL (~7-9 GPU-min, estimate); must PASS before any exp12 job on it
 	@test -n "$(MODEL)" || { echo "usage: make check-cache MODEL=qwen3.6-27b"; exit 2; }
 	uv run python scripts/check_cache.py --model $(MODEL) \
 	  || { echo "!! FAIL: run exp12 jobs with CURVELINE_NO_CACHE=1 (whole-prompt passes, several times slower: docs/RUNBOOK.md)"; exit 1; }

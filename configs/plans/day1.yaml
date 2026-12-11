@@ -1,5 +1,5 @@
 # Phase 1 (docs/PIPELINE.md, "Phases"); Gemma's sanity and cache check run here, its Gate B in gate_b_gemma.yaml.
-# Session 1, day 1 on the H200 (docs/RUNBOOK.md, "Day 1"): sanity on every session model, the cache check on both big
+# Session 1, day 1 on the H200 (docs/RUNBOOK.md, "Session 1, day 1"): sanity on every session model, the cache check on both big
 # models, Gate B (exp03, frozen spec) on Qwen3.6-27B, and the day-1 quick jobs (explore e2-e4, e5 confidence), side by
 # side, unattended. Gemma's Gate B runs only if Qwen's misses branch 1 (configs/plans/gate_b_gemma.yaml); the e5 refusal
 # look is an optional phase-2 job (a comment in refusal.yaml).
@@ -14,7 +14,7 @@ headroom_gb: 6
 jobs:
   - jobs/exp00_sanity/qwen35_08b.yaml       # small lane: starts a few minutes after setup
   - jobs/exp00_sanity/qwen36_27b.yaml       # big lane, as soon as Qwen3.6-27B is down
-  - {check_cache: qwen3.6-27b, gpu_gb: 80}   # ~5-6 GPU-min; every Qwen exp12 job (e4 today) waits for it
+  - {check_cache: qwen3.6-27b, gpu_gb: 80}   # ~7-9 GPU-min (estimate); every Qwen exp12 job (e4 today) waits for it
   - jobs/explore/e2_*.yaml                  # quick: small budget harvests (decision token, question); geometry on the CPU
   - jobs/exp03_budget_gate/qwen36.yaml      # Gate B on Qwen3.6-27B (frozen spec): the day's main job
   - jobs/explore/e3_*.yaml                  # quick: months, one steering sweep

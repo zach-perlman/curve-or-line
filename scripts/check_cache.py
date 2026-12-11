@@ -50,7 +50,7 @@ KL is 0 by construction, so it checks nothing; the clean check compares the two 
 measured ms per row x condition, which the time table should use instead of estimates. Time: the whole-prompt path
 runs ~400 budget-row x condition forwards (~0.17 s each on the H200 at ~1.6k tokens) and the cached one ~200
 prefills, so ~2 min of compute after the model load (1-4 min from the volume), plus the floor: a batch-size-1 pass
-and two batched passes (4 and 16) over every row set (~160 rows each, under two minutes together)."""
+and three batched passes (4, 8 and 16) over every row set (~160 rows each, under two minutes together)."""
 
 from __future__ import annotations
 

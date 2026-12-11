@@ -255,14 +255,17 @@ PARKED = ("exp05_length_gate/", "exp06_abc_gate/", "exp02_examples/length_", "ex
 
 def test_parked_rungs_are_marked_and_out_of_the_run_order():
     """Length (exp05) and ABC (exp06) are parked; their code stays."""
-    runbook = (ROOT / "docs" / "RUNBOOK.md").read_text()
+    # the run order lives in configs/plans (plus the RUNBOOK's optional, plan-less jobs)
+    order = (ROOT / "docs" / "RUNBOOK.md").read_text() + "".join(
+        p.read_text() for p in sorted((ROOT / "configs" / "plans").glob("*.yaml"))
+    )
     for path in sorted((ROOT / "jobs").rglob("*.yaml")):
         rel = str(path.relative_to(ROOT / "jobs"))
         parked = rel.startswith(PARKED)
         assert ("[PARKED]" in load_spec(path).question) == parked, rel
         if load_spec(path).explore:  # exploratory jobs run from configs/plans, not the runbook's order
             continue
-        assert (f"JOB=jobs/{rel}" in runbook) != parked or "TEMPLATE" in rel or rel.startswith("exp00_sanity"), rel
+        assert (f"jobs/{rel}" in order) != parked or "TEMPLATE" in rel or rel.startswith("exp00_sanity"), rel
 
 
 def _exp03():
