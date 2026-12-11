@@ -21,7 +21,7 @@ seeds: [0]
 sesoi: {points: 10}
 layer_rule: "n/a: unsteered vLLM sampling only"
 deviations: []
-gpu_gb: 90  # vLLM sampling share (sample.py derives gpu_memory_utilization from it)
+gpu_gb: 110  # vLLM sampling share (sample.py derives gpu_memory_utilization from it); day1.yaml's small-lane sanity jobs (<= 22) still fit beside it: 110 + 22 + headroom 6 <= 140
 params:
   task_params:
     per_cell: 10

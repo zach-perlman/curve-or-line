@@ -89,6 +89,45 @@ def test_each_unsteered_episode_is_capped_at_its_own_level_plus_extra_steps(item
     assert gen["work"]["episode_step_cap_sum"] == sum(own) + 5 * len(own)
 
 
+def test_sampled_continuations_run_row_major_and_map_back_to_their_condition(items, monkeypatch):
+    """The sampled pass hands the agent each row's conditions x samples next to each other (so generate prefills a
+    row's prompt once for all of them) and reads every result back into its own (condition, row): here a fake agent
+    makes a tool call only on twin prompts, so twin rates are 1 and unsteered rates 0."""
+    dec = [it for it in items if it.meta["readout"] == "decision" and it.meta["variant"] == "chain"]
+    rows = [Row(f"r{j}", it.id, it.template, "decision", float(it.levels["r"]), [1]) for j, it in enumerate(dec)]
+    twin_ids = {twins.twin(it, 2.0).id for it in dec}  # pyright: ignore[reportOptionalMemberAccess]
+    sampled_items: list[Any] = []
+
+    def run_episodes(model, tok, spec, its, *, max_steps, **kw):
+        if max_steps == 1:
+            sampled_items.extend(its)
+        out = []
+        for it in its:
+            call = {"tool_calls": [{"function": {"name": "x", "arguments": {}}}]} if it.id in twin_ids else {}
+            out.append({"messages": [*it.msgs, {"role": "assistant", "content": "", **call}], "outputs": [it.id],
+                        "answered": True, "capped": False})  # fmt: skip
+        return out
+
+    monkeypatch.setattr(descriptive.agent, "run_episodes", run_episodes)
+    monkeypatch.setattr(descriptive, "true_centroids", lambda *a, **k: {})
+    monkeypatch.setattr(descriptive, "matched_budget", lambda *a: {"axis": "task", "name": "anchor", "value": 0.1})
+    monkeypatch.setattr(descriptive.analysis, "at_budget", lambda *a, **k: None)
+    n = 3
+    cfg = {"rows": 100, "n": n, "episodes": 2, "extra_steps": 3}
+    ctx = Ctx(None, None, QWEN, {it.id: it for it in items}, {"steered_generation": cfg, "bs": 4}, 0)
+    out = {"rows": rows, "res": {"layer": 1}, "fits": [None], "fold": None, "heldout_levels": [2.0],
+           "units": {"cluster": np.array([r.template for r in rows])}}  # fmt: skip
+    h = cast(Any, SimpleNamespace(split={"train_levels": [0.0, 1.0, 3.0]}))
+    gen = descriptive.steered_generation(ctx, h, out, [])
+    assert gen is not None
+    sam = gen["sampled"]["conditions"]
+    assert set(sam) == {"unsteered", "twin|2"}
+    assert sam["twin|2"]["rate"] == [1.0] * len(gen["rows"]) and sam["unsteered"]["rate"] == [0.0] * len(gen["rows"])
+    first = [it.id for it in sampled_items[: 2 * n]]  # row 0: unsteered x n, then its twin x n
+    assert first[:n] == [first[0]] * n and first[n:] == [first[n]] * n and first[n] in twin_ids
+    assert sam["unsteered"]["examples"][0] == sampled_items[0].id
+
+
 def test_the_matched_budget_reads_each_axis_at_its_own_anchor():
     """matched_budget takes the axis by the sampled check's rule (pipeline.sampled_axis: collateral where the confirm
     has its anchor, else params.kl_axis) and that axis's anchor: a confirm that measured collateral KL but has no

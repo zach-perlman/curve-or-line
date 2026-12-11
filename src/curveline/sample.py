@@ -21,6 +21,7 @@ Conventions
 
 from __future__ import annotations
 
+import os
 import subprocess
 from collections.abc import Sequence
 from dataclasses import replace
@@ -87,8 +88,9 @@ def read_samples(path: str | Path, ids: Sequence[str] | None = None) -> dict[str
 
 
 def run_command(cmd: list[str]) -> None:
-    """The one place a subprocess starts (tests replace it with a fake vLLM)."""
-    subprocess.run(cmd, check=True)
+    """The one place a subprocess starts (tests replace it with a fake vLLM); without PYTORCH_CUDA_ALLOC_CONF
+    (gpu.vllm_env)."""
+    subprocess.run(cmd, check=True, env=gpu.vllm_env(dict(os.environ)))
 
 
 def run_vllm(

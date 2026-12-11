@@ -204,3 +204,95 @@ def test_a_checkpoints_sampling_defaults_are_not_used(family):
     finally:
         for k in ("repetition_penalty", "no_repeat_ngram_size", "min_p", "top_k", "top_p", "suppress_tokens"):
             setattr(own, k, saved.get(k))
+
+
+def _add(seed: int, scale: float):
+    v = torch.randn(32, generator=torch.Generator().manual_seed(seed)) * scale
+
+    def fn(h: torch.Tensor) -> torch.Tensor:
+        return h + v
+
+    return fn
+
+
+def _shared_setup(family: str, dtype: torch.dtype = torch.float32):
+    """Three prompts x three conditions (none, two additive edits from the last prompt token, as steered generation's
+    arms), row-major as descriptive.steered_generation orders them."""
+    model, tok = tiny.model(family, dtype), tiny.tokenizer("gemma4")
+    fns = [None, _add(11, 3.0), _add(12, -4.0)]
+    texts = [p for p in PROMPTS for _ in fns]
+    cond = [c for _ in PROMPTS for c in range(len(fns))]
+
+    def edits_for(rows: torch.Tensor) -> list[Edit]:
+        out = []
+        for c, fn in enumerate(fns):
+            js = [j for j, r in enumerate(rows.tolist()) if cond[r] == c]
+            if fn is not None and js:
+                out.append(Edit(1, fn, rows=torch.tensor(js), start=-1))
+        return out
+
+    return model, tok, texts, edits_for
+
+
+def _first_steps(model, tok, texts, edits_for, *, share: bool, n: int, bs: int):
+    """Every model call during generate (batch, input length) and the first decoding forward's next-token log-probs."""
+    calls, first = [], []
+
+    def spy(_m, _a, kwargs, out):
+        x = kwargs["input_ids"]
+        calls.append((x.shape[0], x.shape[1]))
+        if kwargs.get("cache") is not None and x.shape[0] == len(texts) * n and not first:
+            first.append(out.logits[:, -1].float().log_softmax(-1))
+
+    def spy_plain(_m, _a, kwargs, out):  # the unshared path: generate's first forward is the whole prompt
+        x = kwargs["input_ids"]
+        calls.append((x.shape[0], x.shape[1]))
+        if not first:
+            first.append(out.logits[:, -1].float().log_softmax(-1))
+
+    handle = model.register_forward_hook(spy if share else spy_plain, with_kwargs=True)
+    try:
+        generate(model, tok, texts, max_new_tokens=1, temperature=1.0, n=n, edits_for=edits_for, bs=bs, bos=True,
+                 share=share)  # fmt: skip
+    finally:
+        handle.remove()
+    return calls, first[0]
+
+
+@pytest.mark.parametrize("family", ["qwen3_5", "gemma4", "gemma4_w16", "gemma4_mm", "llama"])
+def test_prompt_shared_generation_matches_the_unshared_first_step(family):
+    """Prefilling each prompt once and copying its cache to every condition x sample gives every condition the
+    unshared path's first-step next-token distribution (fp32: within 1e-4 in log-prob), and prefills each distinct
+    prompt once, up to the edited last token."""
+    model, tok, texts, edits_for = _shared_setup(family)
+    n = 2
+    calls, shared = _first_steps(model, tok, texts, edits_for, share=True, n=n, bs=len(texts) * n)
+    _, plain = _first_steps(model, tok, texts, edits_for, share=False, n=n, bs=len(texts) * n)
+    width = max(len(x) for x in encode_all(tok, PROMPTS, True))
+    assert calls[0] == (len(PROMPTS), width - 1)  # the prefill: three distinct prompts, all but the last token
+    assert calls[1] == (len(texts) * n, 1)  # then every row from the last prompt token on
+    assert float((shared - plain).abs().max()) < 1e-4
+    clean, steered = plain[0::6], plain[2::6]  # condition 0 vs 1 of each prompt (rows repeat n = 2 times)
+    assert float((clean - steered).abs().max()) > 1e-2  # the edits matter, so the match is not vacuous
+
+
+@pytest.mark.parametrize("family", ["qwen3_5", "gemma4"])
+def test_prompt_shared_generation_bf16_first_step_within_rounding(family):
+    model, tok, texts, edits_for = _shared_setup(family, torch.bfloat16)
+    _, shared = _first_steps(model, tok, texts, edits_for, share=True, n=1, bs=len(texts))
+    _, plain = _first_steps(model, tok, texts, edits_for, share=False, n=1, bs=len(texts))
+    tv = 0.5 * (shared.exp() - plain.exp()).abs().sum(-1)  # total variation per row
+    assert float(tv.max()) < 0.02
+
+
+@pytest.mark.parametrize("family", ["qwen3_5", "gemma4"])
+@pytest.mark.parametrize("bs", [4, 18])
+def test_prompt_shared_sampling_draws_the_same_sequences(family, bs):
+    """The shared path draws from the RNG in the same order as the unshared one (same chunks, same shapes), so a
+    fixed seed gives the same samples (fp32 here; a draw could only differ where rounding moves it across a token
+    boundary). bs 4 splits a prompt's rows across chunks."""
+    model, tok, texts, edits_for = _shared_setup(family)
+    for seed in (0, 1, 2):
+        kw = {"max_new_tokens": 6, "temperature": 1.0, "n": 2, "seed": seed, "edits_for": edits_for, "bs": bs,
+              "bos": True}  # fmt: skip
+        assert generate(model, tok, texts, share=True, **kw) == generate(model, tok, texts, share=False, **kw)

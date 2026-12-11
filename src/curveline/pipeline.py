@@ -149,6 +149,10 @@ DEFAULTS: dict[str, Any] = {
     "neutral_positions": 16,
     "n_neutral": None,
     "bs": 8,
+    # unedited whole-prompt passes (harvest, neutral reference, clean, prompting and twin rows, QA): up to this many
+    # rows per forward, while a forward holds at most passes.PLAIN_TOKENS tokens beyond bs rows and the memory budget
+    # holds them (passes._measure_direct), so short prompts batch wide and long budget rows stay near bs
+    "plain_bs": 128,
     # geometry (exp11, exp01): reduced nulls for the sweep, full nulls at the candidate layers
     "cluster_by": "item",
     "nuisance": None,
@@ -219,7 +223,7 @@ DEFAULTS: dict[str, Any] = {
         "max_new_tokens": 96,
         "episodes": 50,
         "extra_steps": 3,
-        "bs": 32,  # generation batch (the sampled check runs bs 32 on the H200); smoke runs: 8
+        "bs": 32,  # generation batch, lowered to what the memory budget holds (generate); smoke runs: 8
     },
     "crosstalk": {"n": 64, "from": None, "path": None, "cache_dir": "data/raw"},
     # the layer rule's KL: "anchor" = the prompting arm's KL on dev rows (dev_anchor), else PICK_FALLBACK_KL;
@@ -720,8 +724,8 @@ def build_harvest(ctx: Ctx, items: Sequence[Item]) -> Harvest:
     nrows = neutral_rows(ctx.tok, ctx.spec, neutral_items(ctx.spec, p["n_neutral"]), p["neutral_positions"])
     layers = layer_list(p["layers"], models.n_layers(ctx.model))
     ros = {name: readouts_of(ctx.tok, ctx.spec, ctx.items, rows, name) for name in p["readouts"]}
-    acts, values = harvest(ctx.model, ctx.tok, rows, layers, ros, p["bs"])
-    ref, _ = harvest(ctx.model, ctx.tok, nrows, layers, {}, p["bs"])
+    acts, values = harvest(ctx.model, ctx.tok, rows, layers, ros, p["bs"], max_bs=p["plain_bs"])
+    ref, _ = harvest(ctx.model, ctx.tok, nrows, layers, {}, p["bs"], max_bs=p["plain_bs"])
     return Harvest(rows, nrows, layers, acts, ref, values, split, dropped)
 
 
@@ -1240,6 +1244,7 @@ def dev_eval(
         period=p["period"],
         seed=ctx.seed,
         bs=p["bs"],
+        plain_bs=p["plain_bs"],
     )
     res.update(units(ctx, rows))
     res["crossfit"] = crossfit_summary(ctx, h, dev_train, idx, fold, masks)  # sizes per fold, leakage check
@@ -1365,11 +1370,19 @@ def dev_anchor(ctx: Ctx, h: Harvest, task: str) -> dict[str, Any] | None:
     arm, arm_n = prompt_arm_rows(ctx, h, rows, held, task)
     if p["kl_axis"] == "neutral":
         neutral = [h.neutral[i] for i in h.decision()]
-        clean = measure(ctx.model, ctx.tok, neutral, keep=True, bs=p["bs"])["lp"]
-        kl = [measure(ctx.model, ctx.tok, arm_n[t], clean=clean, bs=p["bs"])["kl"] for t in held if t in arm_n]
+        clean = measure(ctx.model, ctx.tok, neutral, keep=True, bs=p["bs"], max_bs=p["plain_bs"])["lp"]
+        kl = [
+            measure(ctx.model, ctx.tok, arm_n[t], clean=clean, bs=p["bs"], max_bs=p["plain_bs"])["kl"]
+            for t in held
+            if t in arm_n
+        ]
     else:
-        clean = measure(ctx.model, ctx.tok, rows, ros=ros, keep=True, bs=p["bs"])["lp"]
-        kl = [measure(ctx.model, ctx.tok, arm[t], ros=ros, clean=clean, bs=p["bs"])["kl"] for t in held if t in arm]
+        clean = measure(ctx.model, ctx.tok, rows, ros=ros, keep=True, bs=p["bs"], max_bs=p["plain_bs"])["lp"]
+        kl = [
+            measure(ctx.model, ctx.tok, arm[t], ros=ros, clean=clean, bs=p["bs"], max_bs=p["plain_bs"])["kl"]
+            for t in held
+            if t in arm
+        ]
     v = np.concatenate(kl) if kl else np.zeros(0)
     v = v[np.isfinite(v)]
     if not len(v):
@@ -1544,7 +1557,7 @@ def aim_rungs(ctx: Ctx, h: Harvest, cands: Sequence[Any]) -> dict[str, Any] | No
     scores: dict[str, dict[str, float]] = {}
     for r in cands:
         v = measure(ctx.model, ctx.tok, _aim_rows(ctx, rows, lambda it, r=r: mod.prompt_arm(it, r)), ros=ros,
-                    bs=ctx.p["bs"])["value"]  # fmt: skip
+                    bs=ctx.p["bs"], max_bs=ctx.p["plain_bs"])["value"]  # fmt: skip
         scores[str(r)] = {f"{t:g}": _aim_score(v, goals[j], metric) for j, t in enumerate(held)}
     mapping = {str(int(t)): min(cands, key=lambda r: scores[str(r)][f"{t:g}"]) for t in held}
     return {"mapping": mapping, "scores": scores, "metric": metric, "n_rows": len(rows),
@@ -1581,8 +1594,8 @@ def aim_phrasing(ctx: Ctx, h: Harvest) -> dict[str, Any] | None:
         per = {}
         for j, t in enumerate(held):
             arm = _aim_rows(ctx, rows, lambda it, k=k, t=t: mod.prompt_arm(it, int(t), phrasing=k))
-            per[f"{t:g}"] = _aim_score(measure(ctx.model, ctx.tok, arm, ros=ros, bs=ctx.p["bs"])["value"], goals[j],
-                                       metric)  # fmt: skip
+            v = measure(ctx.model, ctx.tok, arm, ros=ros, bs=ctx.p["bs"], max_bs=ctx.p["plain_bs"])["value"]
+            per[f"{t:g}"] = _aim_score(v, goals[j], metric)
         scores[str(k)] = {"per_target": per, "mean": float(np.mean(list(per.values())))}
     best = min(range(len(notes)), key=lambda k: (scores[str(k)]["mean"], k))
     ctx.p["prompt_phrasing"] = best
@@ -1701,7 +1714,7 @@ def twin_values(
             ros.append(shared.setdefault(ro.key, ro))
             idx.append(i)
         if trs:
-            out[k, idx] = measure(ctx.model, ctx.tok, trs, ros=ros, bs=ctx.p["bs"])["value"]
+            out[k, idx] = measure(ctx.model, ctx.tok, trs, ros=ros, bs=ctx.p["bs"], max_bs=ctx.p["plain_bs"])["value"]
         cover[f"{t:g}"] = float(np.isfinite(out[k]).mean()) if len(rows) else 0.0
     return out, {"targets": [float(t) for t in targets], "share_with_twin": cover, "n_rows": len(rows),
                  "from_harvest": found / max(out.size, 1)}  # fmt: skip
@@ -2078,6 +2091,7 @@ def confirm(
         collateral=coll,
         seed=ctx.seed,
         bs=p["bs"],
+        plain_bs=p["plain_bs"],
     )
     res.update(u)
     metric = metric_name(ctx)

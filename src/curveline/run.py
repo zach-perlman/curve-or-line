@@ -355,6 +355,7 @@ def run(spec_path: str | Path, *, smoke: bool = False, root: Path | None = None)
     """Check, start, run and close one job; returns its run dir. An error in main is recorded in done.json and
     re-raised."""
     root = Path.cwd() if root is None else root
+    os.environ.update(gpu.alloc_env(dict(os.environ)))  # before CUDA initialises (gpu.alloc_env)
     spec_path = Path(spec_path)
     spec = load_spec(spec_path)
     if smoke:

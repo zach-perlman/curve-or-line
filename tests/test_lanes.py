@@ -225,6 +225,7 @@ def test_jobs_start_as_their_models_land_and_lanes_share_the_card(root):
     assert world.start("e2_probe") > world.start("e2_harvest")  # waits for the run it reads
     assert world.env("e2_probe")["CUDA_VISIBLE_DEVICES"] == "" and "OMP_NUM_THREADS" in world.env("e2_probe")
     assert world.env("e1_budget")[gpu.ENV_ENFORCE] == "1" and "CUDA_VISIBLE_DEVICES" not in world.env("e1_budget")
+    assert world.env("e1_budget")[gpu.ALLOC_CONF] == gpu.EXPANDABLE  # every GPU job: expandable segments
     assert io.read_json(root / "log" / "t" / "summary.json")["jobs"][0]["id"] == "sanity_small"
     assert (root / "log" / "t" / "gpu.tsv").read_text().startswith("seconds\tused_gb")
 

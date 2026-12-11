@@ -179,7 +179,7 @@ def launch(conn: Path, cwd: Path, log: Path, *, detach: bool = True) -> subproce
             stdout=out,
             stderr=subprocess.STDOUT,
             start_new_session=detach,
-            env={**os.environ, "PYTHONUNBUFFERED": "1"},
+            env=gpu.alloc_env({**os.environ, "PYTHONUNBUFFERED": "1"}),
         )
 
 

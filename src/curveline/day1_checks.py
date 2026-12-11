@@ -20,12 +20,18 @@ error and the others still run. The target is a training level: day 1 never uses
     median |value|, and how many spike eigenvalues spike_whitener finds on the reference rows. A few dimensions hundreds
     of times the median (massive activations) put their noise into the curve's off-line PCs: then switch the fit to
     pc_space spike_whitened (exp12 params.pc_space; RUNBOOK "Day-1 checks").
+
+memory_probe(model, tok, spec, harvest, run_dir=RUN_DIR) is a separate call from the same kernel (a minute or two):
+each enlarged batch size (plain passes, the sampled check, steered generation shared and not, Gate B's free episodes,
+the cache path) on a handful of the harvest's rows under a confirm's declared budget, with the peak memory and
+seconds per row; it writes memory_probe.json (memory_probe's docstring lists the keys).
 """
 
 from __future__ import annotations
 
 import gc
 import math
+import os
 import time
 import traceback
 from collections.abc import Callable, Sequence
@@ -423,3 +429,190 @@ def run_all(
     for layer in want:
         guarded("massive_activations", layer, lambda layer=layer: massive(layer))
     return out
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Memory / throughput probe (beside the checks, its own call: memory_probe)
+# ---------------------------------------------------------------------------------------------------------------
+
+PROBE_OUT = "memory_probe.json"
+# the declared budget the enlarged batches must fit: the confirm templates' gpu_gb, where they run
+PROBE_GPU_GB = {"qwen3.6-27b": 100.0, "gemma-4-31b-it": 105.0}
+SAMPLED_BS = {"qwen3.6-27b": 128, "gemma-4-31b-it": 96}  # the confirm templates' sampled.bs
+
+
+def _probe_sizes(spec: ModelSpec) -> dict[str, int]:
+    """The enlarged batch sizes, read where the jobs set them."""
+    from curveline.pipeline import DEFAULTS
+
+    return {"plain": int(DEFAULTS["plain_bs"]), "sampled": SAMPLED_BS.get(spec.key, 32),
+            "steered": int(DEFAULTS["steered_generation"]["bs"]), "free": 32, "conditions": 24}  # fmt: skip
+
+
+def memory_probe(
+    model: Any,
+    tok: Any,
+    spec: ModelSpec,
+    harvest: str | Path,
+    *,
+    run_dir: str | Path,
+    layer: int | None = None,
+    gpu_gb: float | None = None,
+    sizes: dict[str, int] | None = None,
+    long_rows: int = 32,
+    sampled_tokens: int = 256,
+    steered_rows: int = 2,
+    steered_tokens: int = 96,
+    seed: int = 0,
+) -> dict[str, Any]:
+    """Day-1 memory / throughput probe of the enlarged batch sizes on a handful of the e2 harvest's rows, each run
+    under the budget a confirm job would have (gpu_gb, default PROBE_GPU_GB: the job's room = gpu_gb - CUDA context -
+    what the model holds, memory.budget's 85% of it), so every batch is sized exactly as in that job. Writes
+    <run_dir>/memory_probe.json after every probe. Per probe: bs (asked), batches (the batch sizes the code chose),
+    rows (prompts or sequences), seconds, seconds_per_row, peak_gb (torch.cuda.max_memory_allocated above what the
+    model held before), budget_gb, fits (peak_gb <= budget_gb: the 15% margin kept), estimate_gb (the estimator's bytes
+    for the largest batch, where it has one) or error. Probes:
+    plain_short  the neutral reference's distinct prompts, whole-prompt, up to sizes["plain"] per forward
+    plain_long   long_rows budget rows the same way (tokens and memory set the batch)
+    sampled      rows x n copies to sizes["sampled"] sequences, sampled_tokens new tokens (the sampled check's shape)
+    steered      steered_rows rows x 7 conditions (none + 6 random additive edits at `layer` from the last token) x 8
+                 samples at sizes["steered"], steered_tokens new tokens, prompt-shared and not: speedup = their ratio
+    free         sizes["free"] greedy two-step episodes (Gate B's free episodes; budget chain rows only)
+    cache        measure_many: 8 long rows x sizes["conditions"] random edits with KL (the cache path's estimator)
+    cap          with expandable segments on, the allocator cap still raises: the fraction set to what torch holds +
+                 1 GiB, a 3 GiB allocation must fail (CUDA only)
+    On the CPU the timings are recorded and the memory numbers are None."""
+    from curveline import agent, descriptive, gpu, hooks, memory
+
+    hdir = pipeline.resolve_run(harvest)
+    info = io.read_json(hdir / "harvest.json")
+    layer = int(info["layers"][0] if layer is None else layer)
+    h = pipeline.load_harvest(hdir, [layer])
+    items = {it.id: it for it in read_items(hdir / "items.jsonl")}
+    sz = {**_probe_sizes(spec), **(sizes or {})}
+    cuda = torch.cuda.is_available() and hooks.device_of(model).type == "cuda"
+    gb = float(gpu_gb if gpu_gb is not None else PROBE_GPU_GB.get(spec.key, 100.0))
+    before = os.environ.get(gpu.ENV_GPU_GB)
+    out: dict[str, Any] = {"harvest": str(hdir), "model": spec.key, "layer": layer, "gpu_gb": gb, "sizes": sz,
+                           "alloc_conf": os.environ.get(gpu.ALLOC_CONF), "probes": {}, "errors": []}  # fmt: skip
+    path, log = Path(run_dir) / PROBE_OUT, get_logger("day1_checks")
+    rng = np.random.default_rng(seed)
+    d = int(h.acts[layer].shape[1])
+    neutral = [r for r in h.neutral if r.read_at == -1]
+    longest = sorted(h.rows, key=lambda r: -len(r.ids))
+    edits = [steer.add_fn(rng.standard_normal(d) * 4.0, 1.0) for _ in range(max(6, sz["conditions"]))]
+
+    def probe(name: str, size: str, n_rows: int, fn: Callable[[], Any], row_bytes: float | None = None) -> None:
+        """Run fn under the spies; record the probe `name` (sz[size] asked) and, with row_bytes, the estimate."""
+        batches: list[int] = []
+        real_fwd, real_gen = hooks.forward, model.generate
+
+        def fwd(*a: Any, **k: Any) -> Any:
+            batches.append(int(a[1].shape[0]))
+            return real_fwd(*a, **k)
+
+        def gen(*a: Any, **k: Any) -> Any:
+            batches.append(int(k["input_ids"].shape[0]))
+            return real_gen(*a, **k)
+
+        rec: dict[str, Any] = {"rows": n_rows, "bs": sz[size]}
+        if cuda:
+            torch.cuda.empty_cache()
+            torch.cuda.reset_peak_memory_stats()
+        held = torch.cuda.memory_allocated() if cuda else 0
+        t0 = time.time()
+        hooks.forward = fwd  # pyright: ignore[reportAttributeAccessIssue]
+        setattr(model, "generate", gen)  # noqa: B010
+        try:
+            fn()
+        except Exception as e:  # recorded, never fatal: the other probes still run
+            rec["error"] = f"{type(e).__name__}: {e}"
+            out["errors"].append(f"{name}: {rec['error']}")
+            gc.collect()
+            if cuda:
+                torch.cuda.empty_cache()
+        finally:
+            hooks.forward = real_fwd  # pyright: ignore[reportAttributeAccessIssue]
+            delattr(model, "generate")
+        rec["seconds"] = round(time.time() - t0, 2)
+        rec["seconds_per_row"] = rec["seconds"] / max(n_rows, 1)
+        rec["batches"] = sorted(set(batches), reverse=True)
+        if row_bytes is not None:
+            rec["estimate_gb"] = max(rec["batches"] or [1]) * row_bytes / 2**30
+        budget = memory.budget(hooks.device_of(model))
+        peak = (torch.cuda.max_memory_allocated() - held) / 2**30 if cuda else None
+        rec["budget_gb"] = None if budget is None else budget / 2**30
+        rec["peak_gb"] = peak
+        rec["fits"] = None if peak is None or budget is None else bool(peak <= budget / 2**30)
+        out["probes"][name] = rec
+        io.write_json(path, out)
+        log.info(f"memory_probe {name}: {rec.get('error', 'ok')} in {rec['seconds']:.1f} s, peak {rec['peak_gb']}")
+
+    cfg = model.config
+    rows, few, srows, crow = longest[:long_rows], longest[:4], longest[:steered_rows], longest[:8]
+    n_sampled = max(1, -(-sz["sampled"] // len(few)))
+    conds = [None, *edits[:6]]
+    texts = [list(r.ids) for r in srows for _ in conds]
+    fns = [f for _ in srows for f in conds]
+
+    def steered_edits(idx: torch.Tensor) -> list[hooks.Edit]:
+        per: dict[int, list[int]] = {}
+        for j, i in enumerate(idx.tolist()):
+            if fns[i] is not None:
+                per.setdefault(id(fns[i]), []).append(j)
+        return [hooks.Edit(layer, fns[int(idx[js[0]])], rows=torch.tensor(js), start=-1) for js in per.values()]
+
+    dec = [x for x in (descriptive.decision_item(items[r.item]) for r in h.rows) if x is not None]
+    free = [dec[j % len(dec)] for j in range(sz["free"])] if dec else []
+    os.environ[gpu.ENV_GPU_GB] = str(gb)
+    try:
+        probe("plain_short", "plain", len(neutral),
+              lambda: passes.measure(model, tok, neutral, keep=True, bs=8, max_bs=sz["plain"]))  # fmt: skip
+        probe("plain_long", "plain", len(rows), lambda: passes.measure(model, tok, rows, keep=True, bs=8,
+              max_bs=sz["plain"]), memory.forward_row_bytes(cfg, len(rows[0].ids)))  # fmt: skip
+        probe("sampled", "sampled", len(few) * n_sampled, lambda: generate.generate_ids(
+            model, tok, [list(r.ids) for r in few], max_new_tokens=sampled_tokens, temperature=1.0, n=n_sampled,
+            seed=seed, bs=sz["sampled"]), memory.generate_row_bytes(cfg, len(few[0].ids), sampled_tokens))  # fmt: skip
+        for share in (True, False):
+            probe("steered_" + ("shared" if share else "unshared"), "steered", len(texts) * 8,
+                  lambda share=share: generate.generate_ids(model, tok, texts, max_new_tokens=steered_tokens,
+                                                            temperature=1.0, n=8, seed=seed, edits_for=steered_edits,
+                                                            bs=sz["steered"], share=share),
+                  memory.generate_row_bytes(cfg, len(srows[0].ids), steered_tokens))  # fmt: skip
+        s, u = (out["probes"][f"steered_{k}"]["seconds"] for k in ("shared", "unshared"))
+        out["steered_speedup"] = u / s if s else None
+        if free:
+            probe("free", "free", len(free), lambda: agent.run_episodes(model, tok, spec, free, max_steps=2,
+                                                                         bs=sz["free"], max_new_tokens=96))  # fmt: skip
+        else:
+            out["probes"]["free"] = {"skipped": "no budget chain decision rows in the harvest"}
+        probe("cache", "conditions", len(crow) * sz["conditions"], lambda: passes.measure_many(
+            model, tok, crow, [lambda i, f=f: f for f in edits[: sz["conditions"]]], layer=layer, kl=True, bs=8))  # fmt: skip
+        out["cap"] = _cap_check() if cuda else {"skipped": "no CUDA"}
+    finally:
+        if before is None:
+            os.environ.pop(gpu.ENV_GPU_GB, None)
+        else:
+            os.environ[gpu.ENV_GPU_GB] = before
+    out["all_fit"] = all(p.get("fits") is not False and "error" not in p for p in out["probes"].values())
+    io.write_json(path, out)
+    return out
+
+
+def _cap_check() -> dict[str, Any]:
+    """The per-process allocator cap (gpu.cap_torch_memory, as the lanes runner sets it) under the current allocator
+    config: cap at what torch holds + 1 GiB, ask for 3 GiB; it must raise. The cap is lifted afterwards."""
+    torch.cuda.empty_cache()
+    total = torch.cuda.get_device_properties(0).total_memory
+    held = torch.cuda.memory_reserved()
+    torch.cuda.set_per_process_memory_fraction(min(1.0, (held + 2**30) / total), 0)
+    try:
+        x = torch.empty(3 * 2**30, dtype=torch.uint8, device="cuda")
+        del x
+        raised = False
+    except torch.cuda.OutOfMemoryError:
+        raised = True
+    finally:
+        torch.cuda.set_per_process_memory_fraction(1.0, 0)
+        torch.cuda.empty_cache()
+    return {"raised": raised, "ok": raised, "held_gb": held / 2**30}

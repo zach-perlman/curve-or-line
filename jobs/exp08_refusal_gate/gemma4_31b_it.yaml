@@ -50,8 +50,10 @@ sesoi: {points: 10}
 kl_budgets: []
 layer_rule: none (unsteered vLLM sampling only; no layer is chosen in this gate)
 pilot_history: []
-deviations: []
-gpu_gb: 95  # vLLM sampling share: Gemma's weights are ~6 GiB larger than Qwen's, so +5 keeps its KV room
+deviations:
+  - date: 2026-12-11
+    note: "before any run: gpu_gb raised to 128 (vLLM takes 128 / 140 = 0.91 of the card, up from 90-95): its lanes plans run it with nothing else on the GPU (big and cpu lanes only), and 128 + headroom 6 fits the card; resource only, no design change (approved by Zach, h-speed)"
+gpu_gb: 128  # vLLM sampling share (sample.py derives gpu_memory_utilization from it): alone on the card in its plans
 params:
   task_params:
     per_cell: 20

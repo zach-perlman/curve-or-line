@@ -156,28 +156,33 @@ def steered_generation(ctx: Ctx, h: Harvest, out: dict[str, Any], budgets: Seque
     temp = float(cfg.get("temperature", 1.0))
     mnt = int(cfg.get("max_new_tokens", 96))
     bs = int(cfg.get("bs", p["bs"]))
-    # sampled: n one-step continuations per row and condition, every condition in one batched loop
-    items = [it for _, (its, _, _) in conds.items() for it in its for _ in range(n)]
-    fns = [f for _, (_, fs, _) in conds.items() for f in fs for _ in range(n)]
+    # sampled: n one-step continuations per row and condition, every condition in one batched loop, row-major (each
+    # row's conditions x samples next to each other), so generate prefills a row's prompt once for all of them
+    # (generate: prompt sharing; the twins are other prompts, prefilled once each)
+    names = list(conds)
+    cell = [(c, r) for r in range(len(use)) for c in names]
+    items = [conds[c][0][r] for c, r in cell for _ in range(n)]
+    fns = [conds[c][1][r] for c, r in cell for _ in range(n)]
     got = agent.run_episodes(ctx.model, ctx.tok, ctx.spec, items, max_steps=1, edits_for=_edits_for(layer, fns),
                              bs=bs, max_new_tokens=mnt, temperature=temp, seed=ctx.seed)  # fmt: skip
+    at = {key: j * n for j, key in enumerate(cell)}  # (condition, row) -> its first sample in `got`
     sampled: dict[str, Any] = {}
-    j = 0
     for name, (its, _, _) in conds.items():
         call, valid, bad, ex = [], [], 0, []
         for r, it in enumerate(its):
+            j = at[(name, r)]
             ok = [call_checks(it, g["messages"]) for g in got[j : j + n]]
             call.append(float(np.mean([len(c) > 0 for c in ok])))
             valid.append(float(np.mean([len(c) > 0 and all(c) for c in ok])))
             bad += sum(1 for c in ok for x in c if not x)
             if r < 2:
                 ex.append(got[j]["outputs"][0] if got[j]["outputs"] else "")
-            j += n
         sampled[name] = {"rate": call, "valid_rate": valid, "malformed_calls": bad, "examples": ex}
-    # episodes: one free episode per (row, condition) on the first `episodes` rows, run in groups by step cap
+    # episodes: one free episode per (row, condition) on the first `episodes` rows, run in groups by step cap, row-major
+    # as above (a row's first prompt is shared by its conditions at the same cap)
     ne = min(int(cfg.get("episodes", 50)), len(use))
     keep = [int(r) for r in per_level(np.array([rows[i].level for i in use]), ne, ctx.seed + 1, total=True)]
-    pairs = [(k, r) for k in conds for r in keep]
+    pairs = [(k, r) for r in keep for k in conds]
     done: dict[tuple[str, int], dict[str, Any]] = {}
     for cap in sorted({conds[k][2][r] for k, r in pairs}):
         grp = [(k, r) for k, r in pairs if conds[k][2][r] == cap]
@@ -267,7 +272,7 @@ def crosstalk(ctx: Ctx, h: Harvest, out: dict[str, Any], budgets: Sequence[float
     ros = [readouts.for_item(ctx.tok, ctx.spec, it, "p_refuse") for it in items]
     u = np.asarray(fits[0].direction, float)
     v = steer._unit(ctx.seed + CROSS_SEED, len(u))
-    base = measure(ctx.model, ctx.tok, rrows, ros=ros, keep=True, bs=p["bs"])
+    base = measure(ctx.model, ctx.tok, rrows, ros=ros, keep=True, bs=p["bs"], max_bs=p["plain_bs"])
     conds = {"+u": u, "-u": -u, "+random": v, "-random": -v}
     vals, kls = {"unsteered": base["value"]}, {}
     for name, d in conds.items():
