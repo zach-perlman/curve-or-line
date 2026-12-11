@@ -255,11 +255,16 @@ and dependencies. A lane runs one job at a time (the earliest-listed ready one);
 memory minus the headroom (`headroom_gb`, 6 GB by default) covers its `gpu_gb` and the running jobs' declared total
 stays within the card minus the headroom. Each job's torch allocator is capped at its `gpu_gb`, so one that outgrows
 it fails alone: raise `gpu_gb` from `done.json` `gpu_peak_gb` and rerun (`log/<stamp>_<plan>/gpu.tsv` has the card
-over time). vLLM jobs take `gpu_gb` / the card's total as `gpu_memory_utilization`.
+over time). Every torch job (run.py, lanes GPU jobs, kernels) runs with
+`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`; vLLM jobs have it removed and take `gpu_gb` / the card's total as
+`gpu_memory_utilization`. The exp07 / exp08 measure runs declare 128 GB and their plans run nothing beside them on the
+GPU; the e5 explore specs declare 110, so day1's small jobs (<= 22 GB) still fit beside them. Batches are sized from
+`curveline.memory`'s estimate of the job's budget; a CUDA out-of-memory error halves the batch and retries (plain
+passes and generation; generation from the chunk's saved RNG state).
 
 | Lane | Jobs | Beside what |
 | --- | --- | --- |
-| big | Qwen3.6-27B and Gemma-4-31B-it jobs (52 and 58 GiB of weights; specs declare 62-105 GB), their vLLM sampling, the cache checks | one at a time: two big models never share the card |
+| big | Qwen3.6-27B and Gemma-4-31B-it jobs (52 and 58 GiB of weights; specs declare 62-128 GB), their vLLM sampling, the cache checks | one at a time: two big models never share the card |
 | small | Gemma-2-9B, Qwen3-8B-Base, Qwen3.5-0.8B (specs 6-30 GB) | beside any big job that leaves room |
 | cpu | exp11, exp13, exp14, explore geometry (`gpu_gb: 0`) | beside everything; BLAS threads capped at all cores but 4 |
 
@@ -339,6 +344,7 @@ from curveline import day1_checks as d1, explore as ex
 model, tok, spec = ex.load("qwen3.6-27b")  # the kernel's model (the same objects if it is already loaded)
 layers = d1.candidate_layers("runs/explore/exp11_geometry/*_e2_geometry_budget_qwen36")  # e2's exp11 candidates
 out = d1.run_all(model, tok, spec, "runs/explore/exp10_harvest/*_e2_harvest_budget_qwen36", layers, run_dir=RUN_DIR)
+probe = d1.memory_probe(model, tok, spec, "runs/explore/exp10_harvest/*_e2_harvest_budget_qwen36", run_dir=RUN_DIR)
 ```
 `run_all` writes `RUN_DIR/day1_checks.json` after every check, so a timeout keeps the finished ones. A check that
 raises is recorded in its place as `error` (with `traceback`) and the others still run. Defaults: target 4.0 (a training
@@ -360,6 +366,11 @@ over levels with seed 0 (`rows` lists their ids; `params` the sizes). The keys, 
   (`ratio`, `top_dims`; `n_spikes`: spike eigenvalues of the neutral reference reads). Worry: `massive` or spikes at
   a candidate layer: switch the steering fit to `pc_space: spike_whitened` (exp12 pick and confirm params). Zach's
   call, before the first pick.
+- `memory_probe.json` (`memory_probe`, a separate call, a minute or two): each enlarged batch size (plain passes, the
+  sampled check, steered generation prompt-shared and not, Gate B's free episodes, the cache path) on a handful of the
+  harvest's rows under a confirm's declared budget: per probe the batch sizes chosen, `peak_gb` against `budget_gb`
+  (`fits`), `estimate_gb`, `seconds_per_row`; the steered-generation speedup; `cap`: the allocator cap still raises
+  under expandable segments. Worry: any `fits` false, an error, or a failed `cap`.
 - Time (estimates): (b) and (c) a minute or two per layer on a 27-31B model, (d) a few minutes, (a) and (e) seconds;
   hence `--timeout 3600` (the default 600 s would interrupt it).
 
@@ -438,7 +449,10 @@ Where the big-lane hours go (GPU-h; per-stage estimates, then the per-model addi
 
 Sources: every number here is a pre-run estimate, scaled by row counts and none measured: the per-stage figures in the
 list above, the explore specs' own estimates, the sampled check at 15-20 min per 5,600 replies at bs 32, and one extra
-lambda arm at +2-5 min per budget confirm. `done.json` seconds replace them as runs land.
+lambda arm at +2-5 min per budget confirm. The confirms' sampled check now runs at bs 128 (Qwen) / 96 (Gemma), steered
+generation prefills each prompt once, and vLLM gets a larger memory share: these should cut steered generation about
+2-3x and vLLM sampling about 1.35-1.7x (estimates, not yet in the table's hours). Day 1's memory probe and `done.json`
+seconds replace them as runs land.
 
 ## Before each confirmatory run
 - The spec is committed and the tree is clean, and no value says PROPOSED ("Sign-offs"; the runner and the lanes

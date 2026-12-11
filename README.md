@@ -28,7 +28,8 @@ Pick your purpose and read its list in order. Times are rough.
 | (f) Change or add an arm or a rung | 1. PIPELINE "The arms"; 2. SPEC "Arms" and "tasks/base.py"; 3. `src/curveline/steer.py` (`ARMS`, `arm_fn`) and `pipeline.extra_arms`; 4. one spec chain, e.g. `jobs/exp12_steer/budget_qwen36_pick.yaml`, and `tests/test_spec_twins.py`; 5. AGENTS "Experiments"; 6. `tests/test_known_truth.py` (add a world), then one line in DECISIONS | 1.5 h |
 
 You can skip the Gemma-4-31B-it job specs: `tests/test_spec_twins.py` checks each mirrors its Qwen3.6-27B twin apart
-from a listed set of keys (GPU memory, the model's wording, Gemma's layer count, ...).
+from a listed set of keys (GPU memory, the sampled check's batch `sampled.bs`, the model's wording, Gemma's layer
+count, ...).
 
 ## Every doc, in reading order
 [PIPELINE](docs/PIPELINE.md) (the design in plain words, 25 min) · [RELATED_WORK](docs/RELATED_WORK.md) (prior work,
