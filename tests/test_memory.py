@@ -12,7 +12,7 @@ import pytest
 import tiny
 import torch
 
-from curveline import cache, gpu, hooks, memory, passes
+from curveline import cache, generate, gpu, hooks, memory, passes
 from curveline.prompts import Row
 
 # shapes from the pinned checkpoints' config.json (text configs)
@@ -140,6 +140,34 @@ def test_plain_passes_cap_gemmas_long_rows_by_the_math_kernel(monkeypatch):
     monkeypatch.setattr(hooks, "forward", lambda *a, **k: (sizes.append(a[1].shape[0]), real(*a, **k))[1])
     passes.measure(model, tok, rows, bs=8, max_bs=128)
     assert sizes == [3, 3, 2]
+
+
+def test_generate_retries_an_out_of_memory_chunk_at_half_size(monkeypatch):
+    model, tok = tiny.model("llama"), tiny.tokenizer("gemma4")
+    prompts = ["The capital of France is", "List the planets: Mercury,", "How many tool calls", "Answer: 5"] * 2
+    ref = generate.generate(model, tok, prompts, max_new_tokens=5, bs=4, bos=True)
+    fake, sizes, state = _raise_once(model.generate, 4)
+    monkeypatch.setattr(model, "generate", fake)
+    got = generate.generate(model, tok, prompts, max_new_tokens=5, bs=8, bos=True)
+    assert state["raised"] and sizes == [8, 4, 4]
+    assert got == ref  # greedy: the halved chunks give the same continuations
+    # sampling: the failed try had drawn from the RNG already; the retry restores the state its chunk started from,
+    # so the run equals one at the halved size from the start
+    real = type(model).generate.__get__(model)
+    state = {"raised": False}
+
+    def drawing(*a, **k):
+        if k["input_ids"].shape[0] > 2 and not state["raised"]:
+            state["raised"] = True
+            torch.rand(7)  # random draws made before the out-of-memory error
+            raise torch.cuda.OutOfMemoryError("fake")
+        return real(*a, **k)
+
+    monkeypatch.setattr(model, "generate", drawing)
+    kw = {"max_new_tokens": 5, "temperature": 1.0, "seed": 3, "bos": True}
+    again = generate.generate(model, tok, prompts, bs=4, **kw)
+    monkeypatch.setattr(model, "generate", real)
+    assert state["raised"] and again == generate.generate(model, tok, prompts, bs=2, **kw)
 
 
 def test_alloc_env_sets_expandable_segments_and_vllm_gets_none():

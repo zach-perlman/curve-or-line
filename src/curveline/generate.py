@@ -12,10 +12,22 @@ Conventions
   checkpoint's special-token ids (restored afterwards). Stop strings are cut from the output, as vLLM does.
 - The KV cache is always dynamic: a checkpoint's generation_config.cache_implementation ("static", "sliding_window")
   is overridden, because static caches break under the block-output hooks and left-padded chunks.
+- Prompt sharing (share=True): a chunk whose rows repeat a prompt (a prompt under several edit conditions, n samples)
+  prefills each distinct prompt once, up to the first position any of the chunk's edits touches (cache.prefill, no
+  hooks), copies that cache to the chunk's rows (cache.select) and generates from there with the edits on: the edited
+  positions and everything after them run per row, as before. The prefix and the rest then run through different
+  kernels (cache module docstring), so the numbers match the unshared path to rounding, not bit for bit; the sampling
+  draws come in the same order, so a fixed seed gives the same samples unless rounding moves a draw across a token
+  boundary. Order rows so that repeats of a prompt share chunks (descriptive.steered_generation: row-major).
+- Batch size: bs, lowered to what memory.generate_row_bytes (the longest prompt + max_new_tokens) says the budget
+  holds (memory.budget; the GPU only). A CUDA out-of-memory error halves it and retries the chunk from the same RNG
+  state (memory.chunks); later chunks stay at the halved size, so after an OOM the draws differ from a run without
+  one (same distribution).
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -23,10 +35,11 @@ import numpy as np
 import torch
 from torch import Tensor, nn
 
-from curveline import chat, hooks
+from curveline import cache, chat, hooks, memory
 from curveline.hooks import Edit
 
 Prompt = str | Sequence[int]
+log = logging.getLogger("curveline.generate")
 
 
 def encode_all(tok: Any, prompts: Sequence[Prompt], bos: bool | None = None) -> list[list[int]]:
@@ -105,6 +118,31 @@ def _cut(text: str, stop: Sequence[str]) -> str:
     return text[: min(hits)] if hits else text
 
 
+def _need(edits: Sequence[Edit], b: int, width: int) -> int:
+    """Positions from the end of a padded chunk (width columns) that some edit touches: the suffix every row must
+    recompute under its edits; the shared prefix before it is unedited for every row. At least 1."""
+    need = 1
+    for e in edits:
+        rows = torch.zeros(b, dtype=torch.bool)
+        rows[e.rows if e.rows is not None else slice(None)] = True
+        if not bool(rows.any()):
+            continue
+        start = torch.as_tensor(e.start).long()
+        start = (start.expand(b) if start.dim() == 0 else start)[rows]
+        need = max(need, width - int(hooks.absolute(start, width).min()))
+    return need
+
+
+def _rng_state() -> tuple[Tensor, list[Tensor] | None]:
+    return torch.random.get_rng_state(), torch.cuda.get_rng_state_all() if torch.cuda.is_initialized() else None
+
+
+def _set_rng_state(state: tuple[Tensor, list[Tensor] | None]) -> None:
+    torch.random.set_rng_state(state[0])
+    if state[1] is not None:
+        torch.cuda.set_rng_state_all(state[1])
+
+
 @torch.no_grad()
 def _new_ids(
     model: nn.Module,
@@ -119,6 +157,8 @@ def _new_ids(
     bs: int,
     stop: Sequence[str],
     bos: bool | None,
+    share: bool = True,
+    mem_bytes: int | None = None,
 ) -> list[list[Tensor]]:
     """generate's engine: the new token ids per prompt ([len(texts)][n] tensors, padding after EOS included)."""
     from transformers import GenerationConfig
@@ -128,16 +168,24 @@ def _new_ids(
     seqs = encode_all(tok, texts, bos)
     order = [i for i in range(len(seqs)) for _ in range(n)]
     sample = temperature > 0
-    config = GenerationConfig(
-        max_new_tokens=max_new_tokens,
-        do_sample=sample,
+    kw: dict[str, Any] = {
+        "max_new_tokens": max_new_tokens,
+        "do_sample": sample,
         **({"temperature": temperature, "top_k": 0, "top_p": 1.0} if sample else {}),
-        pad_token_id=_pad_id(tok),
-        eos_token_id=model.generation_config.eos_token_id or tok.eos_token_id,  # pyright: ignore[reportAttributeAccessIssue]
-        stop_strings=list(stop) or None,
-        cache_implementation="dynamic",  # set, so the checkpoint's own (e.g. "static") cannot fill it in
-    )
+        "pad_token_id": _pad_id(tok),
+        "eos_token_id": model.generation_config.eos_token_id or tok.eos_token_id,  # pyright: ignore[reportAttributeAccessIssue]
+        "stop_strings": list(stop) or None,
+    }
+    config = GenerationConfig(**kw, cache_implementation="dynamic")  # set, so the checkpoint's own cannot fill it in
+    with_cache = GenerationConfig(**kw)  # a prefilled cache passed in: generate refuses a cache_implementation too
     device = hooks.device_of(model)
+    longest = max((len(s) for s in seqs), default=1)
+    cfg = getattr(model, "config", None)
+    limit = memory.budget(device, mem_bytes)
+    size = bs if cfg is None else memory.fit(memory.generate_row_bytes(cfg, longest, max_new_tokens), limit, bs)
+    if size < bs:
+        log.info(f"generate: batch {size} instead of {bs} (memory.generate_row_bytes at {longest} + {max_new_tokens} "
+                 f"tokens within {limit} bytes)")  # fmt: skip
     torch.manual_seed(seed)
     outs: list[list[Tensor]] = [[] for _ in seqs]
     own = model.generation_config
@@ -146,20 +194,39 @@ def _new_ids(
     bare = GenerationConfig(
         **{k: getattr(own, k) for k in ("bos_token_id", "eos_token_id", "pad_token_id", "decoder_start_token_id")}
     )
+
+    def run(a: int, b: int) -> None:
+        rows = torch.tensor(order[a:b])
+        ids, mask = hooks.pad_left([seqs[i] for i in rows.tolist()], _pad_id(tok))
+        edits = list(edits_for(rows)) if edits_for else []
+        extra: dict[str, Any] = {"generation_config": config}
+        key: dict[tuple[int, ...], int] = {}
+        src = [key.setdefault(tuple(seqs[i]), len(key)) for i in rows.tolist()]
+        need = _need(edits, len(src), ids.shape[1])
+        if share and len(key) < len(src) and need < min(len(seqs[i]) for i in rows.tolist()):
+            first = [src.index(u) for u in range(len(key))]  # each distinct prompt once, padded as in the chunk
+            base = cache.prefill(model, ids[first, :-need], mask[first, :-need])
+            extra = {"generation_config": with_cache, "cache": cache.select(base, torch.tensor(src))}
+            del base
+        with hooks.editing(model, edits):
+            seq = model.generate(  # pyright: ignore[reportCallIssue]
+                input_ids=ids.to(device), attention_mask=mask.to(device), tokenizer=tok if stop else None, **extra
+            )
+        for i, new in zip(rows.tolist(), seq[:, ids.shape[1] :], strict=True):
+            outs[i].append(new.cpu())
+
+    state: list[Any] = [None, None]  # (chunk start, RNG state there): an OOM retry draws from the same state
+
+    def guarded(a: int, b: int) -> None:
+        if state[0] != a:
+            state[:] = [a, _rng_state()]
+        else:
+            _set_rng_state(state[1])
+        run(a, b)
+
     setattr(model, "generation_config", bare)  # noqa: B010
     try:
-        for c in range(0, len(order), bs):
-            rows = torch.tensor(order[c : c + bs])
-            ids, mask = hooks.pad_left([seqs[i] for i in rows.tolist()], _pad_id(tok))
-            with hooks.editing(model, edits_for(rows) if edits_for else ()):
-                seq = model.generate(  # pyright: ignore[reportCallIssue]
-                    input_ids=ids.to(device),
-                    attention_mask=mask.to(device),
-                    generation_config=config,
-                    tokenizer=tok if stop else None,
-                )
-            for i, new in zip(rows.tolist(), seq[:, ids.shape[1] :], strict=True):
-                outs[i].append(new.cpu())
+        memory.chunks(len(order), lambda _: size, guarded)
     finally:
         model.generation_config = own
     return outs
@@ -178,13 +245,14 @@ def generate(
     bs: int = 8,
     stop: Sequence[str] = (),
     bos: bool | None = None,
+    share: bool = True,
 ) -> list[list[str]]:
     """n continuations per prompt ([len(texts)][n] strings), edits active on prompt and generated positions. Rows are
     the prompts repeated n times; edits_for(rows) gets each chunk's rows as indices into `texts` and returns that
     chunk's edits (rows/start relative to the chunk). Sampling is seeded once (torch.manual_seed(seed)): repeatable
-    for a fixed seed, bs and machine."""
+    for a fixed seed, bs and machine. share: prompt sharing (module docstring)."""
     new = _new_ids(model, tok, texts, max_new_tokens=max_new_tokens, temperature=temperature, n=n, seed=seed,
-                   edits_for=edits_for, bs=bs, stop=stop, bos=bos)  # fmt: skip
+                   edits_for=edits_for, bs=bs, stop=stop, bos=bos, share=share)  # fmt: skip
     return [[_cut(tok.decode(x, skip_special_tokens=True), stop) for x in row] for row in new]
 
 
@@ -201,6 +269,7 @@ def generate_ids(
     edits_for: Callable[[Tensor], Sequence[Edit]] | None = None,
     bs: int = 8,
     bos: bool | None = None,
+    share: bool = True,
 ) -> list[list[list[int]]]:
     """generate's continuations as token ids ([len(texts)][n] lists), cut before the first id in `end` (EOS and
     end-of-turn ids: readouts.end_ids) or the EOS ids generation stops at (HF pads after them), so special tokens (a
@@ -210,7 +279,7 @@ def generate_ids(
     eos_ids = [x for x in (eos if isinstance(eos, (list, tuple)) else [eos]) if x is not None]
     stops = {int(x) for x in [*end, *eos_ids]}
     new = _new_ids(model, tok, texts, max_new_tokens=max_new_tokens, temperature=temperature, n=n, seed=seed,
-                   edits_for=edits_for, bs=bs, stop=(), bos=bos)  # fmt: skip
+                   edits_for=edits_for, bs=bs, stop=(), bos=bos, share=share)  # fmt: skip
     out: list[list[list[int]]] = []
     for row in new:
         cut = []
