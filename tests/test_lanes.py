@@ -287,15 +287,59 @@ def test_preflight_refuses_a_confirmatory_spec_that_still_says_proposed(root):
         Lanes(plan, root, query=lambda: None, out=lambda m: None).preflight()
 
 
-def test_skip_done_skips_jobs_whose_last_run_finished_ok(root):
-    io.write_json(root / "runs/explore/exp03_budget_gate/20261205-000000_e1_budget/done.json", {"status": "ok"})
-    io.write_json(root / "runs/explore/exp10_harvest/20261205-000000_e2_harvest/done.json", {"status": "error"})
+def test_preflight_warns_about_proposed_keys_in_the_specs_about_to_run(root):
+    """Non-confirmatory specs (gates, harvests, picks) that still say PROPOSED run, with a WARNING naming each key;
+    a job --skip-done skips is not about to run, so it gets none."""
+    for rel, key in (("jobs/explore/e1_budget.yaml", "e1"), ("jobs/explore/e2_harvest.yaml", "e2")):
+        d = yaml.safe_load((root / rel).read_text())
+        write(root / rel, yaml.safe_dump({**d, "params": {"n": 4}}).replace("n: 4", f"n: 4  # PROPOSED ({key})"))
+    e2 = root / "jobs/explore/e2_harvest.yaml"
+    _ran(root / "runs/explore/exp10_harvest/20261205-000000_e2_harvest", "ok", io.sha256(e2))
+    said: list[str] = []
+    plan = load_plan(make_plan(root, ["jobs/explore/e1_*.yaml", "jobs/explore/e2_*.yaml"]), root)
+    card = gpu.Card("H200", 140, 140, 0)
+    Lanes(plan, root, query=lambda: card, out=said.append).preflight(skip_done=True)  # a warning, not a refusal
+    warnings = [m for m in said if "WARNING" in m]
+    assert len(warnings) == 1 and "e1_budget.yaml (e1_budget, not confirmatory) runs with PROPOSED values: params.n " \
+        "(line" in warnings[0]  # fmt: skip
+    assert {j.id: j.state for j in plan.jobs} == {"e1_budget": "waiting", "e2_harvest": "done", "e2_probe": "waiting"}
+
+
+def _ran(run_dir: Path, status: str, spec_sha256: str | None) -> None:
+    """A finished run dir: its manifest (with the spec's sha256 when given) and done.json."""
+    io.write_json(run_dir / "manifest.json", {} if spec_sha256 is None else {"spec_sha256": spec_sha256})
+    io.write_json(run_dir / "done.json", {"status": status})
+
+
+def test_skip_done_skips_jobs_whose_newest_ok_run_ran_the_spec_as_it_is(root):
+    """--skip-done skips a job only if its newest ok run's manifest records the spec file's sha256 as it is now; a
+    spec edited since (or a run without the sha) runs again, and the runner says why."""
+    e1 = root / "jobs/explore/e1_budget.yaml"
+    _ran(root / "runs/explore/exp03_budget_gate/20261205-000000_e1_budget", "ok", io.sha256(e1))
+    _ran(root / "runs/explore/exp10_harvest/20261205-000000_e2_harvest", "error", None)
     world = World({})
+    said: list[str] = []
     plan = load_plan(make_plan(root, ["jobs/explore/e1_*.yaml", "jobs/explore/e2_*.yaml"]), root)
     runner = Lanes(plan, root, log_dir=root / "log" / "t", query=world.query, popen=world.popen, clock=world.clock,
-                   out=lambda m: None)  # fmt: skip
+                   out=said.append)  # fmt: skip
     runner.preflight(skip_done=True)
     assert {j.id: j.state for j in plan.jobs} == {"e1_budget": "done", "e2_harvest": "waiting", "e2_probe": "waiting"}
+    assert not [m for m in said if "runs again" in m]  # no ok run of e2_*: nothing to explain
+    write(e1, {**yaml.safe_load(e1.read_text()), "params": {"n": 2}})  # the spec changed after its ok run
+    plan = load_plan(make_plan(root, ["jobs/explore/e1_*.yaml"]), root)
+    Lanes(plan, root, log_dir=root / "log" / "t", query=world.query, popen=world.popen, clock=world.clock,
+          out=said.append).preflight(skip_done=True)  # fmt: skip
+    assert plan.jobs[0].state == "waiting"
+    (msg,) = [m for m in said if "runs again" in m]
+    assert "e1_budget runs again: its newest ok run 20261205-000000_e1_budget ran spec sha256" in msg
+    assert io.sha256(e1)[:12] in msg
+    _ran(root / "runs/explore/exp03_budget_gate/20261206-000000_e1_budget", "ok", io.sha256(e1))  # rerun: skipped
+    _ran(root / "runs/explore/exp03_budget_gate/20261207-000000_e1_budget", "ok", None)  # newer, no sha recorded
+    plan = load_plan(make_plan(root, ["jobs/explore/e1_*.yaml"]), root)
+    said.clear()
+    Lanes(plan, root, log_dir=root / "log" / "t", query=world.query, popen=world.popen, clock=world.clock,
+          out=said.append).preflight(skip_done=True)  # fmt: skip
+    assert plan.jobs[0].state == "waiting" and "(none recorded)" in " ".join(said)  # only the newest ok run counts
 
 
 def test_gpu_query_reads_nvidia_smi(tmp_path, monkeypatch):

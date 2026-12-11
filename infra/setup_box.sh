@@ -13,9 +13,11 @@ set -euo pipefail
 die() { echo "!! $*" >&2; exit 1; }
 warn() { echo "!! $*" >&2; }
 
-# Fresh images may lack these (RunPod/Vast run as root); every run goes through tmux (scripts/run.sh).
+# Fresh images may lack these (RunPod/Vast run as root); every run goes through tmux (scripts/run.sh), make runs the
+# vLLM install and the box targets, and build-essential's C compiler builds Triton's kernel launchers (fla, below).
 need=()
-for tool in tmux git curl; do command -v "$tool" >/dev/null || need+=("$tool"); done
+for tool in tmux git curl make; do command -v "$tool" >/dev/null || need+=("$tool"); done
+{ command -v gcc && command -v g++; } >/dev/null || need+=(build-essential)
 if [ "${#need[@]}" -gt 0 ]; then
   echo ">> installing ${need[*]}"
   sudo_=""; [ "$(id -u)" -eq 0 ] || sudo_="sudo"

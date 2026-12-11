@@ -10,7 +10,8 @@ Run dir: <base>/<exp>/<YYYYmmdd-HHMMSS>_<id>/, created with exist_ok=False, wher
     cache/smoke/    --smoke: no git checks, spec.smoke set (scripts shrink their n)
 A confirmatory spec (`confirmatory: true`: the exp12 confirms, exp13, exp14; the field decides, not the file name) is
 refused while its file still says PROPOSED anywhere, comments included: a value Zach has not approved
-(check_proposed). Pilot, pick and explore specs (confirmatory: false) and --smoke runs are not checked.
+(check_proposed). Pilot, gate, harvest, pick and explore specs (confirmatory: false) and --smoke runs are not refused;
+a non-confirmatory spec that still says PROPOSED runs with a WARNING naming the keys (proposed_warning).
 Files:
     manifest.json  written BEFORE the experiment starts: spec, spec sha256, git sha + dirty flag, model key + revision,
                    package versions, host, argv, start time, explore, gpu_gb
@@ -248,6 +249,18 @@ def check_proposed(spec_path: Path, spec: JobSpec) -> None:
         )
 
 
+def proposed_warning(spec_path: Path, spec: JobSpec) -> str | None:
+    """The WARNING for a non-confirmatory spec (a gate, harvest, pick, pilot or explore run) whose file still says
+    PROPOSED (proposed_keys): it runs anyway, never refused; None when there is nothing to say."""
+    if spec.confirmatory:
+        return None
+    keys = proposed_keys(Path(spec_path).read_text())
+    if not keys:
+        return None
+    return (f"WARNING: {spec_path} ({spec.id}, not confirmatory) runs with PROPOSED values: {'; '.join(keys)}. "
+            f"Its results rest on values not yet approved.")  # fmt: skip
+
+
 def check_committed(spec_path: Path, root: Path) -> None:
     """Refuse a dirty tree or a spec file git does not track (a real run must be reproducible from its sha)."""
     state = git_state(root)
@@ -349,6 +362,9 @@ def run(spec_path: str | Path, *, smoke: bool = False, root: Path | None = None)
     elif not spec.explore:
         check_proposed(spec_path, spec)
         check_committed(spec_path, root)
+    warning = proposed_warning(spec_path, spec)
+    if warning:
+        print(warning, file=sys.stderr, flush=True)
     main = load_main(spec.exp, root)
     run_dir = start_run(spec, spec_path, root)
     log = get_logger(spec.exp)

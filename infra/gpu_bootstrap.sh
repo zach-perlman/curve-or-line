@@ -34,5 +34,7 @@ chmod +x /root/run_job.sh
 if ! command -v tmux >/dev/null || ! command -v rsync >/dev/null; then
   apt-get update -qq && apt-get install -y -qq tmux rsync
 fi
-PIP_BREAK_SYSTEM_PACKAGES=1 python3 -m pip install -q wandb huggingface_hub transformers accelerate
-python3 -c "import torch; assert torch.cuda.is_available(), 'no CUDA'; print('ready:', torch.__version__, torch.cuda.get_device_name(0))"
+# The driver only: the repo never uses the system python or torch (its torch lives in the uv venv, and
+# infra/setup_box.sh runs a CUDA kernel there), so a plain CUDA image without torch is fine.
+nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader | sed 's/^/ready: /' \
+  || { echo "!! nvidia-smi failed: no GPU driver on this box?" >&2; exit 1; }

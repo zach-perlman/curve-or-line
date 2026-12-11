@@ -3,12 +3,14 @@
 # infra/set-gpu HOST PORT writes, after which /root/run_job.sh exists on the box).
 #   bash scripts/box.sh setup [SESSION]        clone the repo to /workspace/curve-or-line (if absent; this branch as a
 #                                              git bundle when origin is not a URL or the box cannot clone it), write
-#                                              its .env (HF_TOKEN and WANDB_API_KEY from ~/.env only, and
-#                                              WANDB_MODE=offline), run infra/setup_box.sh
+#                                              its .env (HF_TOKEN and WANDB_API_KEY from ~/.env only, surrounding
+#                                              quotes stripped, and WANDB_MODE=offline), run infra/setup_box.sh
 #   bash scripts/box.sh sync                   fast-forward the box checkout to this checkout's branch (refuses a
-#                                              dirty box tree; re-ships the bundle for a box cloned from one)
+#                                              dirty box tree; re-ships the bundle for a box cloned from one, ships one
+#                                              when origin lacks this commit; fails unless the box ends at this commit)
 #   bash scripts/box.sh lanes <plan.yaml...> [-- lanes args]   the lanes runner in the foreground of
 #                                              /root/run_job.sh: its log ends "EXIT <code> <time>" when the plan ends
+#                                              (lanes and kernel start refuse unless the box is at this commit)
 #   bash scripts/box.sh run <what> "<cmd>"     a one-off command in BOX_DIR as job col-<what>-<MMDD-HHMM> (e.g.
 #                                              run testmodel "make test-model"), .env loaded
 #   bash scripts/box.sh kernel start NAME [--local-only] [--question TEXT] | exec NAME [FILE|-] [--prediction TEXT]
@@ -105,14 +107,14 @@ SYNC_FILTER='+ /results/***
 + /cache/check_cache_*.json
 - *'
 
-# Rules that keep refusal completions on the box: every directory with LOCAL_ONLY.txt, and the completion files of
-# any run dir whose path names refusal (exp08 writes completions.jsonl, *_samples.jsonl, handlabel.csv without the
-# marker), whether a results/<exp>/<run> dir or an explore runs/explore/<exp>/<run> dir one level deeper. Printed as
-# rsync filter rules, computed on the box at call time.
+# Rules that keep refusal completions on the box: every directory with LOCAL_ONLY.txt, and the completion files in
+# every directory under results/ or runs/ whose path names refusal in any case, at any depth (exp08 writes
+# completions.jsonl, *_samples.jsonl, handlabel.csv without the marker; explore runs sit one level deeper, and a run
+# may nest its files further down). Printed as rsync filter rules, computed on the box at call time.
 local_only_rules() {
   on_box "cd $(q "$BOX_DIR") && {
     find results runs log cache -name LOCAL_ONLY.txt -printf 'dir %h\n' 2>/dev/null || true
-    find results runs -mindepth 2 -maxdepth 3 -type d -path '*refusal*' -printf 'refusal %p\n' 2>/dev/null || true
+    find results runs -type d -ipath '*refusal*' -printf 'refusal %p\n' 2>/dev/null || true
   }" | while read -r kind path; do
     [[ "$path" =~ ^(results|runs|log|cache)/[A-Za-z0-9._/+=-]+$ && "$path" != *..* ]] \
       || die "unexpected path from the box: $(q "$path")"
@@ -147,9 +149,10 @@ cmd_setup() {
     fi
   fi
   # The box .env gets the two secrets it needs and nothing else from ~/.env; values go over stdin, never echoed.
-  # Other lines already there (HF_HOME etc., written by setup_box.sh) are kept.
+  # Other lines already there (HF_HOME etc., written by setup_box.sh) are kept. Surrounding quotes come off each
+  # value (KEY="v" or KEY='v' -> KEY=v): the box Makefile's `include .env` would keep them as part of the value.
   local secrets
-  secrets=$(grep -E "$SECRETS_RE" "$HOME/.env" || true)
+  secrets=$(grep -E "$SECRETS_RE" "$HOME/.env" | sed -E "s/^([A-Z_]+)=([\"'])(.*)\2[[:space:]]*$/\1=\3/" || true)
   for key in HF_TOKEN WANDB_API_KEY; do
     grep -qE "^$key=." <<<"$secrets" || echo "!! $key is missing or empty in ~/.env" >&2
   done
@@ -162,18 +165,38 @@ cmd_setup() {
 }
 
 cmd_sync() {
-  local b box_origin
+  local b box_origin here src=origin
   b=$(branch)
+  here=$(git -C "$REPO" rev-parse HEAD)
   on_box test -d "$(q "$BOX_DIR/.git")" || die "no checkout at $BOX:$BOX_DIR: bash scripts/box.sh setup first"
   [ -z "$(on_box "git -C $(q "$BOX_DIR") status --porcelain")" ] \
     || die "the box tree is dirty (git -C $BOX_DIR status on the box); commit or discard there first"
   warn_dirty_vps
   box_origin=$(on_box "git -C $(q "$BOX_DIR") remote get-url origin")
-  [ "$box_origin" != "$BOX_BUNDLE" ] || ship_bundle  # a box cloned from a bundle: the bundle is its origin
-  # fetch first, so a branch the box has not seen yet can be checked out
-  on_box "cd $(q "$BOX_DIR") && git fetch -q origin $(q "$b") && git checkout -q $(q "$b") \
+  if [ "$box_origin" = "$BOX_BUNDLE" ]; then
+    ship_bundle  # a box cloned from a bundle: the bundle is its origin
+  elif ! on_box "cd $(q "$BOX_DIR") && GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' \
+      timeout $(q "${CLONE_TIMEOUT:-120}") git fetch -q origin $(q "$b") && git cat-file -e $(q "$here^{commit}")" \
+      2>/dev/null; then
+    # origin (GitHub) lacks this checkout's commit (not pushed yet) or its branch: ship them as a bundle instead
+    echo "!! origin cannot give the box ${here:0:10} on $b (not pushed yet?): shipping the branch as a bundle" >&2
+    ship_bundle
+    src="$BOX_BUNDLE"
+  fi
+  # fetch first, so a branch the box has not seen yet can be checked out (a bundle fetch sets no origin/<branch>)
+  on_box "cd $(q "$BOX_DIR") && git fetch -q $(q "$src") $(q "$b") && { git rev-parse -q --verify \
+    $(q "refs/heads/$b") >/dev/null && git checkout -q $(q "$b") || git checkout -q -b $(q "$b") FETCH_HEAD; } \
     && git merge -q --ff-only FETCH_HEAD"
+  same_commit " after sync: the box has commits this checkout lacks (git -C $BOX_DIR log on the box), or origin could" \
+    "not give it this commit (push first: git push)"
   say "$BOX:$BOX_DIR at $(on_box "git -C $(q "$BOX_DIR") log --oneline -1")"
+}
+
+same_commit() {  # same_commit [hint...]: die unless the box checkout is at this checkout's HEAD (jobs record it)
+  local here there hint="${*:-: bash scripts/box.sh sync}"
+  here=$(git -C "$REPO" rev-parse HEAD)
+  there=$(on_box "git -C $(q "$BOX_DIR") rev-parse HEAD") || die "no checkout at $BOX:$BOX_DIR: setup first"
+  [ "$here" = "$there" ] || die "the box is at ${there:0:10}, this checkout at ${here:0:10}$hint"
 }
 
 cmd_lanes() {
@@ -184,10 +207,7 @@ cmd_lanes() {
   [ ${#plans[@]} -gt 0 ] || usage
   for p in "${plans[@]}"; do [ -f "$REPO/$p" ] || die "no plan $p in $REPO"; done
   need_bootstrap
-  local here there
-  here=$(git -C "$REPO" rev-parse HEAD)
-  there=$(on_box "git -C $(q "$BOX_DIR") rev-parse HEAD") || die "no checkout at $BOX:$BOX_DIR: setup first"
-  [ "$here" = "$there" ] || die "the box is at ${there:0:10}, this checkout at ${here:0:10}: bash scripts/box.sh sync"
+  same_commit
   warn_live_kernels
   local cmd="$BOX_ENV exec uv run python -m curveline.lanes"
   for p in "${plans[@]}" ${args[@]+"${args[@]}"}; do cmd+=" $(q "$p")"; done
@@ -228,6 +248,7 @@ cmd_kernel() {
       [ $# -ge 1 ] || usage
       shift
       local session="col-kernel-$name" log="runs/explore/.kernels/$name.log" t0 out
+      same_commit  # the kernel's manifest and notebook record the box's commit: it must be this checkout's
       on_box "tmux has-session -t $(q "=$session")" 2>/dev/null && die "$session already runs on $BOX"
       on_box "cd $(q "$BOX_DIR") && mkdir -p runs/explore/.kernels && tmux new-session -d -s $(q "$session") \
         $(q "$(kernel_py start "$name" --foreground "$@") >> $(q "$log") 2>&1")"
@@ -376,6 +397,12 @@ tmux ls -F "#{session_name}" 2>/dev/null | while read -r t; do
   elif [ "${t#col-}" != "$t" ]; then echo "job $t"; fi
 done
 [ -f log/lanes.lock ] && alive "$(pid_of log/lanes.lock)" && echo "job lanes-runner(log/lanes.lock)"
+# Every job process group the lock names (lanes.check_lock): a runner killed by SIGKILL leaves its jobs running.
+group_alive() { [ "$1" -gt 1 ] && { e=$(kill -0 -- "-$1" 2>&1) || case "$e" in *ermitted*) ;; *) false ;; esac; }; }
+[ -f log/lanes.lock ] && tr "\n" " " < log/lanes.lock | sed -n "s/.*\"jobs\": *{\([^}]*\)}.*/\1/p" \
+  | { grep -oE "\"[^\"]+\": *[0-9]+" || true; } | sed "s/\"\([^\"]*\)\": *\([0-9]*\)/\1 \2/" | while read -r j g; do
+  group_alive "$g" && echo "job lanes-job:$j(pgid-$g)"
+done
 true
 '
 
@@ -427,7 +454,8 @@ cmd_predestroy() {
   else notok "explore kernel(s) live: $kernels(bash scripts/box.sh kernel stop NAME)"; fi
   jobs=$(awk '$1 == "job" { print $2 }' <<<"$inv" | sort -u | tr '\n' ' ')
   if [ -z "$jobs" ]; then echo "OK      no job running"
-  else notok "job(s) running: $jobs(bash scripts/box.sh status <job>)"; fi
+  else notok "job(s) running: $jobs(bash scripts/box.sh status <job>; lanes-job: a process group log/lanes.lock names)"
+  fi
   if [ "$bad" = 1 ]; then
     echo "!! NOT OK: do not destroy the box yet" >&2
     return 1

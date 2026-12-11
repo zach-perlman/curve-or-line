@@ -163,6 +163,24 @@ def test_cli_exit_codes_local_only_and_list(repo: Path):
         explore.check_name("../x")
 
 
+def test_a_kernel_named_refusal_in_any_case_is_local_only(repo: Path, monkeypatch: pytest.MonkeyPatch):
+    """The marker is written before the kernel launches (here: no kernel at all), for "refusal" in any case."""
+
+    class NoKernel(Exception):
+        pass
+
+    def no_launch(*args: object, **kw: object) -> None:
+        raise NoKernel
+
+    monkeypatch.setattr(explore, "launch", no_launch)
+    for name in ("Refusal_look", "probe_REFUSAL", "plain_look"):
+        with pytest.raises(NoKernel):
+            explore.start(repo, name)
+    marked = {d.name.split("_", 1)[1]: (d / "LOCAL_ONLY.txt").exists() for d in (repo / "runs" / "explore").iterdir()
+              if not d.name.endswith(".numbers") and d.name != ".kernels"}  # fmt: skip
+    assert marked == {"Refusal_look": True, "probe_REFUSAL": True, "plain_look": False}
+
+
 def test_card_fields_and_output_normalisation():
     assert explore.missing_fields(CARD) == []
     assert explore.missing_fields("**Question:** a\n- prediction: b") == [

@@ -99,6 +99,21 @@ def test_setup_ships_a_bundle_and_only_two_secrets(world):
         "WANDB_MODE=offline"]  # fmt: skip
 
 
+def test_setup_strips_quotes_from_the_secrets(world):
+    """KEY="v" and KEY='v' in ~/.env reach the box .env as KEY=v (the Makefile's `include .env` keeps quotes as part
+    of the value); an empty quoted value counts as missing; no value is ever printed (box() checks the output)."""
+    home_env = world["tmp"] / "home" / ".env"
+    put(home_env, 'HF_TOKEN="hf_secret_value"\nWANDB_API_KEY=\'wandb_secret_value\'  \nOTHER="x"\n')
+    r = box(world, "setup")
+    assert "missing" not in r.stderr
+    assert sorted((world["box"] / ".env").read_text().split()) == [
+        "HF_TOKEN=hf_secret_value", "WANDB_API_KEY=wandb_secret_value", "WANDB_MODE=offline"]  # fmt: skip
+    put(home_env, 'HF_TOKEN=""\nWANDB_API_KEY="wandb_secret=value"\n')
+    r = box(world, "setup")
+    assert "HF_TOKEN is missing or empty" in r.stderr and "WANDB_API_KEY is missing" not in r.stderr
+    assert "WANDB_API_KEY=wandb_secret=value" in (world["box"] / ".env").read_text().split()
+
+
 def test_sync_fast_forwards_and_refuses_a_dirty_box(world):
     box(world, "setup")
     put(world["vps"] / "configs" / "plans" / "known_curves.yaml", "jobs: []\n")
@@ -142,6 +157,8 @@ def test_pull_never_copies_local_only_dirs_or_refusal_completions_and_restore_pu
         "runs/explore/exp10_harvest/20261206-030000_e2_harvest/acts_meta.json",
         "log/lanes-day1-20261206-010000.log",
         "cache/check_cache_qwen3.6-27b.json",
+        "runs/explore/exp08_refusal_gate/20261206-060000_e5_refusal/sub/rates.json",  # not a completion file
+        "runs/explore/20261206-070000_Refusal_look/manifest.json",
     ]
     local = [
         "results/exp02_examples/20261206-040000_examples_qwen36/examples.html",  # LOCAL_ONLY.txt beside it
@@ -152,6 +169,10 @@ def test_pull_never_copies_local_only_dirs_or_refusal_completions_and_restore_pu
         "results/exp08_refusal_gate/20261206-020000_measure_qwen36/handlabel.csv",
         "results/exp12_steer/20261206-050000_refusal_qwen36_pick/steer_samples.jsonl",
         "runs/explore/exp08_refusal_gate/20261206-060000_e5_refusal/completions.jsonl",  # explore runs sit one level deeper
+        "runs/explore/exp08_refusal_gate/20261206-060000_e5_refusal/sub/completions.jsonl",  # nested, any depth
+        "results/exp08_refusal_gate/20261206-020000_x/sub/deeper/main_samples.jsonl",
+        "results/Exp08_Refusal_Gate/20261206-020000_y/completions.jsonl",  # any case
+        "runs/explore/20261206-070000_Refusal_look/completions.jsonl",  # a kernel named Refusal_look, no marker
     ]
     other = ["log/lanes.lock", "cache/smoke/exp00/x.json", ".env", "data/raw/xstest_prompts.csv"]
     for rel in keep + local + other:
@@ -197,6 +218,55 @@ def test_setup_falls_back_to_a_bundle_when_the_box_cannot_clone_origin_and_sync_
     box(world, "sync")
     head = subprocess.run([*box_git, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, check=True)
     assert head.stdout.strip() == "feature" and (world["box"] / "configs" / "plans" / "known_curves.yaml").exists()
+
+
+def _head(repo: Path) -> str:
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True,
+                          check=True).stdout.strip()  # fmt: skip
+
+
+def test_sync_ships_a_bundle_when_origin_lacks_the_commit(world):
+    """A box cloned from a network origin (GitHub) that lacks this checkout's commit (committed, not pushed) or its
+    branch: sync ships them as a bundle and ends at this checkout's commit, instead of leaving the box behind."""
+    env, vps, b = world["env"], world["vps"], world["box"]
+    bare = world["tmp"] / "origin.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(vps), str(bare)], check=True, env=env)
+    subprocess.run(["git", "clone", "-q", str(bare), str(b)], check=True, env=env)  # as setup's network clone
+    put(vps / "jobs" / "x.yaml", "id: x\n")
+    commit(world, "confirm spec")  # committed on the VPS, not pushed
+    r = box(world, "sync")
+    assert "not pushed yet" in r.stderr and "bundle" in r.stderr and _head(b) == _head(vps)
+    box(world, "lanes", "configs/plans/day1.yaml")  # the box is at this commit: lanes starts
+    subprocess.run(["git", "-C", str(vps), "checkout", "-qb", "feature"], check=True, env=env)  # never pushed
+    put(vps / "jobs" / "y.yaml", "id: y\n")
+    commit(world, "feature spec")
+    box(world, "sync")
+    head = subprocess.run(["git", "-C", str(b), "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True)
+    assert head.stdout.strip() == "feature" and _head(b) == _head(vps)
+    put(vps / "jobs" / "z.yaml", "id: z\n")
+    commit(world, "pushed spec")
+    subprocess.run(["git", "-C", str(vps), "push", "-q", str(bare), "feature"], check=True, env=env)
+    r = box(world, "sync")  # origin has it now: no bundle
+    assert "bundle" not in r.stderr and _head(b) == _head(vps)
+
+
+def test_sync_fails_unless_the_box_ends_at_this_commit(world):
+    """A box branch ahead of this checkout (a commit made on the box): the fast-forward is a no-op and sync fails,
+    saying so, rather than leave the box at a commit the VPS does not have."""
+    box(world, "setup")
+    put(world["box"] / "boxonly.txt")
+    subprocess.run(["git", "-C", str(world["box"]), "add", "."], check=True, env=world["env"])
+    subprocess.run(["git", "-C", str(world["box"]), "commit", "-qm", "on the box"], check=True, env=world["env"])
+    r = box(world, "sync", ok=False)
+    assert "after sync" in r.stderr and "git push" in r.stderr and _head(world["box"]) != _head(world["vps"])
+
+
+def test_kernel_start_refuses_unless_the_box_is_at_this_commit(world):
+    box(world, "setup")
+    put(world["vps"] / "x.txt")
+    commit(world, "x")  # not synced
+    r = box(world, "kernel", "start", "k1", ok=False)
+    assert "box.sh sync" in r.stderr and not (world["box"] / "runs" / "explore").exists()
 
 
 def test_run_starts_a_one_off_job_with_the_box_env(world):
@@ -334,6 +404,29 @@ def test_predestroy_says_what_destroying_the_box_would_lose(world):
     assert "NOT OK  job(s) running: col-lanes-day1-1210-0100 (" in out  # finished jobs and other sessions: not listed
 
 
+@pytest.mark.parametrize("one_line", [False, True])
+def test_predestroy_sees_lane_jobs_left_running_by_a_dead_runner(world, one_line):
+    """A runner killed by SIGKILL leaves its jobs' process groups running; the lock still names them (lanes writes it
+    with indent 2), and predestroy checks each group, as lanes.check_lock does, not only the runner's pid."""
+    import json
+
+    b = world["box"]
+    (b / ".git").mkdir(parents=True)
+    job = subprocess.Popen(["sleep", "120"], start_new_session=True)  # its own process group, as lanes starts jobs
+    dead = subprocess.Popen(["true"])
+    dead.wait()
+    lock = {"pid": dead.pid, "plan": "day1", "since": "x", "jobs": {"budget_gate_qwen36": job.pid, "gone": dead.pid}}
+    put(b / "log" / "lanes.lock", json.dumps(lock, indent=None if one_line else 2))
+    try:
+        out = box(world, "predestroy", ok=False).stdout
+        assert f"NOT OK  job(s) running: lanes-job:budget_gate_qwen36(pgid-{job.pid}) (" in out
+        assert "gone" not in out and "lanes-runner" not in out
+    finally:
+        job.kill()
+        job.wait()
+    assert "OK      no job running" in box(world, "predestroy").stdout
+
+
 def test_pins_copies_the_box_revisions_and_shows_the_diff(world):
     box(world, "setup", "session1")
     put(world["box"] / "configs" / "revisions.json", '{"qwen36": "abc123"}\n')
@@ -342,3 +435,56 @@ def test_pins_copies_the_box_revisions_and_shows_the_diff(world):
     assert "commit" in r.stdout
     (world["box"] / "configs" / "revisions.json").unlink()
     assert "make pin" in box(world, "pins", ok=False).stderr
+
+
+def _sandbox_bin(tmp: Path, real: tuple[str, ...], stubs: dict[str, str]) -> Path:
+    """A PATH of its own: links to the real tools named, and stub scripts (name -> body)."""
+    bin_ = tmp / "sbin"
+    bin_.mkdir()
+    for name in real:
+        path = shutil.which(name)
+        assert path, name
+        (bin_ / name).symlink_to(path)
+    for name, body in stubs.items():
+        put(bin_ / name, f"#!/bin/bash\n{body}\n").chmod(0o755)
+    return bin_
+
+
+def test_setup_box_installs_make_and_build_essential_only_when_missing(tmp_path):
+    """setup_box.sh installs make and build-essential (gcc, g++) with apt-get when the image lacks them, and runs no
+    apt-get once they are there; nvidia-smi fails here, so the script stops right after the installs."""
+    log = tmp_path / "apt.log"
+    stubs = {"apt-get": f'echo "$*" >> {log}', "sudo": 'exec "$@"', "nvidia-smi": "exit 1",
+             **{t: "exit 0" for t in ("tmux", "git", "curl")}}  # fmt: skip
+    bin_ = _sandbox_bin(tmp_path, ("id", "env", "mkdir", "df", "awk"), stubs)
+    env = {"PATH": str(bin_), "HOME": str(tmp_path), "PERSIST": str(tmp_path), "HF_HOME": str(tmp_path / "hf"),
+           "UV_CACHE_DIR": str(tmp_path / "uv")}  # fmt: skip
+    script = str(ROOT / "infra" / "setup_box.sh")
+    r = subprocess.run(["/bin/bash", script], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert r.returncode == 1 and "nvidia-smi failed" in r.stderr, r.stderr
+    assert log.read_text().splitlines() == ["update -qq", "install -y -qq make build-essential"]
+    for t in ("make", "gcc", "g++"):
+        put(bin_ / t, "#!/bin/bash\nexit 0\n").chmod(0o755)
+    log.unlink()
+    r = subprocess.run(["/bin/bash", script], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert r.returncode == 1 and "nvidia-smi failed" in r.stderr and not log.exists()  # idempotent: nothing to do
+
+
+def test_gpu_bootstrap_checks_cuda_with_nvidia_smi_not_the_system_python(tmp_path):
+    """gpu_bootstrap.sh (here with /root and /workspace moved into tmp) never runs the system python: a plain CUDA
+    image without torch passes on nvidia-smi alone, and a box whose nvidia-smi fails stops with a message."""
+    text = (ROOT / "infra" / "gpu_bootstrap.sh").read_text()
+    root, ws = tmp_path / "root", tmp_path / "workspace"
+    root.mkdir()
+    put(root / ".env", "HF_TOKEN=x\n")
+    script = put(tmp_path / "gpu_bootstrap.sh", text.replace("/root", str(root)).replace("/workspace", str(ws)))
+    used = tmp_path / "python_used"
+    stubs = {"python3": f"touch {used}; exit 1", "pip": f"touch {used}; exit 1", "tmux": "exit 0", "rsync": "exit 0",
+             "nvidia-smi": "echo 'NVIDIA H200, 143771 MiB, 580.95'"}  # fmt: skip
+    bin_ = _sandbox_bin(tmp_path, ("chmod", "touch", "mkdir", "cat", "sed"), stubs)
+    r = subprocess.run(["/bin/bash", str(script)], env={"PATH": str(bin_)}, capture_output=True, text=True)
+    assert r.returncode == 0 and "ready: NVIDIA H200, 143771 MiB" in r.stdout, r.stderr
+    assert not used.exists() and (root / "run_job.sh").exists() and (ws / "hf_cache").is_dir()
+    put(bin_ / "nvidia-smi", "#!/bin/bash\nexit 9\n")
+    r = subprocess.run(["/bin/bash", str(script)], env={"PATH": str(bin_)}, capture_output=True, text=True)
+    assert r.returncode == 1 and "nvidia-smi failed" in r.stderr and not used.exists()

@@ -16,7 +16,8 @@ Files (runs/explore/ never makes the tree dirty, run.UNTRACKED_OUTPUTS):
         notebook.ipynb          a header cell, then every prediction, code cell (outputs, execution count,
                                 metadata.curveline: executed, seconds, status) and card, in order
         fig_<n>.png             each image/png output; card_<n>.md each checkpoint card
-        LOCAL_ONLY.txt          --local-only (run.mark_local_only; also any NAME containing "refusal"): pull skips it
+        LOCAL_ONLY.txt          --local-only (run.mark_local_only; also any NAME containing "refusal" in any
+                                case): pull skips it
     <stamp>_NAME.numbers/       a local-only kernel's pullable numbers (run.numbers_dir): a copy of
                                 manifest.json, and whatever cells save with save_numbers(RUN_DIR, name, rows)
         notebook.rerun.ipynb, rerun.json, rerun/    the last rerun (rerun/ is the fresh kernel's RUN_DIR)
@@ -384,7 +385,7 @@ def start(root: Path, name: str, *, local_only: bool = False, question: str = ""
         stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         run_dir = root / "runs" / "explore" / f"{stamp}_{name}"
         run_dir.mkdir(parents=True, exist_ok=False)
-        local_only = run.mark_local_only(run_dir, "refusal" if "refusal" in name else "", force=local_only)
+        local_only = run.mark_local_only(run_dir, "refusal" if "refusal" in name.lower() else "", force=local_only)
         m = manifest(root, name, run_dir, question=question, local_only=local_only)
         io.write_json(run_dir / "manifest.json", m)
         if local_only:  # the run dir stays on the box: its numbers dir (pulled) starts with the manifest
