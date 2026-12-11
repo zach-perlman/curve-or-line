@@ -662,7 +662,9 @@ class Lanes:
         if j.lane == "cpu":
             env["CUDA_VISIBLE_DEVICES"] = ""
             env.update(dict.fromkeys(THREAD_VARS, str(self.plan.cpu_threads)))
-        elif j.spec.gpu_gb is not None:
+            return env
+        env = gpu.alloc_env(env)  # expandable segments (gpu.py); the cap below still applies
+        if j.spec.gpu_gb is not None:
             env[gpu.ENV_ENFORCE] = "1"
             env[gpu.ENV_GPU_GB] = str(j.spec.gpu_gb)  # run.py sets it too; a cache check reads it for its batches
         return env

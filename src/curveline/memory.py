@@ -1,0 +1,160 @@
+"""Batch sizes from the memory budget: bytes per row of a plain forward, a generation and its KV cache, from the
+model config; the budget a batch may use; halve-on-out-of-memory chunking. cache.py sizes its members from the
+measured prefix cache instead (cache.run), with the same transient terms.
+
+Conventions
+- Bytes are per batch row, estimates on the high side: a batch that fits the estimate should fit the card; one that
+  does not fit anyway halves and retries (chunks). The day-1 memory probe (day1_checks.memory_probe) measures the real
+  peaks against these numbers on the box.
+- Attention transients: with an attention mask (every left-padded batch) and more than one query position,
+  transformers repeats each layer's keys and values to every query head (sdpa_attention.repeat_kv; a single query
+  position packs the heads instead). Layers whose head_dim exceeds SDPA_FLASH_MAX (Gemma 4's global layers: 512) may
+  fall back to the math kernel, which materialises heads x queries x keys scores (MATH_ATTN_BYTES per score: the bf16
+  scores, the masked copy and the softmax), one layer at a time.
+- Activations: ACT_PER_HIDDEN bytes per token per hidden unit for one block's MLP and residual transients (the gated
+  MLP's up / gate / product at ~3.4x hidden in bf16, the residual and norms), as cache.py has always counted them.
+- Gated-DeltaNet recurrent states are counted in fp32 (they are accumulated in fp32), conv states in the model dtype.
+- The budget (budget()): mem_bytes if given; on the GPU 85% of the job's room under its declared gpu_gb (gpu.room_gb),
+  else of the card's free memory plus torch's unused reserve; None on the CPU (no cap: CPU passes keep their bs).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+import torch
+
+__all__ = [
+    "ACT_PER_HIDDEN",
+    "MATH_ATTN_BYTES",
+    "SDPA_FLASH_MAX",
+    "attn_bytes",
+    "budget",
+    "chunks",
+    "forward_row_bytes",
+    "generate_row_bytes",
+    "kv_bytes",
+    "text_config",
+]
+
+ACT_PER_HIDDEN = 40  # bytes per token per hidden unit: one block's activations at a time
+MATH_ATTN_BYTES = 6  # bytes per attention score on the math kernel: bf16 scores, masked copy, softmax
+SDPA_FLASH_MAX = 256  # transformers sends GQA to SDPA's fused kernels only up to this head_dim (use_gqa_in_sdpa)
+FORWARD_LOGIT_BYTES = 10  # per logit kept by hooks.forward on the GPU: bf16 output, fp32 copy, gathered copy
+SAMPLE_LOGIT_BYTES = 16  # per vocab entry and row in generate: fp32 logits, processed scores, softmax probabilities
+BUDGET_SHARE = 0.85  # of the room a batch may plan for; the rest absorbs allocator fragmentation and small tensors
+
+
+def text_config(cfg: Any) -> Any:
+    """The decoder's config (a multimodal config's text_config)."""
+    return cfg.get_text_config() if hasattr(cfg, "get_text_config") else cfg
+
+
+def _layers(t: Any) -> list[tuple[str, int, int]]:
+    """(kind, key/value heads, head_dim) per layer. Configs with per-layer values (Gemma 4: global layers have their
+    own head_dim and key/value heads; transformers refuses the global attribute there) are read layer by layer."""
+    kinds = list(getattr(t, "layer_types", None) or ["full_attention"] * int(t.num_hidden_layers))
+    per = getattr(t, "per_layer_config", None)
+    out = []
+    for i, kind in enumerate(kinds):
+        c = per[i] if per is not None else t
+        kv = int(getattr(c, "num_key_value_heads", None) or t.num_attention_heads)
+        hd = int(getattr(c, "head_dim", None) or t.hidden_size // t.num_attention_heads)
+        if per is None and kind != "sliding_attention":  # flat configs that name the global layers' shape apart
+            kv = int(getattr(t, "num_global_key_value_heads", None) or kv)
+            hd = int(getattr(t, "global_head_dim", None) or hd)
+        out.append((kind, kv, hd))
+    return out
+
+
+def kv_bytes(cfg: Any, tokens: int, dtype_bytes: int = 2) -> float:
+    """Bytes of one row's cache after `tokens` tokens: keys and values of every attention layer (sliding layers keep
+    at most sliding_window tokens), gated-DeltaNet recurrent (fp32) and conv states. A KV-shared tail (Gemma 4's
+    num_kv_shared_layers) stores nothing, and then every sliding layer is counted at full length (the layers it
+    shares from keep it)."""
+    t = text_config(cfg)
+    layers = _layers(t)
+    shared = int(getattr(t, "num_kv_shared_layers", None) or 0)
+    window = (getattr(t, "sliding_window", None) or tokens) if not shared else tokens
+    total = 0.0
+    for kind, kv, hd in layers[: len(layers) - shared]:
+        if kind == "linear_attention":
+            nv, dk, dv = t.linear_num_value_heads, t.linear_key_head_dim, t.linear_value_head_dim
+            conv = 2 * t.linear_num_key_heads * dk + nv * dv
+            total += nv * dk * dv * 4 + conv * t.linear_conv_kernel_dim * dtype_bytes
+        else:
+            total += 2 * kv * hd * dtype_bytes * (min(tokens, window) if kind == "sliding_attention" else tokens)
+    return total
+
+
+def attn_bytes(cfg: Any, queries: int, keys: int, dtype_bytes: int = 2) -> float:
+    """The largest one-layer attention transient of one row: keys and values repeated to every query head (more than
+    one query position) plus the math kernel's scores (head_dim > SDPA_FLASH_MAX), on the worst attention layer.
+    Sliding layers are counted over every key (the math kernel masks a full score matrix)."""
+    t = text_config(cfg)
+    heads = int(t.num_attention_heads)
+    worst = 0.0
+    for kind, kv, hd in set(_layers(t)):
+        if kind == "linear_attention":
+            continue
+        rep = 2 * heads * hd * keys * dtype_bytes if queries > 1 and heads > kv else 0.0
+        math = heads * queries * keys * MATH_ATTN_BYTES if hd > SDPA_FLASH_MAX else 0.0
+        worst = max(worst, rep + math)
+    return worst
+
+
+def forward_row_bytes(cfg: Any, tokens: int, n_logits: int = 1) -> float:
+    """Peak bytes of one row in a whole-prompt forward without a cache (hooks.forward): one block's activations, the
+    worst layer's attention transient and the kept logits."""
+    t = text_config(cfg)
+    act = tokens * ACT_PER_HIDDEN * int(t.hidden_size)
+    return act + attn_bytes(cfg, tokens, tokens) + n_logits * int(t.vocab_size) * FORWARD_LOGIT_BYTES
+
+
+def generate_row_bytes(cfg: Any, prompt: int, new: int) -> float:
+    """Peak bytes of one row in generate: its cache at prompt + new tokens, its prefill's transients (as if each row
+    prefilled alone: the prefix-shared path prefills fewer rows, so this is high) and the sampling copies of its
+    logits."""
+    t = text_config(cfg)
+    return kv_bytes(cfg, prompt + new) + forward_row_bytes(cfg, prompt) + int(t.vocab_size) * SAMPLE_LOGIT_BYTES
+
+
+def budget(device: torch.device, mem_bytes: int | None = None) -> int | None:
+    """Bytes the next batch may plan for (module docstring); None on the CPU."""
+    if mem_bytes is not None:
+        return int(mem_bytes)
+    if device.type != "cuda":
+        return None
+    from curveline import gpu
+
+    room = gpu.room_gb()
+    if room is not None:
+        return int(BUDGET_SHARE * room * 2**30)
+    idle = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+    return int(BUDGET_SHARE * (torch.cuda.mem_get_info(device)[0] + idle))
+
+
+def fit(row_bytes: float, limit: int | None, bs: int) -> int:
+    """The batch size: bs, lowered to what `limit` bytes hold at row_bytes per row (at least 1)."""
+    if limit is None:
+        return max(1, bs)
+    return max(1, min(bs, int(limit // max(row_bytes, 1.0))))
+
+
+def chunks(n: int, size: Callable[[int], int], run: Callable[[int, int], None]) -> None:
+    """run(start, stop) over 0..n in chunks of size(start) rows; a CUDA out-of-memory error halves the size and
+    retries the same rows, and later chunks stay at most that size. One row that does not fit re-raises. run must
+    leave nothing behind when it raises (write its outputs only at the end)."""
+    start, cap = 0, n
+    while start < n:
+        m = max(1, min(size(start), cap, n - start))
+        try:
+            run(start, start + m)
+        except torch.cuda.OutOfMemoryError:
+            if m == 1:
+                raise
+            cap = m // 2
+            torch.cuda.empty_cache()
+            continue
+        start += m

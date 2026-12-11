@@ -9,6 +9,12 @@ How a declared budget is used (src/curveline/lanes.py starts jobs side by side):
   gpu_memory_utilization is gpu_gb / the card's total, so a vLLM job takes exactly what it declared.
 - Under the lanes runner (ENV_ENFORCE=1) run.py also caps the job's torch allocator at gpu_gb - CONTEXT_GB, so a job
   that outgrows its declaration fails with its own out-of-memory error instead of pushing a neighbour out.
+- Every torch job runs with PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True (alloc_env: run.py, the lanes runner's
+  GPU jobs, explore kernels; a value already set is kept): batches of changing shapes (lengths, halved retries) then
+  grow segments in place instead of fragmenting the cache into blocks no later batch fits. The per-process cap above
+  is the allocator's own limit, which applies to expandable segments too (the day-1 memory probe checks that it still
+  raises at the cap). vLLM gets the variable removed (vllm_env): it manages its own pool, and its sleep-mode allocator
+  refuses expandable segments.
 """
 
 from __future__ import annotations
@@ -23,6 +29,8 @@ CONTEXT_GB = 1.0  # CUDA context and other memory a torch process holds outside 
 ENV_GPU_GB = "CURVELINE_GPU_GB"  # the running job's declared budget (set by run.py)
 ENV_ENFORCE = "CURVELINE_ENFORCE_GPU_GB"  # "1": cap the job's torch allocator at its budget (set by lanes.py)
 VLLM_DEFAULT = 0.85  # vLLM's share of the card when the job declares no budget (it then runs alone)
+ALLOC_CONF = "PYTORCH_CUDA_ALLOC_CONF"
+EXPANDABLE = "expandable_segments:True"
 
 
 @dataclass(frozen=True)
@@ -95,3 +103,14 @@ def cap_torch_memory(gpu_gb: float, total_gb: float | None = None) -> float | No
     fraction = min(1.0, max(0.01, (gpu_gb - CONTEXT_GB) / total_gb))
     lazy(lambda: torch.cuda.set_per_process_memory_fraction(fraction, 0))
     return fraction
+
+
+def alloc_env(env: dict[str, str]) -> dict[str, str]:
+    """env with PYTORCH_CUDA_ALLOC_CONF set to expandable segments unless it holds a value already (module docstring).
+    Read when CUDA first initialises, so set it before that (a child's environment, or os.environ early)."""
+    return env if env.get(ALLOC_CONF) else {**env, ALLOC_CONF: EXPANDABLE}
+
+
+def vllm_env(env: dict[str, str]) -> dict[str, str]:
+    """env for a vLLM process: without PYTORCH_CUDA_ALLOC_CONF (module docstring)."""
+    return {k: v for k, v in env.items() if k != ALLOC_CONF}

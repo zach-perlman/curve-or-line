@@ -22,11 +22,15 @@ Conventions
   cache with each row repeated. Sliding-window layers (Gemma 2 / 4) and Gemma 4's KV-shared tail need nothing more.
 - Prefill: jobs whose prefix has >= solo_tokens tokens run one at a time (no padding, so the expanded batch has no
   padding either); shorter ones in left-padded groups of prefill_bs, by length.
-- Batch size: members per forward from the measured bytes of the prefix cache per row (x1.5: the expanded copy plus
-  one layer's transients at a time), the suffix's own keys / values and activations, and each
-  member's logits, within mem_bytes (default: 85% of gpu.room_gb(), the job's room under its declared gpu_gb, which
-  the lanes runner enforces; a job without one: of the card's free memory; 1 GiB on CPU) and max_batch. A group
-  always gets at least one condition; a CUDA out-of-memory error halves the conditions per forward and retries.
+- Batch size: members per forward within mem_bytes (default memory.budget: 85% of gpu.room_gb(), the job's room
+  under its declared gpu_gb, which the lanes runner enforces; a job without one: of the card's free memory; 1 GiB on
+  CPU) and max_batch, after the prefix cache itself (kept while its copies run). Per member (member_bytes): its copy
+  of the prefix cache (measured), one layer's transient at a time (the largest layer's new keys / values or recurrent
+  state, plus memory.attn_bytes: keys and values repeated to every query head for a suffix of > 1 token, the math
+  kernel's scores where head_dim > 256), the suffix's own keys / values and activations, and its logits at
+  KL_LOGIT_BYTES per entry. The old flat x1.5 on the cache overcounted: only one layer is transient at a time, so the
+  cache term is ~1.02-1.2x the copy (Qwen3.6-27B, Gemma-4-31B-it). A group always gets at least one condition; a
+  CUDA out-of-memory error halves the conditions per forward and retries.
 - A job whose suffix is its whole sequence (an edit at the first token) has no prefix to share: it runs from an empty
   cache, one condition per forward.
 - Numerics: prefix and suffix run through different kernels (chunked vs recurrent DeltaNet, prefill vs decode
@@ -49,9 +53,13 @@ import numpy as np
 import torch
 from torch import Tensor, nn
 
-from curveline import hooks
+from curveline import hooks, memory
 
-__all__ = ["Chunk", "Cond", "Job", "cache_bytes", "expand", "prefill", "run", "step"]
+__all__ = ["Chunk", "Cond", "Job", "cache_bytes", "expand", "member_bytes", "prefill", "run", "select", "step"]
+
+# bytes per logit entry and member: the step's fp32 logits (4), measure_many's softmax (4) and Chunk.kl's fp64
+# log-softmax, exp, difference and product alive together (4 x 8); the bf16 output is freed when step returns
+KL_LOGIT_BYTES = 40
 
 
 @dataclass(frozen=True)
@@ -110,15 +118,15 @@ def cache_bytes(cache: Any) -> int:
     return sum(t.numel() * t.element_size() for layer in cache.layers for t in _states(layer))
 
 
-def _dup(name: str, v: Any, reps: int, rows: int) -> Any:
+def _dup(name: str, v: Any, pick: Callable[[Tensor], Tensor], rows: int) -> Any:
     if isinstance(v, Tensor):
         if v.dim() < 2:
             return v.clone()  # counters (cumulative_length_linear is updated in place), empty placeholders
         if name not in _STATES or v.shape[0] != rows:
             raise ValueError(f"cache attribute {name!r} {tuple(v.shape)}: not a known batch-first state; extend expand")
-        return v.repeat_interleave(reps, dim=0)
+        return pick(v)
     if isinstance(v, dict):
-        return {k: _dup(name, x, reps, rows) for k, x in v.items()}
+        return {k: _dup(name, x, pick, rows) for k, x in v.items()}
     if isinstance(v, (list, tuple)):
         if any(isinstance(x, Tensor) for x in v):
             raise ValueError(f"cache attribute {name!r} holds a tensor list (past recording?): not supported")
@@ -126,9 +134,7 @@ def _dup(name: str, v: Any, reps: int, rows: int) -> Any:
     return v  # ints, bools, None, dtypes, devices: immutable
 
 
-def expand(cache: Any, reps: int) -> Any:
-    """An independent copy of `cache` with each batch row repeated `reps` times (row r -> rows r * reps .. r * reps +
-    reps - 1). Every state tensor is new, so in-place updates of the copy never reach `cache`."""
+def _copy(cache: Any, pick: Callable[[Tensor], Tensor]) -> Any:
     rows = _batch(cache)
     new = copy.copy(cache)
     new.layers = []
@@ -137,9 +143,21 @@ def expand(cache: Any, reps: int) -> Any:
             raise ValueError(f"{type(layer).__name__} records past states: not supported")
         lay = copy.copy(layer)
         for name, v in vars(layer).items():
-            setattr(lay, name, _dup(name, v, reps, rows))
+            setattr(lay, name, _dup(name, v, pick, rows))
         new.layers.append(lay)
     return new
+
+
+def expand(cache: Any, reps: int) -> Any:
+    """An independent copy of `cache` with each batch row repeated `reps` times (row r -> rows r * reps .. r * reps +
+    reps - 1). Every state tensor is new, so in-place updates of the copy never reach `cache`."""
+    return _copy(cache, lambda t: t.repeat_interleave(reps, dim=0))
+
+
+def select(cache: Any, rows: Tensor) -> Any:
+    """An independent copy of `cache` whose row j is the cache's row rows[j] (rows may repeat, in any order): expand
+    for rows of different multiplicities (generate's prompt-shared prefill)."""
+    return _copy(cache, lambda t: t.index_select(0, rows.to(t.device)))
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -234,20 +252,23 @@ def _batched(members: list[list[hooks.Edit]]) -> list[hooks.Edit]:
 
 
 def _budget(device: torch.device, mem_bytes: int | None) -> int:
-    """Bytes the next batch may use: mem_bytes, else 85% of the job's room under its declared gpu_gb (gpu.room_gb:
-    the lanes runner caps the allocator there, and a neighbour's declared memory is not free), else of the card's
-    free memory plus torch's unused reserve (a job running alone), else 1 GiB (CPU)."""
-    if mem_bytes is not None:
-        return int(mem_bytes)
-    if device.type != "cuda":
-        return 1 << 30
-    from curveline import gpu
+    """Bytes the next batch may use (memory.budget), 1 GiB on the CPU."""
+    got = memory.budget(device, mem_bytes)
+    return 1 << 30 if got is None else got
 
-    room = gpu.room_gb()
-    if room is not None:
-        return int(0.85 * room * 2**30)
-    idle = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
-    return int(0.85 * (torch.cuda.mem_get_info(device)[0] + idle))
+
+def _largest_layer(cache: Any) -> int:
+    """Bytes of the cache's largest layer (all rows): what one layer's update holds twice for a moment."""
+    return max((sum(t.numel() * t.element_size() for t in _states(layer)) for layer in cache.layers), default=0)
+
+
+def member_bytes(cache_row: float, layer_row: float, attn: float, suffix: int, kv_token: float, hidden: int,
+                 n_logits: int, vocab: int) -> float:  # fmt: skip
+    """Bytes one member of a cached batch needs (module docstring, "Batch size"): its cache copy (cache_row), the
+    largest layer's transient copy (layer_row), the worst attention transient (attn), its suffix's keys / values and
+    activations, its logits."""
+    act = suffix * (kv_token + memory.ACT_PER_HIDDEN * hidden)
+    return cache_row + layer_row + attn + act + n_logits * vocab * KL_LOGIT_BYTES
 
 
 def _kv_per_token(cache: Any, rows: int) -> float:
@@ -319,13 +340,13 @@ def run(
         base = prefill(model, ids[:, :-s], mask[:, :-s]) if ids.shape[1] > s else None
         if base is None:  # no prefix (an edit at the first token): nothing to share, one condition per forward
             k_max = 1
-        else:  # per member: its copy of the prefix cache plus one layer's transients at a time (new recurrent
-            # state, concatenated / GQA-repeated keys and values: x1.5), the suffix's own keys / values and
-            # activations, its logits (bf16, our fp32 copy, the caller's); an OOM halves the batch and retries
-            per_member = (
-                1.5 * cache_bytes(base) / R + s * (_kv_per_token(base, R) + 40 * hidden) + len(cols) * vocab * 10
-            )
-            members = max(2 * R, min(max_batch, int(_budget(device, mem_bytes) // max(per_member, 1))))
+        else:  # per member (member_bytes); the prefix cache itself stays while its copies run; an OOM halves
+            # the batch and retries
+            row = cache_bytes(base) / R
+            per_member = member_bytes(row, _largest_layer(base) / R, memory.attn_bytes(model.config, s, ids.shape[1]),
+                                      s, _kv_per_token(base, R), hidden, len(cols), vocab)  # fmt: skip
+            room = _budget(device, mem_bytes) - R * row
+            members = max(2 * R, min(max_batch, int(room // max(per_member, 1))))
             k_max = max(1, members // R - 1)
         c0 = 0
         while c0 < max(len(conds), 1):
