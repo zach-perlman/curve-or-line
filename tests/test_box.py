@@ -435,3 +435,56 @@ def test_pins_copies_the_box_revisions_and_shows_the_diff(world):
     assert "commit" in r.stdout
     (world["box"] / "configs" / "revisions.json").unlink()
     assert "make pin" in box(world, "pins", ok=False).stderr
+
+
+def _sandbox_bin(tmp: Path, real: tuple[str, ...], stubs: dict[str, str]) -> Path:
+    """A PATH of its own: links to the real tools named, and stub scripts (name -> body)."""
+    bin_ = tmp / "sbin"
+    bin_.mkdir()
+    for name in real:
+        path = shutil.which(name)
+        assert path, name
+        (bin_ / name).symlink_to(path)
+    for name, body in stubs.items():
+        put(bin_ / name, f"#!/bin/bash\n{body}\n").chmod(0o755)
+    return bin_
+
+
+def test_setup_box_installs_make_and_build_essential_only_when_missing(tmp_path):
+    """setup_box.sh installs make and build-essential (gcc, g++) with apt-get when the image lacks them, and runs no
+    apt-get once they are there; nvidia-smi fails here, so the script stops right after the installs."""
+    log = tmp_path / "apt.log"
+    stubs = {"apt-get": f'echo "$*" >> {log}', "sudo": 'exec "$@"', "nvidia-smi": "exit 1",
+             **{t: "exit 0" for t in ("tmux", "git", "curl")}}  # fmt: skip
+    bin_ = _sandbox_bin(tmp_path, ("id", "env", "mkdir", "df", "awk"), stubs)
+    env = {"PATH": str(bin_), "HOME": str(tmp_path), "PERSIST": str(tmp_path), "HF_HOME": str(tmp_path / "hf"),
+           "UV_CACHE_DIR": str(tmp_path / "uv")}  # fmt: skip
+    script = str(ROOT / "infra" / "setup_box.sh")
+    r = subprocess.run(["/bin/bash", script], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert r.returncode == 1 and "nvidia-smi failed" in r.stderr, r.stderr
+    assert log.read_text().splitlines() == ["update -qq", "install -y -qq make build-essential"]
+    for t in ("make", "gcc", "g++"):
+        put(bin_ / t, "#!/bin/bash\nexit 0\n").chmod(0o755)
+    log.unlink()
+    r = subprocess.run(["/bin/bash", script], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert r.returncode == 1 and "nvidia-smi failed" in r.stderr and not log.exists()  # idempotent: nothing to do
+
+
+def test_gpu_bootstrap_checks_cuda_with_nvidia_smi_not_the_system_python(tmp_path):
+    """gpu_bootstrap.sh (here with /root and /workspace moved into tmp) never runs the system python: a plain CUDA
+    image without torch passes on nvidia-smi alone, and a box whose nvidia-smi fails stops with a message."""
+    text = (ROOT / "infra" / "gpu_bootstrap.sh").read_text()
+    root, ws = tmp_path / "root", tmp_path / "workspace"
+    root.mkdir()
+    put(root / ".env", "HF_TOKEN=x\n")
+    script = put(tmp_path / "gpu_bootstrap.sh", text.replace("/root", str(root)).replace("/workspace", str(ws)))
+    used = tmp_path / "python_used"
+    stubs = {"python3": f"touch {used}; exit 1", "pip": f"touch {used}; exit 1", "tmux": "exit 0", "rsync": "exit 0",
+             "nvidia-smi": "echo 'NVIDIA H200, 143771 MiB, 580.95'"}  # fmt: skip
+    bin_ = _sandbox_bin(tmp_path, ("chmod", "touch", "mkdir", "cat", "sed"), stubs)
+    r = subprocess.run(["/bin/bash", str(script)], env={"PATH": str(bin_)}, capture_output=True, text=True)
+    assert r.returncode == 0 and "ready: NVIDIA H200, 143771 MiB" in r.stdout, r.stderr
+    assert not used.exists() and (root / "run_job.sh").exists() and (ws / "hf_cache").is_dir()
+    put(bin_ / "nvidia-smi", "#!/bin/bash\nexit 9\n")
+    r = subprocess.run(["/bin/bash", str(script)], env={"PATH": str(bin_)}, capture_output=True, text=True)
+    assert r.returncode == 1 and "nvidia-smi failed" in r.stderr and not used.exists()
