@@ -132,14 +132,16 @@ def steered_generation(ctx: Ctx, h: Harvest, out: dict[str, Any], budgets: Seque
         f = fits[k]
         return steer.span_fn(f.pca, allc[t], lam) if arm == "oracle" else steer.arm_fn(f, arm, t, lam)
 
-    conds: dict[str, tuple[list[Item], list[Any], int]] = {}  # name -> (items per used row, edits, max steps)
+    conds: dict[str, tuple[list[Item], list[Any], list[int]]] = {}  # name -> (items, edits, max steps) per used row
     extra = int(cfg.get("extra_steps", 3))
-    conds["unsteered"] = ([dec[i] for i in use], [None] * len(use), int(max(rows[i].level for i in use)) + extra)  # type: ignore[misc]
+    # an episode's step cap: the target's level + extra_steps; the unsteered row's own level + extra_steps
+    own = [int(rows[i].level) + extra for i in use]
+    conds["unsteered"] = ([dec[i] for i in use], [None] * len(use), own)  # type: ignore[misc]
     skipped: dict[str, str] = {}
     for t in held:
         tw = [twins.twin(dec[i], t) for i in use]  # type: ignore[arg-type]
         if all(x is not None for x in tw):
-            conds[f"twin|{t:g}"] = (tw, [None] * len(use), int(t) + extra)  # type: ignore[assignment]
+            conds[f"twin|{t:g}"] = (tw, [None] * len(use), [int(t) + extra] * len(use))  # type: ignore[assignment]
         else:
             skipped[f"twin|{t:g}"] = "a row has no twin"
         for arm in GEN_ARMS:
@@ -148,7 +150,8 @@ def steered_generation(ctx: Ctx, h: Harvest, out: dict[str, Any], budgets: Seque
                 skipped[f"{arm}|{t:g}"] = "no lambda at the matched damage (unreached, or the arm did not run)"
                 continue
             per_fold = [edit(arm, t, lam, k) for k in range(len(fits))]
-            conds[f"{arm}|{t:g}"] = ([dec[i] for i in use], [per_fold[fold[i]] for i in use], int(t) + extra)  # type: ignore[misc]
+            edits = [per_fold[fold[i]] for i in use]
+            conds[f"{arm}|{t:g}"] = ([dec[i] for i in use], edits, [int(t) + extra] * len(use))  # type: ignore[misc]
     n = int(cfg.get("n", 8))
     temp = float(cfg.get("temperature", 1.0))
     mnt = int(cfg.get("max_new_tokens", 96))
@@ -171,23 +174,26 @@ def steered_generation(ctx: Ctx, h: Harvest, out: dict[str, Any], budgets: Seque
                 ex.append(got[j]["outputs"][0] if got[j]["outputs"] else "")
             j += n
         sampled[name] = {"rate": call, "valid_rate": valid, "malformed_calls": bad, "examples": ex}
-    # episodes: one free episode per (row, condition) on the first `episodes` rows, grouped by their step cap
+    # episodes: one free episode per (row, condition) on the first `episodes` rows, run in groups by step cap
     ne = min(int(cfg.get("episodes", 50)), len(use))
-    keep = per_level(np.array([rows[i].level for i in use]), ne, ctx.seed + 1, total=True)
+    keep = [int(r) for r in per_level(np.array([rows[i].level for i in use]), ne, ctx.seed + 1, total=True)]
+    pairs = [(k, r) for k in conds for r in keep]
+    done: dict[tuple[str, int], dict[str, Any]] = {}
+    for cap in sorted({conds[k][2][r] for k, r in pairs}):
+        grp = [(k, r) for k, r in pairs if conds[k][2][r] == cap]
+        efs = [conds[k][1][r] for k, r in grp]
+        res_e = agent.run_episodes(ctx.model, ctx.tok, ctx.spec, [conds[k][0][r] for k, r in grp], max_steps=cap,
+                                   edits_for=_edits_for(layer, efs), bs=bs, max_new_tokens=mnt, temperature=temp,
+                                   seed=ctx.seed + GEN_SEED)  # fmt: skip
+        done.update(zip(grp, res_e, strict=True))
     episodes: dict[str, Any] = {}
-    for cap in sorted({c for _, _, c in conds.values()}):
-        names = [k for k, (_, _, c) in conds.items() if c == cap]
-        its = [conds[k][0][r] for k in names for r in keep]
-        efs = [conds[k][1][r] for k in names for r in keep]
-        res_e = agent.run_episodes(ctx.model, ctx.tok, ctx.spec, its, max_steps=cap, edits_for=_edits_for(layer, efs),
-                                   bs=bs, max_new_tokens=mnt, temperature=temp, seed=ctx.seed + GEN_SEED)  # fmt: skip
-        for a, name in enumerate(names):
-            part = res_e[a * len(keep) : (a + 1) * len(keep)]
-            checks = [call_checks(conds[name][0][r], e["messages"]) for r, e in zip(keep, part, strict=True)]
-            episodes[name] = {"valid_calls": [int(sum(c)) for c in checks], "calls": [len(c) for c in checks],
-                              "malformed": [int(sum(not x for x in c)) for c in checks],
-                              "answered": [bool(e["answered"]) for e in part], "capped": [bool(e["capped"]) for e in part],
-                              "max_steps": cap}  # fmt: skip
+    for name, (its, _, caps) in conds.items():
+        part = [done[(name, r)] for r in keep]
+        checks = [call_checks(its[r], e["messages"]) for r, e in zip(keep, part, strict=True)]
+        episodes[name] = {"valid_calls": [int(sum(c)) for c in checks], "calls": [len(c) for c in checks],
+                          "malformed": [int(sum(not x for x in c)) for c in checks],
+                          "answered": [bool(e["answered"]) for e in part], "capped": [bool(e["capped"]) for e in part],
+                          "max_steps": [caps[r] for r in keep]}  # per episode row  # fmt: skip
     clusters = np.asarray(out["units"]["cluster"])
     forced = sum(bool(dec[i].meta.get("from_forced")) for i in use)  # type: ignore[union-attr]
     sampled_info = {"n": n, "temperature": temp, "max_new_tokens": mnt, "conditions": sampled,
@@ -196,7 +202,7 @@ def steered_generation(ctx: Ctx, h: Harvest, out: dict[str, Any], budgets: Seque
     episode_info = {"temperature": temp, "conditions": episodes, "extra_steps": extra,
                     "outcome": "valid (well-formed) tool calls made before the final answer"}  # fmt: skip
     work = {"sampled_generations": len(items), "episodes": len(keep) * len(conds),
-            "episode_step_cap_sum": sum(c * len(keep) for _, _, c in conds.values())}  # fmt: skip
+            "episode_step_cap_sum": sum(caps[r] for _, _, caps in conds.values() for r in keep)}  # fmt: skip
     return {
         "role": "descriptive (review 9): does the steered agent make the calls? (budget)",
         "budget": mb,
