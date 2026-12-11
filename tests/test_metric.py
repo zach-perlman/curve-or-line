@@ -534,6 +534,29 @@ def test_a_sampled_json_without_arms_is_no_check():
         assert e["comparisons"]["affine_vs_curve"] == c and e["per_level"]["1"]["affine_vs_curve"] == c
 
 
+def test_a_sampled_verdict_keeps_the_gates_fields():
+    """A sampled verdict replaces the verdict and its decision fields only: kl, the pre-check, the in-between test,
+    line hits target and steerability stay (they were cleared with the rest), and the proxy's own decision fields
+    go (kept under "proxy")."""
+    n = 60
+    same = list(0.5 + 0.01 * np.random.default_rng(0).standard_normal(n))  # affine and curve sample alike
+    smp = {"calibrated": False, "rows": [f"r{i}" for i in range(n)], "clusters": [f"c{i}" for i in range(n)],
+           "target": {"1.0": 0.5}, "margins": {"1.0": 0.1}, "margin": 0.1, "axis": "collateral",
+           "budget_name": "anchor", "arms": {f"{a}|1": {"rate": same} for a in ("affine", "curve")}}  # fmt: skip
+    gates = {"kl": "matched", "precheck": {"ok": True}, "in_between": True, "steerability": {"steerable": True},
+             "hits_target": {"ok": True}, "oracle_closes": {"ok": True}, "sensitivity": {"ok": True}}  # fmt: skip
+    proxy = {"verdict": "curve better", "raw_verdict": "curve better", "estimate": 0.5, "ci90_t": [0.4, 0.6],
+             "ci_method": "union", "p_superior": 0.001}  # fmt: skip
+    a = _sampled_analysis({**proxy, **gates})
+    assert analysis.sampled_override(a, smp, "anchor", n_boot=300, seed=0, axis="collateral")["applied"]
+    for c in (a["by_budget"]["anchor"]["comparisons"]["affine_vs_curve"],
+              a["by_budget"]["anchor"]["per_level"]["1"]["affine_vs_curve"]):  # fmt: skip
+        assert c["verdict"] == "line enough" and c["decided_by"] == "sampled" and c["raw_verdict"] == "line enough"
+        assert {k: c[k] for k in gates} == gates
+        assert "ci90_t" not in c and c["p_superior"] > 0.5 and c["proxy"]["ci90_t"] == [0.4, 0.6]
+        assert c["proxy"]["verdict"] == "curve better" and c["sesoi"] == 0.1
+
+
 def test_the_dial_reads_a_at_full_strength_and_b_c_at_matched_damage():
     """The dial's roles by strength (dial_split): (a) at lambda 1 leads; the same line truncated at the matched
     damage (half way: 2X short of every twin, the oracle too) is reported as (a@matched) with the matched reading

@@ -2072,6 +2072,12 @@ def patch_sufficiency(a: dict[str, Any], patching: dict | None) -> dict[str, Any
 
 SAMPLED_MISSING = "undetermined: sampled check missing"
 SAMPLED_NOT_RUN = "undetermined: sampled check not run on this axis"  # it ran on another damage axis
+# a comparison's decision fields (compare / compare_metric / stats.decide, and _gated's raw_verdict and metric): what a
+# sampled verdict replaces; every other field (kl, precheck, in_between, hits_target, steerability, oracle_closes,
+# sensitivity, magnitude, ...) is a gate's result and stays
+DECISION_FIELDS = ("verdict", "raw_verdict", "metric", "estimate", "ci90", "ci95", "sesoi", "ci90_width", "underpowered",
+                   "p_equiv", "p_superior", "p_line_better", "steerable", "ci_method", "ci90_boot", "ci95_boot",
+                   "ci90_t", "ci95_t", "n", "n_clusters", "n_cells", "stat")  # fmt: skip
 
 
 def sampled_override(
@@ -2100,7 +2106,8 @@ def sampled_override(
     (sampled["axis"], sampled["budget_name"]: pipeline.sampled_check, exp12); `a` analysed on another `axis` (or at
     another budget) has no sampled verdict, so its results read SAMPLED_NOT_RUN (proxy verdict kept) instead of a copy
     of the other axis's. A check without arms (exp12's {"note": "not a proxy"}: the readout is not a first-token proxy)
-    is no check: nothing changes, required or not. Returns {"applied", "calibrated", "axis",
+    is no check: nothing changes, required or not. A sampled verdict replaces only the comparison's verdict and its
+    decision fields (DECISION_FIELDS); the gates' fields stay. Returns {"applied", "calibrated", "axis",
     "sampled_axis", "note"}; `a` is changed in place."""
     ran_axis, ran_budget = (sampled or {}).get("axis"), (sampled or {}).get("budget_name")
     where = {"axis": axis, "sampled_axis": ran_axis, "sampled_budget": ran_budget}
@@ -2164,7 +2171,8 @@ def sampled_override(
                                     sensitive=(c.get("sensitivity") or {}).get("ok") if "sensitivity" in c else True)  # fmt: skip
         if (entry.get("shuffled_check") or {}).get("ok") is False and s["verdict"] in RESULTS:
             s["verdict"] = "invalid: shuffled curve not worse"
-        c.clear()
+        for k in DECISION_FIELDS:  # the proxy's decision goes (kept under "proxy"); the gates' fields stay
+            c.pop(k, None)
         c.update(s, proxy=proxy, decided_by="sampled", sesoi=sesoi)
 
     for h, block in entry.get("per_level", {}).items():
