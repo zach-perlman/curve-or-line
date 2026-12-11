@@ -669,3 +669,20 @@ def test_the_misaimed_arm_aims_at_the_snap_neighbour():
     assert pipeline.misaimed_level(fit, 1.0) == 0.0 and pipeline.misaimed_level(fit, 1.6) == 2.0
     assert pipeline.misaimed_level(fit, 4.0, {4.0: "snap_hi"}) == 5.0  # the pick's dev-chosen neighbour wins
     assert pipeline.misaimed_level(fit, 7.0) == 6.0  # beyond the range: the end pair, nearer end
+
+
+def test_the_patch_tests_bias_sufficiency_scores_each_source_level_apart():
+    """passes._bias_sufficiency under the bias metric, per (target, source level) cell as analysis.score: the line
+    leaves rows from source 1 1.6X below b* and rows from source 3 1.6X above (a pooled mean of ~0), the swap lands
+    them on b*. Per cell the off-line part closes 1.6X; pooled per target (no sources) it reads ~0."""
+    n = 200
+    src = np.where(np.arange(n) % 2, 3.0, 1.0)
+    line = np.where(src == 1.0, -1.6 * X, 1.6 * X)
+    zero = np.zeros(n)
+    dev = [{"s0": 4 * X + zero, "line": line, "swap": zero, **{w: [line.copy()] for w in passes.PATCH_NULLS}}]
+    cl = np.arange(n)
+    cells = passes._bias_sufficiency(dev, cl, None, n_boot=200, seed=0, sources=src)
+    assert cells["offline"]["mean"] == pytest.approx(1.6 * X) and cells["offline"]["lo"] > X
+    assert cells["offline_minus_random_inside"]["mean"] == pytest.approx(1.6 * X)
+    pooled = passes._bias_sufficiency(dev, cl, None, n_boot=200, seed=0)
+    assert abs(pooled["offline"]["mean"]) < 1e-9

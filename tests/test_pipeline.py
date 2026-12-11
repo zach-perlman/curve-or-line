@@ -2266,3 +2266,15 @@ def test_a_curve_verdict_says_whether_the_norm_matched_line_matches_it(norm_gain
     plain = analysis.subset(_arms_res({"affine": 0.05, "curve": 0.9, "oracle": 0.95}, grid), [1.0])
     b = analysis.analyse_arms(plain, budgets={"b": 0.03}, sesoi=0.10, table=TABLE, n_boot=300, axis="neutral")
     assert "magnitude" not in b["by_budget"]["b"]["comparisons"]["affine_vs_curve"]  # no arm, no note
+
+
+def test_the_prompting_aim_scores_bias_per_source_level():
+    """pipeline._aim_score (the prompting aim on dev rows) under bias follows analysis.score: rows from source level 1
+    land 0.2 below the goal and rows from level 3 0.2 above; per source level the score is 0.2, where one pooled mean
+    reads 0. Twin and row metrics stay the mean |value - goal|."""
+    v = np.array([0.3, 0.7, 0.3, 0.7, np.nan])
+    goal, src = np.full(5, 0.5), np.array([1.0, 3.0, 1.0, 3.0, 3.0])
+    assert pipeline._aim_score(v, goal, "bias", src) == pytest.approx(0.2)
+    assert pipeline._aim_score(v, goal, "bias") == pytest.approx(0.0)
+    assert pipeline._aim_score(v, goal, "twin", src) == pytest.approx(0.2)
+    assert pipeline._aim_score(np.full(3, np.nan), np.zeros(3), "bias", src[:3]) == math.inf

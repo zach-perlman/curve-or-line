@@ -188,7 +188,7 @@ def run(kind: str, seed: int, monkeypatch: pytest.MonkeyPatch, *, d: int, bases:
                             target_acts={h: true[h] for h in HELD}, table=table, floor=margin["value"] / 2,
                             n_random=3, seed=seed, n_boot=n_boot, clusters=be.astype(str),
                             strata=W["templ"][be].astype(str), metric=metric,
-                            goal=twin if metric == "twin" else None)  # fmt: skip
+                            goal=twin if metric == "twin" else None, levels=qe)  # fmt: skip
     analysis.patch_sufficiency(a, patch)
     entry = a["by_budget"]["anchor"]
     dkw = {
