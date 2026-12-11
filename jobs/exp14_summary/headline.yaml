@@ -4,8 +4,9 @@ model: qwen3.6-27b
 confirmatory: true
 gpu_gb: 0
 question: >-
-  Across every rung (budget, lists, confidence, refusal) and both models (Qwen3.6-27B primary, Gemma-4-31B-it
-  replication; for budgets the model Gate B chose is the reference), which primary comparisons (affine vs curve, pooled over the held-out levels at each rung's primary
+  Across every rung (budget, lists, confidence, refusal), both models (Qwen3.6-27B primary, Gemma-4-31B-it
+  replication; for budgets the model Gate B chose is the reference) and, for budgets, both held-out rotations (A:
+  held out 2, 5; B: held out 3, 6 of the same harvest), which primary comparisons (affine vs curve, pooled over the held-out levels at each rung's primary
   budget, the prompting arm's anchor) survive Holm, and does each rung's headline replicate on Gemma (Gate D)?
 why_it_matters: >-
   A claim that lines are or are not enough "for safety-relevant quantities" is a family claim: it needs a correction
@@ -16,7 +17,8 @@ hypotheses:
     numbers: {holm_curve_better: ">= 1"}
     prior: 0.25
 decision_rule: >-
-  Holm across all runs in params.runs (rungs x models), separately for equivalence (p_equiv, from the TOST bootstrap
+  Holm across all runs in params.runs (rungs x models x rotations: budgets run in rotation A, held out 2, 5, and
+  rotation B, held out 3, 6, of the same harvest; keys "<rung>/<model>" for rotation A, "<rung>/<model>/B"), separately for equivalence (p_equiv, from the TOST bootstrap
   and the small-G t check), superiority (p_superior, H0 diff <= margin) and line superiority (p_line_better, H0 diff
   >= -margin), each p-value the larger of the two damage axes' (collateral and readout-position KL: a verdict needs
   both; a task axis not sampled, where the collateral verdict stands alone, is left out): a run's gated pooled "line enough" counts only with p_equiv_holm < 0.05, "curve better" only with
@@ -29,15 +31,22 @@ decision_rule: >-
   model Gate B chose (the earlier branch of exp03's pre-registered order; a tie keeps Qwen3.6-27B): "replicated" iff
   reference and replica are conclusive on the same side after Holm; "not replicated" iff they are conclusive on
   opposite sides or their estimates have opposite signs with both 95% CIs excluding 0; else "inconclusive". The
-  write-up claims a rung's headline for both models only if "replicated". Beside it, descriptive (the rule above
+  write-up claims a rung's headline for both models only if "replicated". Gate D is read per rotation (gate_D
+  "budget" for rotation A, "budget/B" for rotation B), each on its own held-out levels. Beside it, descriptive (the rule above
   unchanged): does the dial's (a) replicate? Per held-out level, the replica's dial (a) answer at lambda 1 (hit, miss
   or undetermined) against the reference's: "dial replicated" iff every level reads the same hit or miss in both, "dial
   not replicated" iff some level is a hit in one and a miss in the other, else "dial inconclusive" (also when either
-  run is excluded or its dial is read on a first-token proxy the sampled check did not calibrate).
+  run is excluded or its dial is read on a first-token proxy the sampled check did not calibrate). Pooled budget dial
+  (summary.json pooled_dial; descriptive like the dial line, Gate D's rule unchanged), per model over both rotations:
+  "hits" iff both rotations' runs are present, not excluded and not read on an uncalibrated first-token proxy, and
+  every held-out level they test (2, 5 in A; 3, 6 in B) reads hit in dial (a) at lambda 1; "misses" iff some tested
+  level of a usable run reads miss; else "undetermined". The reference's pooled reading against the replica's: "dial
+  replicated" iff both hits or both misses, "dial not replicated" iff hits against misses, else "dial inconclusive".
+  The write-up says the line hits the budget levels only where the pooled reading is "hits".
 controls:
   - "every run's own gates come first (unreached, in-between, edit too local, metric blind, steerability, line hits the target; curve better also needs the patch test's sufficiency); the positive control is descriptive in exp13"
 n:
-  runs: 8
+  runs: 10  # 4 rungs x 2 models, plus budgets' rotation B on both models
 seeds: [0]
 sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2]  # the rungs' own budgets live in their exp13 runs
@@ -51,6 +60,8 @@ params:
     confidence/qwen3.6-27b: results/exp13_analyze/*_analyze_confidence_qwen36_confirm
     refusal/qwen3.6-27b: results/exp13_analyze/*_analyze_refusal_qwen36_confirm
     budget/gemma-4-31b-it: results/exp13_analyze/*_analyze_budget_gemma4_31b_it_confirm
+    budget/qwen3.6-27b/B: results/exp13_analyze/*_analyze_budget_rotb_qwen36_confirm  # rotation B: held out 3, 6
+    budget/gemma-4-31b-it/B: results/exp13_analyze/*_analyze_budget_rotb_gemma4_31b_it_confirm
     lists/gemma-4-31b-it: results/exp13_analyze/*_analyze_lists_gemma4_31b_it_confirm
     confidence/gemma-4-31b-it: results/exp13_analyze/*_analyze_confidence_gemma4_31b_it_confirm
     refusal/gemma-4-31b-it: results/exp13_analyze/*_analyze_refusal_gemma4_31b_it_confirm

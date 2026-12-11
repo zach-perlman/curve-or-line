@@ -475,7 +475,13 @@ def test_every_repo_plan_loads_and_the_runbook_names_its_plans(monkeypatch):
     assert "examples_refusal_qwen36" in {j.id for j in merged["refusal"].jobs}
     assert not any("refusal" in j.id for j in [*merged["confidence"].jobs, *merged["confidence_confirm"].jobs])
     assert by["summary_headline"].lane == "cpu" and by["summary_headline"].needs == ()  # exp14: no model, no GPU
-    assert len(by["summary_headline"].after) == 4  # the replica's four analyses; the lead's ran in sessions 3-6
+    # the replica's five analyses (four rungs, budgets' rotation B too); the lead's ran in sessions 3-6
+    assert (
+        len(by["summary_headline"].after) == 5
+        and "analyze_budget_rotb_gemma4_31b_it_confirm" in by["summary_headline"].after
+    )
+    assert {"steer_budget_rotb_qwen36_pick", "geometry_budget_rotb_qwen36_pilot"} <= set(by)  # rotation B, session 2
+    assert "geometry_budget_rotb_qwen36_pilot" in by["steer_budget_rotb_qwen36_pick"].after
     assert [j.id for j in merged["replication"].jobs].count(
         "known_curves_gemma4_31b_it"
     ) == 1  # listed twice, runs once

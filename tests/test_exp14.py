@@ -1,5 +1,6 @@
 """exp14 (scripts/exp14_summary.py) on written exp13 summaries: Holm on the larger p-value over the damage axes, a
-model without a Gate B run, and Gate D's descriptive dial line (CPU, no model)."""
+model without a Gate B run, Gate D's descriptive dial line, and budgets' two held-out rotations (Holm over rungs x
+models x rotations, Gate D per rotation, the pooled dial) (CPU, no model)."""
 
 from __future__ import annotations
 
@@ -125,3 +126,54 @@ def test_gate_d_reports_whether_the_dial_replicates(tmp_path):
     assert d["budget"]["dial"]["note"].endswith("the sampled check did not calibrate")
     assert "dial not replicated (level 2: hit vs miss; level 5: hit vs hit)" in out["note"]
     assert E14.dial_replication({}, {})["result"] == "dial inconclusive"  # no dial at all (Gate B "none")
+
+
+def _rot(levels: list[float], override: list[float] | None) -> dict:
+    return {"split": {"heldout_levels": levels, "heldout_override": override}}
+
+
+def test_rotations_enter_holm_and_gate_d_apart_and_the_pooled_dial_needs_every_level(tmp_path):
+    """Budgets run in rotation A (held out 2, 5; key "budget/<model>") and B (3, 6; "budget/<model>/B"): Holm runs over
+    every run (rungs x models x rotations), Gate D reads each rotation apart ("budget", "budget/B"), and the pooled
+    dial (POOLED_RULE) reads "hits" for a model only if every level of both rotations hits; one miss anywhere reads
+    "misses"; a missing or proxy-read rotation leaves it "undetermined"."""
+    hit, miss = analysis.HITS, analysis.MISSES
+    a, b = _rot([2.0, 5.0], None), _rot([3.0, 6.0], [3.0, 6.0])
+    dials = {("qwen3.6-27b", "A"): {"2": hit, "5": hit}, ("qwen3.6-27b", "B"): {"3": hit, "6": hit},
+             ("gemma-4-31b-it", "A"): {"2": hit, "5": hit}, ("gemma-4-31b-it", "B"): {"3": hit, "6": miss}}  # fmt: skip
+    runs = {}
+    for (model, rot), dial in dials.items():
+        s = _summary(_cmp("line enough", 0.01), _cmp("line enough", 0.012), dial, **(a if rot == "A" else b))
+        key = f"budget/{model}" + ("" if rot == "A" else "/B")
+        runs[key] = _write(tmp_path / f"{model}_{rot}", s)
+    runs["lists/qwen3.6-27b"] = _write(tmp_path / "lq", _summary(_cmp("line enough", 0.012), dial={"1": hit}))
+    out = _main(tmp_path / "s1", runs, {"reference": "qwen3.6-27b", "replica": "gemma-4-31b-it"})
+    s = out["summary"]
+    assert set(s["holm"]) == set(runs)  # five runs in one family
+    assert s["holm"]["budget/qwen3.6-27b/B"]["p_equiv_holm"] == 0.06  # 0.012 x 5: rotation B counts in the family
+    assert s["runs"]["budget/qwen3.6-27b/B"]["heldout_levels"] == [3.0, 6.0]
+    assert s["runs"]["budget/qwen3.6-27b"]["rotation_override"] is None
+    assert set(s["gate_D"]) == {"budget", "budget/B"} and s["gate_D"]["budget/B"]["rotation"] == "B"
+    assert s["gate_D"]["budget/B"]["dial"]["per_level"]["6"]["result"] == "not replicated"
+    pooled = s["pooled_dial"]
+    assert set(pooled) == {"budget"} and pooled["budget"]["rotations"] == ["A", "B"]
+    m = pooled["budget"]["models"]
+    assert m["qwen3.6-27b"]["reading"] == "hits" and m["gemma-4-31b-it"]["reading"] == "misses"
+    assert m["qwen3.6-27b"]["per_level"] == {"2": {"rotation": "A", "answer": "hit"}, "3": {"rotation": "B",
+        "answer": "hit"}, "5": {"rotation": "A", "answer": "hit"}, "6": {"rotation": "B", "answer": "hit"}}  # fmt: skip
+    assert pooled["budget"]["replication"]["result"] == "dial not replicated"
+    assert pooled["budget"]["rule"] == E14.POOLED_RULE and "Pooled dial over rotations" in out["note"]
+    assert "- budget/B: " in out["note"]
+    # a rotation missing, or read on an uncalibrated proxy: never "hits"
+    del runs["budget/qwen3.6-27b/B"]
+    m2 = _main(tmp_path / "s2", runs, None)["summary"]["pooled_dial"]["budget"]["models"]
+    assert m2["qwen3.6-27b"]["reading"] == "undetermined" and "rotation B: no run" in m2["qwen3.6-27b"]["why"][0]
+    assert m2["gemma-4-31b-it"]["reading"] == "misses"
+    rows = {
+        "budget/x": {"verdict": "line enough", "dial_a": {"2": "hit"}, "dial_proxy": False},
+        "budget/x/B": {"verdict": "line enough", "dial_a": {"3": "hit"}, "dial_proxy": True},
+    }
+    assert E14.pooled_reading(rows, "budget", "x", ["A", "B"])["reading"] == "undetermined"
+    assert E14.key_parts("budget/qwen3.6-27b/B") == ("budget", "qwen3.6-27b", "B")
+    assert E14.key_parts("lists/qwen3.6-27b") == ("lists", "qwen3.6-27b", "A")
+    assert E14.no_readout("budget/x/B", {"x": {"cue": "none", "readout": "none"}}) is True

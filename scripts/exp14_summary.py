@@ -1,12 +1,15 @@
 """exp14: the headline across rungs and models (CPU). Holm over every primary comparison, and the Gate D replication rule.
 
-params.runs: {"<rung>/<model>": an exp13 run (dir or glob)}, e.g. "budget/qwen3.6-27b". From each run's summary.json:
+params.runs: {"<rung>/<model>[/<rotation>]": an exp13 run (dir or glob)}, e.g. "budget/qwen3.6-27b" (rotation A, the
+harvest's own held-out levels) and "budget/qwen3.6-27b/B" (budgets' rotation B: held out 3, 6 of the same harvest;
+params.split.heldout in its exp11-13 specs). From each run's summary.json:
 the pooled affine vs curve at its primary budget (heldout.by_budget.<primary>.comparisons.affine_vs_curve: verdict,
 label, estimate, CIs, p_equiv, p_superior, p_line_better) and its per-level verdicts. A verdict needs both damage axes
 (exp13 combine_axes), so each p-value is the larger of the primary axis's (heldout) and the co-primary axis's
 (heldout_axes) for the same comparison (p_by_axis beside it); a co-primary axis that reads "sampled check not run"
 where the primary's verdict stands alone ("task axis not sampled") is left out, its p-values being the uncalibrated
-proxy's. Holm across ALL of them (rungs x models), separately for equivalence (p_equiv), superiority (p_superior) and
+proxy's. Holm across ALL of them (rungs x models x rotations), separately for equivalence (p_equiv), superiority
+(p_superior) and
 line superiority (p_line_better): a pooled "line enough" counts only with p_equiv_holm < 0.05, "curve better" only
 with p_superior_holm < 0.025 and "line better" only with p_line_better_holm < 0.025 (the one-sided 2.5%), and every
 gate of the run must have passed (its verdict is the gated one). The line side is "line enough" or "line better" (both
@@ -19,7 +22,8 @@ order; a tie or a missing Gate B run keeps the default). "replicated" iff both p
 conclusive on the same side (line: line enough / line better; curve: curve better); "not replicated" iff they are
 conclusive on opposite sides, or the two estimates have opposite signs with both 95% CIs excluding 0; "inconclusive"
 otherwise (gated, undetermined or unreached). The write-up claims a rung's headline for both models only if
-"replicated". Beside it, descriptive (the rule above unchanged), whether the dial's (a) replicates: per held-out level,
+"replicated". Gate D is read per rotation (gate_D "<rung>" for rotation A, "<rung>/<rotation>" for another), each on its
+own held-out levels. Beside it, descriptive (the rule above unchanged), whether the dial's (a) replicates: per held-out level,
 the replica's dial (a) answer at lambda 1 (exp13 dial.hits_target: hit, miss or undetermined) against the reference's;
 "dial replicated" iff every level reads the same conclusive answer (hit / hit or miss / miss) in both, "dial not
 replicated" iff some level is a hit in one and a miss in the other, else "dial inconclusive" (also when either run's
@@ -29,6 +33,13 @@ unchecked first-token proxy) is EXCLUDED: outside Holm, its rung "inconclusive" 
 summary.json "excluded". A model whose Gate B recommended "none" has no budget steering runs (lanes: not_needed): its
 budget rung reads "not steerable (Gate B: no readout)", outside Holm, and Gate D for budgets is then "inconclusive". A
 model with no Gate B run is not "none": its runs are read as usual.
+
+Pooled dial (a rung run in more than one rotation: budgets, A and B; summary.json pooled_dial, POOLED_RULE), per model:
+"hits" iff every rotation's run is present, not excluded and not read on an uncalibrated first-token proxy, and every
+held-out level it tests (budgets: 2, 5, 3, 6) reads hit in dial (a) at lambda 1; "misses" iff some tested level of a
+usable run reads miss; else "undetermined". Beside it, descriptive like the dial line: the reference's pooled reading
+against the replica's ("dial replicated" iff both hits or both misses, "dial not replicated" iff hits against misses,
+else "dial inconclusive"). The write-up says the line hits the budget levels only where the pooled reading is "hits".
 
 Writes summary.json and note.md.
 """
@@ -47,6 +58,23 @@ THRESH = {"line enough": ("p_equiv_holm", 0.05), "line better": ("p_line_better_
           "curve better": ("p_superior_holm", 0.025)}  # fmt: skip
 P_KEYS = ("p_equiv", "p_superior", "p_line_better")
 DIAL_ROLE = "descriptive: the dial's (a) at lambda 1 per held-out level, replica vs reference; Gate D's rule unchanged"
+ROTATION_A = "A"  # a run key without a rotation: the harvest's own held-out levels
+POOLED_RULE = ("per model, over every rotation of the rung: 'hits' iff every rotation's run is present, not excluded and "
+               "not read on an uncalibrated first-token proxy, and every held-out level it tests reads hit in dial (a) at "
+               "lambda 1; 'misses' iff some tested level of a usable run reads miss; else 'undetermined'. Reference vs "
+               "replica (descriptive): 'dial replicated' iff both hits or both misses, 'dial not replicated' iff hits "
+               "against misses, else 'dial inconclusive'")  # fmt: skip
+
+
+def key_parts(key: str) -> tuple[str, str, str]:
+    """(rung, model, rotation) of a params.runs key "<rung>/<model>[/<rotation>]"; no rotation: ROTATION_A."""
+    rung, model, rot = [*key.split("/"), ROTATION_A][:3]
+    return rung, model, rot
+
+
+def run_key(rung: str, model: str, rot: str) -> str:
+    """The params.runs key of (rung, model, rotation): rotation A has no suffix."""
+    return f"{rung}/{model}" if rot == ROTATION_A else f"{rung}/{model}/{rot}"
 
 
 def p_by_axis(s: dict[str, Any], budget: str) -> dict[str, dict[str, Any]]:
@@ -125,6 +153,8 @@ def headline(sdir: Path) -> dict[str, Any]:
         "dial_a": {h: dial_reading(r.get("answer")) for h, r in dial.get("per_level", {}).items()},
         "dial_answers": {h: r.get("answer") for h, r in dial.get("per_level", {}).items()},
         "dial_proxy": bool(samp.get("applied") or samp.get("missing") or samp.get("not_run")),
+        "heldout_levels": (s.get("split") or {}).get("heldout_levels"),  # the run's rotation (exp13 split)
+        "rotation_override": (s.get("split") or {}).get("heldout_override"),
     }
     if (s.get("sampled") or {}).get("missing"):  # proxy verdicts without their required sampled check
         row.update(excluded=f"sampled check missing: {s['sampled'].get('note')}", p_equiv=None, p_superior=None,
@@ -218,11 +248,61 @@ def no_readout(key: str, recs: dict[str, dict[str, Any]]) -> bool:
     """A budget rung whose model's Gate B recommended "none": its pick, confirm and exp13 do not run (lanes marks them
     not_needed), so the rung reads GATE_B_NONE, never "missing". A model without a Gate B run (not in recs: no
     params.replication, or its exp03 run missing) is not "none": False."""
-    rung, _, model = key.partition("/")
+    rung, model, _ = key_parts(key)
     if rung != "budget" or model not in recs:
         return False
     rec = recs[model] or {}
     return rec.get("readout") in pipeline.GATE_B_NONE or rec.get("cue") in pipeline.GATE_B_NONE
+
+
+def pooled_reading(rows: dict[str, dict[str, Any]], rung: str, model: str, rots: list[str]) -> dict[str, Any]:
+    """POOLED_RULE for one model: its dial (a) answers over every rotation of the rung, per level (with the rotation
+    that tested it), the reading, and why it is not "hits" (a rotation's run missing, excluded, not run or read on an
+    uncalibrated proxy)."""
+    per: dict[str, dict[str, str]] = {}
+    why: list[str] = []
+    for rot in rots:
+        r = rows.get(run_key(rung, model, rot))
+        if r is None or "missing" in r or r.get("dial_a") is None:
+            why.append(f"rotation {rot}: no run" + (f" ({r['verdict']})" if r and r.get("verdict") else ""))
+            continue
+        if "excluded" in r:
+            why.append(f"rotation {rot}: excluded ({r['excluded']})")
+            continue
+        if r.get("dial_proxy"):
+            why.append(f"rotation {rot}: dial read on a first-token proxy the sampled check did not calibrate")
+            continue
+        if not r["dial_a"]:
+            why.append(f"rotation {rot}: no dial levels")
+        for h, ans in r["dial_a"].items():
+            per[h] = {"rotation": rot, "answer": ans}
+    answers = [v["answer"] for v in per.values()]
+    reading = ("misses" if "miss" in answers else "hits" if answers and not why and all(a == "hit" for a in answers)
+               else "undetermined")  # fmt: skip
+    return {"reading": reading, "per_level": dict(sorted(per.items(), key=lambda kv: float(kv[0]))),
+            **({"why": why} if why else {})}  # fmt: skip
+
+
+def pooled_dial(rows: dict[str, dict[str, Any]], refs: dict[str, Any]) -> dict[str, Any]:
+    """summary.json pooled_dial: per rung run in more than one rotation, each model's pooled reading (pooled_reading)
+    and, with a replication pair, the reference's against the replica's (descriptive)."""
+    out: dict[str, Any] = {}
+    parts = [key_parts(k) for k in rows]
+    for rung in sorted({r for r, _, _ in parts}):
+        rots = sorted({rot for r, _, rot in parts if r == rung})
+        if len(rots) < 2:
+            continue
+        models = {m: pooled_reading(rows, rung, m, rots) for m in sorted({m for r, m, _ in parts if r == rung})}
+        entry: dict[str, Any] = {"rule": POOLED_RULE, "rotations": rots, "models": models}
+        pair = refs.get(rung, refs.get("default")) if refs else None
+        if pair and pair["reference"] in models and pair["replica"] in models:
+            x, y = models[pair["reference"]]["reading"], models[pair["replica"]]["reading"]
+            res = ("dial replicated" if x == y != "undetermined" else "dial not replicated" if {x, y} == {"hits", "misses"}
+                   else "dial inconclusive")  # fmt: skip
+            entry["replication"] = {"reference_model": pair["reference"], "replica_model": pair["replica"],
+                                    "reference": x, "replica": y, "result": res, "role": "descriptive"}  # fmt: skip
+        out[rung] = entry
+    return out
 
 
 def main(spec: JobSpec, run_dir: Path) -> None:
@@ -232,7 +312,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     rows: dict[str, dict[str, Any]] = {}
     for key, pattern in p["runs"].items():
         if no_readout(key, recs):
-            rows[key] = {"verdict": GATE_B_NONE, "label": GATE_B_NONE, "gate_b": recs[key.partition("/")[2]],
+            rows[key] = {"verdict": GATE_B_NONE, "label": GATE_B_NONE, "gate_b": recs[key_parts(key)[1]],
                          "p_equiv": None, "p_superior": None, "p_line_better": None}  # fmt: skip
             continue
         try:
@@ -251,35 +331,37 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     gate_d: dict[str, Any] = {}
     rep = p["replication"]
     refs = references(rep, recs) if rep else {}
-    if rep:
-        rungs = sorted({k.split("/")[0] for k in rows})
-        for rung in rungs:
+    if rep:  # per rung and rotation: gate_D "<rung>" (rotation A), "<rung>/<rotation>" (another)
+        for rung, rot in sorted({(r, rot) for r, _, rot in map(key_parts, rows)}):
             pair = refs.get(rung, refs["default"])
-            a, b = rows.get(f"{rung}/{pair['reference']}"), rows.get(f"{rung}/{pair['replica']}")
+            a, b = rows.get(run_key(rung, pair["reference"], rot)), rows.get(run_key(rung, pair["replica"], rot))
             if a is None or b is None or "missing" in a or "missing" in b:
                 continue
+            gk = rung if rot == ROTATION_A else f"{rung}/{rot}"
             if "excluded" in a or "excluded" in b:
                 why = "excluded: " + "; ".join(r["excluded"] for r in (a, b) if "excluded" in r)
-                gate_d[rung] = {"reference_model": pair["reference"], "replica_model": pair["replica"],
-                                "reference": a["verdict"], "replica": b["verdict"], "result": "inconclusive",
-                                "note": why, "dial": dial_replication(a, b, why)}  # fmt: skip
+                gate_d[gk] = {"reference_model": pair["reference"], "replica_model": pair["replica"], "rotation": rot,
+                              "reference": a["verdict"], "replica": b["verdict"], "result": "inconclusive",
+                              "note": why, "dial": dial_replication(a, b, why)}  # fmt: skip
                 continue
             fa = {**a, "verdict": a.get("family", {}).get("verdict", a["verdict"])}
             fb = {**b, "verdict": b.get("family", {}).get("verdict", b["verdict"])}
-            gate_d[rung] = {"reference_model": pair["reference"], "replica_model": pair["replica"],
-                            "reference": fa["verdict"], "replica": fb["verdict"], "result": replication(fa, fb),
-                            "dial": dial_replication(a, b)}  # fmt: skip
+            gate_d[gk] = {"reference_model": pair["reference"], "replica_model": pair["replica"], "rotation": rot,
+                          "reference": fa["verdict"], "replica": fb["verdict"], "result": replication(fa, fb),
+                          "dial": dial_replication(a, b)}  # fmt: skip
+    pooled = pooled_dial(rows, refs)
     excluded = {k: r["excluded"] for k, r in rows.items() if "excluded" in r}
     if excluded:
         log.warning(f"EXCLUDED from Holm and Gate D: {excluded}")
-    io.write_json(run_dir / "summary.json", {"runs": rows, "holm": family, "gate_D": gate_d, "references": refs,
-                                             "excluded": excluded, "rule": spec.decision_rule})  # fmt: skip
+    io.write_json(run_dir / "summary.json", {"runs": rows, "holm": family, "gate_D": gate_d, "pooled_dial": pooled,
+                                             "references": refs, "excluded": excluded,
+                                             "rule": spec.decision_rule})  # fmt: skip
 
     def err(x: Any) -> str:
         return "n/a" if not x or x.get("mean") is None else f"{x['mean']:.3g} [{x['lo']:.3g}, {x['hi']:.3g}]"
 
     lines = [f"# Headline across rungs and models ({spec.id})", "",
-             "| rung/model | verdict | Holm verdict | affine - curve [95% CI] | n (clusters) | unsteered error | "
+             "| rung/model[/rotation] | verdict | Holm verdict | affine - curve [95% CI] | n (clusters) | unsteered error | "
              "random error | prompting error | KL | seeds @ commit |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]  # fmt: skip
     for k, r in rows.items():
         ci = r.get("ci95") or [None, None]
@@ -304,5 +386,16 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                 f"  - {dl.get('result', 'dial inconclusive')} ({lv or 'no dial levels'}"
                 + (f"; {dl['note']})" if dl.get("note") else ")"),
             ]
+    if pooled:
+        lines += ["", f"Pooled dial over rotations (descriptive; rule: {POOLED_RULE}):"]
+        for rung, d in pooled.items():
+            for m, r in d["models"].items():
+                lv = "; ".join(f"level {h} ({v['rotation']}): {v['answer']}" for h, v in r["per_level"].items())
+                why = f"; {'; '.join(r['why'])}" if r.get("why") else ""
+                lines.append(f"- {rung} {m}: {r['reading']} ({lv or 'no dial levels'}{why})")
+            if "replication" in d:
+                x = d["replication"]
+                lines.append(f"- {rung}: {x['result']} ({x['reference_model']} {x['reference']} vs "
+                             f"{x['replica_model']} {x['replica']})")  # fmt: skip
     (run_dir / "note.md").write_text("\n".join(lines) + "\n")
     log.info(f"{len(rows)} runs; Gate D {gate_d}")
