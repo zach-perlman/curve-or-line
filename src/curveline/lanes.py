@@ -88,7 +88,7 @@ PREFETCH_LIST = ROOT / "configs" / "prefetch.txt"
 BIG_GB = 40.0
 LANES = ("big", "small", "cpu")
 SANITY = "exp00_sanity"
-FINISHED_OK = ("ok", "done", "not_needed")  # done: --skip-done found an earlier ok run; not_needed: its condition
+FINISHED_OK = ("ok", "done", "not_needed")  # done: --skip-done found an ok run of this spec; not_needed: its condition
 # (when) says the job has nothing to do (Gate B "none"), which is an outcome, not a failure: dependants go on
 FAILED = ("error", "skipped", "stalled")  # stalled: a ready GPU job that never got room (stall_min), see Lanes.step
 PLAN_KEYS = {"session", "headroom_gb", "cpu_threads", "stall_min", "jobs"}
@@ -382,15 +382,22 @@ def fits(need_gb: float, running_gb: float, card: gpu.Card, headroom_gb: float) 
     return card.free_gb - headroom_gb >= need_gb and running_gb + need_gb <= card.total_gb - headroom_gb
 
 
-def finished_ok(spec: JobSpec | CacheCheck, root: Path) -> Path | None:
-    """The newest run of spec whose done.json says ok (a cache check: its passed report), if any (--skip-done)."""
+def finished_ok(spec: JobSpec | CacheCheck, root: Path, spec_path: Path) -> tuple[Path | None, str]:
+    """--skip-done: (the newest run of spec whose done.json says ok, if its manifest's spec_sha256 is spec_path's
+    sha256 now; else None and why it runs again, "" when no run finished ok). A cache check: its passed report."""
     if isinstance(spec, CacheCheck):
-        return spec.report(root) if cache_passed(spec.model, root) else None
+        return (spec.report(root) if cache_passed(spec.model, root) else None), ""
     for d in sorted((run_base(spec, root) / spec.exp).glob(f"*_{spec.id}"), reverse=True):
         done = d / "done.json"
         if done.exists() and io.read_json(done).get("status") == "ok":
-            return d
-    return None
+            manifest = d / "manifest.json"
+            ran = io.read_json(manifest).get("spec_sha256") if manifest.exists() else None
+            now = io.sha256(spec_path)
+            if ran == now:
+                return d, ""
+            return None, (f"its newest ok run {d.name} ran spec sha256 {ran[:12] if ran else '(none recorded)'}, "
+                          f"{spec_path.name} is {now[:12]} now")  # fmt: skip
+    return None, ""
 
 
 class Interrupted(KeyboardInterrupt):
@@ -527,11 +534,13 @@ class Lanes:
         if problems:
             raise SystemExit("cannot start the plan:\n  " + "\n  ".join(problems))
         if skip_done:
-            for j in self.plan.jobs:
+            for j in (j for j in self.plan.jobs if j.state == "waiting"):
                 spec = j.spec if isinstance(j.spec, CacheCheck) else j.spec.model_copy(update={"smoke": self.smoke})
-                prior = finished_ok(spec, self.root) if j.state == "waiting" else None
+                prior, why = finished_ok(spec, self.root, j.path)
                 if prior is not None:
                     j.state, j.note = "done", f"finished earlier: {prior}"
+                elif why:
+                    self.say(f"--skip-done: {j.id} runs again: {why}")
 
     # --- one scheduling step ---------------------------------------------------------------------------------------
     def step(self) -> bool:
@@ -831,7 +840,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("plan", type=Path, nargs="+", help="configs/plans/<name>.yaml (several: merged, in order)")
     ap.add_argument("--dry-run", action="store_true", help="print the lanes and dependencies; run nothing")
     ap.add_argument("--check", action="store_true", help="--dry-run plus the preflight checks (git, pins, GPU)")
-    ap.add_argument("--skip-done", action="store_true", help="skip jobs whose newest run finished ok")
+    ap.add_argument("--skip-done", action="store_true", help="skip jobs whose newest ok run ran the spec file as it "
+                    "is now (its manifest's spec_sha256)")  # fmt: skip
     ap.add_argument("--smoke", action="store_true", help="run every job with --smoke (cache/smoke/, no git checks)")
     ap.add_argument("--no-prefetch", action="store_true", help="assume every model is already downloaded")
     ap.add_argument("--poll-s", type=float, default=10.0)
