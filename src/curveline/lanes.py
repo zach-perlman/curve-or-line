@@ -542,9 +542,9 @@ class Lanes:
                     j.state, j.note = "done", f"finished earlier: {prior}"
                 elif why:
                     self.say(f"--skip-done: {j.id} runs again: {why}")
-        for j in (j for j in self.plan.jobs if j.state == "waiting" and isinstance(j.spec, JobSpec)):
-            warning = proposed_warning(j.path, j.spec)
-            if warning:
+        for j in self.plan.jobs:
+            warning = proposed_warning(j.path, j.spec) if isinstance(j.spec, JobSpec) else None
+            if warning and j.state == "waiting":
                 self.say(warning)
 
     # --- one scheduling step ---------------------------------------------------------------------------------------
