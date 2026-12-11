@@ -512,6 +512,28 @@ def test_the_dial_stands_only_where_the_axes_agree_and_the_explanation_reads_the
     assert with_dial(analysis.UNDETERMINED, "line enough").startswith("unexplained")
 
 
+def _sampled_analysis(c: dict) -> dict:
+    """One axis's analysis at budget "anchor" with the primary pair `c` pooled and at level 1 (copies)."""
+    return {"metric": "bias", "strict": True, "by_budget": {"anchor": {
+        "comparisons": {"affine_vs_curve": dict(c)}, "per_level": {"1": {"affine_vs_curve": dict(c)}},
+        "shuffled_check": {"ok": True}}}}  # fmt: skip
+
+
+def test_a_sampled_json_without_arms_is_no_check():
+    """exp12 writes {"note": "not a proxy"} when params.sampled is set but the readout is not a first-token proxy;
+    sampled_override raised KeyError 'arms' on the primary axis and marked the other axis "sampled check not run"
+    (bug-hunt probe 4). Now it is no check: nothing changes, on either axis, required or not."""
+    c = {"verdict": "line enough", "precheck": {"ok": True}, "in_between": True, "steerability": {"steerable": True},
+         "hits_target": {"ok": True}}  # fmt: skip
+    smp = {"note": "not a proxy", "budget_name": "anchor", "axis": "collateral"}
+    for ax in ("collateral", "task"):
+        a = _sampled_analysis(c)
+        out = analysis.sampled_override(a, smp, "anchor", n_boot=100, seed=0, required=True, axis=ax)
+        assert out["applied"] is False and "missing" not in out and "not a proxy" in out["note"]
+        e = a["by_budget"]["anchor"]
+        assert e["comparisons"]["affine_vs_curve"] == c and e["per_level"]["1"]["affine_vs_curve"] == c
+
+
 def test_the_dial_reads_a_at_full_strength_and_b_c_at_matched_damage():
     """The dial's roles by strength (dial_split): (a) at lambda 1 leads; the same line truncated at the matched
     damage (half way: 2X short of every twin, the oracle too) is reported as (a@matched) with the matched reading

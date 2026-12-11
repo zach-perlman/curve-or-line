@@ -2099,7 +2099,9 @@ def sampled_override(
     "missing": True (exp14 leaves such runs out of Holm). The check's arms were read at one damage axis's budget
     (sampled["axis"], sampled["budget_name"]: pipeline.sampled_check, exp12); `a` analysed on another `axis` (or at
     another budget) has no sampled verdict, so its results read SAMPLED_NOT_RUN (proxy verdict kept) instead of a copy
-    of the other axis's. Returns {"applied", "calibrated", "axis", "sampled_axis", "note"}; `a` is changed in place."""
+    of the other axis's. A check without arms (exp12's {"note": "not a proxy"}: the readout is not a first-token proxy)
+    is no check: nothing changes, required or not. Returns {"applied", "calibrated", "axis",
+    "sampled_axis", "note"}; `a` is changed in place."""
     ran_axis, ran_budget = (sampled or {}).get("axis"), (sampled or {}).get("budget_name")
     where = {"axis": axis, "sampled_axis": ran_axis, "sampled_budget": ran_budget}
     if not sampled or sampled.get("error"):
@@ -2113,6 +2115,9 @@ def sampled_override(
             "note": f"{note} (params.sampled set): the proxy verdicts cannot stand",
             **where,
         }
+    if "arms" not in sampled:  # exp12 writes {"note": "not a proxy"} when the readout is not a first-token proxy
+        return {"applied": False, "note": f"no sampled check ({sampled.get('note') or 'no sampled arms'}): the "
+                "verdicts stand", **where}  # fmt: skip
     if sampled.get("calibrated"):
         return {"applied": False, "calibrated": True, "note": "proxy calibrated: the proxy verdicts stand", **where}
     entry = a["by_budget"][budget]
