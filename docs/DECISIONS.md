@@ -117,6 +117,7 @@ decision adds or replaces a line. "Awaiting sign-off" marks a coded default Zach
 | Jobs and kernels run only at the VPS commit (`box.sh sync` until the box matches) | Every run records the commit it ran |
 | W&B offline on the box, synced from the VPS on pull | Runs never depend on W&B's network during a session |
 | vLLM from an exact lock; every model load with `use_kernels=False` | The same numbers on every box |
+| Batch sizes from a high-side memory estimate (`curveline.memory`), halved and retried on a CUDA out-of-memory error; steered generation prefills each prompt once | Bigger batches where they pay, without a job dying on one oversized batch |
 | The cache check gates against a measured rounding floor pooled over three batch shapes, like for like (p95, max, mean) | bf16 rounding alone exceeds a fixed threshold, and a false FAIL sends steering to the slow path; one batch shape at 2x failed a correct cache about half the time in simulation |
 | Vast boxes driven from the VPS with `scripts/box.sh`; RunPod kept as an appendix | One launch path a newcomer can follow; Vast keeps no volume to pay for between sessions |
 | The repo docs are the single source and state only the final design; history lives in git | Docs grown by patching drift apart from each other and from the code |
