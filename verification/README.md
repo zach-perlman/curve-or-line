@@ -1,15 +1,15 @@
 # verification/
 
-Report-blind recompute scripts, one per VERIFIED.md card: `verification/<card>_<exp>.py` (e.g. `c1_exp03.py`).
-Each script recomputes a card's headline numbers from the raw run files, so a number in a report is never trusted
-because the code that wrote it says so.
+Report-blind recompute scripts, one per VERIFIED.md card (`verification/<card>_<exp>.py`, e.g. `c1_exp03.py`): each
+recomputes a card's headline numbers from the raw run files, so no number is trusted because the code that wrote it
+says so.
 
 ## Rules
 
 - **Standard library only.** `json`, `csv`, `math`, `random`, `statistics`, `hashlib`, `pathlib`: no numpy, no torch.
 - **Raw files only.** Read the run's JSONL/JSON outputs (`results/<exp>/<stamp>_<id>/`) and the job spec, never a
   summary file, a figure's JSON or anything the analysis code derived.
-- **Import nothing from this repo.** Not `curveline`, not `scripts/`. Re-implement the metric from the job spec's
+- **Import nothing from this repo** (not `curveline`, not `scripts/`). Re-implement the metric from the job spec's
   wording (decision rule, SESOI, readout), not from the analysis code or the write-up.
 - **Pin the inputs.** The run dir is a constant at the top; the script prints the sha256 of every file it reads, for
   the card's *Checked* list.

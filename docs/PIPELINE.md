@@ -1,23 +1,20 @@
 # The pipeline on one page
 
-What we measure, how, and in what order. Nothing has run on a real model yet. The exact rules are in
-[SPEC](SPEC.md), "Design rules"; commands and costs in [RUNBOOK](RUNBOOK.md); which doc is for what: [README](../README.md).
+What we measure, how, and in what order. Nothing has run on a real model yet. Exact rules: [SPEC](SPEC.md), "Design
+rules"; commands and costs: [RUNBOOK](RUNBOOK.md).
 
 ## The idea, bottom-up
-A language model keeps a running internal state for every token it reads. At each **layer** (one of its many stacked
-processing steps) that state is a long list of numbers, the **activation**. We take one graded quantity, for example
-**calls left** r (how many tool calls an agent may still make), and build prompts at several **levels** of it
-(r = 0..8). Can we edit the activation so the model behaves as if r were a level the fitting step never saw, one
-**in between** two levels it did see?
+A language model keeps a running internal state for every token it reads. At each **layer** (one of its stacked
+processing steps) that state is a long list of numbers, the **activation**. We take one graded quantity, e.g. **calls
+left** r (how many tool calls an agent may still make), and build prompts at several **levels** of it (r = 0..8). Can
+we edit the activation so the model behaves as if r were a level the fit never saw, **in between** two it did see?
 - **Line** (the **affine** arm): average the activations at each level (a **centroid**), take the best straight
   direction through those averages, and move the state along it to the target level.
 - **Curve**: let the path bend through a few extra directions, following the averages.
 - First question (the **dial**): does the line alone set each held-out level? If it misses, line vs curve explains
   why: the quantity is curved (the curve fixes it), it is a switch (nothing does), or the edit is too weak.
-- **Line enough**, in numbers: at a held-out level, the 90% CI of (line error - curve error) lies within +-X, where X
-  is half the behaviour step between the held-out level and its nearest training level; with training levels two
-  apart that is a quarter of the gap between the two bracketing training levels. **Curve better**: the lower 95% bound
-  of that difference is above X. Otherwise no verdict.
+- **Line enough**: the 90% CI of (line error - curve error) lies within +-X (the margin, below). **Curve better**: its
+  lower 95% bound is above X. Otherwise no verdict.
 
 ## Words used below
 Each is checked against the code it names.
@@ -27,9 +24,9 @@ Each is checked against the code it names.
   fitted or tested. Budgets (r): train 1, 3, 4, 6, 7; held out 2, 5; extrapolation 8; r = 0 ("no calls left")
   descriptive, because it is a stop switch, not a point on a dial. Lists (items left 0..6): held out 1, 4;
   extrapolation 6. Confidence and refusal: bins of measured behaviour, bins 1 and 4 of six held out.
-- **Rung**: one graded quantity studied. Rung 0 is the known curves (months, line position); the countdown rungs are
-  budgets and lists; rung 2 is confidence and refusal. Length and ABC tunes are parked (code kept, never run). A
-  **ladder rung** is one prompt of exp07 / exp08's prompt ladder, which gives the prompting arm its targets.
+- **Rung**: one graded quantity studied: rung 0 the known curves (months, line position), the countdown rungs
+  (budgets, lists), rung 2 (confidence, refusal); length and ABC tunes parked (code kept, never run). A **ladder
+  rung** is one prompt of exp07 / exp08's prompt ladder, which gives the prompting arm its targets.
 - **Readout**: the behaviour number read off the next-token probabilities, e.g. **p_call** = P(next token starts a
   tool call) (`readouts.Readout`). A **cue** is how the budget is shown (stated once, a live counter, ...).
 - **Arm**: one way of editing the activation, or not (table below). **Lambda**: how far an arm moves it (0 none,
@@ -46,47 +43,46 @@ Each is checked against the code it names.
   above split-half noise (`geometry.offline_rank`), frozen by the pick.
 - **Twin**: the same prompt rewritten so its level is the target, read without an edit (`tasks/twins.py`). Budgets and
   lists score a steered row against its own twin. Confidence and refusal have no twins: they score the population
-  bias |mean(steered) - b*| against the target behaviour b*.
+  bias |mean(steered) - b*| against the target behaviour b*, per (target, source level) cell, averaged over the cells.
 - **N-family and k-family**: the budget harvest's two kinds of twins (100 base transcripts each). An N-family base
   keeps its calls made k and rewrites the budget to N' = k + r; a k-family base keeps its budget N and is cut after
   k = N - r calls. Pooling both separates calls left from the number written in the prompt. **Family agreement**
   (exp11) compares the directions fitted on each family alone.
-- **k-cut sibling**: the k-family's own scoring reference, so it exists only for k-family rows: the same base, N kept,
-  cut after N - r calls for the target r, read off the harvest. A k-family row is scored against its twin (the budget
-  rewritten) and its k-cut sibling; only the sibling moves calls left at a fixed stated number. In the code the
-  k-family's cuts are "k-cut twins" (`tasks/twins.py`, `tasks/budget.py` `kcut_levels`) and the reference is a
-  "sibling" (`pipeline.sibling_values`; `signed_sib` and `dial.by_family.k_sibling` in `analysis.py` and exp13).
-- **Cross-fit**: the pick and the confirm split the evaluated base transcripts into two folds; each fold is scored by
-  arms fitted on everything else, so no base is in both a fit and the rows it scores.
-- **SESOI, margin X**: the smallest effect that counts. Steering: X per held-out level as above (`analysis.margin`),
-  frozen by the pick. Behaviour gates (exp03-08) use 10 points instead.
+- **k-cut sibling**: a k-family row's second reference beside its twin: the same base, N kept, cut after N - r calls
+  for the target r. Only the sibling moves calls left at a fixed stated number. Code names: "k-cut twins"
+  (`tasks/budget.py` `kcut_levels`), "sibling" (`pipeline.sibling_values`, `signed_sib`, `dial.by_family.k_sibling`).
+- **Cross-fit**: the pick and the confirm split the evaluated rows into two folds by unit (the base transcript where
+  bases span levels, else the bootstrap cluster); each fold is scored by arms fitted on everything else, so no unit is
+  in both a fit and the rows it scores. A leakage check confirms it.
+- **SESOI, margin X**: the smallest effect that counts. Steering: X per held-out level = half the behaviour step
+  between the held-out level and its nearest training level (with training levels two apart, a quarter of the gap
+  between the two bracketing training levels; `analysis.margin`), frozen by the pick. Behaviour gates (exp03-08) use
+  10 points instead.
 - **TOST**: two one-sided tests: "equivalent" iff the 90% CI lies inside +-X (`stats.tost`).
-- **KL**: how much an edit changes the model's predictions; our damage measure. **Collateral KL**, the primary axis:
-  the damage on text the edit should leave alone, the mean per-token KL over a 16-token continuation of the model's
-  own unsteered reply, on task rows after the readout, neutral prompts and QA prompts. **Readout KL** (at the readout
-  position of the task rows) is co-primary: a verdict stands only where both axes agree.
+- **KL**: how much an edit changes the model's predictions; our damage measure. **Collateral KL** (primary): damage on
+  text the edit should leave alone, the mean per-token KL over a 16-token continuation of the model's own unsteered
+  reply, on task rows after the readout, neutral and QA prompts. **Readout KL** (at the task rows' readout position)
+  is co-primary: a verdict stands only where both axes agree.
 - **Matched damage**: arms are compared at the same KL **budget** on a damage axis: each arm is read at the lambda
   whose mean KL equals the budget, interpolated (`analysis.at_budget`). An arm whose smallest lambda already exceeds
   the budget is "unreached" there. The **anchor** budget is the prompting arm's own KL on that axis.
-- **Gates**: stop-and-read points where a written rule decides whether the next step runs. **A**: exp01 known curves
-  (descriptive, never gating). **B**: exp03 budget behaviour picks the readout and the lead model. **C**: the confirm
-  spec committed (design frozen). **D**: exp14, does Gemma replicate Qwen per rung.
+- **Gates**: stop-and-read points where a written rule decides whether the next step runs: **A** exp01 known curves
+  (descriptive); **B** exp03 budget behaviour picks the readout and lead model; **C** the confirm spec committed
+  (design frozen); **D** exp14, does Gemma replicate Qwen per rung.
 - **Harvest** (exp10): activations at the read positions for a list of layers, unsteered readouts, levels and the
   splits. **Pick** (exp12, dev rows): freezes layer, margins X, k, confirm size, snap neighbours and the prompting
   arm's wording in `chosen_layer.json`. **Confirm** (exp12, test rows, `confirmatory: true`): every arm at the frozen
   choices. **Dev / test rows**: dev rows choose settings; test rows only score the frozen choice. Budgets split by
   base transcript.
-- **Sampled check**: first-token readouts compared with real sampled replies of the steered model; where they
-  disagree, the sampled rate decides. **Patch test**: does the curve's off-line part beat random steps of the same
-  size?
-- **Job spec**: one YAML per run under `jobs/`, committed before the run (the **pre-registration**). A value marked
-  PROPOSED awaits Zach's sign-off. A **plan** (`configs/plans/`) lists jobs for one GPU session (a session runs one
-  plan, several merged, or a pilot plan and then its confirm plan); the **lanes** runner runs them side by side on one
-  GPU in three lanes: big (the 27-31B models, one at a time), small, cpu. A **session** is numbered 1-7 in run order
-  ([RUNBOOK](RUNBOOK.md) "Sessions at a glance").
+- **Sampled check**: first-token readouts against real sampled replies of the steered model; where they disagree,
+  the sampled rate decides. **Patch test**: does the curve's off-line part beat random steps of the same size?
+- **Job spec**: one YAML per run under `jobs/`, committed before the run (the **pre-registration**); a value marked
+  PROPOSED awaits Zach's sign-off. A **plan** (`configs/plans/`) lists the jobs of one GPU session (a session runs one
+  plan, several merged, or a pilot plan then its confirm plan); the **lanes** runner runs them side by side on one GPU
+  in three lanes: big (the 27-31B models, one at a time), small, cpu. **Sessions** are numbered 1-7 in run order.
 - **Explore spec / explore kernel**: an `explore: true` spec runs from any tree into `runs/explore/`; an explore
-  kernel is a live Python session on the box with a model loaded (`box.sh kernel`). Both inform the design and never
-  back a claim.
+  kernel is a live Python session on the box with a model loaded (`box.sh kernel`). Both inform the design, never a
+  claim.
 
 ## The flow
 ```
@@ -106,59 +102,55 @@ Each is checked against the code it names.
      v
 8 summary         exp14  CPU  Holm across rungs x models; Gate D
 ```
-Stages 3-7 run once per rung and model. Scripts are `scripts/expNN_*.py`, specs `jobs/expNN_*/<id>.yaml`; GPU times
-are in the RUNBOOK's cost table. Each Gemma-4-31B-it spec mirrors its Qwen3.6-27B twin except for a listed set of keys
-(`tests/test_spec_twins.py`), so you can skip them.
+Stages 3-7 run once per rung and model (`scripts/expNN_*.py`, specs `jobs/expNN_*/<id>.yaml`; GPU times in the
+RUNBOOK's cost table).
 
 1. **Sanity** (`exp00_sanity`, then `make check-cache`): a zero edit changes nothing, an injected vector reads back,
    known facts are right, thinking is off (`sanity.json`, `rendered.txt`). The cache check compares the prompt cache
-   (one read of a long prompt, reused for every edit) with whole-prompt passes. A failed sanity run skips that model; a
-   failed cache check makes its steering slower.
+   (one read of a long prompt, reused for every edit) with whole-prompt passes; a failure makes that model's steering
+   slower.
 2. **Behaviour gate** (Gate B, `exp03_budget_gate`): does unsteered behaviour move with calls left? Agent transcripts
    at N 9..12, r 1..8 under six cues -> `summary.json` `recommended_primary` (cue and readout), each readout's slope
    and gaps, and `dial_power` (is the dial test likely to have power at that readout?). The choice feeds every later
-   budget stage (`params.readout_from`); "none" stops budget steering. Other rungs fill this slot: lists exp04 (which
-   lists the model writes out exactly), confidence exp07 and refusal exp08 (a measure run that bins items by sampled
-   behaviour, and a prompt ladder for the prompting arm; exp08 also writes the hand-label sheet).
+   budget stage (`params.readout_from`). Other rungs fill this slot: lists exp04 (which lists the model writes out
+   exactly), confidence exp07 and refusal exp08 (a measure run that bins items by sampled behaviour, and a prompt ladder
+   for the prompting arm; exp08 also writes the hand-label sheet).
 3. **Harvest** (`exp10_harvest`): every base rendered at every level of its twin family -> `acts_L*.npz`,
    `items.jsonl`, `readouts.npz`, the splits. Budgets add two guard harvests: digit-free (the budget in words) and
    no-budget (no budget stated).
-4. **Geometry** (`exp11_geometry`, CPU): curvature against what noise alone gives, how well each layer predicts the
-   level, six candidate layers; for budgets, family agreement and the guards (number tokens, turn counting). It sits
-   on the critical path before the pick.
+4. **Geometry** (`exp11_geometry`, on the critical path before the pick): curvature against what noise alone gives,
+   how well each layer predicts the level, six candidate layers; for budgets, family agreement and the guards (number
+   tokens, turn counting).
 5. **Pick** (`exp12_steer`, `stage: pick`, dev rows) -> `chosen_layer.json`: layer, margins X, in-between test, k,
    confirm size, snap neighbours, power flags, read-vs-write cosines, the budget prompting note or the confidence /
    refusal prompt rungs. Then **Gate C**: Zach writes the confirm spec from its TEMPLATE and commits it.
 6. **Confirm** (`exp12_steer`, `stage: confirm`, test rows) -> `frontier.npz` (every arm x lambda x held-out level:
    readout, twin, KL on each damage axis), `per_item.jsonl`, `patching.json`, `discreteness.json`, `sampled.json`,
    `loo_curve.json`, the descriptive passes (steered generation for budgets, cross-talk for confidence).
-7. **Analyse** (`exp13_analyze`, CPU) -> `summary.json` (the dial, the explanation, the controls block),
-   `gate_note.md`, `explorer.html`. Zach recomputes before anything goes into VERIFIED.md.
-8. **Summary** (`exp14_summary`, CPU): Holm across rungs x models (a stricter bar because many verdicts are tested at
-   once), then Gate D per rung: "replicated" / "not replicated" / "inconclusive". A rung is claimed for both models
-   only if replicated.
+7. **Analyse** (`exp13_analyze`) -> `summary.json` (the dial, the explanation, the controls block), `gate_note.md`,
+   `explorer.html`. Zach recomputes before anything goes into VERIFIED.md.
+8. **Summary** (`exp14_summary`): Holm (a stricter bar because many verdicts are tested at once), then Gate D per rung:
+   "replicated" / "not replicated" / "inconclusive"; a rung is claimed for both models only if replicated. Beside it,
+   descriptive: whether the dial's (a) answer replicates.
 
 Beside the flow: exp01 known curves (months, line position, a planted line and arc: does the pipeline find published
 curves? descriptive), exp02 raw-example pages, explore specs and kernels, and the day-1 checks. Every gate and analysis
-script writes `gate_note.md`: the numbers with n and CI, the control beside each, one figure, the pre-registered rule
-applied mechanically, and the three dumbest ways the result could be wrong.
+script writes `gate_note.md` ([SPEC](SPEC.md), "Experiment scripts").
 
 ## What exp13 answers
 The **dial** comes first, split by strength (exact rules: [SPEC](SPEC.md), "Verdicts"):
 - **(a) Does one direction set each held-out level?** At full strength (lambda 1). The line hits a level only if its
-  rows land within +-X of their own goals from every source level they started at (a source level is where the
-  steered rows came from), the unsteered rows miss, and no known-bad arm (snap, the misaimed line) hits too. Each
-  answer is hit, miss or undetermined. Budgets also check the k-cut siblings: hitting the rewrite twins but missing the
-  siblings reads "sets the stated number, not calls left".
+  rows land within +-X of their own goals from every source level they started at (where the steered rows came from),
+  the unsteered rows miss there, and no known-bad arm (snap, the misaimed line) hits too. Each answer is hit, miss or
+  undetermined. Budgets also check the k-cut siblings: hitting the rewrite twins but missing the siblings reads "sets
+  the stated number, not calls left".
 - **(b) Line vs prompting** at the damage matched to prompting: does steering beat telling the model the level?
 - **(c) Line vs oracle** at full strength and at matched damage: the headroom the line leaves.
 
 The **explanation** is read when (a) misses: curvature ("curve better", with the patch test passed), a switch (no
 in-between target, or discreteness reads discrete-like), or a weak edit (edit too local, not steerable, unreached, or
 at matched damage the oracle misses too). Its line-vs-curve verdicts ("line enough", "curve better", "line better",
-"undetermined") pass a fixed series of gates. A verdict stands where the two damage axes agree; the sampled check is
-drawn on the collateral axis only, so where the readout axis has none the verdict is collateral's, noted "task axis
-not sampled".
+"undetermined") pass a fixed series of gates and stand where the two damage axes agree.
 
 The **controls block** never changes a verdict: line vs prompting on the same damage rows and the KL the line needs to
 match prompting; random_pc vs affine; the per-item switch test (are items graded, or each stuck at 0 or 1?); steered
@@ -188,16 +180,12 @@ Not arms, but in every confirm: the patch test (gates "curve better"), discreten
 (leave-one-level-out, descriptive) and the sampled check.
 
 ## Phases
-- **Phase 1: budgets and confidence on Qwen3.6-27B.** The dry run (`dryrun.yaml`, a cheap GPU); session 1, day 1
-  (`day1.yaml`: sanity, cache checks, Qwen's Gate B, the quick jobs; `gate_b_gemma.yaml` too if Qwen's Gate B misses
-  branch 1; then the day-1 checks); explore sessions; session 2, budget pilot (`known_curves.yaml` +
-  `budget_pilot_qwen36.yaml`); session 3, budget confirm (`budget_confirm_qwen36.yaml`); session 4, confidence
-  (`confidence.yaml`, `confidence_confirm.yaml`).
-- **Phase 2: the rest.** Session 5, refusal (`refusal.yaml`, hand labels, `refusal_confirm.yaml`); session 6, lists
-  (`lists.yaml`, `lists_confirm.yaml`); session 7, Gemma replication (`gate_b_gemma.yaml` if session 1 did not run it,
-  `replication*.yaml`, `budget_*_gemma4_31b_it.yaml`), ending with exp14 and Gate D. Length and ABC stay parked.
-- Sessions are numbered in run order ([RUNBOOK](RUNBOOK.md) "Sessions at a glance"). If Gate B makes Gemma the budget
-  lead, the two budget chains swap phases. Each plan's first line names its phase, its second its session.
+- **Phase 1: budgets and confidence on Qwen3.6-27B**: the dry run, then sessions 1-4 (day 1, budget pilot, budget
+  confirm, confidence).
+- **Phase 2: the rest**: sessions 5-7 (refusal, lists, Gemma replication), ending with exp14 and Gate D. Length and
+  ABC stay parked.
+- Plans and order: [RUNBOOK](RUNBOOK.md) "Sessions at a glance". If Gate B makes Gemma the budget lead, the two budget
+  chains swap phases. Each plan's first line names its phase, its second its session.
 
 ## Risks
 | Risk | Response |
@@ -208,7 +196,7 @@ Not arms, but in every confirm: the patch test (gates "curve better"), discreten
 | The metric cannot see a miss | Known-bad arms (snap, misaimed) must fail; worlds whose answer is known run in the tests |
 | The first-token readout is not what the model does | The sampled check decides where they disagree; steered generation for budgets |
 | The dial test lacks power | Gate B's `dial_power` and the pick's power flags warn before the confirm |
-| The cache check fails | It is calibrated against a rounding floor; on a real FAIL, whole-prompt passes (slower: RUNBOOK cost note) |
+| The cache check fails | It is gated against a measured rounding floor; on a real FAIL, whole-prompt passes (slower: RUNBOOK cost note) |
 | Gemma's template opens a thought block where ours does not expect it | exp00 sanity checks the template's own thinking-off marker |
 | The box dies mid-session | On-demand rental; pull after every session; run dirs are never overwritten |
 | Hours run short | A rung past 1.5x its estimated hours stops and is written up; budgets alone are enough for a first write-up |

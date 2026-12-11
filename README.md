@@ -16,7 +16,26 @@ Solo project by Zach Perlman on Qwen3.6-27B, replicated on Gemma-4-31B-it. Statu
 | No in-between target, or step-like behaviour | A switch, not a dial | Graded control isn't available; report the behaviour |
 
 ## Which doc for what
-Pick your purpose and read down its list in order. Times are rough.
+- **Core read (~40 min):** this page, [PIPELINE](docs/PIPELINE.md) (the design in plain words, 25 min) and
+  [DECISIONS](docs/DECISIONS.md) (each choice and why, 15 min). The overview diagram, `docs/figures/pipeline.html`
+  (when present), shows the flow on one page.
+- **Before running:** [RUNBOOK](docs/RUNBOOK.md)'s top part, "Where things run" to "Sign-offs" (~20 min).
+- **Look-up only**, opened when the question comes up (read-through time last):
+  - [SPEC](docs/SPEC.md): the exact rule behind a level, arm, gate or verdict; its reference part when changing code.
+    45 min.
+  - RUNBOOK's reference part: a session's plans in detail, the gates, the lanes runner, the explore kernel and day-1
+    checks, the cache check, time and cost, RunPod. 20 min.
+  - [RELATED_WORK](docs/RELATED_WORK.md): what prior work found, before calling anything new or choosing a method.
+    15 min.
+  - [AGENTS](AGENTS.md): working rules and the report format, before an agent changes code or reports a run. 10 min.
+  - [VERIFIED](VERIFIED.md): what counts as established, before quoting a result. 10 min with verification/.
+  - [verification/README.md](verification/README.md): the recompute-script rules and template, when checking or
+    adding a card.
+  - [LESSONS](docs/LESSONS.md): past mistakes as rules, at the start of a work session. 5 min with LOG.
+  - [LOG](docs/LOG.md): what ran and what it showed, by date, when you need a past session's outcome.
+  - [RELEASE](RELEASE.md): what may leave the repo and under which licence, before publishing data or vectors. 5 min.
+
+By task, read in order (times rough):
 
 | Purpose | Read, in order | Time |
 | --- | --- | --- |
@@ -27,29 +46,15 @@ Pick your purpose and read down its list in order. Times are rough.
 | (e) Verify a result yourself | 1. [VERIFIED](VERIFIED.md) "How to read" and "How to add a card"; 2. [verification/README.md](verification/README.md); 3. the run's job spec: `decision_rule`, `deviations`; 4. the run dir: `manifest.json`, `summary.json`, `gate_note.md`, `examples.html`; 5. [AGENTS](AGENTS.md) "Report format" and "Evidence norms" | 1 h per card |
 | (f) Change or add an arm or a rung | 1. PIPELINE "The arms"; 2. SPEC "Arms" and "tasks/base.py"; 3. `src/curveline/steer.py` (`ARMS`, `arm_fn`) and `pipeline.extra_arms`; 4. one spec chain, e.g. `jobs/exp12_steer/budget_qwen36_pick.yaml`, and `tests/test_spec_twins.py`; 5. AGENTS "Experiments"; 6. `tests/test_known_truth.py` (add a world), then one line in DECISIONS | 1.5 h |
 
-You can skip the Gemma-4-31B-it job specs: `tests/test_spec_twins.py` checks that each mirrors its Qwen3.6-27B twin
-apart from a listed set of keys (GPU memory, the model's wording, Gemma's layer count, ...).
-
-## Every doc, in reading order
-1. This page: the question, the outcomes, where to go (5 min).
-2. [docs/PIPELINE.md](docs/PIPELINE.md): the design in plain words, with a glossary, the flow, the arms and the risks (25 min).
-3. [docs/RELATED_WORK.md](docs/RELATED_WORK.md): prior work and how this project relates to each (15 min).
-4. [docs/DECISIONS.md](docs/DECISIONS.md): every design choice in force, with its reason (15 min).
-5. [docs/SPEC.md](docs/SPEC.md): the exact rules and the code's contract (45 min).
-6. [docs/RUNBOOK.md](docs/RUNBOOK.md): what to run, what to read after it, and what it costs (40 min).
-7. [AGENTS.md](AGENTS.md): the working rules for agents and humans (10 min).
-8. [VERIFIED.md](VERIFIED.md) and [verification/README.md](verification/README.md): what counts as established, and
-   how a result is recomputed (10 min).
-9. [docs/LOG.md](docs/LOG.md) (what was run and decided, newest first) and [docs/LESSONS.md](docs/LESSONS.md) (past
-   mistakes as rules) (5 min).
-10. [RELEASE.md](RELEASE.md): what may be released, under which licence (5 min).
+You can skip the Gemma-4-31B-it job specs: `tests/test_spec_twins.py` checks each mirrors its Qwen3.6-27B twin apart
+from a listed set of keys (GPU memory, the sampled check's batch `sampled.bs`, the model's wording, Gemma's layer
+count, ...).
 
 ## Rules
-Agents and humans follow [AGENTS.md](AGENTS.md): a manifest before every run, results never overwritten, approved
-specs never edited (dated deviations instead), and nothing counts as a result until it is in VERIFIED.md. Explore runs
-(`runs/explore/`) inform the design; only committed, pre-registered runs (`results/`) back a claim. History lives in
-git, not in the docs.
+[AGENTS.md](AGENTS.md): a manifest before every run, results never overwritten, approved specs never edited (dated
+deviations instead), nothing counts until it is in VERIFIED.md. Explore runs (`runs/explore/`) inform the design; only
+committed, pre-registered runs (`results/`) back a claim. History lives in git, not in the docs.
 
 ## Licence
-MIT. Datasets and models keep their own licences ([RELEASE.md](RELEASE.md)). Raw refusal completions are never
-committed or released.
+MIT. Datasets and models keep their own licences; raw refusal completions are never committed or released
+([RELEASE.md](RELEASE.md)).
