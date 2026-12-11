@@ -194,8 +194,10 @@ confirm uses every dev training-level row. A confirm takes the harvest, geometry
 **Headline metric** (`analysis.headline`): budgets and lists score each steered row against its own twin, error
 |value - twin| with the signed bias beside it. Confidence and refusal score the population bias |mean(steered) - b*|
 per (target, source level) cell, b* the target behaviour, as the mean of |bias| over the cells, wherever they are
-scored: the line-vs-curve verdicts, `hits_target`, `sensitivity`, `oracle_closes` and `controls.condition_score`. Rows
-with no twin are nan and drop out. The per-row distance to the level's mean behaviour is a labelled secondary, never a
+scored: the line-vs-curve verdicts, `hits_target`, `sensitivity`, `oracle_closes` and `controls.condition_score`.
+The patch test's sufficiency score (`passes._bias_sufficiency`) and the prompting arm's aim score
+(`pipeline._aim_score`) still score per target on main: being changed to per cell. Rows with no twin are nan and
+drop out. The per-row distance to the level's mean behaviour is a labelled secondary, never a
 verdict. Margin X per held-out level: [PIPELINE](PIPELINE.md) "Words used below"; the step is read off the line through
 the bracketing training levels' unsteered dev behaviour (`analysis.margin`); pooled X = the mean.
 
@@ -306,8 +308,8 @@ VERIFIED.md cards, each with a standalone recompute script ([verification/README
 
 ## Reference: code interfaces (look up when changing code)
 
-The contract between the code and the design rules above: principles, tooling, layout, interfaces, job specs
-and experiment scripts.
+The contract between the code and the design rules above: principles, tooling, layout, interfaces, memory, job
+specs and experiment scripts.
 
 ### Principles
 KISS, DRY, YAGNI, SOLID. Small modules with one job each. Pure functions where possible, numpy in, numpy out. No
@@ -336,6 +338,8 @@ src/curveline/
   hooks.py       reads and edits at decoder-block outputs (fp32): the one hook every arm, readout and generation uses
   generate.py    batched generation with edits; next-token probabilities over candidate token sets
   cache.py       prompt cache: one prefill per row, every edit condition as a batched suffix forward
+  memory.py      batch sizes from the memory budget: bytes per row of a forward, a generation, a KV cache;
+                 halve-on-OOM chunks ("Memory, batches and retries")
   readouts.py    candidate token sets per task and model family, readouts, target behaviour per level
   agent.py       a batched tool loop for free episodes (over-budget rates, steered call counts)
   sample.py      unsteered sampling through vLLM in .venv-vllm (JSONL in, JSONL out); the Qwen3Guard scorer
@@ -469,6 +473,48 @@ fitted by `fit` (oracle, oracle_shift, curve_shuffled, misaimed, affine_norm, ra
   replicate re-estimates the noise correction), linear-score null, tangent profile (descriptive), organisation tests,
   power, whitening on separate reference reads, a weak-signal guard; plain JSON-able values. Also
   `stratum_weights`, `offline_rank` (the curve's dimension rule), `spectrum`, `grouping_shares` (Simplex's numbers).
+
+### Memory, batches and retries
+- **Budget** (`memory.budget`): a batch plans for 85% of the job's room under its declared `gpu_gb` (`gpu.room_gb`),
+  else of the card's free memory plus torch's unused reserve; no cap on the CPU (the cache path assumes 1 GiB there).
+  Estimates are on the high side. `day1_checks.memory_probe` measures the real peaks against them on day 1 and writes
+  `memory_probe.json` ([RUNBOOK](RUNBOOK.md) "Day-1 checks").
+- **Estimates** (`memory.py`): bytes per row of a whole-prompt forward (one block's activations at 40 B per token per
+  hidden unit, the worst layer's attention transient, the kept logits), of a generation (its KV cache at prompt + new
+  tokens, its prefill, the sampling copies of its logits) and of a KV cache. With a padded batch and more than one
+  query position, keys and values count as repeated to every query head; layers with head_dim above 256 (Gemma 4's
+  head_dim-512 global layers) count at the math kernel's cost, heads x queries x keys scores at 6 B each.
+- **Per member of the cache path** (`cache.member_bytes`, from the measured prefix cache): its cache copy, one
+  transient layer (the largest layer's copy) and the attention transient, together ~1.02-1.2x the copy on Qwen3.6-27B
+  and Gemma-4-31B-it; the suffix's keys / values and activations; its logits at 40 B per entry (`cache.KL_LOGIT_BYTES`).
+  The prefix cache itself comes off the room first.
+- **Allocator**: every torch job runs with `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` (`gpu.alloc_env`: run.py,
+  the lanes runner's GPU jobs, explore kernels; a value already set is kept), so batches of changing shape grow
+  segments instead of fragmenting the cache. The lanes runner's per-process cap still applies (the memory probe checks
+  that it raises). vLLM jobs get the variable removed (`gpu.vllm_env`): vLLM manages its own pool, and its sleep-mode
+  allocator refuses expandable segments.
+- **Retries** (`memory.chunks`): a CUDA out-of-memory error halves the batch and retries the same rows; later chunks
+  stay at most that size; a single row that does not fit re-raises. This covers the cache path (conditions per
+  forward), plain passes (`passes._measure_direct`) and generation, which retries a chunk from the RNG state saved at
+  its start. Sampling repeats for a fixed seed, bs, budget (the job's `gpu_gb`) and machine; after an OOM the draws
+  differ from a run without one (same distribution).
+- **Prompt-shared generation** (`generate`, `share=True`): a chunk whose rows repeat a prompt prefills each distinct
+  prompt once, up to the first position any edit touches, copies that state to its rows (`cache.select`) and decodes
+  with the edits on; edited positions and everything after them run per row. Steered generation orders rows row-major
+  (a row's conditions x samples side by side; free episodes the same per step cap), so one prefill per row serves all
+  of them; the sampled check's n samples per row share one prefill (each arm is its own call). Prefix and suffix run
+  through different kernels, so numbers match the unshared path to rounding; the samples are equivalent in
+  distribution to the condition-major order, not identical.
+- **Batch sizes**: unedited whole-prompt passes (harvest, neutral reference, clean, prompting, twin and QA rows, the
+  dev anchor, the prompting aim, cross-talk's baseline) take up to `params.plain_bs` 128 rows per forward, capped at
+  16,384 tokens per forward beyond `bs` (8) rows (`passes.PLAIN_TOKENS`) and by the memory estimate. Edited passes run
+  on the cache path: `bs` rows per prefill group, members per forward sized as above (at most `max_batch` 256); with the
+  cache off, `bs` rows, capped by the estimate. Generation lowers its bs to what `memory.generate_row_bytes` (longest
+  prompt + max_new_tokens) says the budget holds, and logs it: exp03's free episodes `free_bs` 32 (greedy), steered
+  generation `bs` 32, the confirm TEMPLATEs' sampled check `sampled.bs` 128 (Qwen) / 96 (Gemma, whose KV per token is
+  ~4x Qwen's; a listed spec-twin key).
+- **Neutral reference**: unedited rows sharing their ids (one neutral prompt's up to 16 read positions,
+  `params.neutral_positions`) run as one forward that reads every position: the same numbers as one forward each.
 
 ### run.py and job specs
 `uv run python -m curveline.run jobs/<exp>/<id>.yaml [--smoke]` loads the YAML into a pydantic `JobSpec` and refuses

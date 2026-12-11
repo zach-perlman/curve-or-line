@@ -259,8 +259,8 @@ over time). Every torch job (run.py, lanes GPU jobs, kernels) runs with
 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`; vLLM jobs have it removed and take `gpu_gb` / the card's total as
 `gpu_memory_utilization`. The exp07 / exp08 measure runs declare 128 GB and their plans run nothing beside them on the
 GPU; the e5 explore specs declare 110, so day1's small jobs (<= 22 GB) still fit beside them. Batches are sized from
-`curveline.memory`'s estimate of the job's budget; a CUDA out-of-memory error halves the batch and retries (plain
-passes and generation; generation from the chunk's saved RNG state).
+`curveline.memory`'s estimate of the job's budget; a CUDA out-of-memory error halves the batch and retries (the cache
+path, plain passes, generation: [SPEC](SPEC.md) "Memory, batches and retries").
 
 | Lane | Jobs | Beside what |
 | --- | --- | --- |
