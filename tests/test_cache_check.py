@@ -94,10 +94,10 @@ def test_box_check_fails_on_a_broken_cache(monkeypatch):
 
 def test_box_check_passes_batch_size_rounding_noise(monkeypatch):
     """bf16 forwards differ by batch shape alone, so the clean gate is calibrated on the whole-prompt path's own
-    floor (batch size 1 vs bs). Rounding noise on every forward's logits (iid, ~1e-5 nats per row, ten times the
+    floor (batch size 1 vs 4, 8 and 16, pooled). Rounding noise on every forward's logits (iid, ~1e-5 nats per row, ten times the
     scaled CLEAN_KL_MAX) fails a fixed gate but passes the calibrated one; the floor, the thresholds used and the
     worst row are in the report. The per-condition mean |dvalue| gate is calibrated too (2 x the floor's mean
-    |dvalue|), and the clean gate compares like for like: the cached p95 against 2 x the floor's p95, the cached max
+    |dvalue|), and the clean gate compares like for like: the cached p95 against 3 x the floor's p95, the cached max
     against 10 x the floor's max."""
     mod = _script()
     monkeypatch.setattr(mod, "CLEAN_KL_MAX", 1e-6)
@@ -118,10 +118,11 @@ def test_box_check_passes_batch_size_rounding_noise(monkeypatch):
     assert report["passed"], report
     task = report["clean"]["task"]
     assert task["max_kl"] > 3 * mod.CLEAN_KL_MAX  # a fixed gate would have failed this correct cache
-    assert task["floor"]["bs"] == [1, 4] and task["floor"]["max_kl"] > mod.CLEAN_KL_MAX
-    assert task["kl_limit"] == 2 * task["floor"]["p95_kl"] and task["p95_kl"] <= task["kl_limit"]
+    assert task["floor"]["bs"] == [1, 4, 8, 16] and task["floor"]["rows"] == 3 * len(rows)  # three shapes, pooled
+    assert task["floor"]["max_kl"] > mod.CLEAN_KL_MAX and 0 <= task["floor"]["worst_row"] < len(rows)
+    assert task["kl_limit"] == 3 * task["floor"]["p95_kl"] and task["p95_kl"] <= task["kl_limit"]
     assert task["kl_row_limit"] == 10 * task["floor"]["max_kl"] and task["max_kl"] <= task["kl_row_limit"]
-    assert task["value_limit"] == 2 * task["floor"]["p95_abs_dvalue"] and 0 <= task["worst_row"] < len(rows)
+    assert task["value_limit"] == 3 * task["floor"]["p95_abs_dvalue"] and 0 <= task["worst_row"] < len(rows)
     assert task["value_row_limit"] == 10 * task["floor"]["max_abs_dvalue"] and task["value_ok"]
     assert set(report["clean"]) == {"task", "neutral"} and report["clean"]["neutral"]["floor"]["max_abs_dvalue"] is None
     for name, rec in report["conditions"].items():  # every condition's values move with batch shape, not only no_edit
@@ -168,24 +169,25 @@ def test_clean_gate_compares_like_for_like():
 
 
 def test_clean_gate_false_fail_rate_simulated():
-    """On CPU, the clean gate over the box's six row sets (32, 16, 16, 16, 24, 24 rows): per-row KL of a CORRECT
-    cache drawn from the floor's own distribution (lognormal, as bf16 rounding spreads over rows) passes at least 95%
-    of the time where the floor sits above 1e-3 (median 1e-3 with sigma 0.5, 1e-4 with sigma 1); there the earlier
-    rule (cached max against 2 x the floor's p95) failed it about half the time or more. A cache with ten times the
-    noise on every row, or one row 0.1 nats off, still fails at least 95% of the time."""
+    """On CPU, the clean gate over the box's six row sets (32, 16, 16, 16, 24, 24 rows; the floor pools three batch
+    shapes, so three times the rows): per-row KL of a CORRECT cache drawn from the floor's own distribution
+    (lognormal, as bf16 rounding spreads over rows) passes at least 95% of the time for every spread up to sigma 1
+    where the floor sits above 1e-3; there the earlier rule (cached max against 2 x one shape's p95) failed it about
+    half the time or more. A cache with ten times the noise on every row, or one row 0.1 nats off, still fails at
+    least 95% of the time."""
     mod = _script()
     rng = np.random.default_rng(0)
-    sets, trials = (32, 16, 16, 16, 24, 24), 600
+    sets, trials, shapes = (32, 16, 16, 16, 24, 24), 600, mod.FLOOR_BS
 
     def fail_rate(sigma: float, med: float, broken) -> tuple[float, float]:
         new = old = 0
         for _ in range(trials):
             fails = [False, False]
             for n in sets:
-                floor_kl = med * rng.lognormal(0, sigma, n)
+                floor_kl = med * rng.lognormal(0, sigma, n * len(shapes))
                 kl = broken(med * rng.lognormal(0, sigma, n))
-                fails[0] |= not mod.clean_verdict(kl, None, mod.floor_record(floor_kl, None, 8))["ok"]
-                fails[1] |= bool(kl.max() > max(mod.CLEAN_KL_MAX, 2 * mod.p95(floor_kl)))
+                fails[0] |= not mod.clean_verdict(kl, None, mod.floor_record(floor_kl, None, shapes))["ok"]
+                fails[1] |= bool(kl.max() > max(mod.CLEAN_KL_MAX, 2 * mod.p95(floor_kl[:n])))
             new, old = new + fails[0], old + fails[1]
         return new / trials, old / trials
 
@@ -193,7 +195,7 @@ def test_clean_gate_false_fail_rate_simulated():
         kl[0] = max(kl[0], 0.1)
         return kl
 
-    for sigma, med in ((0.5, 1e-3), (1.0, 1e-4)):
+    for sigma, med in ((0.5, 1e-3), (1.0, 1e-4), (1.0, 1e-3)):
         new, old = fail_rate(sigma, med, lambda kl: kl)
         assert new <= 0.05 and old >= 0.4, (sigma, med, new, old)
         assert fail_rate(sigma, med, lambda kl: 10 * kl)[0] >= 0.95, (sigma, med)

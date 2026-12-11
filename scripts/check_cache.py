@@ -29,26 +29,28 @@ full vocabulary between the CACHED unedited output and the WHOLE-PROMPT unedited
 PASS iff for every condition and row set
   mean |dKL| <= max(5e-5 nats, 2% of the condition's mean KL)   (5e-5 = 1/1000 of the smallest budget, 0.05) and
   mean |dvalue| <= max(0.005, 2 x floor mean |dvalue|)            (half a percentage point of P(call) / P(verify)),
-and on every row set, without an edit, each statistic against the floor's same statistic on the same rows,
-  p95 over rows KL(cached || whole) <= max(1e-3 nats, 2 x floor p95 KL)        (1e-3: 1/50 of the smallest budget),
+and on every row set, without an edit, each statistic against the floor's same statistic,
+  p95 over rows KL(cached || whole) <= max(1e-3 nats, 3 x floor p95 KL)        (1e-3: 1/50 of the smallest budget),
   max over rows KL(cached || whole) <= max(1e-2 nats, 10 x floor max KL)       (1e-2: 1/5 of the smallest budget),
-  p95 over rows |dvalue| <= max(0.02, 2 x floor p95 |dvalue|)                 (Pinsker: TV <= sqrt(1e-3 / 2) = 0.022) and
+  p95 over rows |dvalue| <= max(0.02, 3 x floor p95 |dvalue|)                 (Pinsker: TV <= sqrt(1e-3 / 2) = 0.022) and
   max over rows |dvalue| <= max(0.07, 10 x floor max |dvalue|)                (Pinsker: TV <= sqrt(1e-2 / 2) = 0.071).
 The floor is the rounding noise of the whole-prompt path itself, measured first on every row set: the same unedited
-rows at batch size 1 against batch size --bs (8), per-row KL and |dvalue|; bf16 forwards of a 27B model differ by
-batch shape alone, so a fixed 1e-3 could fail a correct cache. The p95 (numpy's "lower" method: an observed row,
-never one interpolated toward the max; with 2 to 21 rows the second largest) gates the rows as a whole, and one
-outlier floor row cannot loosen it; the max is the backstop for one broken row (a wrong prefix moves a row by orders
-of magnitude), with the wider factor because the max of 16-32 rows is far noisier than their p95 (a cached max
-against 2 x the floor's p95 fails a correct cache most of the time once the floor sits above 1e-3). The per-condition
-mean |dvalue| gate is calibrated on the floor's mean |dvalue| like the others (batch shape moves the values of every
-condition, edited or not). The report gives the floor, the thresholds used and the worst row per row set. (The cached
-path's own no-edit KL is 0 by construction, so it checks nothing; the clean check compares the two paths instead.)
-Exit code 0 on PASS, 1 on FAIL (then run with CURVELINE_NO_CACHE=1: every pass takes the whole-prompt path). The JSON
-also carries the measured ms per row x condition, which the time table should use instead of estimates. Time: the
-whole-prompt path runs ~400 budget-row x condition forwards (~0.17 s each on the H200 at ~1.6k tokens) and the cached
-one ~200 prefills, so ~2 min of compute after the model load (1-4 min from the volume), plus the floor's batch-size-1
-pass over every row set (~160 rows, under a minute)."""
+rows at batch size 1 against batch sizes 4, 8 and 16 (FLOOR_BS, with --bs), per-row KL and |dvalue| pooled over the
+three shapes (three times the rows of one shape); bf16 forwards of a 27B model differ by batch shape alone, so a fixed
+1e-3 could fail a correct cache. The p95 (numpy's "lower" method: an observed row, never one interpolated toward the
+max) gates the rows as a whole, and one outlier floor row cannot loosen it; the max is the backstop for one broken row
+(a wrong prefix moves a row by orders of magnitude), with the wider factor because the max of 16-32 rows is far
+noisier than their p95. The factors come from CPU simulations of lognormal per-row noise (tests/test_cache_check.py):
+with a single floor shape and 2 x, a correct cache failed about half the time once the floor sat above 1e-3 with a
+spread of 1 nat (log scale); pooled, 3 x keeps it under 5% up to that spread. The per-condition mean |dvalue| gate is
+calibrated on the floor's mean |dvalue| like the others (batch shape moves the values of every condition, edited or
+not). The report gives the floor, the thresholds used and the worst row per row set. (The cached path's own no-edit
+KL is 0 by construction, so it checks nothing; the clean check compares the two paths instead.) Exit code 0 on PASS,
+1 on FAIL (then run with CURVELINE_NO_CACHE=1: every pass takes the whole-prompt path). The JSON also carries the
+measured ms per row x condition, which the time table should use instead of estimates. Time: the whole-prompt path
+runs ~400 budget-row x condition forwards (~0.17 s each on the H200 at ~1.6k tokens) and the cached one ~200
+prefills, so ~2 min of compute after the model load (1-4 min from the volume), plus the floor: a batch-size-1 pass
+and two batched passes (4 and 16) over every row set (~160 rows each, under two minutes together)."""
 
 from __future__ import annotations
 
@@ -80,7 +82,8 @@ SOURCE_CONDITIONS = ("no_edit", "source_affine_1")  # on the decision rows (the 
 KL_ABS, KL_REL, VALUE_ABS = 5e-5, 0.02, 0.005
 CLEAN_KL_MAX, CLEAN_VALUE_MAX = 1e-3, 0.02  # the p95 over rows, no edit, cached vs whole prompt
 CLEAN_KL_ROW, CLEAN_VALUE_ROW = 1e-2, 0.07  # any one row (the max over rows); Pinsker: sqrt(1e-2 / 2) = 0.071
-CLEAN_P95_FACTOR, CLEAN_ROW_FACTOR = 2.0, 10.0  # x the floor's same statistic: p95 against p95, max against max
+CLEAN_P95_FACTOR, CLEAN_ROW_FACTOR = 3.0, 10.0  # x the floor's same statistic: p95 against p95, max against max
+FLOOR_BS = (4, 8, 16)  # the floor pools KL(bs || 1) over these batch shapes: three times the rows of one shape
 
 
 def _rows(tok: Any, spec: models.ModelSpec, n: int, seed: int, params: dict, where: dict, readout: str,
@@ -183,12 +186,14 @@ def p95(x: np.ndarray) -> float:
     return float(np.nanpercentile(x, 95, method="lower"))
 
 
-def floor_record(kl: np.ndarray, dvalue: np.ndarray | None, bs: int) -> dict[str, Any]:
-    """One row set's rounding floor from its per-row KL(bs || 1) and |dvalue| (None: no readout): max, p95 (the
-    thresholds' input), mean (the per-condition value gate's input) and the worst row."""
-    rec: dict[str, Any] = {"bs": [1, bs], "max_kl": float(kl.max()), "p95_kl": p95(kl), "mean_kl": float(kl.mean()),
-                           "worst_row": int(kl.argmax()), "max_abs_dvalue": None, "p95_abs_dvalue": None,
-                           "mean_abs_dvalue": None}  # fmt: skip
+def floor_record(kl: np.ndarray, dvalue: np.ndarray | None, bs: int | tuple[int, ...]) -> dict[str, Any]:
+    """One row set's rounding floor from its per-row KL(bs || 1) and |dvalue| (None: no readout), pooled over the
+    batch shapes bs (the rows of each shape in turn): max, p95 (the thresholds' input), mean (the per-condition value
+    gate's input) and the worst row (its index in the row set)."""
+    shapes = (bs,) if isinstance(bs, int) else tuple(bs)
+    rec: dict[str, Any] = {"bs": [1, *shapes], "rows": len(kl), "max_kl": float(kl.max()), "p95_kl": p95(kl),
+                           "mean_kl": float(kl.mean()), "worst_row": int(kl.argmax()) % (len(kl) // len(shapes)),
+                           "max_abs_dvalue": None, "p95_abs_dvalue": None, "mean_abs_dvalue": None}  # fmt: skip
     if dvalue is not None:
         rec.update(max_abs_dvalue=float(np.nanmax(dvalue)), p95_abs_dvalue=p95(dvalue),
                    mean_abs_dvalue=float(np.nanmean(dvalue)))  # fmt: skip
@@ -197,15 +202,25 @@ def floor_record(kl: np.ndarray, dvalue: np.ndarray | None, bs: int) -> dict[str
 
 def rounding_floor(model: Any, tok: Any, sets: dict[str, tuple[list, list | None, dict]], layer: int, bs: int,
                    batched: dict[str, tuple[torch.Tensor, np.ndarray | None]]) -> dict[str, dict[str, Any]]:  # fmt: skip
-    """The whole-prompt path's own rounding noise per row set: the unedited rows at batch size 1 against `batched`
-    (part -> the same rows' unedited log-probs [n, V] and values at batch size bs, from the whole-prompt run).
-    Per-row KL(bs || 1) and |dvalue|: floor_record."""
+    """The whole-prompt path's own rounding noise per row set: the unedited rows at batch size 1 against each batch
+    shape of FLOOR_BS, pooled (`batched`: part -> the same rows' unedited log-probs [n, V] and values at batch size bs,
+    from the whole-prompt run; the other shapes are run here). Per-row KL(bs || 1) and |dvalue|: floor_record."""
     passes.USE_CACHE = False
     out: dict[str, dict[str, Any]] = {}
+    shapes = tuple(dict.fromkeys((*FLOOR_BS, bs)))
     for part, (rows, ros, _) in sets.items():
         one = passes.measure_many(model, tok, rows, [lambda i: None], ros=ros, layer=layer, keep=True, bs=1)[0]
-        lp, value = batched[part]
-        out[part] = floor_record(row_kl(lp, one["lp"]), None if value is None else np.abs(value - one["value"]), bs)
+        kls, dvs = [], []
+        for b in shapes:
+            if b == bs:
+                lp, value = batched[part]
+            else:
+                r = passes.measure_many(model, tok, rows, [lambda i: None], ros=ros, layer=layer, keep=True, bs=b)[0]
+                lp, value = r["lp"], r["value"]
+            kls.append(row_kl(lp, one["lp"]))
+            dvs.append(None if value is None else np.abs(value - one["value"]))
+        dv = None if dvs[0] is None else np.concatenate([d for d in dvs if d is not None])
+        out[part] = floor_record(np.concatenate(kls), dv, shapes)
     passes.USE_CACHE = True
     return out
 
@@ -213,7 +228,7 @@ def rounding_floor(model: Any, tok: Any, sets: dict[str, tuple[list, list | None
 def clean_verdict(kl: np.ndarray, dvalue: np.ndarray | None, floor: dict[str, Any] | None = None) -> dict[str, Any]:
     """The clean gate on one row set's per-row KL(cached || whole) and |dvalue| (None: no readout) without an edit,
     each statistic against the floor's same statistic on the same rows: the p95 over rows <= max(CLEAN_KL_MAX,
-    2 x the floor's p95) and the max <= max(CLEAN_KL_ROW, 10 x the floor's max); |dvalue| the same with
+    3 x the floor's p95) and the max <= max(CLEAN_KL_ROW, 10 x the floor's max); |dvalue| the same with
     CLEAN_VALUE_MAX and CLEAN_VALUE_ROW. The p95 pair is the gate on the rows as a whole; the max pair is the backstop
     for one broken row (a wrong prefix moves a row's KL by orders of magnitude), with a wider factor because the max
     of two equally noisy samples of 16-32 rows differs far more than their p95. A max against a p95 failed a correct
