@@ -62,9 +62,9 @@ and refusal).
 
 Verdict ("dials or switches"): summary.json and the gate note LEAD with the dial (dial_report: analysis.dial, each part
 at the strength given below, its matched answers standing where the axes agree): (a) does the line hit each held-out
-target (TOST of its signed deviation within +-X; unsteered rows must miss), (b) line vs prompting, (c) line vs oracle;
-then the explanation (analysis.explanation): the line-vs-curve verdicts above, unchanged, read as why the line misses
-(curvature, switch, weak edit). "Metric blind" reads snap vs oracle only; misaimed vs affine is reported as line aim. No
+target (TOST of its signed deviation within +-X; unsteered rows must miss at every source level where the line hits),
+(b) line vs prompting, (c) line vs oracle; then the explanation (analysis.explanation): the line-vs-curve verdicts
+above, unchanged, read as why the line misses (curvature, switch, weak edit). "Metric blind" reads snap vs oracle only; misaimed vs affine is reported as line aim. No
 Holm here (above). The exp01 positive-control run is optional.
 
 Roles by strength (analysis.dial_split): (a) is read at FULL STRENGTH (lambda 1, the same on every axis), (b) line vs
@@ -73,7 +73,8 @@ prompting at the damage matched to prompting on every axis, (c) line vs oracle a
 with (a) at lambda 1 and (b). Dial (a) is a hit test per SOURCE level (analysis.dial_hits): the steered rows come from
 training levels below and above the target, whose signed deviations cancel in one pooled mean (a line at lambda ~0.4
 passed), so each source level with >= params.dial_min_rows rows gets its own TOST (90% CI inside +-X) and every one must
-hit; a source level whose Bonferroni interval lies outside +-X misses; otherwise undetermined (never a miss). Reported
+hit (fewer rows: left out, named in the level's answer; none with enough: undetermined); a source level whose
+Bonferroni interval lies outside +-X misses; otherwise undetermined (never a miss). Reported
 only where the pick's in-between test passed; snap and the misaimed line must not hit ("dial blind"); the share of rows
 within +-X of their own goal and the pooled-over-sources test beside it. Budgets: per twin family (N, k) and the
 k-family against its k-cut siblings ("sets the stated number, not calls left" when it hits the rewrite twins only). The
@@ -239,7 +240,8 @@ def dial_report(
 
 def _hits_line(block: dict[str, Any]) -> str:
     """One dial (a) block (analysis.dial_hits) as text: per level the answer, the line's answer per source level
-    with its mean signed deviation, the share of rows within +-X, the pooled-over-sources test, and the other arms."""
+    with its mean signed deviation, the share of rows within +-X, the pooled-over-sources test, the unsteered rows at
+    each source level where the line hits, and the other arms."""
 
     def arm(r: dict[str, Any] | None) -> str:
         return "n/a" if not r else str(r.get("answer"))
@@ -255,7 +257,8 @@ def _hits_line(block: dict[str, Any]) -> str:
         old = line.get("pooled_over_sources") or {}
         out.append(f"level {h}: {r['answer']} (X = {r['margin']:.4g}; line by source level [{src}]; share of rows "
                    f"within +-X {report.fmt(line.get('within_margin_share'))}; pooled over sources (review 8, "
-                   f"descriptive) {report.fmt(old)} hits {old.get('hits')}; unsteered {arm(r.get('unsteered'))}, "
+                   f"descriptive) {report.fmt(old)} hits {old.get('hits')}; unsteered {arm(r.get('unsteered'))} "
+                   f"(where the line hits, by source level: {r.get('unsteered_where_line_hits')}), "
                    f"oracle {arm(r.get('oracle'))}, snap {arm(r.get('snap'))}, misaimed {arm(r.get('misaimed'))})")  # fmt: skip
     return "; ".join(out)
 

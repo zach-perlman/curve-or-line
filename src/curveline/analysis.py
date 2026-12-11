@@ -1384,6 +1384,7 @@ VS_PROMPTING = {"curve better": "steering beats prompting", "line better": "prom
 # and target (HIT / MISS / UNDETERMINED); the level answers beside HITS, MISSES and ALREADY
 HIT, MISS, UNDETERMINED = "hit", "miss", "undetermined"
 UNDERPOWERED = "undetermined: a source level neither on nor clearly off the target (underpowered or borderline)"
+NO_SOURCE = "undetermined: no source level has enough rows (dial_min_rows)"
 NOT_OFF = "undetermined: unsteered rows not shown off the target"
 DIAL_BLIND = "dial blind: a known-bad arm (snap or misaimed) hits the target too"
 NO_BETWEEN = "no in-between target (dial not reported)"
@@ -1415,7 +1416,8 @@ def on_target(
     (-margin, margin) (TOST), "miss" iff its interval at 1 - 0.10 / n_cells (Bonferroni over the dial's `n_cells`
     (target, source) cells) lies wholly outside, else "undetermined" (underpowered: never a miss). The arm's answer at
     h: "hit" iff every tested source level hits, "miss" iff any misses, else "undetermined" (also with no source level
-    tested). Beside it: the share of rows within +-margin of their own goal (within_margin_share, descriptive) and the
+    tested). Source levels with fewer rows are left out of the answer (the pre-registered rule) and listed in
+    `left_out`. Beside it: the share of rows within +-margin of their own goal (within_margin_share, descriptive) and the
     pooled test (pooled_over_sources, descriptive: its deviations can cancel). answer None when the arm leaves h
     unreached."""
     if h in v["unreached"] or key not in v:
@@ -1442,11 +1444,12 @@ def on_target(
                          "n": int(sel.sum()), "n_clusters": hit["n_clusters"], "method": hit["method"]}  # fmt: skip
     tested = [r["answer"] for r in per.values() if r["answer"] in (HIT, MISS, UNDETERMINED)]
     answer = MISS if MISS in tested else HIT if tested and all(a == HIT for a in tested) else UNDETERMINED
+    left = [q for q, r in per.items() if r["answer"] not in (HIT, MISS, UNDETERMINED)]
     pooled = mean_ci(d, cl, strata=st, level=0.90, n_boot=n_boot, seed=seed)
     old = pooled["lo"] is not None and stats.tost((pooled["lo"], pooled["hi"]), margin) == "equivalent"
     share = mean_ci((np.abs(d[ok]) < margin).astype(float), cl[ok], n_boot=n_boot, seed=seed) if ok.any() else None
     return {"answer": answer, "margin": margin, "per_source": per, "miss_level": miss_level, "min_rows": min_rows,
-            "within_margin_share": share,
+            "left_out": left, "n_tested": len(tested), "within_margin_share": share,
             "pooled_over_sources": {**pooled, "hits": bool(old), "role": "descriptive: the review-8 test, one mean "
                                     "over every source level (their deviations can cancel)"}}  # fmt: skip
 
@@ -1478,12 +1481,15 @@ def dial_hits(
 ) -> dict[str, Any]:
     """Dial (a): does the line hit each held-out target? Per level h, reported only where the in-between test passed
     (`in_between` [h] False: NO_BETWEEN; None with `strict`: BETWEEN_MISSING; no dict given: not checked): on_target of
-    affine within the level's margin X, beside the unsteered rows (which must MISS: a hit by rows left alone is vacuous,
-    ALREADY; neither: NOT_OFF), the oracle (ceiling, descriptive) and the known-bad arms (KNOWN_BAD: snap, misaimed,
-    aimed at the neighbouring training level), which must NOT hit, else DIAL_BLIND (missing with `strict`:
-    CHECK_MISSING). Level answer: HITS, MISSES, UNDERPOWERED (the line undetermined) or one of those. Pooled: HITS iff
-    every level hits (intersection-union, no correction), else MISSES if any level misses, else DIAL_BLIND / NO_BETWEEN
-    if a level reads so, else "undetermined"."""
+    affine within the level's margin X, beside the unsteered rows (which must MISS at every source level where the line
+    hits: a hit by rows left alone is vacuous, ALREADY where they hit at one; else NOT_OFF), the oracle (ceiling,
+    descriptive) and the known-bad arms (KNOWN_BAD: snap, misaimed, aimed at the neighbouring training level), which
+    must NOT hit, else DIAL_BLIND (missing with `strict`: CHECK_MISSING). Level answer: HITS, MISSES, UNDERPOWERED (the
+    line undetermined), NO_SOURCE (no source level with min_rows rows) or one of those; a hit with source levels left
+    out (fewer than min_rows rows) names them, "line hits the target (sources 1, 3 left out: < 10 rows)" (is_hits), and
+    the level's `left_out` lists them. Pooled: HITS iff every level hits (intersection-union, no correction; `left_out`
+    per level beside it), else MISSES if any level misses, else DIAL_BLIND / NO_BETWEEN if a level reads so, else
+    "undetermined"."""
     if "affine" not in m:
         return {"answer": "undetermined", "note": "no affine arm at this budget", "per_level": {}}
     targets = sorted(m["affine"]["status"])
@@ -1503,32 +1509,44 @@ def dial_hits(
         line, floor = row["affine"]["answer"], (row.get("unsteered") or {}).get("answer")
         bad = {a: (row.get(a) or {}).get("answer") for a in KNOWN_BAD}
         row["known_bad"] = bad
+        row["left_out"] = left = row["affine"].get("left_out", [])
+        hit_src = [q for q, r in row["affine"].get("per_source", {}).items() if r["answer"] == HIT]
+        off = {q: ((row.get("unsteered") or {}).get("per_source", {}).get(q) or {}).get("answer") for q in hit_src}
+        row["unsteered_where_line_hits"] = off  # each must be a miss
         if line is None:
             ans = "undetermined: unreached"
         elif line != HIT:
-            ans = MISSES if line == MISS else UNDERPOWERED
+            ans = MISSES if line == MISS else NO_SOURCE if not row["affine"].get("n_tested") else UNDERPOWERED
         elif floor is None:
             ans = "undetermined: no unsteered rows"
-        elif floor != MISS:
-            ans = ALREADY if floor == HIT else NOT_OFF
+        elif any(a != MISS for a in off.values()):
+            ans = ALREADY if HIT in off.values() else NOT_OFF
         elif HIT in bad.values():
             ans = DIAL_BLIND
         elif strict and None in bad.values():
             ans = CHECK_MISSING
         else:
-            ans = HITS
+            plural = "s" if len(left) > 1 else ""
+            ans = f"{HITS} (source{plural} {', '.join(left)} left out: < {min_rows} rows)" if left else HITS
         row["answer"] = ans
         per[f"{h:g}"] = row
+    left_out = {h: r["left_out"] for h, r in per.items() if r.get("left_out")}
     return {"answer": _pooled_dial([r["answer"] for r in per.values()]), "per_level": per, "min_rows": min_rows,
-            "goal": key, "rule": "per held-out level (where the in-between test passed): a TOST per source level of "
-            "the line's mean signed deviation from each row's own goal (twin or b*), 90% CI inside +-X, every source "
-            "level with >= min_rows rows must hit; a source level misses when its Bonferroni interval lies outside; "
-            "the unsteered rows must miss; snap and misaimed must not hit; pooled = every level"}  # fmt: skip
+            "left_out": left_out, "goal": key, "rule": "per held-out level (where the in-between test passed): a TOST "
+            "per source level of the line's mean signed deviation from each row's own goal (twin or b*), 90% CI inside "
+            "+-X, every source level with >= min_rows rows must hit (fewer: left out and listed; none with enough: "
+            "undetermined); a source level misses when its Bonferroni interval lies outside; the unsteered rows must "
+            "miss at every source level where the line hits; snap and misaimed must not hit; pooled = every level"}  # fmt: skip
+
+
+def is_hits(answer: Any) -> bool:
+    """A dial (a) level or pooled answer that is a hit: HITS, also with its left-out source levels named."""
+    return isinstance(answer, str) and (answer == HITS or answer.startswith(HITS + " ("))
 
 
 def _pooled_dial(answers: list[str]) -> str:
     """dial (a) pooled over the levels' answers (dial_hits)."""
-    if answers and all(a == HITS for a in answers):
+    if answers and all(is_hits(a) for a in answers):
         return HITS
     for a in (MISSES, DIAL_BLIND, NO_BETWEEN, AXES_DISAGREE):
         if a in answers:
@@ -1538,7 +1556,7 @@ def _pooled_dial(answers: list[str]) -> str:
 
 def dial_answer(pooled: str) -> str:
     """The dial's one-line answer from (a)'s pooled answer ("dial:" only for a hit; explanation() reads the rest)."""
-    if pooled == HITS:
+    if is_hits(pooled):
         return "dial: the line sets every held-out level"
     if pooled == MISSES:
         return "no dial: the line misses a held-out target (see the explanation block)"
@@ -1575,9 +1593,9 @@ def calls_left(twin: dict[str, Any], sib: dict[str, Any]) -> dict[str, Any]:
     """The k-family's dial (a) on its rewrite twins vs on its k-cut siblings, pooled and per level."""
 
     def read(a: str | None, b: str | None) -> str:
-        if a != HITS:
+        if not is_hits(a):
             return f"not read: the line does not hit the k-family's rewrite twins ({a})"
-        return STATED_NUMBER if b == MISSES else CALLS_LEFT if b == HITS else f"undetermined: the siblings read {b}"
+        return STATED_NUMBER if b == MISSES else CALLS_LEFT if is_hits(b) else f"undetermined: the siblings read {b}"
 
     levels = twin.get("per_level", {})
     return {"answer": read(twin.get("answer"), sib.get("answer")),
@@ -1641,7 +1659,7 @@ def combine_dial(dials: dict[str, dict[str, Any]]) -> dict[str, Any]:
     def agree(row: dict[str, Any], rows: list[dict[str, Any]]) -> None:
         got = {ax: r.get("answer") for ax, r in zip(names, rows, strict=True)}
         row["by_axis"] = got
-        if len(set(got.values())) > 1:
+        if len({HITS if is_hits(a) else a for a in got.values()}) > 1:  # a hit agrees whatever it left out
             row.update(axis_answer=row["answer"], answer=AXES_DISAGREE)
 
     def hits(block: dict[str, Any], others: list[dict[str, Any]]) -> None:  # per level first, then pooled
@@ -1741,7 +1759,7 @@ def explanation(
         return f"unexplained: line vs curve reads {v}"
 
     top = (dial or {}).get("hits_target")
-    hit = top.get("answer") == HITS if split and top else dial_answer.startswith("dial:")
+    hit = is_hits(top.get("answer")) if split and top else dial_answer.startswith("dial:")
     ceiling = _ceiling(top)
     reading = read(full if split and full else entry, hit, ceiling,
                    "weak edit: where the line does not hit at full strength, the full oracle edit misses too"
@@ -1765,7 +1783,7 @@ def explanation(
     if split:
         mt = (dial or {})["matched"].get("hits_target") or {}
         mc = _ceiling(mt)
-        out["matched_reading"] = read(entry, mt.get("answer") == HITS, mc, "weak edit at this damage: where the line "
+        out["matched_reading"] = read(entry, is_hits(mt.get("answer")), mc, "weak edit at this damage: where the line "
                                       "does not hit at matched damage, the oracle misses too (a@matched)") + disc  # fmt: skip
         out["weak_edit"]["oracle_misses_where_the_line_does_matched"] = mc
         if full:

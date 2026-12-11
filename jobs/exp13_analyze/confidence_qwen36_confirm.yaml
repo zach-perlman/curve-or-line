@@ -9,7 +9,7 @@ why_it_matters: >-
   The rung's headline is the dial: whether one residual direction sets confidence to an in-between level it was not fitted on, from every training bin it starts at. The line-vs-curve verdicts, behind pre-checks that rule out vacuous outcomes (an edit too local, no in-between target, a blind metric, no level-specific steering, both arms missing the target), are read as the explanation of a miss.
 hypotheses:
   dial:
-    prediction: "PRIMARY (dial.hits_target, the dial first). At full strength (lambda 1, the same on both damage axes), every held-out level reads 'line hits the target': at every source bin with >= dial_min_rows rows the 90% CI of the line's population bias (mean readout - the level's behaviour b*) lies inside +-margin, the unsteered rows miss, and snap and the misaimed line do not hit."
+    prediction: "PRIMARY (dial.hits_target, the dial first). At full strength (lambda 1, the same on both damage axes), every held-out level reads 'line hits the target': at every source bin with >= dial_min_rows rows the 90% CI of the line's population bias (mean readout - the level's behaviour b*) lies inside +-margin, the unsteered rows miss at every source bin where the line hits, and snap and the misaimed line do not hit."
     numbers: {per_source_bias: "90% CI inside +-margin at every source bin"}
     prior: null  # PROPOSED: Zach's prior for the dial
   line_enough:
@@ -33,11 +33,11 @@ decision_rule: >-
   (1) THE DIAL, first; its answer and the gate note lead with (a) at lambda 1 and (b) at matched damage. (a) Does
   one direction set each held-out level? Read at FULL STRENGTH (lambda 1, the same on both axes). Reported only where the
   pick's in-between test passed ("no in-between target" otherwise; a missing test: undetermined). For each source bin
-  (the training level a steered row comes from) with at least dial_min_rows rows (PROPOSED: 10; fewer: left out and
-  reported), one cluster bootstrap of the mean signed deviation of the line's rows from b*: "hit" if its 90% CI lies
+  (the training level a steered row comes from) with at least dial_min_rows rows (PROPOSED: 10; fewer: left out, and named in the level's
+  answer), one cluster bootstrap of the mean signed deviation of the line's rows from b*: "hit" if its 90% CI lies
   inside +-X, "miss" if its Bonferroni interval (1 - 0.10 / the dial's (level, source bin) cells) lies wholly outside
   +-X, else undetermined (an underpowered source bin is never a miss). A level reads "line hits the target" iff every
-  tested source bin hits, the unsteered rows miss (else "already on it" or undetermined) and snap and the misaimed line,
+  tested source bin hits, the unsteered rows miss at every source bin where the line hits (else "already on it" or undetermined) and snap and the misaimed line,
   both aimed at the neighbouring training level, do not hit (else "dial blind"; one missing: undetermined); "line misses
   the target" iff some source bin misses; else undetermined. Pooled: a dial iff every held-out level hits
   (intersection-union, no correction). Reported beside it: the share of rows within +-X of b* and the pooled test

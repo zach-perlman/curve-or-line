@@ -392,6 +392,60 @@ def test_dial_a_needs_every_source_level_on_its_own_goal():
     assert few["per_level"]["1"]["affine"]["per_source"]["0"]["answer"].startswith("left out")
 
 
+def test_dial_a_names_the_source_levels_it_leaves_out():
+    """A source level under dial_min_rows stays out of the hit (the pre-registered rule) but is named in the level's
+    answer and listed in left_out (bug-hunt probe 1: 9 rows from source 1, 10X off, silently dropped out of a hit);
+    the level is undetermined only when no source level has enough rows."""
+    n = 240
+    src = np.where(np.arange(n) % 2, 3.0, 6.0)
+    src[:9] = 1.0  # 9 rows from source level 1, 10X off the target
+    off = np.where(src == 1.0, 10 * X, 0.0)
+    arms = {"affine": lambda lam, twin, rng: twin + lam * off, "oracle": on(0.0), "snap_lo": on(-2 * X),
+            "snap_hi": on(2 * X), "misaimed": on(-2 * X)}  # fmt: skip
+    res = _res(arms, n=n)
+    res["level"] = src
+    kw = {"in_between": dict.fromkeys(TARGETS, True), "strict": True}
+    d = _dial(res, **kw)["hits_target"]
+    lv = d["per_level"]["1"]
+    assert lv["answer"] == f"{analysis.HITS} (source 1 left out: < 10 rows)" and analysis.is_hits(lv["answer"])
+    assert lv["left_out"] == lv["affine"]["left_out"] == ["1"] and lv["affine"]["n_tested"] == 2
+    assert d["answer"] == analysis.HITS and d["left_out"] == {"1": ["1"], "4": ["1"]}
+    two = res | {"level": np.where(np.arange(n) < 9, 1.0, np.where(np.arange(n) < 18, 0.0, src))}
+    assert _dial(two, **kw)["hits_target"]["per_level"]["4"]["answer"].endswith("(sources 0, 1 left out: < 10 rows)")
+    assert _dial(res, min_rows=5, **kw)["hits_target"]["per_level"]["1"]["answer"] == analysis.MISSES  # tested: a miss
+    none = _dial(res, min_rows=n, **kw)["hits_target"]  # no source level has 240 rows
+    assert none["per_level"]["1"]["answer"] == analysis.NO_SOURCE and none["answer"] == "undetermined"
+    assert none["per_level"]["1"]["left_out"] == ["1", "3", "6"]
+
+
+def test_the_unsteered_rows_must_miss_at_every_source_level_where_the_line_hits():
+    """The unsteered rows must miss at each source level where the line hits, not just at one (bug-hunt probe 1):
+    rows from source level 6 already on their twins make the hit there vacuous (already on it), although the rows from
+    source level 3 miss; rows from 6 on the margin itself leave the level undetermined (not shown off the target)."""
+    n = 240
+    src = np.where(np.arange(n) % 2, 3.0, 6.0)
+    good = {"affine": on(0.0), "oracle": on(0.0), "snap_lo": on(-2 * X), "snap_hi": on(2 * X), "misaimed": on(-2 * X)}
+    kw = {"in_between": dict.fromkeys(TARGETS, True), "strict": True}
+
+    def unsteered_from_6(shift: float) -> dict:
+        r = _res(good, n=n)
+        r["level"] = src
+        for t, h in enumerate(TARGETS):
+            c = int(np.flatnonzero((r["arm"] == "unsteered") & (r["target"] == h))[0])
+            r["value"][c, src == 6.0] = r["twin"][t, src == 6.0] + shift
+        return _dial(r, **kw)["hits_target"]
+
+    base = _res(good, n=n) | {"level": src}
+    assert _dial(base, **kw)["hits_target"]["per_level"]["1"]["unsteered_where_line_hits"] == {"3": "miss", "6": "miss"}
+    on_6 = unsteered_from_6(0.0)
+    lv = on_6["per_level"]["1"]
+    assert lv["unsteered"]["answer"] == analysis.MISS  # the arm misses (at source level 3), as the old rule read
+    assert lv["unsteered_where_line_hits"] == {"3": "miss", "6": "hit"} and lv["answer"] == analysis.ALREADY
+    assert on_6["answer"] == "undetermined"
+    edge = unsteered_from_6(X)["per_level"]["1"]
+    assert edge["unsteered_where_line_hits"]["6"] == analysis.UNDETERMINED and edge["answer"] == analysis.NOT_OFF
+
+
 def test_the_budget_dial_reads_each_twin_family_and_the_k_cut_siblings():
     """Budget: the N-family keeps calls made and rewrites the budget, the k-family keeps N and cuts the transcript.
     Scored against its k-cut siblings (N kept), a line that lands on the k-family's rewrite twins but 2X off their

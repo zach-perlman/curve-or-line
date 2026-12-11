@@ -28,10 +28,10 @@ decision_rule: >-
   hypothesis). (a) Does one direction set each held-out level? Read at FULL STRENGTH (lambda 1, the same on both
   axes), only where the pick's in-between test passed ("no in-between target" otherwise; a missing test:
   undetermined). For each source level (the training level a steered row comes from) with at least dial_min_rows rows
-  (default 10, PROPOSED; fewer: left out and reported), one cluster bootstrap of the line's mean signed deviation from
+  (default 10, PROPOSED; fewer: left out, and named in the level's answer), one cluster bootstrap of the line's mean signed deviation from
   the rows' own twins: "hit" if its 90% CI lies inside +-X, "miss" if its Bonferroni interval (1 - 0.10 / the dial's
   (level, source level) cells) lies wholly outside +-X, else undetermined (an underpowered source level is never a
-  miss). A level reads "line hits the target" iff every tested source level hits, the unsteered rows miss (else
+  miss). A level reads "line hits the target" iff every tested source level hits, the unsteered rows miss at every source level where the line hits (else
   "already on it" or undetermined) and snap and the misaimed line, both aimed at the neighbouring training level, do
   not hit (else "dial blind"; one missing: undetermined); "line misses the target" iff some source level misses; else
   undetermined. Pooled: a dial iff every held-out level hits (intersection-union, no correction). Reported beside it:
