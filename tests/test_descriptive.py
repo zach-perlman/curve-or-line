@@ -8,8 +8,9 @@ import pytest
 import tiny
 import torch
 
-from curveline import agent, descriptive
+from curveline import agent, descriptive, pipeline
 from curveline.models import MODELS
+from curveline.pipeline import Ctx
 from curveline.tasks import budget, twins
 
 QWEN = MODELS["qwen3.5-0.8b"]
@@ -49,6 +50,19 @@ def test_call_checks_count_well_formed_calls_only(items):
     msgs = [*it.msgs, call(f["name"], {key: "ab-cd"}), call("", {}), call("search", {key: "x"}), call(f["name"], {})]
     assert descriptive.call_checks(it, msgs) == [True, False, False, False]
     assert descriptive.call_checks(it, [*it.msgs, {"role": "assistant", "content": "The answer is X."}]) == []
+
+
+def test_the_matched_budget_reads_each_axis_at_its_own_anchor():
+    """matched_budget takes the axis by the sampled check's rule (pipeline.sampled_axis: collateral where the confirm
+    has its anchor, else params.kl_axis) and that axis's anchor: a confirm that measured collateral KL but has no
+    collateral anchor reads the task axis at the task anchor (it used to read the task anchor on the collateral axis)."""
+    ctx = Ctx(None, None, QWEN, {}, {"kl_axis": "task", "primary_budget": "anchor"}, 0)
+    both = {"collateral": {"rows": 2}, "anchor_kl": {"mean": 0.3},
+            "anchor_kl_axes": {"task": {"mean": 0.3}, "collateral": {"mean": 0.05}}}  # fmt: skip
+    assert descriptive.matched_budget(ctx, both, [0.1]) == {"axis": "collateral", "name": "anchor", "value": 0.05}
+    no_anchor = {**both, "anchor_kl_axes": {"task": {"mean": 0.3}, "collateral": None}}
+    assert descriptive.matched_budget(ctx, no_anchor, [0.1]) == {"axis": "task", "name": "anchor", "value": 0.3}
+    assert descriptive.matched_budget(ctx, no_anchor, [0.1])["axis"] == pipeline.sampled_axis(ctx, no_anchor)
 
 
 def test_the_agent_loop_applies_each_items_edit_and_only_its_own(items):

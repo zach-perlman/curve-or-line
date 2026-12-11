@@ -31,7 +31,7 @@ import numpy as np
 import torch
 
 from curveline import agent, analysis, hooks, readouts, steer
-from curveline.pipeline import Ctx, Harvest, measure, resolve_run, true_centroids
+from curveline.pipeline import Ctx, Harvest, measure, resolve_run, sampled_axis, true_centroids
 from curveline.prompts import levels_of, make_rows, per_level
 from curveline.tasks import refusal, twins
 from curveline.tasks.base import Item, read_items
@@ -49,12 +49,13 @@ TRANSFER = ("forced-choice rows: the forced question is dropped so the agent can
             "question's read is applied at the decision read (a transfer)")  # fmt: skip
 
 
-def matched_budget(out: dict[str, Any], budgets: Sequence[float], p: dict[str, Any]) -> dict[str, Any]:
+def matched_budget(ctx: Ctx, out: dict[str, Any], budgets: Sequence[float]) -> dict[str, Any]:
     """The matched damage these passes steer at: the primary budget (params.primary_budget, the anchor) on the
-    primary damage axis (collateral when the confirm measured it, else params.kl_axis), from the confirm's anchors."""
-    axis = "collateral" if out.get("collateral") else p["kl_axis"]
+    primary damage axis by the sampled check's rule (pipeline.sampled_axis: collateral when the confirm has its
+    anchor, else params.kl_axis), with that axis's own anchor, so an anchor is never read on another axis."""
+    axis = sampled_axis(ctx, out)
     named = analysis.budgets_of(budgets, (out.get("anchor_kl_axes") or {}).get(axis) or out.get("anchor_kl"))
-    name = analysis.primary(named, p["primary_budget"])
+    name = analysis.primary(named, ctx.p["primary_budget"])
     return {"axis": axis, "name": name, "value": named[name]}
 
 
@@ -115,7 +116,7 @@ def steered_generation(ctx: Ctx, h: Harvest, out: dict[str, Any], budgets: Seque
     if not cfg or not rows or ctx.items[rows[0].item].task != "budget":
         return None
     cfg = {**cfg, **SMOKE_GEN} if p.get("smoke") else cfg
-    mb = matched_budget(out, budgets, p)
+    mb = matched_budget(ctx, out, budgets)
     fits, fold, layer = out.get("fits") or [out["fit"]], out.get("fold"), int(res["layer"])
     fold = np.zeros(len(rows), int) if fold is None else np.asarray(fold, int)
     cand = per_level(levels_of(rows), int(cfg.get("rows", 100)), ctx.seed, total=True)
@@ -238,7 +239,7 @@ def crosstalk(ctx: Ctx, h: Harvest, out: dict[str, Any], budgets: Sequence[float
     if not cfg or not rows or ctx.items[rows[0].item].task != "confidence":
         return None
     cfg = {**cfg, **SMOKE_CROSS} if p.get("smoke") else cfg
-    mb = matched_budget(out, budgets, p)
+    mb = matched_budget(ctx, out, budgets)
     layer = int(res["layer"])
     fits, fold = out.get("fits") or [out["fit"]], out.get("fold")
     fold = np.zeros(len(rows), int) if fold is None else np.asarray(fold, int)
