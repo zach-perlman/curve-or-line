@@ -114,6 +114,19 @@ def test_random_pc_is_the_median_direction_at_affines_budget():
     assert "note" in none
 
 
+def test_a_failed_controls_part_reads_failed_in_the_gate_note():
+    """exp13_block records a part that raised as {"error": ...}; the gate note printed its absent answer as "None".
+    It reads "failed: <error>", also for the parts whose lines appear only with results (steered generation,
+    cross-talk)."""
+    err = {"error": "KeyError: 'kl_coll_task'"}
+    names = ("vs_prompting_same_rows", "kl_to_match_prompting", "random_pc", "read_write", "switch_test",
+             "steered_generation", "crosstalk")  # fmt: skip
+    lines = controls.note_lines(dict.fromkeys(names, err), "anchor")
+    assert len(lines) == len(names) and all(v == "failed: KeyError: 'kl_coll_task'" for _, v in lines)
+    ok = controls.note_lines({"vs_prompting_same_rows": {"note": "no prompting or no affine arm"}}, "anchor")
+    assert ok[0][1].startswith("no prompting or no affine arm") and len(ok) == 5
+
+
 def _items(rates: np.ndarray, n: int, seed: int) -> np.ndarray:
     return np.random.default_rng(seed).binomial(n, rates) / n
 

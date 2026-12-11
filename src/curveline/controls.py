@@ -529,7 +529,13 @@ def _f(x: Any) -> str:
 
 
 def note_lines(ctl: dict[str, Any], budget: str) -> list[tuple[str, str]]:
-    """The gate note's lines for the controls block (descriptive, after the verdict lines)."""
+    """The gate note's lines for the controls block (descriptive, after the verdict lines); a part that raised in
+    exp13_block reads "failed: <error>"."""
+
+    def failed(name: str) -> str | None:
+        part = ctl.get(name)
+        return f"failed: {part['error']}" if isinstance(part, dict) and part.get("error") else None
+
     vp = ctl.get("vs_prompting_same_rows") or {}
     km = (ctl.get("kl_to_match_prompting") or {}).get("pooled") or {}
     rp = (ctl.get("random_pc") or {}).get("by_axis") or {}
@@ -539,27 +545,37 @@ def note_lines(ctl: dict[str, Any], budget: str) -> list[tuple[str, str]]:
     cr = ctl.get("crosstalk") or {}
     gsw = ((gen.get("switch_test") or {}).get("conditions")) or {}
     match = km.get("score") or {}
-    lines = [
-        (f"CONTROLS (review 9, descriptive): line vs prompting on the same damage rows at prompting's KL on the sets "
+    parts = [
+        ("vs_prompting_same_rows",
+         f"CONTROLS (review 9, descriptive): line vs prompting on the same damage rows at prompting's KL on the sets "
          f"both have, {vp.get('sets')} (controls.vs_prompting_same_rows; left out {vp.get('left_out')})",
          f"{vp.get('answer', vp.get('note'))}: {_f(vp.get('estimate'))}, 90% CI {vp.get('ci90')}; affine lambda "
          f"{vp.get('affine_lam')}"),
-        ("KL the line needs to match prompting's score, pooled over targets (controls.kl_to_match_prompting.pooled."
+        ("kl_to_match_prompting",
+         "KL the line needs to match prompting's score, pooled over targets (controls.kl_to_match_prompting.pooled."
          "score; ratio to prompting's own KL)",
          f"reached {match.get('reached')}, lambda {_f(match.get('lam'))}, KL {match.get('kl') or match.get('best')}, "
          f"ratio {match.get('ratio_to_prompting')}"),
-        (f"random_pc (top-8 activation PCs, u out) vs affine at {budget}, beside random (controls.random_pc)",
+        ("random_pc",
+         f"random_pc (top-8 activation PCs, u out) vs affine at {budget}, beside random (controls.random_pc)",
          "; ".join(f"{ax}: random_pc {r.get('random_pc_vs_affine', {}).get('verdict')}, random "
                    f"{r.get('random_vs_affine', {}).get('verdict')}" for ax, r in rp.items()) or
          str((ctl.get("random_pc") or {}).get("note"))),
-        ("read vs write: cos(u, the readout's unembedding contrast through the final norm) and cos(u, ridge probes) "
+        ("read_write",
+         "read vs write: cos(u, the readout's unembedding contrast through the final norm) and cos(u, ridge probes) "
          "on dev rows (controls.read_write; chance SD 1/sqrt(d))",
          f"{rw.get('cos')}, chance SD {_f(rw.get('chance_sd'))}" if rw and "cos" in rw else str(rw.get("error", "n/a"))),
-        ("dial vs switch per item at the steered targets, beta-binomial vs binomial (controls.switch_test; sampled "
+        ("switch_test",
+         "dial vs switch per item at the steered targets, beta-binomial vs binomial (controls.switch_test; sampled "
          "replies)", "; ".join(f"{k}: {v['label']} (rho {_f(v.get('rho'))}, p {_f(v.get('p'))})" for k, v in
                                {**sw, **gsw}.items()) or "no sampled replies"),
     ]  # fmt: skip
+    lines = [(label, failed(name) or value) for name, label, value in parts]
     conds = gen.get("conditions") or {}
+    if failed("steered_generation"):
+        lines.append(("steered generation (controls.steered_generation)", str(failed("steered_generation"))))
+    if failed("crosstalk"):
+        lines.append(("confidence -> refusal cross-talk (controls.crosstalk)", str(failed("crosstalk"))))
     if conds:
         lines.append(("steered generation (budget): one-step call rate and valid calls before the final answer per "
                       "condition, vs the twin (controls.steered_generation)",
