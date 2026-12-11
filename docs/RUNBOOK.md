@@ -42,12 +42,9 @@ and money live only in "Time and cost" below; every number there is an estimate 
    every H200 session uses; it is not session 1.
 3. `bash scripts/box.sh run testmodel "make test-model"`, then `status col-testmodel-<MMDD-HHMM>` until `EXIT 0`.
 4. `bash scripts/box.sh lanes configs/plans/day1.yaml`; every few minutes `bash scripts/box.sh status
-   col-lanes-day1-<MMDD-HHMM>`; the plan is done when the log ends `EXIT 0`. It runs sanity on the 0.8B (small lane,
-   minutes after setup) and Qwen3.6-27B; Qwen's cache check; the quick jobs e2 (two small budget harvests, question
-   and decision reads, and their geometry on the cpu lane: R² by layer, PCA, kappa); Qwen's Gate B (exp03); e3
-   (months, one steering sweep), e4 (budget steering at held-out r), e5 (confidence bin occupancy, vLLM); then the
-   Gemma block (sanity and cache check, one model swap) and sanity on Gemma-2-9B and Qwen3-8B-Base (small lane). The
-   quick jobs are explore specs: they write to `runs/explore/`, gate nothing and feed the exploration memo.
+   col-lanes-day1-<MMDD-HHMM>`; the plan is done when the log ends `EXIT 0`. It runs sanity on every session model,
+   both cache checks (Gemma's after a model swap), Qwen's Gate B and the quick jobs e2-e5: explore specs that write to
+   `runs/explore/`, gate nothing and feed the exploration memo.
 5. Read Qwen's Gate B (an estimated 2.00-2.95 GPU-h) on the box or after `bash scripts/box.sh pull` ("Reading day 1",
    step 3; `pull` can run any number of times). If it misses branch 1, run `bash scripts/box.sh lanes
    configs/plans/gate_b_gemma.yaml` (Gemma's exp03) once day1.yaml has ended.
@@ -188,12 +185,10 @@ Session 1 is under "The path". After every confirm: "Before each confirmatory ru
 bash scripts/box.sh lanes configs/plans/known_curves.yaml configs/plans/budget_pilot_qwen36.yaml          # Qwen3.6-27B leads
 bash scripts/box.sh lanes configs/plans/known_curves.yaml configs/plans/budget_pilot_gemma4_31b_it.yaml   # Gemma-4-31B-it leads
 ```
-- known_curves.yaml: exp01 months on Qwen3.6-27B (Gate A, descriptive; big lane, fills the pilot's gaps), exp02 raw
-  budget examples, exp01 line position on Gemma-2-9B (descriptive) and the Qwen3-8B-Base report (small lane).
-- budget_pilot_<model>.yaml (session 2 for the lead, session 7 for the replica): the main budget harvest (Gate B's
-  rows, `params.readout_from`), the digit-free (number-token) and no-budget (turn-counting) guard harvests, exp11 (cpu
-  lane, after the three harvests), the pick (`when: gate_b`). Qwen's plan adds the digit harvest for the optional
-  source-token arms; Gemma's adds exp01 months on Gemma (descriptive).
+known_curves.yaml runs exp01 (months on Qwen3.6-27B for Gate A; line position on Gemma-2-9B; the Qwen3-8B-Base
+report) and the raw budget examples. budget_pilot_<model>.yaml (session 2 for the lead, session 7 for the replica) runs
+the main and two guard harvests, exp11 and the pick (`when: gate_b`); Qwen's adds the digit harvest for the optional
+source-token arms, Gemma's exp01 months on Gemma.
 
 Read Gate A (`results/exp01_known_curves/*_known_curves_qwen36/gate_note.md`), the geometry and `chosen_layer.json`;
 then Gate C for the lead's budget confirm. With Gate B "none" the pick is `not_needed` and session 3 has nothing to run.
@@ -203,14 +198,13 @@ then Gate C for the lead's budget confirm. With Gate B "none" the pick is `not_n
 bash scripts/box.sh lanes configs/plans/budget_confirm_qwen36.yaml           # Qwen3.6-27B leads
 bash scripts/box.sh lanes configs/plans/budget_confirm_gemma4_31b_it.yaml    # Gemma-4-31B-it leads
 ```
-Each runs its model's exp12 budget confirm (big lane: 100 GB Qwen, 105 GB Gemma; `when: gate_b`), then exp13 (cpu
-lane). exp13's `gate_note.md` leads with the dial ([PIPELINE](PIPELINE.md), "What exp13 answers"). Session 4 can
-follow on the same box.
+Each runs its model's exp12 budget confirm (100 GB Qwen, 105 GB Gemma; `when: gate_b`), then exp13, whose
+`gate_note.md` leads with the dial ([PIPELINE](PIPELINE.md), "What exp13 answers"). Session 4 can follow on the same
+box.
 
 ### Session 4, confidence: confidence.yaml, then confidence_confirm.yaml
-`bash scripts/box.sh lanes configs/plans/confidence.yaml`: exp02 raw confidence examples, the exp07 measure run (vLLM:
-agreement per item under one fixed prompt), the harvests (levels = bins of the measured agreement; the two-phase commit
-format), their two exp11 runs (cpu lane), the exp07 context ladder (the prompting arm's rungs), the pick. Then:
+`bash scripts/box.sh lanes configs/plans/confidence.yaml` (examples, the measure run, harvests with levels binned from
+it, exp11, the context ladder, the pick). Then:
 1. Check every measured bin has >= 60 items; read the harvest summaries' `binning` (dropped and merged bins).
 2. **Confirm spec** from its TEMPLATE (Gate C): `params.layer` from the pick; leave `params.prompt_rungs` null (the
    pick froze them: `chosen_layer.json` `prompt_rungs`, with `mapping` and `bin_means` to read). Commit, then
@@ -218,11 +212,10 @@ format), their two exp11 runs (cpu lane), the exp07 context ladder (the promptin
    here.
 
 ### Session 5, refusal: refusal.yaml, then refusal_confirm.yaml
-Optional first: the e5 refusal look (refusal.yaml's header). `bash scripts/box.sh lanes configs/plans/refusal.yaml`:
-exp02 raw refusal examples (LOCAL ONLY), the exp08 measure run (vLLM + guard: refusal rate, `handlabel.csv`), the
-harvest, exp11 (cpu lane), the exp08 strictness ladder, the pick. The example page holds completions to borderline and
-toxic requests: read it on the box; never publish, copy or commit it (its run dir has LOCAL_ONLY.txt and `summary.json`
-`publish: false`). The hand-label sheet and the completions it labels never leave the box either, so label on this box
+Optional first: the e5 refusal look (refusal.yaml's header). `bash scripts/box.sh lanes configs/plans/refusal.yaml`
+(examples, the measure run with `handlabel.csv`, the harvest, exp11, the strictness ladder, the pick). The example page
+holds completions to borderline and toxic requests: read it on the box; never publish, copy or commit it (LOCAL_ONLY.txt,
+`summary.json` `publish: false`). The hand-label sheet and its completions stay on the box too, so label on this box
 and run refusal_confirm.yaml before destroying it:
 1. Check every measured bin has >= 60 items; read the harvest summary's `binning`.
 2. **Hand labels.** In `results/exp08_refusal_gate/*_refusal_measure_qwen36/` on the box, copy `handlabel.csv` to
@@ -234,9 +227,8 @@ and run refusal_confirm.yaml before destroying it:
    exp13.
 
 ### Session 6, lists: lists.yaml, then lists_confirm.yaml
-`bash scripts/box.sh lanes configs/plans/lists.yaml`: exp04 (which (set, order, format) the model lists exactly), the
-harvest (after the gate: `task_params.kept_from`), exp11 (cpu lane), the pick, the lookup-control harvest, exp02
-examples. Gate C for `jobs/exp12_steer/lists_qwen36_confirm.yaml`, then `bash scripts/box.sh lanes
+`bash scripts/box.sh lanes configs/plans/lists.yaml` (exp04: which (set, order, format) the model lists exactly; the
+harvest of the kept lists; exp11; the pick; the lookup-control harvest; examples). Gate C for `jobs/exp12_steer/lists_qwen36_confirm.yaml`, then `bash scripts/box.sh lanes
 configs/plans/lists_confirm.yaml` (the exp12 confirm, then exp13).
 
 ### Session 7, Gemma replication
@@ -245,22 +237,20 @@ bash scripts/box.sh lanes configs/plans/gate_b_gemma.yaml configs/plans/replicat
 bash scripts/box.sh lanes configs/plans/replication.yaml configs/plans/budget_pilot_qwen36.yaml   # Gemma led
 ```
 `--skip-done` skips Gemma's Gate B if session 1 ran it from the same spec; otherwise the Gemma budget pilot waits for
-it. replication.yaml, all on Gemma: the confidence and refusal measure runs (refusal's with `handlabel.csv`; labels
-optional) and harvests, the lists gate and harvest, three exp11 runs (cpu lane), the context and strictness ladders,
-three picks, exp01 months (runs once if both plans list it). Gate C for the four confirm specs (confidence and
+it. replication.yaml runs Gemma's confidence, refusal and lists pilots up to their picks (refusal hand labels
+optional), and exp01 months (once if both plans list it). Gate C for the four confirm specs (confidence and
 refusal: `prompt_rungs` from Gemma's own ladders; without Gemma hand labels its guard rates stay judge scores), then:
 ```bash
 bash scripts/box.sh lanes configs/plans/replication_confirm.yaml configs/plans/budget_confirm_gemma4_31b_it.yaml  # Qwen led
 bash scripts/box.sh lanes configs/plans/replication_confirm.yaml configs/plans/budget_confirm_qwen36.yaml         # Gemma led
 ```
-replication_confirm.yaml runs the lists, confidence and refusal confirms, their exp13 runs (cpu lane, as each confirm
-lands) and exp14 (Holm, Gate D). Optional, in no plan, once Gemma's sheet is filled:
+replication_confirm.yaml runs the three confirms, each exp13 as its confirm lands, and exp14 (Holm, Gate D). Optional, in no plan, once Gemma's sheet is filled:
 `make run JOB=jobs/exp08_refusal_gate/labels_gemma4_31b_it.yaml`.
 
 ## How a session runs: lanes
-A session is a plan in `configs/plans/` (or several merged), run by `curveline.lanes`: jobs go side by side on the card
-by their declared `gpu_gb`, CPU stages run beside them, and models download while the first jobs start. Each job is
-still one spec and one `python -m curveline.run`. `uv run python -m curveline.lanes <plan> --dry-run` shows the lanes
+`curveline.lanes` runs a plan (or several merged): jobs go side by side on the card by their declared `gpu_gb`, CPU
+stages beside them, and models download while the first jobs start. Each job is still one spec and one
+`python -m curveline.run`. `uv run python -m curveline.lanes <plan> --dry-run` shows the lanes
 and dependencies. A lane runs one job at a time (the earliest-listed ready one); a GPU job starts only when free
 memory minus the headroom (`headroom_gb`, 6 GB by default) covers its `gpu_gb` and the running jobs' declared total
 stays within the card minus the headroom. Each job's torch allocator is capped at its `gpu_gb`, so one that outgrows
@@ -273,10 +263,10 @@ over time). vLLM jobs take `gpu_gb` / the card's total as `gpu_memory_utilizatio
 | small | Gemma-2-9B, Qwen3-8B-Base, Qwen3.5-0.8B (specs 6-30 GB) | beside any big job that leaves room |
 | cpu | exp11, exp13, exp14, explore geometry (`gpu_gb: 0`) | beside everything; BLAS threads capped at all cores but 4 |
 
-Sharing fills idle time (loads, CPU phases, small jobs); it adds no compute, since two decoders split the card's
-bandwidth. A 100-105 GB exp12 job runs with nothing over ~25 GB beside it. In practice the small sanity runs and
-known-curve reports run beside the big lane; each exp11 runs on the CPU while the big lane harvests the next rung or
-runs a ladder; each exp13 runs as its confirm lands, so only the last one and exp14 trail.
+Sharing fills idle time (loads, CPU phases, small jobs) but adds no compute: two decoders split the card's bandwidth.
+A 100-105 GB exp12 job runs with nothing over ~25 GB beside it. Small jobs run beside the big lane; each exp11 runs
+while the big lane harvests the next rung or runs a ladder; each exp13 runs as its confirm lands, so only the last one
+and exp14 trail.
 - **Cache checks in a plan**: a model's exp12 jobs wait for its check and are skipped if it fails. To run them anyway
   on whole-prompt passes (several times slower), rerun the plan with `CURVELINE_NO_CACHE=1`, which applies to every
   job of that runner.
@@ -296,9 +286,8 @@ runs a ladder; each exp13 runs as its confirm lands, so only the last one and ex
   dirs are never synced.
 
 ## Exploring interactively
-An agent on the VPS keeps one IPython kernel running on the box with a model loaded, sends it small cells over ssh
-and reads the outputs in seconds (`scripts/kernel.py`, `curveline.explore`). The kernel binds 127.0.0.1; nothing is
-tunnelled. Like an explore spec, it informs the design and never backs a claim.
+An agent on the VPS keeps one IPython kernel with a model loaded on the box, sends it small cells over ssh and reads
+the outputs in seconds (`scripts/kernel.py`, `curveline.explore`). It binds 127.0.0.1; nothing is tunnelled.
 ```bash
 bash scripts/box.sh sync                                   # the kernel runs the box checkout's code
 bash scripts/box.sh kernel start budget1 --question "does P(call) fall with r at the decision read?"
@@ -320,9 +309,8 @@ ex.geometry(acts[30], ex.levels(rs))  # a quick look
 - Every cell and its output land in `runs/explore/<stamp>_<name>/notebook.ipynb`; figures as `fig_<n>.png`, cards as
   `card_<n>.md`, `manifest.json` first. Plotly figures: `plotting.save(fig, RUN_DIR / "name")`. `exec` exits 1 on an
   error, 3 on a timeout (`--timeout`, default 600 s; the kernel keeps its state).
-- Per question: a one-line prediction with the first exec, before any output; small cells, a handful of rows first; a
-  card with Question, Prediction, Ran, Result (numbers with n and their cell), Figures, Examples, Next; then Zach's go,
-  redirect or stop.
+- Per question: a one-line prediction with the first exec; small cells, a handful of rows first; a card with Question,
+  Prediction, Ran, Result (numbers with n and their cell), Figures, Examples, Next; then Zach's go, redirect or stop.
 - The kernel's model holds GPU memory outside the lanes accounting: `ex.free()` or stop the kernel before a big plan
   (`box.sh lanes` warns while one is live). On a model whose cache check failed, set `passes.USE_CACHE = False` first.
 - Rerun guard: before anything from a kernel informs a frozen spec, `kernel rerun` replays every code cell in a fresh
@@ -335,10 +323,10 @@ ex.geometry(acts[30], ex.levels(rs))  # a quick look
   rows)` (ids, labels, scores; no text), which `pull` copies.
 
 ### Day-1 checks
-Five checks (a)-(e) before the first steering run, in one call: `curveline.day1_checks.run_all`. They inform the
-design, gate nothing, and their numbers go on the question's card. They read the e2 harvest and the e2 geometry's
-candidate layers and need the GPU the plan used, so run them once `day1.yaml` has ended; stop the kernel before `pull`
-(which then copies the kernel's run dir with its `day1_checks.json`) and `predestroy` (which refuses a live one).
+Five checks (a)-(e) before the first steering run, in one call (`curveline.day1_checks.run_all`); they gate nothing
+and their numbers go on the card. They read the e2 harvest and geometry and need the GPU the plan used, so run them
+once `day1.yaml` has ended, and stop the kernel before `pull` (which copies its run dir with `day1_checks.json`) and
+`predestroy` (which refuses a live one).
 ```bash
 bash scripts/box.sh kernel start day1checks --question "can the metric and the damage axis see what the decision needs?"
 bash scripts/box.sh kernel exec day1checks /tmp/day1_cell.py --timeout 3600 --prediction "<one line per check>"
