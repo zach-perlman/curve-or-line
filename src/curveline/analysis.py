@@ -1695,10 +1695,11 @@ WEAK_EDIT = ("edit too local", "not steerable", "unreached")
 
 
 def _ceiling(block: dict[str, Any] | None) -> bool:
-    """At every held-out level where the line itself does not hit (dial_hits block), the oracle does not either."""
+    """At every held-out level where the line itself does not hit (dial_hits block), the oracle misses too (MISS: an
+    undetermined oracle is not a miss, so it never makes the reading a weak edit)."""
     rows = [r for r in (block or {}).get("per_level", {}).values()
             if "affine" in r and r["affine"].get("answer") != HIT]  # fmt: skip
-    return bool(rows) and all((r.get("oracle") or {}).get("answer") not in (HIT, None) for r in rows)
+    return bool(rows) and all((r.get("oracle") or {}).get("answer") == MISS for r in rows)
 
 
 def explanation(
@@ -1715,7 +1716,7 @@ def explanation(
     the level has no behaviour of its own; or the discreteness test reads discrete-like), or a weak edit (WEAK_EDIT);
     else unexplained. `entry`: analyse_arms' by_budget entry at the matched budget. For dial_split: "reading" explains
     (a) at lambda 1 from the full-strength verdicts (`full`: by_budget's full_strength entry; `entry` without it), with
-    a weak edit also when, wherever the line does not hit at lambda 1, the full oracle edit does not either;
+    a weak edit also when, wherever the line does not hit at lambda 1, the full oracle edit misses (_ceiling);
     "matched_reading" sits beside (a@matched): the line hits at matched damage too, or "weak edit at this damage" when
     the oracle misses wherever the line does (the budget truncates every edit form: in the line world at the anchor,
     rows from the far source levels stay short of level 2, the oracle's too), or the matched verdicts' reading. A
@@ -1743,8 +1744,8 @@ def explanation(
     hit = top.get("answer") == HITS if split and top else dial_answer.startswith("dial:")
     ceiling = _ceiling(top)
     reading = read(full if split and full else entry, hit, ceiling,
-                   "weak edit: where the line does not hit at full strength, the full oracle edit does not either"
-                   if split else "weak edit at this damage: where the line does not hit, the oracle does not either")  # fmt: skip
+                   "weak edit: where the line does not hit at full strength, the full oracle edit misses too"
+                   if split else "weak edit at this damage: where the line does not hit, the oracle misses too")  # fmt: skip
     c = entry["comparisons"].get("affine_vs_curve") or {}
     v = c.get("verdict", "n/a")
     out: dict[str, Any] = {
@@ -1765,7 +1766,7 @@ def explanation(
         mt = (dial or {})["matched"].get("hits_target") or {}
         mc = _ceiling(mt)
         out["matched_reading"] = read(entry, mt.get("answer") == HITS, mc, "weak edit at this damage: where the line "
-                                      "does not hit at matched damage, the oracle does not either (a@matched)") + disc  # fmt: skip
+                                      "does not hit at matched damage, the oracle misses too (a@matched)") + disc  # fmt: skip
         out["weak_edit"]["oracle_misses_where_the_line_does_matched"] = mc
         if full:
             fc = full["comparisons"].get("affine_vs_curve") or {}

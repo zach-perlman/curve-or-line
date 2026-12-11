@@ -452,8 +452,10 @@ def test_the_dial_stands_only_where_the_axes_agree_and_the_explanation_reads_the
         return analysis.explanation(entry, "no dial: x", patch_passed=True, discreteness=None, dial=dial)["reading"]
 
     assert with_dial(analysis.MISS).startswith("weak edit at this damage")
-    assert with_dial(analysis.UNDETERMINED, "line enough").startswith("weak edit at this damage")
     assert with_dial(analysis.HIT).startswith("curvature")  # the oracle lands: the curve explains the line's miss
+    # an undetermined oracle is not a miss (SPEC: the oracle "misses"): the verdicts explain it, never a weak edit
+    assert with_dial(analysis.UNDETERMINED).startswith("curvature")  # bug-hunt probe 2
+    assert with_dial(analysis.UNDETERMINED, "line enough").startswith("unexplained")
 
 
 def test_the_dial_reads_a_at_full_strength_and_b_c_at_matched_damage():
