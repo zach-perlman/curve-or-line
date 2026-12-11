@@ -20,6 +20,11 @@ error and the others still run. The target is a training level: day 1 never uses
     median |value|, and how many spike eigenvalues spike_whitener finds on the reference rows. A few dimensions hundreds
     of times the median (massive activations) put their noise into the curve's off-line PCs: then switch the fit to
     pc_space spike_whitened (exp12 params.pc_space; RUNBOOK "Day-1 checks").
+
+memory_probe(model, tok, spec, harvest, run_dir=RUN_DIR) is a separate call from the same kernel (a minute or two):
+each enlarged batch size (plain passes, the sampled check, steered generation shared and not, Gate B's free episodes,
+the cache path) on a handful of the harvest's rows under a confirm's declared budget, with the peak memory and
+seconds per row; it writes memory_probe.json (memory_probe's docstring lists the keys).
 """
 
 from __future__ import annotations
