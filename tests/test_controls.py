@@ -89,6 +89,16 @@ def test_the_kl_the_line_needs_to_match_prompting_is_interpolated_along_lambda()
     assert miss["reached"] is False or miss["lam"] == pytest.approx(1.0, abs=0.01)
 
 
+def test_a_conditions_bias_score_reads_each_source_level_apart():
+    """condition_score under bias (analysis.score's rule): rows from source level 1 land 0.2 below the target and rows
+    from level 3 0.2 above; per source level the score is 0.2, where one pooled mean would read 0."""
+    held = {"signed": np.array([[-0.2, 0.2, -0.2, 0.2, np.nan]]), "level": np.array([1.0, 3.0, 1.0, 3.0, 3.0])}
+    assert controls.condition_score(held, 0, "bias") == pytest.approx(0.2)
+    assert controls.condition_score({"signed": held["signed"]}, 0, "bias") == pytest.approx(0.0)
+    assert controls.condition_score(held, 0, "twin") == pytest.approx(0.2)
+    assert math.isnan(controls.condition_score({"signed": np.full((1, 3), np.nan)}, 0, "bias"))
+
+
 def test_random_pc_is_the_median_direction_at_affines_budget():
     held, _ = _res()
     assert controls.pc_dirs(held) == ["random_pc_0", "random_pc_1", "random_pc_2"]

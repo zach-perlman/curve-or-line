@@ -26,7 +26,8 @@ decision_rule: >-
   has its own anchor (the prompting arm's KL on that axis at the held-out levels: the steer run's anchor_kl_axes), the
   primary budget is the anchor, and a dial answer or verdict stands only where both axes give the same one ("axes
   disagree" otherwise). Headline metric: population bias (mean over a target's rows of readout - b*, b* the level's
-  mean real readout; scores are its absolute value, compared by a cluster bootstrap of that statistic). Margin X per
+  mean real readout, per source level: one cell per (target, source level); scores are its absolute value averaged
+  over the cells, compared by a cluster bootstrap of that statistic). Margin X per
   held-out level = half that level's behaviour step to its nearest training level, frozen by the pick (pooled: their
   mean).
   (1) THE DIAL, first; its answer and the gate note lead with (a) at lambda 1 and (b) at matched damage. (a) Does

@@ -41,8 +41,8 @@ power).
 
 Metric and damage (params.metric, axes, positive_control.gate): the headline is analysis.headline's metric (the steer
 run's summary metric: "twin" for budget / lists, each row against its own twin; "bias" for confidence / refusal, the
-population bias |mean(steered) - b*| bootstrapped as that statistic; the per-row metric is reported as error_row /
-secondary_row_metric, never a verdict). Damage: params.axes (default collateral, then task): the verdicts at each budget
+population bias |mean(steered) - b*| per (target, source level) cell, averaged over the cells and bootstrapped as that
+statistic; the per-row metric is reported as error_row / secondary_row_metric, never a verdict). Damage: params.axes (default collateral, then task): the verdicts at each budget
 are computed on both axes (each with its own anchor, the steer run's anchor_kl_axes) and stand only where they agree
 ("axes disagree" otherwise: analysis.combine_axes; heldout_axes keeps the co-primary axis's own analysis); the
 full-strength (lambda 1) comparison is co-primary (heldout.by_budget.full_strength). Gate order: unreached, no
@@ -529,7 +529,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     numbers = [
         *dial_lines(dial, expl, main_budget),  # the dial leads, then the explanation
         (f"margin (sesoi; margin from the pick: {s12.get('margin')})", f"{sesoi:.4g}"),
-        ("headline metric (metric; review 6: twin = each row vs its own twin, bias = population |mean - b*|)",
+        ("headline metric (metric; review 6: twin = each row vs its own twin, bias = population |mean - b*| per "
+         "(target, source level) cell, averaged)",
          f"{metric}" + (f"; twins: {s12.get('twins')}" if metric == "twin" else "") + (f"; {notes}" if notes else "")),
         ("damage axes, primary first (axes; a verdict needs both: axis_agreement)",
          f"{axes}; agreement {agreement}"),

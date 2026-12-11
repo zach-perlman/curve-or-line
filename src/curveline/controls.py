@@ -186,13 +186,16 @@ def vs_prompting_same_rows(held: dict[str, Any], *, sesoi: float, n_boot: int, s
 
 
 def condition_score(res: dict[str, Any], c: int | np.integer, metric: str) -> float:
-    """The headline score of one condition (headline() applied): the mean |signed| (twin, row) or |mean signed|
-    (bias); nan without finite rows."""
+    """The headline score of one condition (headline() applied): the mean |signed| (twin, row) or, for bias, the mean
+    over the rows' source levels of |mean signed| (analysis.score's rule); nan without finite rows."""
     s = np.asarray(res["signed"][c], float)
-    s = s[np.isfinite(s)]
-    if not len(s):
+    if not np.isfinite(s).any():
         return math.nan
-    return float(abs(s.mean())) if metric == "bias" else float(np.abs(s).mean())
+    if metric != "bias":
+        return float(np.abs(s[np.isfinite(s)]).mean())
+    n = len(s)
+    level = np.asarray(res["level"], float) if "level" in res else None
+    return analysis.score({"signed": s, "target": np.zeros(n), "level": level, "cluster": np.arange(n)}, "bias")
 
 
 def _cross(xs: Sequence[float], ys: Sequence[float], goal: float, *, below: bool) -> tuple[int, float] | None:

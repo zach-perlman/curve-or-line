@@ -49,8 +49,9 @@ MAGNITUDE = {"line enough": "curve's gain is magnitude", "curve better": "the cu
 PARTS = {"snap": ("snap_lo", "snap_hi")}  # arms evaluated as parts; analysis keeps the better part per target
 # the headline metric per task. "twin": per row |steered value - its twin's unsteered value| (the same transcript with
 # the quantity rewritten to the target: tasks/twins.py); "bias": the population bias |mean (steered values) - b*| per
-# target (b* the target behaviour), compared by a cluster bootstrap of that statistic; "row": the per-row |value - mean
-# real readout at the target| (exp01's known curves; a secondary everywhere)
+# (target, source level) cell (b* the target behaviour), averaged over the cells and compared by a cluster bootstrap of
+# that statistic; "row": the per-row |value - mean real readout at the target| (exp01's known curves; a secondary
+# everywhere)
 METRICS = ("row", "twin", "bias")
 METRIC_OF = {"budget": "twin", "lists": "twin", "confidence": "bias", "refusal": "bias"}
 SENSITIVITY = {"snap_vs_oracle": ("snap", "oracle")}  # must read worse, else "metric blind" (this pair only)
@@ -326,16 +327,32 @@ def metric_of(x: dict[str, Any]) -> str:
 
 
 def _bias_stat(v: np.ndarray) -> float:
-    """Population-bias difference from rows [signed_x, signed_y, target]: the mean over targets of |mean signed_x| -
-    |mean signed_y| (each arm's bias at the target, as a distance)."""
-    t = v[:, 2]
-    return float(np.mean([abs(v[t == h, 0].mean()) - abs(v[t == h, 1].mean()) for h in np.unique(t)]))
+    """Population-bias difference from rows [signed_x, signed_y, cell]: the mean over the (target, source level) cells
+    of |mean signed_x| - |mean signed_y| (each arm's bias in the cell, as a distance). Per cell, not per target: rows
+    steered to a target come from source levels below and above it, whose biases cancel in one pooled mean (a line short
+    from both sides read "line enough"). Cells a resample leaves empty drop out."""
+    cell = v[:, 2].astype(int)
+    n = np.bincount(cell)
+    keep = n > 0
+    bx = np.bincount(cell, weights=v[:, 0])[keep] / n[keep]
+    by = np.bincount(cell, weights=v[:, 1])[keep] / n[keep]
+    return float(np.mean(np.abs(bx) - np.abs(by)))
+
+
+def _bias_cells(x: dict[str, Any]) -> np.ndarray:
+    """Each (target, row) pair's (target, source level) cell as an integer id (source level: the rows' "level", which
+    at_budget carries; without it one cell per target)."""
+    t = np.asarray(x["target"], float)
+    src = np.asarray(x["level"], float) if x.get("level") is not None else np.zeros(len(t))
+    src = np.where(np.isnan(src), -np.inf, src)  # rows without a source level share one cell
+    return np.unique(np.stack([t, src], 1), axis=0, return_inverse=True)[1].ravel()
 
 
 def _bias_rows(x: dict[str, Any], y: dict[str, Any] | None) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
-    """(rows [signed_x, signed_y (0 without y), target] with finite signs, their clusters, strata)."""
+    """(rows [signed_x, signed_y (0 without y), cell] with finite signs, their clusters, strata); cell =
+    _bias_cells."""
     sy = np.zeros(len(x["signed"])) if y is None else np.asarray(y["signed"], float)
-    v = np.stack([np.asarray(x["signed"], float), sy, np.asarray(x["target"], float)], 1)
+    v = np.stack([np.asarray(x["signed"], float), sy, _bias_cells(x).astype(float)], 1)
     ok = np.isfinite(v).all(1)
     st = None if x.get("stratum") is None else np.asarray(x["stratum"])[ok]
     return v[ok], np.asarray(x["cluster"])[ok], st
@@ -343,7 +360,8 @@ def _bias_rows(x: dict[str, Any], y: dict[str, Any] | None) -> tuple[np.ndarray,
 
 def score(v: dict[str, Any], metric: str | None = None) -> float:
     """An arm's headline score at a budget (lower is better): the mean error (row, twin) or, for "bias", the mean over
-    targets of |mean signed deviation| there; inf when nothing is finite (unreached)."""
+    (target, source level) cells of |mean signed deviation| there (_bias_stat); inf when nothing is finite
+    (unreached)."""
     metric = metric or metric_of(v)
     if metric != "bias":
         e = np.asarray(v["error"], float)
@@ -357,7 +375,8 @@ def diff_ci(
 ) -> dict[str, Any]:
     """score(x) - score(y) with a cluster-bootstrap CI at `level` on the pairs of x and y (at_budget entries over the
     same rows): row / twin: mean_ci of the paired error differences (small-G union included); bias: percentile
-    interval of the population-bias difference over cluster resamples (_bias_stat)."""
+    interval of the population-bias difference (per (target, source level) cell, _bias_stat) over cluster resamples,
+    the cells paired."""
     if metric != "bias":
         d = np.asarray(x["error"], float) - np.asarray(y["error"], float)
         return mean_ci(d, x["cluster"], strata=x.get("stratum"), level=level, n_boot=n_boot, seed=seed)
@@ -379,21 +398,22 @@ def _bias_ci(
 def paired_values(x: dict[str, Any], y: dict[str, Any]) -> np.ndarray:
     """Per (target, row) values whose mean is score(x) - score(y), for the sizing rules (superiority_rows,
     design_effect, n_for_ci_width): row / twin: the paired error differences; bias: the linearised population-bias
-    difference (each arm's signed deviations times the sign of its bias at that target), exact at the point estimate
-    with equal finite rows per target; nan where either value is."""
+    difference (each arm's signed deviations times the sign of its bias in that (target, source level) cell), exact at
+    the point estimate with equal finite rows per cell; nan where either value is."""
     if metric_of(x) != "bias":
         return np.asarray(x["error"], float) - np.asarray(y["error"], float)
-    sx, sy, t = (np.asarray(x["signed"], float), np.asarray(y["signed"], float), np.asarray(x["target"], float))
+    sx, sy, cell = np.asarray(x["signed"], float), np.asarray(y["signed"], float), _bias_cells(x)
     out = np.full(len(sx), math.nan)
-    for h in np.unique(t):
-        sel = (t == h) & np.isfinite(sx) & np.isfinite(sy)
+    for h in np.unique(cell):
+        sel = (cell == h) & np.isfinite(sx) & np.isfinite(sy)
         if sel.any():
             out[sel] = np.sign(sx[sel].mean()) * sx[sel] - np.sign(sy[sel].mean()) * sy[sel]
     return out
 
 
 def score_ci(v: dict[str, Any], *, n_boot: int, seed: int, level: float = 0.95) -> dict[str, Any]:
-    """An arm's headline score with its CI: mean_ci of the errors (row, twin) or the population bias (bias)."""
+    """An arm's headline score with its CI: mean_ci of the errors (row, twin) or the population bias (bias: the mean
+    over (target, source level) cells of |mean signed deviation|)."""
     if metric_of(v) != "bias":
         return mean_ci(v["error"], v["cluster"], strata=v.get("stratum"), level=level, n_boot=n_boot, seed=seed)
     return _bias_ci(*_bias_rows(v, None), level=level, n_boot=n_boot, seed=seed)
@@ -409,8 +429,9 @@ def compare_metric(
     seed: int,
 ) -> dict:
     """compare() under the entries' headline metric: row / twin = compare on the paired per-row errors; bias =
-    stats.decide on cluster-bootstrap draws of the population-bias difference (bootstrap interval only: the small-G
-    t check needs a per-cluster mean; flagged when there are fewer than stats.SMALL_G clusters)."""
+    stats.decide on cluster-bootstrap draws of the population-bias difference, per (target, source level) cell and
+    averaged over the cells (_bias_stat; bootstrap interval only: the small-G t check needs a per-cluster mean; flagged
+    when there are fewer than stats.SMALL_G clusters)."""
     metric = metric_of(x)
     if metric != "bias":
         return compare(x["error"], y["error"], x["cluster"], sesoi, strata=x.get("stratum"), steerable=steerable,
@@ -421,7 +442,8 @@ def compare_metric(
     draws = stats.cluster_bootstrap(rows, cl, _bias_stat, n_boot, seed, strata=st)
     out = stats.decide(draws, sesoi, estimate=_bias_stat(rows), steerable=steerable)
     g = len(np.unique(cl))
-    out.update(n=len(rows), n_clusters=g, stat="population bias: mean over targets of |mean(x - b*)| - |mean(y - b*)|",
+    out.update(n=len(rows), n_clusters=g, n_cells=len(np.unique(rows[:, 2])),
+               stat="population bias: mean over (target, source level) cells of |mean(x - b*)| - |mean(y - b*)|",
                ci_method="bootstrap" + (f" (G = {g} < {stats.SMALL_G}: no t check for this statistic)"
                                         if g < stats.SMALL_G else ""))  # fmt: skip
     return out

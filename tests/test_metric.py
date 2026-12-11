@@ -90,6 +90,36 @@ def test_population_bias_decides_for_confidence_and_refusal():
     assert same["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
 
 
+def test_the_bias_metric_scores_each_source_level_apart():
+    """Rows steered to a target come from source levels below and above it. A line short from both sides (1.6X below
+    the target for rows from below, 1.6X above for rows from above) has a population mean ~0 at the target: pooled per
+    target, the bias read it "line enough" against an on-target curve and passed the line-hits-target gate (bug-hunt
+    probe 2). Per (target, source level) cell it is 1.6X off: "curve better", and the gate fails. Without source
+    levels there is one cell per target (the pooled statistic)."""
+    n = 400
+    src = np.where(np.arange(n) % 2, 3.0, 6.0)
+    side = np.where(src < 4.5, -1.0, 1.0)
+
+    def short(lam: float, twin: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        return twin + lam * side * 1.6 * X
+
+    def exact(lam: float, twin: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        return twin.copy()
+
+    res = _res({"affine": short, "curve": exact, "oracle": exact}, n=n, sd=2 * X)
+    res["level"] = src
+    m = analysis.arms_at(analysis.headline(res, "bias", res["table"]), None, lam=1.0)
+    c = analysis.compare_metric(m["affine"], m["curve"], X, n_boot=400, seed=0)
+    assert c["verdict"] == "curve better" and c["n_cells"] == 4 and c["stat"].startswith("population bias: mean over")
+    assert c["estimate"] == pytest.approx(1.6 * X, abs=0.3 * X)
+    assert analysis.score(m["affine"]) == pytest.approx(1.6 * X, abs=0.3 * X)
+    assert analysis.hits_target(m, "affine", "oracle", X, n_boot=400, seed=0)["ok"] is False
+    assert float(np.nanmean(analysis.paired_values(m["affine"], m["curve"]))) == pytest.approx(c["estimate"])
+    pooled = {a: {**v, "level": None} for a, v in m.items()}  # no source levels: one cell per target, they cancel
+    assert analysis.compare_metric(pooled["affine"], pooled["curve"], X, n_boot=400, seed=0)["verdict"] == "line enough"
+    assert analysis.hits_target(pooled, "affine", "oracle", X, n_boot=400, seed=0)["ok"] is True
+
+
 def test_the_sensitivity_check_declares_a_blind_metric():
     """snap reading no worse than the oracle blinds the rung: "metric blind", per level and pooled; a working check
     lets the verdict stand; strict + a missing snap: check missing. The mis-aimed line reading no worse than affine

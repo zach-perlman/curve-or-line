@@ -17,10 +17,13 @@ oracle's too); arc270 -> "curve better" with the patch test passing (scored on t
 explained by curvature, and no "metric blind" at level 2 (where the line cannot resolve a level step); indep -> no
 line / curve verdict; nocode -> "edit too local"; and where there is a level code, snap reads worse than the oracle.
 Dial (a) per source level (check_dial, line world): the line at lambda 1 hits, at lambda ~0.4 it does not, snap and
-misaimed never hit. The default test runs one seed per world on a small world (seconds); the slow one runs 20 seeds at
-the size of the out-of-repo run of these worlds (d 512, 200 bases, 60 evaluated, 2000 bootstrap draws; about 15
-minutes). The fit here is a single fit without the evaluated bases, not the confirm's cross-fitting: these worlds test
-the verdict flow."""
+misaimed never hit. The same worlds under the population-bias metric (confidence, refusal; BIAS_WORLDS: line, arc270,
+nocode) must read the same, and arc270 never "line enough" at level 2: pooled over source levels, the line's biases
+from below and above cancelled there and read a gated "line enough" (6 of 6 seeds before the bias went per (target,
+source level) cell). The default test runs one seed per world on a small world (seconds); the slow one runs 20 seeds
+at the size of the out-of-repo run of these worlds (d 512, 200 bases, 60 evaluated, 2000 bootstrap draws; about 15
+minutes for the twin worlds). The fit here is a single fit without the evaluated bases, not the confirm's
+cross-fitting: these worlds test the verdict flow."""
 
 from __future__ import annotations
 
@@ -105,9 +108,10 @@ def world(kind: str, seed: int, d: int, bases: int) -> dict[str, Any]:
 
 
 def run(kind: str, seed: int, monkeypatch: pytest.MonkeyPatch, *, d: int, bases: int, eval_bases: int,
-        n_boot: int) -> dict[str, Any]:  # fmt: skip
+        n_boot: int, metric: str = "twin") -> dict[str, Any]:  # fmt: skip
     """One world through the pick's freezes (dev rows), a confirm-like steer (fit without the evaluated bases) and
-    exp13's analysis at the anchor budget (the prompting arm's KL); returns the primary pair, the dial, the patch
+    exp13's analysis at the anchor budget (the prompting arm's KL) under the headline `metric` ("twin": budgets and
+    lists; "bias": confidence and refusal, the patch test scored alike); returns the primary pair, the dial, the patch
     test and the checks."""
     W = world(kind, seed, d, bases)
     X, beh, rng = W["X"], W["beh"], W["rng"]
@@ -162,7 +166,7 @@ def run(kind: str, seed: int, monkeypatch: pytest.MonkeyPatch, *, d: int, bases:
            "stratum": W["templ"][be].astype(str), "value0": vals[ev], "row": np.arange(n), "level": qe,
            "twin": twin, "twin_target": np.array(HELD)}  # fmt: skip
     anchor = float(np.mean(kl[arm == "prompting"]))
-    held = analysis.headline(res, "twin", table)
+    held = analysis.headline(res, metric, table)
     margins = {float(h): v for h, v in margin["per_level"].items()}
     a = analysis.analyse_arms(held, budgets={"anchor": anchor}, sesoi=margin["value"], table=table, margins=margins,
                               in_between={h: v.get("ok") for h, v in ib.items()}, axis="task", n_boot=n_boot,
@@ -182,7 +186,8 @@ def run(kind: str, seed: int, monkeypatch: pytest.MonkeyPatch, *, d: int, bases:
     patch = passes.patching(None, None, layer=0, fit=fit, rows=rows, ros=cast(Any, None), targets=HELD,
                             target_acts={h: true[h] for h in HELD}, table=table, floor=margin["value"] / 2,
                             n_random=3, seed=seed, n_boot=n_boot, clusters=be.astype(str),
-                            strata=W["templ"][be].astype(str), metric="twin", goal=twin)  # fmt: skip
+                            strata=W["templ"][be].astype(str), metric=metric,
+                            goal=twin if metric == "twin" else None)  # fmt: skip
     analysis.patch_sufficiency(a, patch)
     entry = a["by_budget"]["anchor"]
     dkw = {
@@ -269,3 +274,28 @@ def test_known_truth_worlds_read_what_they_are(kind, monkeypatch):
 def test_known_truth_worlds_over_20_seeds(kind, monkeypatch):
     for seed in range(20):
         check(kind, run(kind, seed, monkeypatch, **FULL))
+
+
+BIAS_WORLDS = ("line", "arc270", "nocode")  # indep reads "no in-between target" before any metric
+
+
+def check_bias(kind: str, out: dict[str, Any]) -> None:
+    """check() under the population-bias metric, and arc270 never "line enough" at level 2 (module docstring)."""
+    check(kind, out)
+    if kind == "arc270":
+        assert out["per_level"]["2"]["affine_vs_curve"]["verdict"] not in analysis.LINE, "source levels cancel at 2"
+
+
+@pytest.mark.parametrize("kind", BIAS_WORLDS)
+def test_known_truth_worlds_read_what_they_are_on_the_bias_metric(kind, monkeypatch):
+    out = run(kind, 0, monkeypatch, metric="bias", **SMALL)
+    check_bias(kind, out)
+    if kind == "line":
+        check_dial(out)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("kind", BIAS_WORLDS)
+def test_known_truth_worlds_over_20_seeds_on_the_bias_metric(kind, monkeypatch):
+    for seed in range(20):
+        check_bias(kind, run(kind, seed, monkeypatch, metric="bias", **FULL))
