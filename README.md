@@ -16,7 +16,26 @@ Solo project by Zach Perlman on Qwen3.6-27B, replicated on Gemma-4-31B-it. Statu
 | No in-between target, or step-like behaviour | A switch, not a dial | Graded control isn't available; report the behaviour |
 
 ## Which doc for what
-Pick your purpose and read its list in order. Times are rough.
+- **Core read (~40 min):** this page, [PIPELINE](docs/PIPELINE.md) (the design in plain words, 25 min) and
+  [DECISIONS](docs/DECISIONS.md) (each choice and why, 15 min). The overview diagram, `docs/figures/pipeline.html`
+  (when present), shows the flow on one page.
+- **Before running:** [RUNBOOK](docs/RUNBOOK.md)'s top part, "Where things run" to "Sign-offs" (~20 min).
+- **Look-up only**, opened when the question comes up (read-through time last):
+  - [SPEC](docs/SPEC.md): the exact rule behind a level, arm, gate or verdict; its reference part when changing code.
+    45 min.
+  - RUNBOOK's reference part: a session's plans in detail, the gates, the lanes runner, the explore kernel and day-1
+    checks, the cache check, time and cost, RunPod. 20 min.
+  - [RELATED_WORK](docs/RELATED_WORK.md): what prior work found, before calling anything new or choosing a method.
+    15 min.
+  - [AGENTS](AGENTS.md): working rules and the report format, before an agent changes code or reports a run. 10 min.
+  - [VERIFIED](VERIFIED.md): what counts as established, before quoting a result. 10 min with verification/.
+  - [verification/README.md](verification/README.md): the recompute-script rules and template, when checking or
+    adding a card.
+  - [LESSONS](docs/LESSONS.md): past mistakes as rules, at the start of a work session. 5 min with LOG.
+  - [LOG](docs/LOG.md): what ran and what it showed, by date, when you need a past session's outcome.
+  - [RELEASE](RELEASE.md): what may leave the repo and under which licence, before publishing data or vectors. 5 min.
+
+By task, read in order (times rough):
 
 | Purpose | Read, in order | Time |
 | --- | --- | --- |
@@ -30,14 +49,6 @@ Pick your purpose and read its list in order. Times are rough.
 You can skip the Gemma-4-31B-it job specs: `tests/test_spec_twins.py` checks each mirrors its Qwen3.6-27B twin apart
 from a listed set of keys (GPU memory, the sampled check's batch `sampled.bs`, the model's wording, Gemma's layer
 count, ...).
-
-## Every doc, in reading order
-[PIPELINE](docs/PIPELINE.md) (the design in plain words, 25 min) · [RELATED_WORK](docs/RELATED_WORK.md) (prior work,
-15 min) · [DECISIONS](docs/DECISIONS.md) (each choice and why, 15 min) · [SPEC](docs/SPEC.md) (exact rules and the code's
-contract, 45 min) · [RUNBOOK](docs/RUNBOOK.md) (what to run, read and pay, 40 min) · [AGENTS](AGENTS.md) (working
-rules, 10 min) · [VERIFIED](VERIFIED.md) and [verification/](verification/README.md) (what counts as established, 10
-min) · [LOG](docs/LOG.md) and [LESSONS](docs/LESSONS.md) (what ran; past mistakes as rules, 5 min) ·
-[RELEASE](RELEASE.md) (what may be released, 5 min).
 
 ## Rules
 [AGENTS.md](AGENTS.md): a manifest before every run, results never overwritten, approved specs never edited (dated

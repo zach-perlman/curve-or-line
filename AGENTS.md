@@ -1,8 +1,8 @@
 # AGENTS.md
 
 Curve or line? Can one residual direction set a graded, safety-relevant quantity to a held-out, in-between level, and
-where it can't, is the quantity curved or a switch? Solo project (Zach). Which doc is for what: the table in
-[README.md](README.md). Only [VERIFIED.md](VERIFIED.md) counts as established.
+where it can't, is the quantity curved or a switch? Solo project (Zach). Which doc is for what: [README.md](README.md),
+"Which doc for what". Only [VERIFIED.md](VERIFIED.md) counts as established.
 
 Read docs/LESSONS.md before starting work; each line is a past mistake.
 @docs/LESSONS.md
