@@ -17,8 +17,8 @@ Solo project by Zach Perlman on Qwen3.6-27B, replicated on Gemma-4-31B-it. Statu
 
 ## Which doc for what
 - **Core read (~40 min):** this page, [PIPELINE](docs/PIPELINE.md) (the design in plain words, 25 min) and
-  [DECISIONS](docs/DECISIONS.md) (each choice and why, 15 min). The overview diagram, `docs/figures/pipeline.html`
-  (when present), shows the flow on one page.
+  [DECISIONS](docs/DECISIONS.md) (each choice and why, 15 min). The overview diagram,
+  [docs/figures/pipeline.html](docs/figures/pipeline.html), shows the whole design on one page (open it in a browser).
 - **Before running:** [RUNBOOK](docs/RUNBOOK.md)'s top part, "Where things run" to "Sign-offs" (~20 min).
 - **Look-up only**, opened when the question comes up (read-through time last):
   - [SPEC](docs/SPEC.md): the exact rule behind a level, arm, gate or verdict; its reference part when changing code.

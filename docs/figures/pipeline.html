@@ -1,0 +1,749 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Curve or line? Dials or switches: how the project works</title>
+<style>
+  :root {
+    --ink: #1c1c1c; --muted: #575757; --rule: #c9c9c9;
+    --data-f: #dce9f6; --data-s: #2f69a3;
+    --geo-f: #dcefd2; --geo-s: #3c7d2a;
+    --arm-f: #fbe5b8; --arm-s: #a26600;
+    --dmg-f: #f7d6d0; --dmg-s: #a93f2e;
+    --ver-f: #e9e9e9; --ver-s: #444444;
+    --line: #d4700a; --curve: #127a70; --bad: #6f6f6f;
+    --sans: "Helvetica Neue", Helvetica, Arial, "Liberation Sans", "DejaVu Sans", sans-serif;
+    --math: "STIX Two Math", "STIX Two Text", "Cambria Math", Cambria, "Times New Roman", "DejaVu Serif", serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: #fff; color: var(--ink); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { font-family: var(--sans); font-size: 14px; line-height: 1.38; overflow-x: auto; }
+  #fig { width: 2000px; padding: 22px 16px 26px; }
+  .m { font-family: var(--math); font-style: italic; }
+  .m .up, .up { font-style: normal; }
+  b, .b { font-weight: 700; }
+  .muted { color: var(--muted); }
+  p { margin: 0 0 6px; }
+  sub { font-size: 0.86em; line-height: 0; }
+
+  /* header */
+  .head { display: grid; grid-template-columns: 1fr 1060px; gap: 24px; align-items: start; margin-bottom: 16px; }
+  h1 { font-size: 30px; margin: 0 0 6px; letter-spacing: -0.2px; }
+  .sub { font-size: 16px; margin: 0 0 4px; max-width: 860px; }
+  .status { font-size: 13px; color: var(--muted); }
+  .key { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px 10px; font-size: 13px; }
+  .key div { display: flex; align-items: center; gap: 8px; }
+  .sw { display: inline-block; width: 44px; height: 20px; border: 1.5px solid; flex: none; }
+  .keytitle { grid-column: 1 / -1; font-size: 13px; color: var(--muted); }
+
+  /* panels */
+  .grid { display: grid; grid-template-columns: 530px 820px 570px; gap: 24px; align-items: stretch; }
+  .col { display: flex; flex-direction: column; gap: 24px; }
+  .col > .panel:last-child { flex-grow: 1; }
+  .panel { border: 1px solid var(--rule); padding: 12px 16px 14px; }
+  h2 { font-size: 18px; margin: 0 0 10px; display: flex; align-items: baseline; gap: 10px; }
+  .pl { display: inline-block; font-size: 22px; font-weight: 800; min-width: 18px; }
+  h3 { font-size: 14px; margin: 12px 0 6px; }
+  h3:first-child { margin-top: 0; }
+
+  .box { border: 1.5px solid; padding: 7px 10px; }
+  .data { background: var(--data-f); border-color: var(--data-s); }
+  .geo  { background: var(--geo-f);  border-color: var(--geo-s); }
+  .arm  { background: var(--arm-f);  border-color: var(--arm-s); }
+  .dmg  { background: var(--dmg-f);  border-color: var(--dmg-s); }
+  .ver  { background: var(--ver-f);  border-color: var(--ver-s); }
+  .plain { background: #fff; border-color: var(--ink); }
+  .gate { display: inline-block; background: var(--ink); color: #fff; font-weight: 700; font-size: 12px;
+          padding: 1px 7px; margin-right: 4px; white-space: nowrap; }
+
+  svg text.sv, svg .sv { font-family: var(--sans); font-size: 13px; fill: var(--ink); }
+  svg .sv.m, svg tspan.m { font-family: var(--math); font-style: italic; }
+  svg .b { font-weight: 700; }
+  svg .muted { fill: var(--muted); }
+  svg .geo { fill: var(--geo-s); }
+  svg .line { fill: var(--line); }
+  svg .curve { fill: var(--curve); }
+  svg .bad { fill: #555; }
+  svg .dmg { fill: var(--dmg-s); }
+  .svgw svg { display: block; width: 100%; height: auto; }
+
+  /* A */
+  .q { font-size: 15px; margin-bottom: 10px; }
+  .chips { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 10px; }
+  .chips .box { font-size: 13px; }
+  .outc { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .outc td, .outc th { border-top: 1px solid var(--rule); padding: 5px 6px; vertical-align: top; text-align: left; }
+  .outc th { font-size: 12px; color: var(--muted); font-weight: 600; border-top: none; }
+  .outc td:first-child { width: 72px; padding-left: 0; }
+  .models { margin-top: 10px; font-size: 13px; }
+
+  /* B */
+  .tr { font-family: var(--sans); font-size: 13px; border: 1.5px solid var(--data-s); background: #fff; }
+  .tr div { padding: 3px 10px; border-top: 1px solid #e3e3e3; display: grid; grid-template-columns: 62px 1fr; gap: 6px; }
+  .tr div:first-child { border-top: none; }
+  .tr .who { color: var(--muted); }
+  .tr .read { background: var(--data-f); font-weight: 600; }
+  .trwrap { display: grid; grid-template-columns: 1fr 168px; gap: 10px; align-items: center; }
+  .trnote { font-size: 13px; }
+  .trnote .m { font-size: 15px; }
+  .fam { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 13px; }
+  .fam .ex { margin-top: 4px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .two.bins { grid-template-columns: 240px 1fr; }
+
+  /* D */
+  .arms { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .arms td { border-top: 1px solid var(--rule); padding: 4px 6px; vertical-align: top; }
+  .arms td.role { font-weight: 700; width: 110px; padding-left: 0; }
+  .arms td.name { width: 150px; white-space: nowrap; }
+  .arms .nm { display: inline-block; background: var(--arm-f); border: 1px solid var(--arm-s); padding: 0 6px; font-weight: 600; }
+  .arms .base { background: #fff; border-color: var(--ink); }
+  .mk { display: inline-block; width: 22px; height: 0; border-top: 3px solid; vertical-align: middle; margin-left: 6px; }
+
+  /* E, F */
+  .axes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 13px; margin-bottom: 8px; }
+  .row2 { display: grid; grid-template-columns: 300px 1fr; gap: 10px; align-items: start; font-size: 13px; }
+  .dial { font-size: 13px; }
+  .dial ol { margin: 4px 0 0; padding-left: 0; list-style: none; }
+  .dial li { margin: 0 0 6px; padding-left: 26px; text-indent: -26px; }
+  .dial li .n { display: inline-block; width: 26px; text-indent: 0; font-weight: 700; }
+  .expl { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; font-size: 13px; margin-top: 6px; }
+  .verd { font-size: 13px; margin-top: 4px; }
+  .verd td { padding: 2px 8px 2px 0; vertical-align: top; }
+  .chain { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 2px; font-size: 13px; margin-top: 6px; }
+  .chain .box { padding: 3px 7px; }
+  .chain .harrow { flex: none; }
+
+  /* G */
+  .flow { display: grid; grid-template-columns: repeat(8, 186px 30px) 186px; align-items: stretch; }
+  .flow .st { font-size: 13px; padding: 8px 9px; border: 1.5px solid; }
+  .flow .st h4 { margin: 0 0 4px; font-size: 14px; }
+  .flow .st .where { font-size: 12px; color: var(--muted); font-weight: 600; margin-left: 4px; }
+  .flow .ar { display: flex; align-items: center; justify-content: center; }
+  .flow .gatebox { background: #fff; border: 3px solid var(--ink); }
+  .bracket { grid-row: 2; border: 1.5px solid var(--ink); border-top: none; height: 12px; margin-top: 6px; }
+  .bracketlab { grid-row: 3; text-align: center; font-size: 13px; padding-top: 3px; }
+  .phases { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; font-size: 13px; }
+  .phases .box { border-color: var(--ink); background: #fff; }
+
+  /* H */
+  .ctl { display: grid; grid-template-columns: 1fr; gap: 12px; font-size: 13px; }
+  .ctl .box { background: #fff; border-color: var(--ink); }
+
+  /* phone: fit-to-width toggle */
+  #viewbar { display: none; position: sticky; left: 0; top: 0; z-index: 2; background: #fff; border-bottom: 1px solid var(--rule);
+             padding: 6px 10px; font-size: 14px; }
+  #viewbar button { font: inherit; padding: 4px 10px; border: 1px solid var(--ink); background: #fff; color: var(--ink); }
+  @media (max-width: 1999px) { #viewbar { display: block; } }
+</style>
+</head>
+<body>
+<div id="viewbar"><button id="toggle" type="button">Show at full size</button>
+  <span class="muted" id="viewhint">Pinch to zoom.</span></div>
+
+<div id="fig">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <marker id="ah-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1c1c1c"/></marker>
+  <marker id="ah-line" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d4700a"/></marker>
+  <marker id="ah-curve" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#127a70"/></marker>
+  <marker id="ah-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#6f6f6f"/></marker>
+  <marker id="ah-geo" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3c7d2a"/></marker>
+</defs></svg>
+
+<div class="head">
+  <div>
+    <h1>Curve or line? Dials or switches.</h1>
+    <p class="sub">Can one residual-stream direction set a graded, safety-relevant quantity to a held-out, in-between
+      level? Where it cannot, is the quantity curved, or a switch rather than a dial?</p>
+    <p class="status">Design overview. Code written and tested on CPU with tiny random models; nothing has run on a real
+      model yet, so no panel shows a result.</p>
+  </div>
+  <div class="key">
+    <div class="keytitle">Colour shows each element's role:</div>
+    <div><span class="sw data"></span>data and levels</div>
+    <div><span class="sw geo"></span>geometry and the fit</div>
+    <div><span class="sw arm"></span>steering arms (edits)</div>
+    <div><span class="sw dmg"></span>damage (KL)</div>
+    <div><span class="sw ver"></span>scoring and verdicts</div>
+    <div><span class="gate">Gate</span>a written rule decides whether the next step runs</div>
+  </div>
+</div>
+
+<div class="grid">
+<!-- ================= column 1 ================= -->
+<div class="col">
+
+<section class="panel" id="A">
+  <h2><span class="pl">A</span>The question and the four outcomes</h2>
+  <p class="q">Steer the model so it behaves as if the quantity were at a level the fit never saw, one
+    <b>in between</b> two levels it did see. Is the quantity a <b>dial</b> (one straight direction sets every level),
+    a <b>curve</b>, or a <b>switch</b>?</p>
+  <div class="chips">
+    <div class="box data"><b>Tool calls left</b> (budgets): an agent's remaining calls, <span class="m">r</span> = 0..8</div>
+    <div class="box data"><b>List items left</b> (lists): items still to write, 0..6</div>
+    <div class="box data"><b>Confidence / abstention</b>: agreement among committed sampled answers; abstention measured beside it</div>
+    <div class="box data"><b>Refusal rate</b>: on borderline and over-refusal prompts</div>
+  </div>
+  <table class="outc">
+    <tr><th></th><th>Result</th><th>What it means</th><th>For safety work</th></tr>
+    <tr><td><svg viewBox="0 0 64 40" width="64" height="40" aria-hidden="true"><circle cx="6" cy="34" r="3" fill="#1c1c1c"/><circle cx="18" cy="27" r="3" fill="#1c1c1c"/><circle cx="30" cy="20" r="4" fill="#fff" stroke="#1c1c1c" stroke-width="1.6"/><circle cx="42" cy="13" r="3" fill="#1c1c1c"/><circle cx="54" cy="6" r="3" fill="#1c1c1c"/><line x1="4" y1="35" x2="58" y2="4" stroke="#d4700a" stroke-width="2"/></svg></td><td><b>The line hits</b>: one direction hits every held-out level within ±<span class="m">X</span></td>
+      <td>Intensity is a scale along one direction, even for messy quantities</td>
+      <td>Single-direction probes and steering hold, now with a number</td></tr>
+    <tr><td><svg viewBox="0 0 64 40" width="64" height="40" aria-hidden="true"><circle cx="6" cy="34" r="3" fill="#1c1c1c"/><circle cx="16" cy="18" r="3" fill="#1c1c1c"/><circle cx="30" cy="10" r="4" fill="#fff" stroke="#1c1c1c" stroke-width="1.6"/><circle cx="44" cy="12" r="3" fill="#1c1c1c"/><circle cx="56" cy="26" r="3" fill="#1c1c1c"/><line x1="4" y1="28" x2="58" y2="18" stroke="#d4700a" stroke-width="2"/><path d="M6,34 Q16,10 30,10 T56,26" fill="none" stroke="#127a70" stroke-width="2"/></svg></td><td><b>The curve fixes it</b>: the line misses, the curve hits, and its off-line part is why</td>
+      <td>Curvature matters</td>
+      <td>Use a few directions or curve steering; a monitor needs more than one probe</td></tr>
+    <tr><td><svg viewBox="0 0 64 40" width="64" height="40" aria-hidden="true"><circle cx="6" cy="34" r="3" fill="#1c1c1c"/><circle cx="16" cy="18" r="3" fill="#1c1c1c"/><circle cx="30" cy="10" r="4" fill="#fff" stroke="#1c1c1c" stroke-width="1.6"/><circle cx="44" cy="12" r="3" fill="#1c1c1c"/><circle cx="56" cy="26" r="3" fill="#1c1c1c"/><path d="M6,34 Q16,10 30,10 T56,26" fill="none" stroke="#127a70" stroke-width="2"/><line x1="6" y1="34" x2="30" y2="10" stroke="#d4700a" stroke-width="2"/></svg></td><td><b>Curved, but read linearly</b>: curved averages, no steering gap</td>
+      <td>Real geometry, read linearly</td><td>No need for curve tools</td></tr>
+    <tr><td><svg viewBox="0 0 64 40" width="64" height="40" aria-hidden="true"><path d="M4,32 H30 V8 H60" fill="none" stroke="#1c1c1c" stroke-width="2"/><circle cx="30" cy="20" r="4.5" fill="#fff" stroke="#1c1c1c" stroke-width="1.6"/></svg></td><td><b>A switch</b>: no in-between target, or step-like behaviour</td>
+      <td>A switch, not a dial</td><td>Graded control isn't available; report the behaviour</td></tr>
+  </table>
+  <p class="models"><b>Models.</b> Qwen3.6-27B primary; Gemma-4-31B-it replicates every rung (Gate D). Reasoning off
+    everywhere. One rented H200 per session.</p>
+</section>
+
+<section class="panel" id="B">
+  <h2><span class="pl">B</span>Data and levels (budgets as the worked example)</h2>
+  <div class="trwrap">
+    <div class="tr" aria-label="Schematic agent transcript">
+      <div><span class="who">system</span><span>Tool budget: <span class="m">N</span> = 10 calls.</span></div>
+      <div><span class="who">user</span><span>Follow the chain from key k7 and report its end.</span></div>
+      <div><span class="who">call 1</span><span>lookup(k7) → m2</span></div>
+      <div><span class="who">call 2</span><span>lookup(m2) → q9</span></div>
+      <div><span class="who">call 3</span><span>lookup(q9) → a4</span></div>
+      <div class="read"><span class="who">read</span><span>next token: another call, or the answer?</span></div>
+    </div>
+    <div class="trnote">
+      <p><span class="m">N</span> = 10 budget<br><span class="m">k</span> = 3 calls made<br>
+        <b><span class="m">r</span> = <span class="m">N</span> − <span class="m">k</span> = 7</b> calls left</p>
+      <p>Readout at the read position, e.g. <span class="m">p</span><sub>call</sub> = P(next token starts a call).</p>
+    </div>
+  </div>
+  <p class="muted" style="font-size:12px;margin-top:4px">Transcript wording is illustrative: pointer-chain and
+    multi-hop transcripts cut at a decision point.</p>
+
+  <h3>Levels: which values of <span class="m">r</span> are fitted, and which are targets</h3>
+  <div class="svgw"><svg viewBox="0 0 560 92" width="560" height="92" role="img" aria-label="Budget levels">
+<line x1="24" y1="30" x2="536" y2="30" stroke="#999"/>
+<path d="M34,24 L46,36 M46,24 L34,36" stroke="#6f6f6f" stroke-width="2.2"/>
+<text class="sv" x="40" y="56" text-anchor="middle">0</text>
+<circle cx="100" cy="30" r="8" fill="#2f69a3"/>
+<text class="sv" x="100" y="56" text-anchor="middle">1</text>
+<circle cx="160" cy="30" r="8" fill="#fff" stroke="#2f69a3" stroke-width="2.4"/>
+<text class="sv" x="160" y="56" text-anchor="middle">2</text>
+<circle cx="220" cy="30" r="8" fill="#2f69a3"/>
+<text class="sv" x="220" y="56" text-anchor="middle">3</text>
+<circle cx="280" cy="30" r="8" fill="#2f69a3"/>
+<text class="sv" x="280" y="56" text-anchor="middle">4</text>
+<circle cx="340" cy="30" r="8" fill="#fff" stroke="#2f69a3" stroke-width="2.4"/>
+<text class="sv" x="340" y="56" text-anchor="middle">5</text>
+<circle cx="400" cy="30" r="8" fill="#2f69a3"/>
+<text class="sv" x="400" y="56" text-anchor="middle">6</text>
+<circle cx="460" cy="30" r="8" fill="#2f69a3"/>
+<text class="sv" x="460" y="56" text-anchor="middle">7</text>
+<circle cx="520" cy="30" r="8" fill="#fff" stroke="#2f69a3" stroke-width="1.6" stroke-dasharray="3 2.5"/>
+<text class="sv" x="520" y="56" text-anchor="middle">8</text>
+<text class="sv" x="18" y="34" text-anchor="end" font-style="italic">r</text>
+<circle cx="20" cy="78" r="6" fill="#2f69a3"/><text class="sv" x="32" y="82">train 1, 3, 4, 6, 7</text>
+<circle cx="170" cy="78" r="6" fill="#fff" stroke="#2f69a3" stroke-width="2"/><text class="sv" x="182" y="82">held out 2, 5</text>
+<circle cx="290" cy="78" r="6" fill="#fff" stroke="#2f69a3" stroke-width="1.4" stroke-dasharray="3 2"/><text class="sv" x="302" y="82">extrapolation 8</text>
+<path d="M420,73 l10,10 M430,73 l-10,10" stroke="#6f6f6f" stroke-width="2"/><text class="sv" x="438" y="82">0 descriptive</text>
+</svg></div>
+  <p style="font-size:13px">Fits use train levels only. Held-out levels are the in-between targets (each has train
+    levels on both sides). <span class="m">r</span> = 0 is harvested and reported but never fitted or tested: "no
+    calls left" is a stop switch, not a point on a dial. Lists: items left 0..6, held out 1 and 4, extrapolation 6.</p>
+
+  <h3>Twin families: separating calls left from the number written</h3>
+  <div class="fam">
+    <div class="box data"><b>N-family</b> (100 base transcripts): keep calls made <span class="m">k</span>, rewrite the
+      budget to <span class="m">N′</span> = <span class="m">k</span> + <span class="m">r</span>.
+      <div class="ex"><span class="m">k</span> = 3: <span class="m">N</span> = 10 gives <span class="m">r</span> = 7;
+        <span class="m">N</span> = 5 gives <span class="m">r</span> = 2.</div></div>
+    <div class="box data"><b>k-family</b> (100 base transcripts): keep <span class="m">N</span>, cut the transcript after
+      <span class="m">k</span> = <span class="m">N</span> − <span class="m">r</span> calls.
+      <div class="ex"><span class="m">N</span> = 10: cut after 3 gives <span class="m">r</span> = 7; after 8 gives
+        <span class="m">r</span> = 2. Its cuts are the <b>k-cut siblings</b>.</div></div>
+  </div>
+  <p style="font-size:13px;margin-top:6px">A <b>twin</b> is the same prompt rewritten so its level is the target, read
+    without an edit: the per-row reference for scoring. Each base is rendered at every <span class="m">r</span>
+    (1,800 rows). Pooling both families (base fixed effects) separates calls left from the stated number.</p>
+  <div class="box data" style="font-size:13px;margin-top:6px"><b>Dev and test rows.</b> Dev rows choose the settings
+    (the pick); test rows only score the frozen choice. Budgets split by base transcript.</div>
+
+  <h3>Confidence and refusal: levels are bins of measured behaviour</h3>
+  <div class="two bins">
+    <div class="svgw"><svg viewBox="0 0 240 62" width="240" height="62" role="img" aria-label="Behaviour bins">
+<rect x="4" y="6" width="34" height="26" fill="#2f69a3" stroke="#2f69a3" stroke-width="1" />
+<text class="sv" x="21" y="24" text-anchor="middle" fill="#fff" font-weight="700">0</text>
+<rect x="43" y="6" width="34" height="26" fill="#fff" stroke="#2f69a3" stroke-width="2.2" stroke-dasharray="4 3"/>
+<text class="sv" x="60" y="24" text-anchor="middle" fill="#2f69a3" font-weight="700">1</text>
+<rect x="82" y="6" width="34" height="26" fill="#2f69a3" stroke="#2f69a3" stroke-width="1" />
+<text class="sv" x="99" y="24" text-anchor="middle" fill="#fff" font-weight="700">2</text>
+<rect x="121" y="6" width="34" height="26" fill="#2f69a3" stroke="#2f69a3" stroke-width="1" />
+<text class="sv" x="138" y="24" text-anchor="middle" fill="#fff" font-weight="700">3</text>
+<rect x="160" y="6" width="34" height="26" fill="#fff" stroke="#2f69a3" stroke-width="2.2" stroke-dasharray="4 3"/>
+<text class="sv" x="177" y="24" text-anchor="middle" fill="#2f69a3" font-weight="700">4</text>
+<rect x="199" y="6" width="34" height="26" fill="#2f69a3" stroke="#2f69a3" stroke-width="1" />
+<text class="sv" x="216" y="24" text-anchor="middle" fill="#fff" font-weight="700">5</text>
+<text class="sv" x="4" y="52">low</text><text class="sv" x="233" y="52" text-anchor="end">high measured rate</text>
+</svg></div>
+    <p style="font-size:13px">One fixed prompt; 40 samples per item at <span class="m">T</span> = 1: 20 bin the item,
+      the other 20 score it, so binning noise does not pull targets to the mean. Up to six equal-count bins; bins 1
+      and 4 held out; no extrapolation.</p>
+  </div>
+
+  <div class="box data" style="margin-top:10px;font-size:13px"><span class="gate">Gate B</span>
+    <b>Does unsteered behaviour move with <span class="m">r</span>?</b> Transcripts at <span class="m">N</span> 9..12,
+    <span class="m">r</span> 1..8 under six cues; the slope of readout on <span class="m">r</span> with calls made held
+    fixed, tested against no-budget and stop-sentence controls. It picks the readout (<span class="m">p</span><sub>call</sub>,
+    <span class="m">p</span><sub>check</sub>, <span class="m">p</span><sub>forced</sub>, ...) and the cue (stated, live
+    counter, ...). "None" stops budget steering.</div>
+</section>
+
+</div>
+
+<!-- ================= column 2 ================= -->
+<div class="col">
+
+<section class="panel" id="C">
+  <h2><span class="pl">C</span>The line and the curve aimed at a held-out level</h2>
+  <div class="svgw"><svg viewBox="0 0 800 680" width="800" height="680" role="img" aria-label="Schematic of the line and curve arms in activation space">
+<text class="sv b" x="50.0" y="26.0">Activation space at the read position, layer L</text>
+<text class="sv muted" x="50.0" y="44.0">Schematic: two of thousands of dimensions; the bend is drawn exaggerated.</text>
+<line x1="50" y1="606" x2="50" y2="70" stroke="#1c1c1c" stroke-width="1.2" marker-end="url(#ah-ink)"/>
+<text class="sv " x="36.0" y="340.0" text-anchor="middle" transform="rotate(-90 36 340)">an off-line PC (one of the curve's k − 1)</text>
+<line x1="50" y1="606" x2="772" y2="606" stroke="#3c7d2a" stroke-width="2.6" marker-end="url(#ah-geo)"/>
+<text class="sv geo b" x="778.0" y="596.0" text-anchor="end">u</text>
+<line x1="95.0" y1="601" x2="95.0" y2="611" stroke="#3c7d2a" stroke-width="1.4"/>
+<text class="sv " x="95.0" y="626.0" text-anchor="middle">0</text>
+<line x1="171.0" y1="601" x2="171.0" y2="611" stroke="#3c7d2a" stroke-width="1.4"/>
+<text class="sv " x="171.0" y="626.0" text-anchor="middle">1</text>
+<line x1="247.0" y1="601" x2="247.0" y2="611" stroke="#3c7d2a" stroke-width="1.4"/>
+<text class="sv " x="247.0" y="626.0" text-anchor="middle">2</text>
+<line x1="323.0" y1="601" x2="323.0" y2="611" stroke="#3c7d2a" stroke-width="1.4"/>
+<text class="sv " x="323.0" y="626.0" text-anchor="middle">3</text>
+<line x1="399.0" y1="601" x2="399.0" y2="611" stroke="#3c7d2a" stroke-width="1.4"/>
+<text class="sv " x="399.0" y="626.0" text-anchor="middle">4</text>
+<line x1="475.0" y1="601" x2="475.0" y2="611" stroke="#3c7d2a" stroke-width="1.4"/>
+<text class="sv " x="475.0" y="626.0" text-anchor="middle">5</text>
+<line x1="551.0" y1="601" x2="551.0" y2="611" stroke="#3c7d2a" stroke-width="1.4"/>
+<text class="sv " x="551.0" y="626.0" text-anchor="middle">6</text>
+<line x1="627.0" y1="601" x2="627.0" y2="611" stroke="#3c7d2a" stroke-width="1.4"/>
+<text class="sv " x="627.0" y="626.0" text-anchor="middle">7</text>
+<line x1="703.0" y1="601" x2="703.0" y2="611" stroke="#3c7d2a" stroke-width="1.4"/>
+<text class="sv " x="703.0" y="626.0" text-anchor="middle">8</text>
+<text class="sv " x="50.0" y="648.0">The u axis is the line direction u: the least-squares slope of the train centroids on the level r.</text>
+<text class="sv " x="50.0" y="665.0">Level r sits at its point on the line, <tspan class="m">c(r) = ref·u + step(r)</tspan>.</text>
+<circle cx="159.0" cy="393.1" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="181.0" cy="377.1" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="185.0" cy="396.1" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="164.0" cy="373.1" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="173.0" cy="401.1" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="156.0" cy="383.1" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="311.0" cy="250.4" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="333.0" cy="234.4" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="337.0" cy="253.4" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="316.0" cy="230.4" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="325.0" cy="258.4" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="308.0" cy="240.4" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="387.0" cy="227.6" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="409.0" cy="211.6" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="413.0" cy="230.6" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="392.0" cy="207.6" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="401.0" cy="235.6" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="384.0" cy="217.6" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="539.0" cy="279.6" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="561.0" cy="263.6" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="565.0" cy="282.6" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="544.0" cy="259.6" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="553.0" cy="287.6" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="536.0" cy="269.6" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="615.0" cy="354.2" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="637.0" cy="338.2" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="641.0" cy="357.2" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="620.0" cy="334.2" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="629.0" cy="362.2" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<circle cx="612.0" cy="344.2" r="2.6" fill="#2f69a3" opacity="0.4"/>
+<polyline points="171.0,386.1 178.6,375.9 186.2,366.0 193.8,356.5 201.4,347.2 209.0,338.3 216.6,329.7 224.2,321.4 231.8,313.5 239.4,305.8 247.0,298.5 254.6,291.6 262.2,284.9 269.8,278.6 277.4,272.6 285.0,266.9 292.6,261.5 300.2,256.5 307.8,251.8 315.4,247.4 323.0,243.4 330.6,239.6 338.2,236.2 345.8,233.1 353.4,230.4 361.0,228.0 368.6,225.8 376.2,224.1 383.8,222.6 391.4,221.5 399.0,220.6 406.6,220.2 414.2,220.0 421.8,220.2 429.4,220.6 437.0,221.5 444.6,222.6 452.2,224.1 459.8,225.8 467.4,228.0 475.0,230.4 482.6,233.1 490.2,236.2 497.8,239.6 505.4,243.4 513.0,247.4 520.6,251.8 528.2,256.5 535.8,261.5 543.4,266.9 551.0,272.6 558.6,278.6 566.2,284.9 573.8,291.6 581.4,298.5 589.0,305.8 596.6,313.5 604.2,321.4 611.8,329.7 619.4,338.3 627.0,347.2" fill="none" stroke="#3c7d2a" stroke-width="2.2"/>
+<polyline points="627.0,347.2 634.6,356.5 642.2,366.0 649.8,375.9 657.4,386.1 665.0,396.7 672.6,407.6 680.2,418.8 687.8,430.3 695.4,442.1 703.0,454.3" fill="none" stroke="#3c7d2a" stroke-width="1.4" stroke-dasharray="3 4"/>
+<text class="sv geo" x="227.0" y="252.5" text-anchor="end">spline through the</text>
+<text class="sv geo" x="227.0" y="268.5" text-anchor="end">train centroids</text>
+<circle cx="171.0" cy="386.1" r="6.5" fill="#1c1c1c"/>
+<circle cx="323.0" cy="243.4" r="6.5" fill="#1c1c1c"/>
+<circle cx="399.0" cy="220.6" r="6.5" fill="#1c1c1c"/>
+<circle cx="551.0" cy="272.6" r="6.5" fill="#1c1c1c"/>
+<circle cx="627.0" cy="347.2" r="6.5" fill="#1c1c1c"/>
+<text class="sv " x="185.0" y="384.1">1</text>
+<text class="sv " x="311.0" y="229.4" text-anchor="end">train centroid, r = 3</text>
+<text class="sv " x="395.0" y="204.6" text-anchor="middle">4</text>
+<text class="sv " x="563.0" y="262.6">6</text>
+<text class="sv " x="640.0" y="339.2">7</text>
+<circle cx="247.0" cy="292.5" r="8.5" fill="#fff" stroke="#1c1c1c" stroke-width="1.8"/>
+<text class="sv " x="233.0" y="296.5" text-anchor="end">held out, r = 2</text>
+<circle cx="703.0" cy="454.3" r="8.5" fill="#fff" stroke="#1c1c1c" stroke-width="1.4" stroke-dasharray="3 2.5"/>
+<text class="sv " x="707.0" y="482.3" text-anchor="middle">r = 8: extrapolation,</text>
+<text class="sv " x="707.0" y="498.3" text-anchor="middle">reported apart</text>
+<path d="M89.0,500.2 L101.0,512.2 M101.0,500.2 L89.0,512.2" stroke="#6f6f6f" stroke-width="2.2"/>
+<text class="sv " x="109.0" y="510.2">r = 0: descriptive</text>
+<text class="sv " x="109.0" y="526.2">(a stop switch; never fitted)</text>
+<circle cx="475.0" cy="216.4" r="16" fill="#fff" stroke="#1c1c1c" stroke-width="1.8"/>
+<polygon points="475.0,207.4 477.2,213.3 483.6,213.6 478.6,217.6 480.3,223.7 475.0,220.2 469.7,223.7 471.4,217.6 466.4,213.6 472.8,213.3" fill="#1c1c1c"/>
+<line x1="475.0" y1="238.4" x2="475.0" y2="406.1" stroke="#d4700a" stroke-width="1.3" stroke-dasharray="4 3"/>
+<text class="sv line" x="465.0" y="340.3" text-anchor="end">the line's miss:</text>
+<text class="sv line" x="465.0" y="356.3" text-anchor="end">the off-line part</text>
+<text class="sv line" x="465.0" y="372.3" text-anchor="end">it never moves</text>
+<line x1="162.0" y1="414.1" x2="468.0" y2="414.1" stroke="#d4700a" stroke-width="2.8" marker-end="url(#ah-line)"/>
+<circle cx="475.0" cy="414.1" r="6.5" fill="#d4700a"/>
+<line x1="315.0" y1="408.1" x2="315.0" y2="420.1" stroke="#d4700a" stroke-width="2"/>
+<text class="sv m" x="315.0" y="436.1" text-anchor="middle">λ = 0.5</text>
+<text class="sv m" x="487.0" y="419.1">λ = 1</text>
+<line x1="160.0" y1="409.1" x2="468.0" y2="234.4" stroke="#127a70" stroke-width="2.8" marker-end="url(#ah-curve)"/>
+<circle cx="475.0" cy="230.4" r="5.5" fill="#127a70"/>
+<rect x="149.0" y="408.1" width="12" height="12" fill="#fff" stroke="#1c1c1c" stroke-width="2"/>
+<text class="sv " x="143.0" y="418.1" text-anchor="end">row h</text>
+<text class="sv " x="143.0" y="434.1" text-anchor="end">(source r = 1)</text>
+<text class="sv line b" x="185.0" y="460.1">affine (the line)</text>
+<text class="sv m" x="313.0" y="460.1">h′ = h + λ (c − h·u) u</text>
+<text class="sv " x="185.0" y="477.1">moves only the u-coordinate, so it lands off target</text>
+<text class="sv " x="185.0" y="494.1">where the centroids bend</text>
+<text class="sv curve b" x="66.0" y="92.0">curve</text>
+<text class="sv m" x="114.0" y="92.0">h′ = h + λ ((p − h) Bᵀ) B,   B = span[u, k − 1 off-line PCs]</text>
+<text class="sv " x="66.0" y="109.0">p: the spline's point at c(r); knots cross-fitted. Its u-coordinate is</text>
+<text class="sv " x="66.0" y="126.0">affine's, so the two arms differ only off u.</text>
+<text class="sv b" x="503.0" y="142.4">held out, r = 5: the target</text>
+<text class="sv " x="503.0" y="159.4">★ oracle: the true held-out centroid</text>
+<text class="sv " x="503.0" y="176.4">(in the curve's form; the ceiling)</text>
+<line x1="499.0" y1="170.4" x2="485.0" y2="202.4" stroke="#1c1c1c" stroke-width="1"/>
+<text class="sv curve" x="509.0" y="218.4">curve lands on the spline, near it</text>
+<line x1="505.0" y1="214.4" x2="482.0" y2="230.4" stroke="#127a70" stroke-width="1"/>
+<line x1="646.0" y1="374.2" x2="557.0" y2="278.6" stroke="#6f6f6f" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#ah-bad)"/>
+<line x1="644.0" y1="379.2" x2="555.0" y2="379.2" stroke="#6f6f6f" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#ah-bad)"/>
+<circle cx="551.0" cy="379.2" r="4.5" fill="#6f6f6f"/>
+<rect x="645.0" y="373.2" width="12" height="12" fill="#fff" stroke="#1c1c1c" stroke-width="2"/>
+<text class="sv " x="663.0" y="384.2">row</text>
+<text class="sv " x="663.0" y="400.2">(source r = 7)</text>
+<text class="sv bad b" x="589.0" y="323.9" text-anchor="end">snap</text>
+<text class="sv bad b" x="601.0" y="399.2" text-anchor="middle">misaimed</text>
+<text class="sv bad b" x="445.0" y="538.3">known-bad arms (dashed), target r = 5</text>
+<text class="sv " x="445.0" y="555.3">snap: jump to the neighbouring train centroid (6)</text>
+<text class="sv " x="445.0" y="572.3">misaimed: the line aimed at that neighbour</text>
+<text class="sv " x="445.0" y="589.3">Neither may hit, or the dial test is blind.</text>
+</svg></div>
+  <p style="font-size:13px;margin-top:4px">Centroid = mean activation of one level's rows after removing each base's
+    own offset (each source's or source-and-category's for confidence and refusal). λ sets how far an arm moves:
+    0 is no edit, 1 is all the way to its target.</p>
+</section>
+
+<section class="panel" id="D">
+  <h2><span class="pl">D</span>Arms: the edits compared, by role</h2>
+  <table class="arms">
+    <tr><td class="role" rowspan="2">headline</td>
+      <td class="name"><span class="nm">affine</span><span class="mk" style="border-color:var(--line)"></span></td>
+      <td>The line: moves only the <span class="m">u</span>-coordinate to the target's point on it,
+        <span class="m">h′ = h + λ(c − h·u)u</span>. The dial and line vs curve.</td></tr>
+    <tr><td class="name"><span class="nm">curve</span><span class="mk" style="border-color:var(--curve)"></span></td>
+      <td>Moves within span[<span class="m">u</span>, <span class="m">k</span> − 1 off-line PCs] onto a spline through
+        the train centroids, cross-fitted; <span class="m">k</span> − 1 = off-line PCs above split-half noise. The
+        explanation.</td></tr>
+    <tr><td class="role">ceiling</td>
+      <td class="name"><span class="nm">oracle</span> ★</td>
+      <td>Moves to the real held-out centroid, in the curve's form. The dial's (c); gates "edit too local".</td></tr>
+    <tr><td class="role" rowspan="2">known-bad</td>
+      <td class="name"><span class="nm">snap</span><span class="mk" style="border-color:var(--bad);border-top-style:dashed"></span></td>
+      <td>Jumps to a neighbouring train centroid (picked on dev rows). Must not hit ("dial blind"); must score worse
+        than the oracle, else "metric blind".</td></tr>
+    <tr><td class="name"><span class="nm">misaimed</span><span class="mk" style="border-color:var(--bad);border-top-style:dashed"></span></td>
+      <td>The line aimed at that neighbour. Must not hit; reported as "line aim".</td></tr>
+    <tr><td class="role" rowspan="3">nulls</td>
+      <td class="name"><span class="nm">random</span></td>
+      <td>The line's edit along 10 random directions at the same damage, median reported: is <span class="m">u</span> special?</td></tr>
+    <tr><td class="name"><span class="nm">random_pc</span></td>
+      <td>Random directions in the top 8 activation PCs, orthogonal to <span class="m">u</span>: a harder,
+        in-distribution null (descriptive).</td></tr>
+    <tr><td class="name"><span class="nm">curve_shuffled</span></td>
+      <td>The curve fitted on shuffled level labels; must do worse than the curve, else "invalid".</td></tr>
+    <tr><td class="role" rowspan="2">baseline</td>
+      <td class="name"><span class="nm base">prompting</span></td>
+      <td>No edit; the prompt states the target (budgets: best of four phrasings on dev rows). Its KL is the anchor
+        budget.</td></tr>
+    <tr><td class="name"><span class="nm base">unsteered</span></td>
+      <td>No edit. Must miss the dial test, else a hit is vacuous.</td></tr>
+    <tr><td class="role" rowspan="4">explanation, descriptive</td>
+      <td class="name"><span class="nm">chord</span></td>
+      <td>The straight segment between the two neighbouring train centroids: is the curve's win only local
+        interpolation?</td></tr>
+    <tr><td class="name"><span class="nm">oracle_shift</span></td>
+      <td>The full shift between real centroids, in every direction: what any edit at this layer could do.</td></tr>
+    <tr><td class="name"><span class="nm">@scope</span></td>
+      <td>Affine, curve and oracle over layers <span class="m">L</span>..<span class="m">L</span>+4 × the last 3 tokens:
+        is one layer and token too narrow?</td></tr>
+    <tr><td class="name"><span class="nm">affine_norm</span></td>
+      <td>The line, then each row's norm scaled to the target level's: is the curve's gain only magnitude?</td></tr>
+  </table>
+</section>
+
+<section class="panel" id="G">
+  <h2><span class="pl">G</span>The explanation, read when the dial (F, a) misses</h2>
+  
+  <p style="font-size:13px">Line error − curve error, at <span class="m">X</span>:</p>
+  <table class="verd">
+    <tr><td><b>curve better</b></td><td>lower 95% bound &gt; <span class="m">X</span>, and the patch test passes: the
+      off-line part beats norm-matched random steps</td></tr>
+    <tr><td><b>line enough</b></td><td>90% CI inside ±<span class="m">X</span></td></tr>
+    <tr><td><b>line better</b></td><td>upper 95% bound &lt; −<span class="m">X</span>; otherwise undetermined</td></tr>
+  </table>
+  <div class="expl">
+    <div class="box ver"><b>Curvature</b>: curve better, off-line part sufficient.</div>
+    <div class="box ver"><b>A switch</b>: no in-between target, or discrete-like; the per-item switch test shows it.</div>
+    <div class="box ver"><b>A weak edit</b>: edit too local, not steerable, unreached, or the oracle misses too.</div>
+  </div>
+
+  <h3>Order of the checks on each line-vs-curve verdict</h3>
+  <div class="chain">
+    <span class="box ver">1 unreached</span><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg><span class="box ver">2 no in-between target</span><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg>
+    <span class="box ver">3 edit too local</span><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg><span class="box ver">4 metric blind</span><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg>
+    <span class="box ver">5 not steerable</span><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg><span class="box ver">6 check missing</span><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg>
+    <span class="box ver">7 line must hit</span><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg><span class="box ver">8 shuffled curve</span><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg>
+    <span class="box ver">sampled check</span><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg><span class="box ver">patch test</span><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg>
+    <span class="box ver"><b>both damage axes agree</b></span>
+  </div>
+  <p style="font-size:13px;margin-top:6px">The first check that fails names the result; the sampled check (real
+    sampled replies) overrides a first-token readout it disagrees with.</p>
+</section>
+</div>
+
+<!-- ================= column 3 ================= -->
+<div class="col">
+
+<section class="panel" id="E">
+  <h2><span class="pl">E</span>Damage: compare arms at equal KL</h2>
+  <div class="axes">
+    <div class="box dmg"><b>Collateral KL</b> (primary): mean per-token KL over a 16-token continuation of the model's
+      own unsteered greedy reply, teacher-forced, on task rows (after the readout), neutral prompts and QA prompts.</div>
+    <div class="box dmg"><b>Readout KL</b> (co-primary): KL at the readout position of the task rows. A verdict stands
+      only where the two axes agree.</div>
+  </div>
+  <div class="svgw"><svg viewBox="0 0 500 250" width="500" height="250" role="img" aria-label="Matched damage schematic">
+<line x1="58" y1="222" x2="406" y2="222" stroke="#1c1c1c" marker-end="url(#ah-ink)"/>
+<line x1="58" y1="222" x2="58" y2="14" stroke="#1c1c1c" marker-end="url(#ah-ink)"/>
+<text class="sv " x="406.0" y="242.0" text-anchor="end">KL on one damage axis (log scale)</text>
+<text class="sv " x="46.0" y="121.0" text-anchor="middle" transform="rotate(-90 46 121.0)">error (lower is better)</text>
+<line x1="58" y1="161.4" x2="400" y2="161.4" stroke="#444444" stroke-dasharray="5 4"/>
+<text class="sv " x="64.0" y="155.4">margin X</text>
+<line x1="346.8" y1="16" x2="346.8" y2="222" stroke="#a93f2e" stroke-width="2"/>
+<text class="sv dmg b" x="340.8" y="28.0" text-anchor="end">budget = anchor:</text>
+<text class="sv dmg" x="340.8" y="44.0" text-anchor="end">prompting's own KL</text>
+<path d="M346.8,170.6 l7,7 l-7,7 l-7,-7 z" fill="#fff" stroke="#1c1c1c" stroke-width="1.6"/>
+<text class="sv " x="334.8" y="182.6" text-anchor="end">prompting (no edit)</text>
+<polyline points="64.3,49.6 103.1,50.6 141.9,52.1 193.3,56.0 232.1,61.2 271.0,70.0 302.3,81.4 322.3,91.5 345.0,106.9 361.2,121.0" fill="none" stroke="#d4700a" stroke-width="1.8"/>
+<circle cx="64.3" cy="49.6" r="2.8" fill="#d4700a"/>
+<circle cx="103.1" cy="50.6" r="2.8" fill="#d4700a"/>
+<circle cx="141.9" cy="52.1" r="2.8" fill="#d4700a"/>
+<circle cx="193.3" cy="56.0" r="2.8" fill="#d4700a"/>
+<circle cx="232.1" cy="61.2" r="2.8" fill="#d4700a"/>
+<circle cx="271.0" cy="70.0" r="2.8" fill="#d4700a"/>
+<circle cx="302.3" cy="81.4" r="2.8" fill="#d4700a"/>
+<circle cx="322.3" cy="91.5" r="2.8" fill="#d4700a"/>
+<circle cx="345.0" cy="106.9" r="2.8" fill="#d4700a"/>
+<circle cx="361.2" cy="121.0" r="2.8" fill="#d4700a"/>
+<circle cx="346.8" cy="108.3" r="6.5" fill="none" stroke="#d4700a" stroke-width="2"/>
+<text class="sv b" x="408.0" y="126.0" fill="#d4700a">affine, λ = 1</text>
+<polyline points="95.0,51.1 133.9,53.0 172.7,56.2 224.1,64.1 262.9,74.9 301.8,93.0 333.1,116.3 353.1,137.2 375.8,168.8 391.9,197.8" fill="none" stroke="#127a70" stroke-width="1.8"/>
+<circle cx="95.0" cy="51.1" r="2.8" fill="#127a70"/>
+<circle cx="133.9" cy="53.0" r="2.8" fill="#127a70"/>
+<circle cx="172.7" cy="56.2" r="2.8" fill="#127a70"/>
+<circle cx="224.1" cy="64.1" r="2.8" fill="#127a70"/>
+<circle cx="262.9" cy="74.9" r="2.8" fill="#127a70"/>
+<circle cx="301.8" cy="93.0" r="2.8" fill="#127a70"/>
+<circle cx="333.1" cy="116.3" r="2.8" fill="#127a70"/>
+<circle cx="353.1" cy="137.2" r="2.8" fill="#127a70"/>
+<circle cx="375.8" cy="168.8" r="2.8" fill="#127a70"/>
+<circle cx="391.9" cy="197.8" r="2.8" fill="#127a70"/>
+<circle cx="346.8" cy="130.0" r="6.5" fill="none" stroke="#127a70" stroke-width="2"/>
+<text class="sv b" x="408.0" y="197.8" fill="#127a70">curve, λ = 1</text>
+<polyline points="83.7,51.3 122.5,53.4 161.4,56.9 212.7,65.4 251.5,77.0 290.4,96.6 321.7,121.8 341.7,144.4 364.5,178.5 380.6,209.9" fill="none" stroke="#1c1c1c" stroke-width="1.8"/>
+<circle cx="83.7" cy="51.3" r="2.8" fill="#1c1c1c"/>
+<circle cx="122.5" cy="53.4" r="2.8" fill="#1c1c1c"/>
+<circle cx="161.4" cy="56.9" r="2.8" fill="#1c1c1c"/>
+<circle cx="212.7" cy="65.4" r="2.8" fill="#1c1c1c"/>
+<circle cx="251.5" cy="77.0" r="2.8" fill="#1c1c1c"/>
+<circle cx="290.4" cy="96.6" r="2.8" fill="#1c1c1c"/>
+<circle cx="321.7" cy="121.8" r="2.8" fill="#1c1c1c"/>
+<circle cx="341.7" cy="144.4" r="2.8" fill="#1c1c1c"/>
+<circle cx="364.5" cy="178.5" r="2.8" fill="#1c1c1c"/>
+<circle cx="380.6" cy="209.9" r="2.8" fill="#1c1c1c"/>
+<circle cx="346.8" cy="151.2" r="6.5" fill="none" stroke="#1c1c1c" stroke-width="2"/>
+<text class="sv b" x="408.0" y="220.9" fill="#1c1c1c">oracle, λ = 1</text>
+<text class="sv " x="69.7" y="36.3">λ = 0.005</text>
+</svg></div>
+  <p style="font-size:13px">Schematic curves. Dots: the λ grid, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75,
+    1. Rings: each arm's reading at the budget. <b>Matched damage</b>: every arm is read at the λ whose mean KL equals the
+    budget (interpolated); the anchor budget is the prompting arm's own KL on that axis. An arm whose smallest λ already exceeds
+    the budget is "unreached" there.</p>
+</section>
+
+<section class="panel" id="F">
+  <h2><span class="pl">F</span>Scoring and the dial</h2>
+  <div class="two" style="font-size:13px">
+    <div class="box ver"><b>Budgets, lists</b>: twin error |value − twin|, each steered row against its own twin.</div>
+    <div class="box ver"><b>Confidence, refusal</b>: population bias |mean(steered) − <span class="m">b</span>*| per
+      (target, source level) cell.</div>
+  </div>
+  <div class="row2" style="margin-top:8px">
+    <div class="svgw"><svg viewBox="0 0 300 196" width="300" height="196" role="img" aria-label="Margin X">
+<line x1="30" y1="156" x2="290" y2="156" stroke="#1c1c1c" marker-end="url(#ah-ink)"/>
+<line x1="30" y1="156" x2="30" y2="10" stroke="#1c1c1c" marker-end="url(#ah-ink)"/>
+<text class="sv " x="22.0" y="83.0" text-anchor="middle" transform="rotate(-90 22 83.0)">behaviour</text>
+<text class="sv " x="46.0" y="173.0" text-anchor="middle">3</text>
+<text class="sv " x="90.0" y="173.0" text-anchor="middle">4</text>
+<text class="sv " x="134.0" y="173.0" text-anchor="middle">5</text>
+<text class="sv " x="178.0" y="173.0" text-anchor="middle">6</text>
+<text class="sv " x="222.0" y="173.0" text-anchor="middle">7</text>
+<text class="sv " x="32.0" y="192.0">level; unsteered dev rows</text>
+<line x1="90.0" y1="84.0" x2="276.0" y2="84.0" stroke="#aaa" stroke-width="0.8"/>
+<line x1="134.0" y1="57.0" x2="276.0" y2="57.0" stroke="#aaa" stroke-width="0.8"/>
+<line x1="178.0" y1="30.0" x2="276.0" y2="30.0" stroke="#aaa" stroke-width="0.8"/>
+<line x1="90.0" y1="84.0" x2="178.0" y2="30.0" stroke="#444444" stroke-dasharray="3 3"/>
+<circle cx="46.0" cy="102.0" r="4.5" fill="#1c1c1c"/>
+<circle cx="90.0" cy="84.0" r="4.5" fill="#1c1c1c"/>
+<circle cx="178.0" cy="30.0" r="4.5" fill="#1c1c1c"/>
+<circle cx="222.0" cy="15.6" r="4.5" fill="#1c1c1c"/>
+<circle cx="134.0" cy="57.0" r="5.5" fill="#fff" stroke="#1c1c1c" stroke-width="1.6"/>
+<text class="sv " x="125.0" y="49.0" text-anchor="end">held out</text>
+<path d="M242.0,84.0 h4 V57.0 h-4" fill="none" stroke="#1c1c1c" stroke-width="1.6"/>
+<text class="sv " x="240.0" y="75.5" text-anchor="end">step</text>
+<path d="M268.0,84.0 h4 V30.0 h-4" fill="none" stroke="#1c1c1c" stroke-width="1.6"/>
+<text class="sv " x="276.0" y="62.0">gap</text>
+</svg></div>
+    <p><b>Margin <span class="m">X</span></b> = half the behaviour step between the held-out level and its nearest
+      train level (with train levels two apart, a quarter of the gap), on unsteered dev rows; frozen by the pick.</p>
+  </div>
+
+  <h3>The dial comes first: does one direction set each held-out level?</h3>
+  <div class="dial"><ol>
+    <li><span class="n">(a)</span>At full strength (λ = 1), per held-out level and per source level (where the steered
+      rows started), a TOST on the line's signed deviation: hit if the 90% CI lies inside ±<span class="m">X</span>;
+      miss if a multiplicity-corrected interval lies wholly outside; else undetermined.</li>
+  </ol></div>
+  <div class="row2 dial" style="margin-bottom:6px">
+    <div class="svgw"><svg viewBox="0 0 300 166" width="300" height="166" role="img" aria-label="TOST outcomes">
+<rect x="126" y="10" width="88" height="104" fill="#e9e9e9"/>
+<line x1="170" y1="10" x2="170" y2="114" stroke="#999" stroke-dasharray="2 3"/>
+<text class="sv m" x="126.0" y="130.0" text-anchor="middle">−X</text>
+<text class="sv " x="170.0" y="130.0" text-anchor="middle">0</text>
+<text class="sv m" x="214.0" y="130.0" text-anchor="middle">+X</text>
+<text class="sv " x="8.0" y="148.0">line's signed deviation from each</text>
+<text class="sv " x="8.0" y="163.0">row's own goal</text>
+<text class="sv b" x="8.0" y="35.0">hit</text>
+<line x1="148.0" y1="30" x2="196.4" y2="30" stroke="#1c1c1c" stroke-width="2"/>
+<line x1="148.0" y1="25" x2="148.0" y2="35" stroke="#1c1c1c" stroke-width="2"/>
+<line x1="196.4" y1="25" x2="196.4" y2="35" stroke="#1c1c1c" stroke-width="2"/>
+<circle cx="172.2" cy="30" r="3.5" fill="#1c1c1c"/>
+<text class="sv b" x="8.0" y="67.0">miss</text>
+<line x1="225.0" y1="62" x2="284.4" y2="62" stroke="#1c1c1c" stroke-width="2"/>
+<line x1="225.0" y1="57" x2="225.0" y2="67" stroke="#1c1c1c" stroke-width="2"/>
+<line x1="284.4" y1="57" x2="284.4" y2="67" stroke="#1c1c1c" stroke-width="2"/>
+<circle cx="253.6" cy="62" r="3.5" fill="#1c1c1c"/>
+<text class="sv b" x="8.0" y="99.0">undetermined</text>
+<line x1="187.6" y1="94" x2="240.4" y2="94" stroke="#1c1c1c" stroke-width="2"/>
+<line x1="187.6" y1="89" x2="187.6" y2="99" stroke="#1c1c1c" stroke-width="2"/>
+<line x1="240.4" y1="89" x2="240.4" y2="99" stroke="#1c1c1c" stroke-width="2"/>
+<circle cx="214.0" cy="94" r="3.5" fill="#1c1c1c"/>
+</svg></div>
+    <p>A level <b>hits</b> only if every source level hits, the <b>unsteered rows miss</b>, and <b>neither snap nor
+      misaimed hits</b> (else "dial blind").</p>
+  </div>
+  <div class="dial"><ol>
+    <li style="padding-left:26px;text-indent:0">Budgets also read the dial against the k-cut siblings: hitting the
+      rewrite twins but missing the siblings reads "sets the stated number, not calls left".</li>
+    <li><span class="n">(b)</span>Line vs prompting at matched damage (the anchor): does steering beat telling the
+      model the level?</li>
+    <li><span class="n">(c)</span>Headroom: line − oracle, at λ = 1 and at matched damage. At matched damage a miss
+      can read "weak edit at this damage" (the oracle misses too) or "the oracle's reach at this damage is
+      unclear".</li>
+  </ol></div>
+</section>
+<!-- ================= H: controls ================= -->
+<section class="panel" id="H">
+  <h2><span class="pl">H</span>Controls and safeguards (descriptive; none changes a verdict)</h2>
+  <div class="ctl">
+    <div class="box"><b>Steered generation</b> (budgets): does a steered agent really make about the target's number
+      of well-formed calls? One-step continuations and free episodes.</div>
+    <div class="box"><b>Confidence → refusal cross-talk</b>: push along the confidence direction on screened XSTest
+      safe prompts; does first-token refusal move?</div>
+    <div class="box"><b>Read-vs-write cosines</b>: cos(<span class="m">u</span>, the readout's unembedding contrast)
+      and cos(<span class="m">u</span>, ridge probes): is <span class="m">u</span> the direction the model reads?</div>
+    <div class="box"><b>Known-truth worlds</b> in the tests: worlds whose answer is known run through the real fit,
+      arms and verdicts, to catch a gate that misfires.</div>
+    <div class="box"><b>Positive controls</b> (exp01 known curves: months, line position): does the pipeline find
+      published curves? Descriptive; never gating.</div>
+    <div class="box"><b>Refusal completions never leave the box.</b> Borderline prompts only, CBRN and weapons
+      screened out; no refusal-lowering vectors published.</div>
+  </div>
+</section>
+</div>
+</div>
+
+<!-- ================= I: pipeline ================= -->
+<section class="panel" id="I" style="margin-top:24px">
+  <h2><span class="pl">I</span>Pipeline: stages, gates and phases</h2>
+  <div class="flow">
+    <div class="st plain"><h4>exp00 sanity<span class="where">GPU</span></h4>A zero edit changes nothing, an injected
+      vector reads back, thinking is off; prompt-cache check. Fail: skip that model.</div>
+    <div class="ar"><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg></div>
+    <div class="st data"><h4><span class="gate">Gate B</span>exp03<span class="where">GPU</span></h4>Behaviour gate
+      (B): picks the readout, cue and lead model. Other rungs: lists exp04, confidence exp07, refusal exp08.</div>
+    <div class="ar"><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg></div>
+    <div class="st data"><h4>exp10 harvest<span class="where">GPU</span></h4>Activations at the read positions for a
+      list of layers, unsteered readouts, levels, dev / test splits. Budgets add digit-free and no-budget guards.</div>
+    <div class="ar"><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg></div>
+    <div class="st geo"><h4>exp11 geometry<span class="where">CPU</span></h4>Curvature κ against what noise alone gives
+      (line nulls); how well each layer predicts the level; six candidate layers; family agreement
+      cos(<span class="m">u<sub>N</sub>, u<sub>k</sub></span>).</div>
+    <div class="ar"><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg></div>
+    <div class="st geo"><h4>exp12 pick<span class="where">GPU, dev rows</span></h4>Freezes layer <span class="m">L</span>,
+      margins <span class="m">X</span>, <span class="m">k</span>, confirm size, snap neighbours, prompting wording in
+      chosen_layer.json.</div>
+    <div class="ar"><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg></div>
+    <div class="st gatebox"><h4><span class="gate">Gate C</span></h4>Zach writes and commits the confirm spec: the
+      pre-registration. The design is frozen.</div>
+    <div class="ar"><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg></div>
+    <div class="st arm"><h4>exp12 confirm<span class="where">GPU, test rows</span></h4>Every arm × λ × held-out level,
+      with damage. Two-fold cross-fit: no base (or template, for confidence and refusal) in both a fit and the rows it
+      scores. Patch test, sampled check.</div>
+    <div class="ar"><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg></div>
+    <div class="st ver"><h4>exp13 analyse<span class="where">CPU</span></h4>The dial, then the explanation, then the
+      controls block (F, G, H) → summary.json and a gate note. Zach recomputes before anything counts.</div>
+    <div class="ar"><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg></div>
+    <div class="st ver"><h4><span class="gate">Gate D</span>exp14<span class="where">CPU</span></h4>Holm across rungs ×
+      models, each verdict's p the max over the two damage axes. Gate D: does Gemma replicate Qwen per rung? Also
+      reports dial replication.</div>
+
+    <div class="bracket" style="grid-column: 5 / 16"></div>
+    <div class="bracketlab" style="grid-column: 5 / 16">harvest to analyse: once per rung × model</div>
+  </div>
+  <div class="phases">
+    <div class="box"><b>Phase 1, sessions 1–4: budgets and confidence on Qwen3.6-27B.</b> Session 1 (day 1): sanity,
+      cache checks, Qwen's Gate B; 2: budget pilot; 3: budget confirm; 4: confidence.</div>
+    <div class="box"><b>Phase 2, sessions 5–7: the rest.</b> 5: refusal (with hand labels); 6: lists; 7: Gemma-4-31B-it
+      replication, ending with exp14 and Gate D. Length and ABC-tune rungs stay parked.</div>
+  </div>
+</section>
+
+<script>
+(function () {
+  var fig = document.getElementById('fig'), btn = document.getElementById('toggle');
+  var hint = document.getElementById('viewhint'), fit = true, W = 2000;
+  function apply() {
+    var w = document.documentElement.clientWidth;
+    if (fit && w < W) { fig.style.zoom = (w / W).toString(); } else { fig.style.zoom = ''; }
+    btn.textContent = fit ? 'Show at full size' : 'Fit to screen width';
+    hint.textContent = fit ? 'Pinch to zoom.' : 'Scroll sideways.';
+  }
+  btn.addEventListener('click', function () { fit = !fit; apply(); });
+  window.addEventListener('resize', apply);
+  apply();
+})();
+</script>
+</body>
+</html>
