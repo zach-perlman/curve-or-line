@@ -89,6 +89,16 @@ def test_the_kl_the_line_needs_to_match_prompting_is_interpolated_along_lambda()
     assert miss["reached"] is False or miss["lam"] == pytest.approx(1.0, abs=0.01)
 
 
+def test_a_conditions_bias_score_reads_each_source_level_apart():
+    """condition_score under bias (analysis.score's rule): rows from source level 1 land 0.2 below the target and rows
+    from level 3 0.2 above; per source level the score is 0.2, where one pooled mean would read 0."""
+    held = {"signed": np.array([[-0.2, 0.2, -0.2, 0.2, np.nan]]), "level": np.array([1.0, 3.0, 1.0, 3.0, 3.0])}
+    assert controls.condition_score(held, 0, "bias") == pytest.approx(0.2)
+    assert controls.condition_score({"signed": held["signed"]}, 0, "bias") == pytest.approx(0.0)
+    assert controls.condition_score(held, 0, "twin") == pytest.approx(0.2)
+    assert math.isnan(controls.condition_score({"signed": np.full((1, 3), np.nan)}, 0, "bias"))
+
+
 def test_random_pc_is_the_median_direction_at_affines_budget():
     held, _ = _res()
     assert controls.pc_dirs(held) == ["random_pc_0", "random_pc_1", "random_pc_2"]
@@ -102,6 +112,19 @@ def test_random_pc_is_the_median_direction_at_affines_budget():
                                                                 held["arm"])}, {}, "anchor", sesoi=0.02,
                                      patching=None, n_boot=50, seed=0)  # fmt: skip
     assert "note" in none
+
+
+def test_a_failed_controls_part_reads_failed_in_the_gate_note():
+    """exp13_block records a part that raised as {"error": ...}; the gate note printed its absent answer as "None".
+    It reads "failed: <error>", also for the parts whose lines appear only with results (steered generation,
+    cross-talk)."""
+    err = {"error": "KeyError: 'kl_coll_task'"}
+    names = ("vs_prompting_same_rows", "kl_to_match_prompting", "random_pc", "read_write", "switch_test",
+             "steered_generation", "crosstalk")  # fmt: skip
+    lines = controls.note_lines(dict.fromkeys(names, err), "anchor")
+    assert len(lines) == len(names) and all(v == "failed: KeyError: 'kl_coll_task'" for _, v in lines)
+    ok = controls.note_lines({"vs_prompting_same_rows": {"note": "no prompting or no affine arm"}}, "anchor")
+    assert ok[0][1].startswith("no prompting or no affine arm") and len(ok) == 5
 
 
 def _items(rates: np.ndarray, n: int, seed: int) -> np.ndarray:

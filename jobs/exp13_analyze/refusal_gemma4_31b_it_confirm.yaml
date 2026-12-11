@@ -22,17 +22,18 @@ decision_rule: >-
   has its own anchor (the prompting arm's KL on that axis at the held-out levels: the steer run's anchor_kl_axes), the
   primary budget is the anchor, and a dial answer or verdict stands only where both axes give the same one ("axes
   disagree" otherwise). Headline metric: population bias (mean over a target's rows of readout - b*, b* the level's
-  mean real readout; scores are its absolute value, compared by a cluster bootstrap of that statistic). Margin X per
+  mean real readout, per source level: one cell per (target, source level); scores are its absolute value averaged
+  over the cells, compared by a cluster bootstrap of that statistic). Margin X per
   held-out level = half that level's behaviour step to its nearest training level, frozen by the pick (pooled: their
   mean).
   (1) THE DIAL, reported first in summary.json and the gate note (descriptive here: this spec pre-registers no dial
   hypothesis). (a) Does one direction set each held-out level? Read at FULL STRENGTH (lambda 1, the same on both
   axes), only where the pick's in-between test passed ("no in-between target" otherwise; a missing test:
   undetermined). For each source bin (the training level a steered row comes from) with at least dial_min_rows rows
-  (default 10, PROPOSED; fewer: left out and reported), one cluster bootstrap of the mean signed deviation of the
+  (default 10, PROPOSED; fewer: left out, and named in the level's answer), one cluster bootstrap of the mean signed deviation of the
   line's rows from b*: "hit" if its 90% CI lies inside +-X, "miss" if its Bonferroni interval (1 - 0.10 / the dial's
   (level, source bin) cells) lies wholly outside +-X, else undetermined (an underpowered source bin is never a miss).
-  A level reads "line hits the target" iff every tested source bin hits, the unsteered rows miss (else "already on
+  A level reads "line hits the target" iff every tested source bin hits, the unsteered rows miss at every source bin where the line hits (else "already on
   it" or undetermined) and snap and the misaimed line, both aimed at the neighbouring training level, do not hit (else
   "dial blind"; one missing: undetermined); "line misses the target" iff some source bin misses; else undetermined.
   Pooled: a dial iff every held-out level hits (intersection-union, no correction). Reported beside it: the share of

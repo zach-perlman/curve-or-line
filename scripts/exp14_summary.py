@@ -2,11 +2,15 @@
 
 params.runs: {"<rung>/<model>": an exp13 run (dir or glob)}, e.g. "budget/qwen3.6-27b". From each run's summary.json:
 the pooled affine vs curve at its primary budget (heldout.by_budget.<primary>.comparisons.affine_vs_curve: verdict,
-label, estimate, CIs, p_equiv, p_superior, p_line_better) and its per-level verdicts. Holm across ALL of them (rungs x
-models), separately for equivalence (p_equiv), superiority (p_superior) and line superiority (p_line_better): a pooled
-"line enough" counts only with p_equiv_holm < 0.05, "curve better" only with p_superior_holm < 0.025 and "line better"
-only with p_line_better_holm < 0.025 (the one-sided 2.5%), and every gate of the run must have passed (its verdict is
-the gated one). The line side is "line enough" or "line better" (both are conclusive for the line).
+label, estimate, CIs, p_equiv, p_superior, p_line_better) and its per-level verdicts. A verdict needs both damage axes
+(exp13 combine_axes), so each p-value is the larger of the primary axis's (heldout) and the co-primary axis's
+(heldout_axes) for the same comparison (p_by_axis beside it); a co-primary axis that reads "sampled check not run"
+where the primary's verdict stands alone ("task axis not sampled") is left out, its p-values being the uncalibrated
+proxy's. Holm across ALL of them (rungs x models), separately for equivalence (p_equiv), superiority (p_superior) and
+line superiority (p_line_better): a pooled "line enough" counts only with p_equiv_holm < 0.05, "curve better" only
+with p_superior_holm < 0.025 and "line better" only with p_line_better_holm < 0.025 (the one-sided 2.5%), and every
+gate of the run must have passed (its verdict is the gated one). The line side is "line enough" or "line better" (both
+are conclusive for the line).
 
 Gate D (params.replication = {reference: "<model>", replica: "<model>", gate_b: {"<model>": exp03 run}}; Gemma-4-31B-it
 replicates Qwen3.6-27B), per rung with both runs: the reference model is params.replication.reference, except for
@@ -15,11 +19,16 @@ order; a tie or a missing Gate B run keeps the default). "replicated" iff both p
 conclusive on the same side (line: line enough / line better; curve: curve better); "not replicated" iff they are
 conclusive on opposite sides, or the two estimates have opposite signs with both 95% CIs excluding 0; "inconclusive"
 otherwise (gated, undetermined or unreached). The write-up claims a rung's headline for both models only if
-"replicated". A run whose steer run set params.sampled but has no usable sampled check (exp13 summary sampled.missing:
-its verdicts rest on an unchecked first-token proxy) is EXCLUDED: outside Holm, its rung "inconclusive" in Gate D,
-listed loudly in note.md and summary.json "excluded". A model whose Gate B recommended "none" has no budget steering
-runs (lanes: not_needed): its budget rung reads "not steerable (Gate B: no readout)", outside Holm, and Gate D for
-budgets is then "inconclusive".
+"replicated". Beside it, descriptive (the rule above unchanged), whether the dial's (a) replicates: per held-out level,
+the replica's dial (a) answer at lambda 1 (exp13 dial.hits_target: hit, miss or undetermined) against the reference's;
+"dial replicated" iff every level reads the same conclusive answer (hit / hit or miss / miss) in both, "dial not
+replicated" iff some level is a hit in one and a miss in the other, else "dial inconclusive" (also when either run's
+dial is read on a first-token proxy the sampled check did not calibrate, or either run is excluded). A run whose steer
+run set params.sampled but has no usable sampled check (exp13 summary sampled.missing: its verdicts rest on an
+unchecked first-token proxy) is EXCLUDED: outside Holm, its rung "inconclusive" in Gate D, listed loudly in note.md and
+summary.json "excluded". A model whose Gate B recommended "none" has no budget steering runs (lanes: not_needed): its
+budget rung reads "not steerable (Gate B: no readout)", outside Holm, and Gate D for budgets is then "inconclusive". A
+model with no Gate B run is not "none": its runs are read as usual.
 
 Writes summary.json and note.md.
 """
@@ -29,26 +38,59 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from curveline import io, pipeline, stats
+from curveline import analysis, io, pipeline, stats
 from curveline.run import JobSpec, get_logger
 
 DEFAULTS: dict[str, Any] = {"runs": {}, "replication": None}
 SIDES = {"line enough": "line", "line better": "line", "curve better": "curve"}  # conclusive verdicts by side
 THRESH = {"line enough": ("p_equiv_holm", 0.05), "line better": ("p_line_better_holm", 0.025),
           "curve better": ("p_superior_holm", 0.025)}  # fmt: skip
+P_KEYS = ("p_equiv", "p_superior", "p_line_better")
+DIAL_ROLE = "descriptive: the dial's (a) at lambda 1 per held-out level, replica vs reference; Gate D's rule unchanged"
+
+
+def p_by_axis(s: dict[str, Any], budget: str) -> dict[str, dict[str, Any]]:
+    """The primary comparison's p-values (P_KEYS) on each damage axis at `budget`: the primary axis (heldout, exp13's
+    combined entry) and every co-primary axis (heldout_axes) that has the comparison, except one reading "sampled
+    check not run" where the primary's verdict stands alone (combine_axes: "task axis not sampled")."""
+    c = s["heldout"]["by_budget"][budget]["comparisons"].get("affine_vs_curve", {})
+    axes = s.get("axes") or ["primary"]
+    out = {str(axes[0]): {q: c.get(q) for q in P_KEYS}}
+    for ax, an in (s.get("heldout_axes") or {}).items():
+        cb = (((an or {}).get("by_budget") or {}).get(budget) or {}).get("comparisons", {}).get("affine_vs_curve")
+        if cb is None or (cb.get("verdict") == analysis.SAMPLED_NOT_RUN != c.get("verdict")):
+            continue
+        out[ax] = {q: cb.get(q) for q in P_KEYS}
+    return out
+
+
+def max_p(by_axis: dict[str, dict[str, Any]], q: str) -> float | None:
+    """The larger p-value over the axes that have one (a verdict needs both axes); None when none has."""
+    ps = [float(v[q]) for v in by_axis.values() if v.get(q) is not None]
+    return max(ps) if ps else None
+
+
+def dial_reading(answer: Any) -> str:
+    """A dial (a) level answer as hit / miss / undetermined (analysis.dial_hits; a hit may name left-out sources)."""
+    return "hit" if analysis.is_hits(answer) else "miss" if answer == analysis.MISSES else "undetermined"
 
 
 def headline(sdir: Path) -> dict[str, Any]:
     """The pooled primary comparison and its per-level verdicts at the run's primary budget, with what every headline
     carries (AGENTS.md): n and clusters, the CIs, the baseline (unsteered error), the controls (random and prompting:
-    their errors and their pairs with affine), the KL note, and the exp13 run's seeds and commit (manifest.json). A run whose steer run
-    required the sampled check (exp13 summary sampled.missing) is "excluded": its p-values are dropped, so it is
-    outside Holm, and Gate D reads its rung "inconclusive"."""
+    their errors and their pairs with affine), the KL note, and the exp13 run's seeds and commit (manifest.json). The
+    p-values are the larger over the damage axes (p_by_axis). Beside them the dial's (a) per level at lambda 1
+    (dial_a: hit / miss / undetermined) for Gate D's descriptive dial line. A run whose steer run required the sampled
+    check (exp13 summary sampled.missing) is "excluded": its p-values are dropped, so it is outside Holm, and Gate D
+    reads its rung "inconclusive"."""
     s = io.read_json(sdir / "summary.json")
     entry = s["heldout"]["by_budget"][s["primary_budget"]]
     c = entry["comparisons"].get("affine_vs_curve", {})
     arms, cmp = entry.get("arms", {}), entry.get("comparisons", {})
     man = io.read_json(sdir / "manifest.json") if (sdir / "manifest.json").exists() else {}
+    by_axis = p_by_axis(s, s["primary_budget"])
+    dial = (s.get("dial") or {}).get("hits_target") or {}  # (a) at lambda 1 (exp13 dial_split)
+    samp = s.get("sampled") or {}
 
     def control(arm: str, pair: str) -> dict[str, Any]:  # the arm's error at the budget and its pair with affine
         return {"error": (arms.get(arm) or {}).get("error"), "vs_affine": (cmp.get(pair) or {}).get("verdict"),
@@ -63,9 +105,8 @@ def headline(sdir: Path) -> dict[str, Any]:
         "ci90": c.get("ci90"),
         "ci95": c.get("ci95"),
         "sesoi": c.get("sesoi"),
-        "p_equiv": c.get("p_equiv"),
-        "p_superior": c.get("p_superior"),
-        "p_line_better": c.get("p_line_better"),
+        **{q: max_p(by_axis, q) for q in P_KEYS},  # the larger over the damage axes (a verdict needs both)
+        "p_by_axis": by_axis,
         "n": c.get("n"),  # (target, row) pairs
         "n_clusters": c.get("n_clusters"),
         "kl": c.get("kl"),  # "matched" or "within budget" (an arm capped below the budget)
@@ -81,6 +122,9 @@ def headline(sdir: Path) -> dict[str, Any]:
         "per_level": {h: d.get("affine_vs_curve", {}).get("verdict") for h, d in entry.get("per_level", {}).items()},
         "positive_control": (s.get("positive_control") or {}).get("passed"),
         "sampled": s.get("sampled"),
+        "dial_a": {h: dial_reading(r.get("answer")) for h, r in dial.get("per_level", {}).items()},
+        "dial_answers": {h: r.get("answer") for h, r in dial.get("per_level", {}).items()},
+        "dial_proxy": bool(samp.get("applied") or samp.get("missing") or samp.get("not_run")),
     }
     if (s.get("sampled") or {}).get("missing"):  # proxy verdicts without their required sampled check
         row.update(excluded=f"sampled check missing: {s['sampled'].get('note')}", p_equiv=None, p_superior=None,
@@ -118,6 +162,26 @@ def replication(ref: dict[str, Any], rep: dict[str, Any]) -> str:
     return "inconclusive"
 
 
+def dial_replication(ref: dict[str, Any], rep: dict[str, Any], note: str | None = None) -> dict[str, Any]:
+    """Gate D's descriptive dial line for one rung (module docstring): per held-out level the reference's and the
+    replica's dial (a) at lambda 1, "replicated" (the same hit or miss), "not replicated" (a hit against a miss) or
+    "inconclusive"; the rung's "dial replicated" iff every level replicated, "dial not replicated" iff one did not,
+    else "dial inconclusive" (also with `note`: an excluded run, or a dial read on an uncalibrated proxy)."""
+    a, b = ref.get("dial_a") or {}, rep.get("dial_a") or {}
+    per = {}
+    for h in sorted(set(a) | set(b), key=float):
+        x, y = a.get(h, "undetermined"), b.get(h, "undetermined")
+        same = x == y and x != "undetermined"
+        per[h] = {"reference": x, "replica": y,
+                  "result": "replicated" if same else "not replicated" if {x, y} == {"hit", "miss"} else "inconclusive"}  # fmt: skip
+    if note is None and (ref.get("dial_proxy") or rep.get("dial_proxy")):
+        note = "a dial read on a first-token proxy the sampled check did not calibrate"
+    got = [r["result"] for r in per.values()]
+    result = ("dial inconclusive" if note or not got else "dial not replicated" if "not replicated" in got
+              else "dial replicated" if all(r == "replicated" for r in got) else "dial inconclusive")  # fmt: skip
+    return {"result": result, "per_level": per, "role": DIAL_ROLE, **({"note": note} if note else {})}
+
+
 def gate_b_recs(rep: dict[str, Any] | None, smoke: bool) -> dict[str, dict[str, Any]]:
     """Each model's Gate B recommended_primary (params.replication.gate_b: {model: exp03 run}); a missing run is left out."""
     out = {}
@@ -152,10 +216,13 @@ GATE_B_NONE = "not steerable (Gate B: no readout)"
 
 def no_readout(key: str, recs: dict[str, dict[str, Any]]) -> bool:
     """A budget rung whose model's Gate B recommended "none": its pick, confirm and exp13 do not run (lanes marks them
-    not_needed), so the rung reads GATE_B_NONE, never "missing"."""
+    not_needed), so the rung reads GATE_B_NONE, never "missing". A model without a Gate B run (not in recs: no
+    params.replication, or its exp03 run missing) is not "none": False."""
     rung, _, model = key.partition("/")
-    rec = recs.get(model) or {}
-    return rung == "budget" and (rec.get("readout") in pipeline.GATE_B_NONE or rec.get("cue") in pipeline.GATE_B_NONE)
+    if rung != "budget" or model not in recs:
+        return False
+    rec = recs[model] or {}
+    return rec.get("readout") in pipeline.GATE_B_NONE or rec.get("cue") in pipeline.GATE_B_NONE
 
 
 def main(spec: JobSpec, run_dir: Path) -> None:
@@ -192,14 +259,16 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             if a is None or b is None or "missing" in a or "missing" in b:
                 continue
             if "excluded" in a or "excluded" in b:
+                why = "excluded: " + "; ".join(r["excluded"] for r in (a, b) if "excluded" in r)
                 gate_d[rung] = {"reference_model": pair["reference"], "replica_model": pair["replica"],
                                 "reference": a["verdict"], "replica": b["verdict"], "result": "inconclusive",
-                                "note": "excluded: " + "; ".join(r["excluded"] for r in (a, b) if "excluded" in r)}  # fmt: skip
+                                "note": why, "dial": dial_replication(a, b, why)}  # fmt: skip
                 continue
             fa = {**a, "verdict": a.get("family", {}).get("verdict", a["verdict"])}
             fb = {**b, "verdict": b.get("family", {}).get("verdict", b["verdict"])}
             gate_d[rung] = {"reference_model": pair["reference"], "replica_model": pair["replica"],
-                            "reference": fa["verdict"], "replica": fb["verdict"], "result": replication(fa, fb)}  # fmt: skip
+                            "reference": fa["verdict"], "replica": fb["verdict"], "result": replication(fa, fb),
+                            "dial": dial_replication(a, b)}  # fmt: skip
     excluded = {k: r["excluded"] for k, r in rows.items() if "excluded" in r}
     if excluded:
         log.warning(f"EXCLUDED from Holm and Gate D: {excluded}")
@@ -226,13 +295,14 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         lines += ["", "**EXCLUDED from Holm and Gate D** (their verdicts rest on an unchecked first-token proxy):",
                   *[f"- {k}: {why}" for k, why in excluded.items()]]  # fmt: skip
     if gate_d:
-        lines += [
-            "",
-            "Gate D:",
-            *[
-                f"- {r}: {d['result']} ({d['reference_model']} {d['reference']} vs {d['replica_model']} {d['replica']})"
-                for r, d in gate_d.items()
-            ],
-        ]
+        lines += ["", "Gate D (line vs curve; beside it, descriptive, the dial's (a) at lambda 1 per held-out level):"]
+        for r, d in gate_d.items():
+            dl = d.get("dial") or {}
+            lv = "; ".join(f"level {h}: {v['reference']} vs {v['replica']}" for h, v in dl.get("per_level", {}).items())
+            lines += [
+                f"- {r}: {d['result']} ({d['reference_model']} {d['reference']} vs {d['replica_model']} {d['replica']})",
+                f"  - {dl.get('result', 'dial inconclusive')} ({lv or 'no dial levels'}"
+                + (f"; {dl['note']})" if dl.get("note") else ")"),
+            ]
     (run_dir / "note.md").write_text("\n".join(lines) + "\n")
     log.info(f"{len(rows)} runs; Gate D {gate_d}")

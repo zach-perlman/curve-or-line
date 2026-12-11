@@ -18,7 +18,8 @@ hypotheses:
 decision_rule: >-
   Holm across all runs in params.runs (rungs x models), separately for equivalence (p_equiv, from the TOST bootstrap
   and the small-G t check), superiority (p_superior, H0 diff <= margin) and line superiority (p_line_better, H0 diff
-  >= -margin): a run's gated pooled "line enough" counts only with p_equiv_holm < 0.05, "curve better" only with
+  >= -margin), each p-value the larger of the two damage axes' (collateral and readout-position KL: a verdict needs
+  both; a task axis not sampled, where the collateral verdict stands alone, is left out): a run's gated pooled "line enough" counts only with p_equiv_holm < 0.05, "curve better" only with
   p_superior_holm < 0.025 and "line better" only with p_line_better_holm < 0.025, else "undetermined (Holm)"; gated,
   invalid and unreached verdicts stay. The line side is "line enough" or "line better", both gated alike (steerability,
   line hits the target). A run whose steer run required the sampled check but has no usable one (exp13 summary
@@ -28,7 +29,11 @@ decision_rule: >-
   model Gate B chose (the earlier branch of exp03's pre-registered order; a tie keeps Qwen3.6-27B): "replicated" iff
   reference and replica are conclusive on the same side after Holm; "not replicated" iff they are conclusive on
   opposite sides or their estimates have opposite signs with both 95% CIs excluding 0; else "inconclusive". The
-  write-up claims a rung's headline for both models only if "replicated".
+  write-up claims a rung's headline for both models only if "replicated". Beside it, descriptive (the rule above
+  unchanged): does the dial's (a) replicate? Per held-out level, the replica's dial (a) answer at lambda 1 (hit, miss
+  or undetermined) against the reference's: "dial replicated" iff every level reads the same hit or miss in both, "dial
+  not replicated" iff some level is a hit in one and a miss in the other, else "dial inconclusive" (also when either
+  run is excluded or its dial is read on a first-token proxy the sampled check did not calibrate).
 controls:
   - "every run's own gates come first (unreached, in-between, edit too local, metric blind, steerability, line hits the target; curve better also needs the patch test's sufficiency); the positive control is descriptive in exp13"
 n:

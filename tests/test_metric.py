@@ -90,6 +90,36 @@ def test_population_bias_decides_for_confidence_and_refusal():
     assert same["by_budget"]["b"]["comparisons"]["affine_vs_curve"]["verdict"] == "line enough"
 
 
+def test_the_bias_metric_scores_each_source_level_apart():
+    """Rows steered to a target come from source levels below and above it. A line short from both sides (1.6X below
+    the target for rows from below, 1.6X above for rows from above) has a population mean ~0 at the target: pooled per
+    target, the bias read it "line enough" against an on-target curve and passed the line-hits-target gate (bug-hunt
+    probe 2). Per (target, source level) cell it is 1.6X off: "curve better", and the gate fails. Without source
+    levels there is one cell per target (the pooled statistic)."""
+    n = 400
+    src = np.where(np.arange(n) % 2, 3.0, 6.0)
+    side = np.where(src < 4.5, -1.0, 1.0)
+
+    def short(lam: float, twin: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        return twin + lam * side * 1.6 * X
+
+    def exact(lam: float, twin: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+        return twin.copy()
+
+    res = _res({"affine": short, "curve": exact, "oracle": exact}, n=n, sd=2 * X)
+    res["level"] = src
+    m = analysis.arms_at(analysis.headline(res, "bias", res["table"]), None, lam=1.0)
+    c = analysis.compare_metric(m["affine"], m["curve"], X, n_boot=400, seed=0)
+    assert c["verdict"] == "curve better" and c["n_cells"] == 4 and c["stat"].startswith("population bias: mean over")
+    assert c["estimate"] == pytest.approx(1.6 * X, abs=0.3 * X)
+    assert analysis.score(m["affine"]) == pytest.approx(1.6 * X, abs=0.3 * X)
+    assert analysis.hits_target(m, "affine", "oracle", X, n_boot=400, seed=0)["ok"] is False
+    assert float(np.nanmean(analysis.paired_values(m["affine"], m["curve"]))) == pytest.approx(c["estimate"])
+    pooled = {a: {**v, "level": None} for a, v in m.items()}  # no source levels: one cell per target, they cancel
+    assert analysis.compare_metric(pooled["affine"], pooled["curve"], X, n_boot=400, seed=0)["verdict"] == "line enough"
+    assert analysis.hits_target(pooled, "affine", "oracle", X, n_boot=400, seed=0)["ok"] is True
+
+
 def test_the_sensitivity_check_declares_a_blind_metric():
     """snap reading no worse than the oracle blinds the rung: "metric blind", per level and pooled; a working check
     lets the verdict stand; strict + a missing snap: check missing. The mis-aimed line reading no worse than affine
@@ -362,6 +392,60 @@ def test_dial_a_needs_every_source_level_on_its_own_goal():
     assert few["per_level"]["1"]["affine"]["per_source"]["0"]["answer"].startswith("left out")
 
 
+def test_dial_a_names_the_source_levels_it_leaves_out():
+    """A source level under dial_min_rows stays out of the hit (the pre-registered rule) but is named in the level's
+    answer and listed in left_out (bug-hunt probe 1: 9 rows from source 1, 10X off, silently dropped out of a hit);
+    the level is undetermined only when no source level has enough rows."""
+    n = 240
+    src = np.where(np.arange(n) % 2, 3.0, 6.0)
+    src[:9] = 1.0  # 9 rows from source level 1, 10X off the target
+    off = np.where(src == 1.0, 10 * X, 0.0)
+    arms = {"affine": lambda lam, twin, rng: twin + lam * off, "oracle": on(0.0), "snap_lo": on(-2 * X),
+            "snap_hi": on(2 * X), "misaimed": on(-2 * X)}  # fmt: skip
+    res = _res(arms, n=n)
+    res["level"] = src
+    kw = {"in_between": dict.fromkeys(TARGETS, True), "strict": True}
+    d = _dial(res, **kw)["hits_target"]
+    lv = d["per_level"]["1"]
+    assert lv["answer"] == f"{analysis.HITS} (source 1 left out: < 10 rows)" and analysis.is_hits(lv["answer"])
+    assert lv["left_out"] == lv["affine"]["left_out"] == ["1"] and lv["affine"]["n_tested"] == 2
+    assert d["answer"] == analysis.HITS and d["left_out"] == {"1": ["1"], "4": ["1"]}
+    two = res | {"level": np.where(np.arange(n) < 9, 1.0, np.where(np.arange(n) < 18, 0.0, src))}
+    assert _dial(two, **kw)["hits_target"]["per_level"]["4"]["answer"].endswith("(sources 0, 1 left out: < 10 rows)")
+    assert _dial(res, min_rows=5, **kw)["hits_target"]["per_level"]["1"]["answer"] == analysis.MISSES  # tested: a miss
+    none = _dial(res, min_rows=n, **kw)["hits_target"]  # no source level has 240 rows
+    assert none["per_level"]["1"]["answer"] == analysis.NO_SOURCE and none["answer"] == "undetermined"
+    assert none["per_level"]["1"]["left_out"] == ["1", "3", "6"]
+
+
+def test_the_unsteered_rows_must_miss_at_every_source_level_where_the_line_hits():
+    """The unsteered rows must miss at each source level where the line hits, not just at one (bug-hunt probe 1):
+    rows from source level 6 already on their twins make the hit there vacuous (already on it), although the rows from
+    source level 3 miss; rows from 6 on the margin itself leave the level undetermined (not shown off the target)."""
+    n = 240
+    src = np.where(np.arange(n) % 2, 3.0, 6.0)
+    good = {"affine": on(0.0), "oracle": on(0.0), "snap_lo": on(-2 * X), "snap_hi": on(2 * X), "misaimed": on(-2 * X)}
+    kw = {"in_between": dict.fromkeys(TARGETS, True), "strict": True}
+
+    def unsteered_from_6(shift: float) -> dict:
+        r = _res(good, n=n)
+        r["level"] = src
+        for t, h in enumerate(TARGETS):
+            c = int(np.flatnonzero((r["arm"] == "unsteered") & (r["target"] == h))[0])
+            r["value"][c, src == 6.0] = r["twin"][t, src == 6.0] + shift
+        return _dial(r, **kw)["hits_target"]
+
+    base = _res(good, n=n) | {"level": src}
+    assert _dial(base, **kw)["hits_target"]["per_level"]["1"]["unsteered_where_line_hits"] == {"3": "miss", "6": "miss"}
+    on_6 = unsteered_from_6(0.0)
+    lv = on_6["per_level"]["1"]
+    assert lv["unsteered"]["answer"] == analysis.MISS  # the arm misses (at source level 3), as the old rule read
+    assert lv["unsteered_where_line_hits"] == {"3": "miss", "6": "hit"} and lv["answer"] == analysis.ALREADY
+    assert on_6["answer"] == "undetermined"
+    edge = unsteered_from_6(X)["per_level"]["1"]
+    assert edge["unsteered_where_line_hits"]["6"] == analysis.UNDETERMINED and edge["answer"] == analysis.NOT_OFF
+
+
 def test_the_budget_dial_reads_each_twin_family_and_the_k_cut_siblings():
     """Budget: the N-family keeps calls made and rewrites the budget, the k-family keeps N and cuts the transcript.
     Scored against its k-cut siblings (N kept), a line that lands on the k-family's rewrite twins but 2X off their
@@ -422,8 +506,55 @@ def test_the_dial_stands_only_where_the_axes_agree_and_the_explanation_reads_the
         return analysis.explanation(entry, "no dial: x", patch_passed=True, discreteness=None, dial=dial)["reading"]
 
     assert with_dial(analysis.MISS).startswith("weak edit at this damage")
-    assert with_dial(analysis.UNDETERMINED, "line enough").startswith("weak edit at this damage")
     assert with_dial(analysis.HIT).startswith("curvature")  # the oracle lands: the curve explains the line's miss
+    # an undetermined oracle is not a miss (SPEC: the oracle "misses"): the verdicts explain it, never a weak edit
+    assert with_dial(analysis.UNDETERMINED).startswith("curvature")  # bug-hunt probe 2
+    assert with_dial(analysis.UNDETERMINED, "line enough").startswith("unexplained")
+
+
+def _sampled_analysis(c: dict) -> dict:
+    """One axis's analysis at budget "anchor" with the primary pair `c` pooled and at level 1 (copies)."""
+    return {"metric": "bias", "strict": True, "by_budget": {"anchor": {
+        "comparisons": {"affine_vs_curve": dict(c)}, "per_level": {"1": {"affine_vs_curve": dict(c)}},
+        "shuffled_check": {"ok": True}}}}  # fmt: skip
+
+
+def test_a_sampled_json_without_arms_is_no_check():
+    """exp12 writes {"note": "not a proxy"} when params.sampled is set but the readout is not a first-token proxy;
+    sampled_override raised KeyError 'arms' on the primary axis and marked the other axis "sampled check not run"
+    (bug-hunt probe 4). Now it is no check: nothing changes, on either axis, required or not."""
+    c = {"verdict": "line enough", "precheck": {"ok": True}, "in_between": True, "steerability": {"steerable": True},
+         "hits_target": {"ok": True}}  # fmt: skip
+    smp = {"note": "not a proxy", "budget_name": "anchor", "axis": "collateral"}
+    for ax in ("collateral", "task"):
+        a = _sampled_analysis(c)
+        out = analysis.sampled_override(a, smp, "anchor", n_boot=100, seed=0, required=True, axis=ax)
+        assert out["applied"] is False and "missing" not in out and "not a proxy" in out["note"]
+        e = a["by_budget"]["anchor"]
+        assert e["comparisons"]["affine_vs_curve"] == c and e["per_level"]["1"]["affine_vs_curve"] == c
+
+
+def test_a_sampled_verdict_keeps_the_gates_fields():
+    """A sampled verdict replaces the verdict and its decision fields only: kl, the pre-check, the in-between test,
+    line hits target and steerability stay (they were cleared with the rest), and the proxy's own decision fields
+    go (kept under "proxy")."""
+    n = 60
+    same = list(0.5 + 0.01 * np.random.default_rng(0).standard_normal(n))  # affine and curve sample alike
+    smp = {"calibrated": False, "rows": [f"r{i}" for i in range(n)], "clusters": [f"c{i}" for i in range(n)],
+           "target": {"1.0": 0.5}, "margins": {"1.0": 0.1}, "margin": 0.1, "axis": "collateral",
+           "budget_name": "anchor", "arms": {f"{a}|1": {"rate": same} for a in ("affine", "curve")}}  # fmt: skip
+    gates = {"kl": "matched", "precheck": {"ok": True}, "in_between": True, "steerability": {"steerable": True},
+             "hits_target": {"ok": True}, "oracle_closes": {"ok": True}, "sensitivity": {"ok": True}}  # fmt: skip
+    proxy = {"verdict": "curve better", "raw_verdict": "curve better", "estimate": 0.5, "ci90_t": [0.4, 0.6],
+             "ci_method": "union", "p_superior": 0.001}  # fmt: skip
+    a = _sampled_analysis({**proxy, **gates})
+    assert analysis.sampled_override(a, smp, "anchor", n_boot=300, seed=0, axis="collateral")["applied"]
+    for c in (a["by_budget"]["anchor"]["comparisons"]["affine_vs_curve"],
+              a["by_budget"]["anchor"]["per_level"]["1"]["affine_vs_curve"]):  # fmt: skip
+        assert c["verdict"] == "line enough" and c["decided_by"] == "sampled" and c["raw_verdict"] == "line enough"
+        assert {k: c[k] for k in gates} == gates
+        assert "ci90_t" not in c and c["p_superior"] > 0.5 and c["proxy"]["ci90_t"] == [0.4, 0.6]
+        assert c["proxy"]["verdict"] == "curve better" and c["sesoi"] == 0.1
 
 
 def test_the_dial_reads_a_at_full_strength_and_b_c_at_matched_damage():
@@ -454,6 +585,10 @@ def test_the_dial_reads_a_at_full_strength_and_b_c_at_matched_damage():
     entry = {"comparisons": {"affine_vs_curve": {"verdict": "line enough"}}, "per_level": {}}
     e = analysis.explanation(entry, d["answer"], patch_passed=True, discreteness=None, dial=d, full=entry)
     assert e["reading"].startswith("not needed") and e["matched_reading"].startswith("weak edit at this damage")
+    for lv in d["matched"]["hits_target"]["per_level"].values():  # the oracle undetermined, not a miss: unclear
+        lv["oracle"]["answer"] = analysis.UNDETERMINED
+    e = analysis.explanation(entry, d["answer"], patch_passed=True, discreteness=None, dial=d, full=entry)
+    assert e["matched_reading"] == analysis.ORACLE_UNCLEAR
     assert d["vs_prompting"]["answer"] == "steering and prompting equivalent"  # both 2X off at the matched damage
     mixed = analysis.dial_split(at(trunc, None), {"collateral": at(trunc, 0.1001), "task": at(trunc, 0.2)})
     assert mixed["vs_prompting"]["by_axis"] == {"collateral": "steering and prompting equivalent",
