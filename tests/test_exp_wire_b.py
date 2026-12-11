@@ -154,6 +154,7 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     c = run(confirm, tmp_path / "confirm")
     cs = io.read_json(c / "summary.json")
     assert (cs["harvest"], cs["geometry"], cs["pick"]) == (chosen["harvest"], chosen["geometry"], str(pk))
+    assert cs["leakage_check"]["passed"] and cs["crossfit"]["unit"].startswith("base")  # recomputed, not hard-coded
     assert cs["finite_readouts"]["min"] == 1.0 and len(cs["finite_readouts"]["per_condition"]) == len(
         set(zip(*(np.load(c / "frontier.npz")[k].tolist() for k in ("arm", "lam", "target")), strict=True))
     )
@@ -664,6 +665,10 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     c = run(confirm, tmp_path / "c")
     cs = io.read_json(c / "summary.json")
     assert cs["prompt_rungs"] == rungs["mapping"]
+    # one-level items, cross-fitted by their cluster (template): two folds, no scored item in its own fold's fit
+    cf = cs["crossfit"]
+    assert cf["folds"] == 2 and cf["unit"] == "cluster (template)" and cs["leakage_check"] == cf["leakage_check"]
+    assert cs["leakage_check"]["passed"] and len(cs["leakage_check"]["per_fold"]) == 2
     assert cs["heldout_levels"] == [1.0] and cs["extrap_level"] is None
     assert (
         cs["anchor_kl"]["n"] > 0
