@@ -142,6 +142,8 @@ def test_pull_never_copies_local_only_dirs_or_refusal_completions_and_restore_pu
         "runs/explore/exp10_harvest/20261206-030000_e2_harvest/acts_meta.json",
         "log/lanes-day1-20261206-010000.log",
         "cache/check_cache_qwen3.6-27b.json",
+        "runs/explore/exp08_refusal_gate/20261206-060000_e5_refusal/sub/rates.json",  # not a completion file
+        "runs/explore/20261206-070000_Refusal_look/manifest.json",
     ]
     local = [
         "results/exp02_examples/20261206-040000_examples_qwen36/examples.html",  # LOCAL_ONLY.txt beside it
@@ -152,6 +154,10 @@ def test_pull_never_copies_local_only_dirs_or_refusal_completions_and_restore_pu
         "results/exp08_refusal_gate/20261206-020000_measure_qwen36/handlabel.csv",
         "results/exp12_steer/20261206-050000_refusal_qwen36_pick/steer_samples.jsonl",
         "runs/explore/exp08_refusal_gate/20261206-060000_e5_refusal/completions.jsonl",  # explore runs sit one level deeper
+        "runs/explore/exp08_refusal_gate/20261206-060000_e5_refusal/sub/completions.jsonl",  # nested, any depth
+        "results/exp08_refusal_gate/20261206-020000_x/sub/deeper/main_samples.jsonl",
+        "results/Exp08_Refusal_Gate/20261206-020000_y/completions.jsonl",  # any case
+        "runs/explore/20261206-070000_Refusal_look/completions.jsonl",  # a kernel named Refusal_look, no marker
     ]
     other = ["log/lanes.lock", "cache/smoke/exp00/x.json", ".env", "data/raw/xstest_prompts.csv"]
     for rel in keep + local + other:
