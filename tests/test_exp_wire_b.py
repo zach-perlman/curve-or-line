@@ -289,6 +289,54 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert (a2 / "explorer.html").exists()
 
 
+def test_budget_rotation_b_chain_re_derives_the_levels_of_the_same_harvest(tmp_path, fake_models):
+    """Rotation B (params.split.heldout; smoke: [3] of the smoke harvest's r 0..5) runs exp11 -> pick -> confirm ->
+    exp13 on rotation A's harvest run: train 1, 2, 4; held out 3; extrapolation 5 and r = 0 descriptive unchanged; the
+    dev / test bases those of the harvest; every stage records the levels; each refuses another rotation's input."""
+    gb = gate_b(tmp_path / "gate_b", "stated", "p_call")
+
+    def bjob(path: str, **params: Any) -> JobSpec:
+        return job(path, readout_from=gb, **params)
+
+    h = run(bjob("exp10_harvest/budget_qwen36_pilot.yaml"), tmp_path / "h")
+    rec = {"train_levels": [1.0, 2.0, 4.0], "heldout_levels": [3.0], "extrap_level": 5.0, "descriptive_levels": [0.0],
+           "heldout_override": [3.0]}  # fmt: skip
+    g = run(bjob("exp11_geometry/budget_rotb_qwen36_pilot.yaml", harvest=str(h), number_control=None,
+                 turn_counter=None), tmp_path / "g")  # fmt: skip
+    gs = io.read_json(g / "summary.json")
+    assert io.read_json(g / "candidates.json")["split"] == gs["split"] == rec
+    assert gs["dev_r2_rows"] == int((pipeline.load_harvest(h, heldout=[3]).split["dev"] & np.isin(
+        pipeline.load_harvest(h).levels, [1, 2, 4])).sum())  # fmt: skip
+    pk = run(bjob("exp12_steer/budget_rotb_qwen36_pick.yaml", harvest=str(h), geometry=str(g)), tmp_path / "pick")
+    chosen = io.read_json(pk / "chosen_layer.json")
+    assert chosen["split"] == rec and chosen["harvest"] == str(h)
+    assert set(chosen["margin"]["per_level"]) == {"3.0", "5.0"} and set(chosen["margin"]["in_between"]) == {"3.0"}
+    assert set(chosen["snap"]) == {"3", "5"}
+    template = bjob("exp12_steer/budget_rotb_qwen36_confirm.TEMPLATE.yaml", pick=str(pk))
+    confirm = template.model_copy(
+        update={"params": {**template.params, "layer": chosen["layer"], "smoke_params": {
+            **template.params["smoke_params"], "n_eval": None}}})  # fmt: skip
+    c = run(confirm, tmp_path / "confirm")
+    cs = io.read_json(c / "summary.json")
+    assert cs["split"] == rec and cs["heldout_levels"] == [3.0] and cs["leakage_check"]["passed"]
+    assert set(np.load(c / "frontier.npz")["level"].tolist()) <= {1.0, 2.0, 4.0}  # steered from rotation B's training
+    a = run(bjob("exp13_analyze/budget_rotb_qwen36_confirm.yaml", steer=str(c)), tmp_path / "a")
+    s = io.read_json(a / "summary.json")
+    assert s["split"] == rec and set(s["heldout"]["by_budget"]["anchor"]["per_level"]) == {"3"}
+    assert set(s["dial"]["hits_target"]["per_level"]) == {"3"}
+    # every stage refuses an input of the other rotation (before any model loads)
+    ga = run(bjob("exp11_geometry/budget_qwen36_pilot.yaml", harvest=str(h), number_control=None, turn_counter=None),
+             tmp_path / "g_a")  # fmt: skip
+    with pytest.raises(ValueError, match="same rotation"):
+        script("exp12_steer").pick_inputs(bjob("exp12_steer/budget_rotb_qwen36_pick.yaml", harvest=str(h),
+                                               geometry=str(ga)).params | {"split": {"heldout": [3]}})  # fmt: skip
+    a_conf = bjob("exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml", pick=str(pk), layer=chosen["layer"])
+    with pytest.raises(ValueError, match="keeps its pick's rotation"):
+        script("exp12_steer").main(a_conf, tmp_path / "x")
+    with pytest.raises(ValueError, match="does not match the steer run"):
+        script("exp13_analyze").main(bjob("exp13_analyze/budget_qwen36_confirm.yaml", steer=str(c)), tmp_path / "y")
+
+
 VERDICTS = {"line enough", "curve better", "line better", "undetermined", "not steerable", "unreached", "edit too local",
             "no in-between target", "both miss the target", "undetermined: positive control not passed",
             "undetermined: no oracle bound", "invalid: shuffled curve not worse", "undetermined: check missing",

@@ -1,5 +1,5 @@
 """The docs stay true to the code and to each other: every budget spec agrees on the levels SPEC.md and PIPELINE.md
-state, every relative markdown link resolves, every quoted doc section ("SPEC.md, "Verdicts"") names a real heading,
+state (rotation A, and rotation B's re-derived from the same harvest), every relative markdown link resolves, every quoted doc section ("SPEC.md, "Verdicts"") names a real heading,
 nothing points into the deleted docs/history/, and the RUNBOOK cost table's subtotals and totals are the sums of its
 rows."""
 
@@ -17,6 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 # docs/SPEC.md "Levels" and docs/PIPELINE.md "Words used below": the budget levels (calls left r)
 TRAIN, HELD, EXTRAP, DESCRIPTIVE = [1.0, 3.0, 4.0, 6.0, 7.0], [2.0, 5.0], 8.0, [0.0]
 LEVELS_TEXT = "train 1, 3, 4, 6, 7; held out 2, 5; extrapolation 8"
+# rotation B (params.split.heldout [3, 6] in exp11-13; the same harvest): docs/SPEC.md "Levels", PIPELINE.md "Level"
+TRAIN_B, HELD_B = [1.0, 2.0, 4.0, 5.0, 7.0], [3.0, 6.0]
+LEVELS_TEXT_B = "rotation B: train 1, 2, 4, 5, 7; held out 3, 6"
 # budget harvests whose level is not calls left r (their own quantity, their own split); the no-budget guards read the
 # main harvest's k-cut bases at the pseudo-level r = N - k, so they are not here
 OTHER_QUANTITY = {"harvest_budget_digit_qwen36_pilot": "N"}
@@ -75,7 +78,11 @@ def _harvest_of(spec: JobSpec) -> JobSpec:
 
 
 def test_the_budget_specs_find_their_chains():
-    assert len(HARVESTS) >= 8 and len(CHAIN) >= 9  # main, digit-free, no-budget, digit harvests; exp11-13 per model
+    assert len(HARVESTS) >= 8 and len(CHAIN) >= 16  # main, digit-free, no-budget, digit harvests; exp11-13 per model
+    for model in ("qwen36", "gemma4_31b_it"):  # both rotations' geometry, pick, confirm and analysis per model
+        for rot in ("", "rotb_"):
+            assert {f"geometry_budget_{rot}{model}_pilot", f"steer_budget_{rot}{model}_pick",
+                    f"steer_budget_{rot}{model}_confirm", f"analyze_budget_{rot}{model}_confirm"} <= set(SPECS)  # fmt: skip
     assert {s.id for s in HARVESTS if s.params["level_key"] != "r"} == set(OTHER_QUANTITY)
     assert all(s.params["level_key"] == q for s in HARVESTS if (q := OTHER_QUANTITY.get(s.id)))
 
@@ -89,10 +96,22 @@ def test_every_budget_harvest_on_calls_left_splits_the_spec_levels(harvest):
         assert harvest.params["twin_levels"] == list(range(lo, hi + 1)), harvest.id
 
 
+def _rotation(spec: JobSpec) -> list[float] | None:
+    """A spec's held-out rotation (params.split.heldout; None: the harvest's own split, rotation A)."""
+    h = (spec.params.get("split") or {}).get("heldout")
+    return None if h is None else [float(x) for x in h]
+
+
 @pytest.mark.parametrize("spec", CHAIN, ids=lambda s: s.id)
 def test_every_budget_geometry_pick_confirm_and_analysis_reads_a_harvest_with_the_spec_levels(spec):
     harvest = _harvest_of(spec)
     assert harvest.params["level_key"] == "r" and _split(harvest) == CANON, (spec.id, harvest.id)
+    rot = _rotation(spec)  # rotation B re-derives its levels from that harvest's split (base.rotate_levels)
+    assert base.rotate_levels(TRAIN, HELD, rot) == ((TRAIN_B, HELD_B) if rot else (TRAIN, HELD)), spec.id
+    assert ("_rotb_" in spec.id) == (rot is not None), spec.id  # the rotation is in the id
+    for key in ("pick", "steer", "geometry"):  # one rotation along the chain (the harvest is shared)
+        if spec.params.get(key):
+            assert _rotation(_upstream(spec, key)) == rot, (spec.id, key)
     for key in ("number_control", "turn_counter", "geometry"):  # the guards and the geometry exist as specs
         if spec.params.get(key):
             _upstream(spec, key)
@@ -112,13 +131,18 @@ def test_gate_b_reads_the_harvest_grid_and_its_held_out_levels(model):
 @pytest.mark.parametrize("path", [p for p, s in SPECS.values() if "budget" in s.id and s.exp != "exp00_sanity"],
                          ids=lambda p: p.stem)  # fmt: skip
 def test_budget_spec_prose_names_the_current_held_out_levels(path):
-    for a, b in HELD_PAIR.findall(path.read_text()):
-        assert [float(a), float(b)] == HELD, (path.name, a, b)
+    """Rotation A's specs name only 2, 5; rotation B's name 3, 6, and 2, 5 only as rotation A's (Gate B's gaps)."""
+    pairs = [[float(a), float(b)] for a, b in HELD_PAIR.findall(path.read_text())]
+    if "_rotb_" in path.name:
+        assert HELD_B in pairs and all(x in (HELD, HELD_B) for x in pairs), (path.name, pairs)
+    else:
+        assert all(x == HELD for x in pairs), (path.name, pairs)
 
 
 def test_spec_and_pipeline_state_the_same_budget_levels():
     for doc in ("SPEC.md", "PIPELINE.md"):
-        assert LEVELS_TEXT in " ".join((ROOT / "docs" / doc).read_text().split()), doc
+        text = " ".join((ROOT / "docs" / doc).read_text().split())
+        assert LEVELS_TEXT in text, doc
 
 
 def _markdown() -> list[Path]:

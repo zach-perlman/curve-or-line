@@ -1,0 +1,77 @@
+id: steer_budget_rotb_qwen36_pick
+exp: exp12_steer
+model: qwen3.6-27b
+confirmatory: false
+gpu_gb: 100  # cached steering batches fill the declared room; leaves <=30 GB + headroom for the small lane
+question: >-
+  Which layer does the pre-registered rule pick for steering calls left r = N - k under rotation B (training levels 1, 2, 4, 5, 7; held out 3 and 6; 8 extrapolation; r = 0 descriptive only; under the cue and readout Gate B recommends) in Qwen3.6-27B, using dev items and training levels only, and what margins, in-between status, curve dimension, confirm size and snap neighbours does it freeze?
+why_it_matters: >-
+  The layer, margins, in-between test and curve dimension are frozen here, before any confirm row is steered, so the held-out comparison of line and curve is untuned.
+hypotheses:
+  steers_at_small_kl:
+    prediction: the better of the affine and curve arms has contrast efficacy >= 0.2 at 0.05 nats of task KL at the best candidate layer.
+    numbers: {max_efficacy: ">= 0.2"}
+    prior: 0.4
+decision_rule: >-
+  Rotation B (a second pre-registered held-out rotation of the same harvest, approved by Zach on 2026-12-11): held out 3 and 6, training 1, 2, 4, 5, 7, extrapolation 8 and r = 0 descriptive as in rotation A; the masks are re-derived from the main harvest run (params.split.heldout, pipeline.rotate), its dev / test bases unchanged. Gate B's approved rule is unchanged: its gap checks (c) are tied to rotation A's held-out levels 2 and 5, so for rotation B the gradedness at 3 and 6 is checked by the pick's own in-between test (analysis.in_between, 'no in-between target' otherwise). Readout: Gate B's recommended primary (params.readout_from; the run refuses Gate B "none"); rows: the
+  harvest's, made under the same choice (checked). Score = max(dev CV R^2, 0) x max(efficacy, 0) per candidate layer, efficacy = the better of the affine and curve
+  arms' contrast efficacy (1 - sum (e - e_row)^2 / sum (b - b_row)^2 over dev rows steered to the training levels) at
+  the one lambda where the mean next-token KL on the task rows reaches the dev anchor (the prompting arm's
+  KL on dev rows, pipeline.pick_budget; 0.2 nats without one; the rule at 0.05 nats is reported, never used); chosen = the earliest candidate with
+  score >= 0.9 x max (runner-up reported). Frozen in chosen_layer.json before any confirm: the margins (per held-out
+  and extrapolation level, half its behaviour step to the nearest training level in unsteered dev behaviour; pooled = their mean), the in-between
+  test per held-out level (every harvested row's unsteered behaviour: the bracket not flat and both steps above a
+  quarter of the gap, PROPOSED), the curve dimension k (1 + the off-line centroid PCs above split-half noise on dev rows, at most
+  7), the confirm size (80% superiority power on the dev affine - curve difference, 300 to every test row) and snap's
+  neighbour per target on dev rows, both read at the dev anchor budget (the prompting arm's KL on dev rows; 0.2 nats
+  without one).
+  The fit (pipeline.fit_kw): the line direction is the least-squares slope of the training centroids on the level (the
+  median split's cosine with it reported); the curve's knots are cross-fitted (basis and coordinates from different
+  halves of the bases); both twin families (N-family bases: the budget rewritten at fixed calls made; k-family bases:
+  the transcript cut after k = N - r calls at a fixed budget) are fitted together with per-base fixed effects; calls
+  made k is regressed out only on rows that are not twinned (none in this harvest). The dev rows steered are whole
+  base transcripts, two-fold cross-fitted by base: each half of the steered bases is scored by arms fitted on every
+  other dev training row, the other half's included, so no base is in both a fit and the rows it scores (p_call rows:
+  50 bases per fold). Sizing and snap score dev rows by the headline metric (twin: each row against its own twin at
+  the target; a k-family row's rewrite twin is not in the harvest and costs one whole-prompt forward). The in-between
+  test bootstraps the gap b(hi) - b(lo) in one paired cluster bootstrap over the bases with rows at more than one of
+  the three levels, clusters seen at one level resampled within it (analysis.in_between).
+controls:
+  - hooks.self_test before any steering
+  - fit on dev training-level rows only; test items and held-out levels never steered here
+  - "prompting arm: its note is one of four pre-registered phrasings (budget.ARM_NOTES), chosen on dev rows at the held-out targets by the dial's metric (twin) before the dev anchor is read (params.prompt_phrasing pick) and frozen in chosen_layer.json"
+  - "family agreement (descriptive, computed by exp11): chosen_layer.json and summary.json carry the noise-corrected cos(u_N, u_k) with its interval and pre-stated reading at the chosen layer, summary.json per candidate layer"
+  - "read vs write (descriptive): u at the chosen layer against the readout's own unembedding contrast, and ridge probes on dev rows (read_write)"
+n:
+  dev_rows: 100
+  candidate_layers: 6
+  lambdas: 10
+seeds: [0]
+sesoi: {half_gap: 0.5}
+kl_budgets: [0.05, 0.2]
+layer_rule: >-
+  among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
+  affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported
+pilot_history: []
+deviations: []
+params:
+  stage: pick
+  harvest: results/exp10_harvest/*_harvest_budget_qwen36_pilot
+  geometry: results/exp11_geometry/*_geometry_budget_rotb_qwen36_pilot  # rotation B's candidates (checked)
+  split: {heldout: [3, 6]}  # rotation B: held out 3, 6; training 1, 2, 4, 5, 7 (pipeline.rotate of the harvest)
+  readout_from: results/exp03_budget_gate/*_budget_gate_qwen36  # Gate B's recommended primary sets the readout; refuses 'none'
+  target: behaviour
+  behaviour_by: framing  # p_forced: each framing's own target behaviour; other readouts: one pooled table
+  kl_axis: task
+  pick_kl: anchor  # the dev anchor (the prompting arm's KL on dev rows), else 0.2 nats
+  pick_kl_secondary: 0.05  # the rule re-read at 0.05 nats: reported, never used
+  size_kl: null  # sizing and snap at the dev anchor (the prompting arm's KL on dev rows); PROPOSED fallback 0.2 nats
+  rule_frac: 0.9  # PROPOSED: within 90% of the best score
+  n_pick: 100
+  lams: [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
+  k_pca: auto
+  cluster: meta.base
+  strata: template
+  bs: 8
+  smoke_params:
+    split: {heldout: [3]}  # the smoke harvest has r 0..5 (train 1, 3, 4; held out 2): rotation B's 3 only
