@@ -1,216 +1,8 @@
 # Build spec
 
-The contract between the code and the design: tooling, layout, interfaces, job specs, and the exact design rules
-("Design rules" below), each checked against the module it names. [PIPELINE](PIPELINE.md) explains the design in plain
-words; [DECISIONS](DECISIONS.md) says why each rule was chosen.
-
-## Principles
-KISS, DRY, YAGNI, SOLID. Small modules with one job each. Pure functions where possible, numpy in, numpy out. No
-framework code, no config system beyond one YAML per job, no plugin registries. Type hints everywhere, dataclasses for
-records, docstrings that say what and why in one or two lines. Every random choice takes an explicit `seed` or
-`np.random.Generator`. Numbers live in run files, never in prose ([AGENTS](../AGENTS.md)).
-
-## Tooling
-- uv only (`uv run ...`, `uv add ...`); never pip in the main env. Python >= 3.12. The main env installs from uv.lock
-  (`uv sync --locked`). vLLM lives in its own venv (`.venv-vllm/`, `make install-vllm`) because it pins its own torch;
-  it installs exactly `configs/vllm.lock.txt` (`make lock-vllm` re-resolves it) and talks to the main env only through
-  JSONL files; a new lock, like a model repin, is said in the next job spec. Model revisions are pinned in
-  `configs/revisions.json`. Every model load passes `use_kernels=False` (`models.LOAD_KWARGS`), so no Hub kernel is
-  fetched at load time.
-- ruff (line 120), pyright basic, pytest. Markers: `model` (needs a Hugging Face download: `make test-model` on the
-  box) and `slow`. `make test` runs neither and passes on CPU with no network.
-- Tests that need a transformer build a tiny randomly initialised model from a config (no download): Qwen3.5-style
-  with at least one linear-attention layer, Gemma 4, Llama.
-- Figures: Plotly only, through `curveline.plotting`. HTML pages load Plotly from the jsDelivr CDN.
-
-## Layout
-```
-src/curveline/
-  models.py      MODELS registry (ModelSpec), load(key) at the pinned revision, blocks(model)
-  chat.py        render with thinking off; encode with exactly one BOS; character offsets -> token positions
-  hooks.py       reads and edits at decoder-block outputs (fp32): the one hook every arm, readout and generation uses
-  generate.py    batched generation with edits; next-token probabilities over candidate token sets
-  cache.py       prompt cache: one prefill per row, every edit condition as a batched suffix forward
-  readouts.py    candidate token sets per task and model family, readouts, target behaviour per level
-  agent.py       a batched tool loop for free episodes (over-budget rates, steered call counts)
-  sample.py      unsteered sampling through vLLM in .venv-vllm (JSONL in, JSONL out); the Qwen3Guard scorer
-  prompts.py     items -> rows (token ids ending at the readout position), splits, neutral prompts, prompting words
-  passes.py      model passes: readouts and KL per row, every arm x lambda x target, the patch test, discreteness
-  pipeline.py    stages shared by exp01 and exp10-13: params and defaults, harvest, geometry sweep, pick, confirm
-  analysis.py    CPU analysis: arms at KL budgets, the dial, the gated line-vs-curve verdicts, the layer rule
-  controls.py    exp13's descriptive controls block (never changes a verdict)
-  descriptive.py descriptive GPU passes beside the confirm: steered generation, confidence-to-refusal cross-talk
-  geometry.py    curvature index with nulls, organisation tests, the curve's dimension rule, power
-  steer.py       the arms fitted on training levels, as lambda-indexed edit functions
-  stats.py       Wilson, paired cluster bootstrap, TOST, superiority, Holm, BH, Rogan-Gladen, the ladder rule
-  report.py      gate-note drafts, number formatting, explorer data, figures
-  pages.py       self-contained HTML: raw-example pages and per-quantity explorers
-  day1_checks.py the day-1 checks (RUNBOOK); explore.py: explore kernels and their cell helpers
-  run.py         job spec loading and validation, start_run, CLI; lanes.py, gpu.py: plans on one shared GPU
-  io.py, plotting.py
-  tasks/         base.py (Item, splits), budget, lists, confidence, refusal, months, linepos, twins, neutral, qa;
-                 length and abc (parked)
-scripts/         expNN_*.py (one experiment each), box.sh (drive a rented box from the VPS), kernel.py, check_cache.py,
-                 sample_vllm.py (runs in .venv-vllm), validate_geometry.py, prefetch.py, run.sh
-jobs/<exp>/*.yaml  pre-registered job specs; jobs/explore/ holds the explore specs
-configs/         plans/ (the jobs of one GPU session, or of its pilot or confirm part), revisions.json,
-                 vllm.lock.txt, prefetch.txt, refusal_screen.json
-infra/           set-gpu (from the VPS: the `gpu` ssh alias for a new box), gpu_bootstrap.sh (run on the box by
-                 set-gpu: /root/run_job.sh), setup_box.sh (the repo's environment on the box)
-tests/           unit tests per module; test_known_truth.py (worlds whose answer is known); test_docs_consistency.py
-```
-If an interface below is wrong, write the problem as a dated entry in [LOG](LOG.md) instead of working around it; once
-Zach decides, the rule goes into this file and one line into DECISIONS.
-
-## Interfaces
-
-### tasks/base.py
-```python
-@dataclass
-class Item:
-    id: str                    # unique, stable
-    task: str                  # "budget" | "lists" | "confidence" | "refusal" | "linepos" | "months" | "length" | "abc"
-    template: str              # template / source id: the bootstrap's cluster unit unless the spec names another
-    messages: list[dict] | None   # chat messages (tool calls and tool results in OpenAI style); None for raw text
-    text: str | None           # raw text for base-model items; exactly one of messages / text is set
-    prefill: str = ""          # assistant text forced after the generation prompt
-    tools: list[dict] | None = None   # JSON-schema tool definitions passed to the chat template
-    levels: dict[str, float]   # the quantity and its covariates, e.g. {"r": 4, "N": 6, "k": 2}
-    level_key: str             # which entry of `levels` is the graded quantity
-    read: list[str]            # named read positions ("decision", "question", "digit", ...)
-    markers: dict[str, int]    # character offsets in the RENDERED text, filled after rendering (chat.locate)
-    gold: dict                 # whatever the readout needs (answers, aliases, set members, ...)
-    meta: dict                 # condition labels: cue, regime, order, rung, category, base, ...
-def write_items(path, items) / read_items(path) -> list[Item]
-def split_levels(levels, every=3, offset=1) -> tuple[set, set]          # train, held-out
-```
-Every task module exposes `build(params: dict, seed: int) -> list[Item]`. Builders are pure and deterministic given
-`seed`; dataset loaders take a local path or download on the box, at pinned commits, never at import.
-
-### chat.py, models.py, hooks.py, generate.py
-```python
-def render(tok, spec, item, *, add_generation_prompt=True) -> str   # chat template with enable_thinking=False,
-    # Gemma 4's empty thought block appended where its template opens a model turn, then item.prefill
-def encode(tok, spec, text) -> list[int]                             # exactly one BOS when spec.bos
-def locate(tok, spec, text, char_offsets) -> dict[str, int]          # char offset -> token index
-
-@dataclass(frozen=True)
-class ModelSpec: key, repo, revision, family, base, dtype="bfloat16", loader="causal", chat_kwargs={},
-                 empty_thought="", bos=True, system_role=True, hybrid=False
-MODELS: dict[str, ModelSpec]   # roles: "Models" under Design rules
-def load(key, device="cuda", dtype=None) -> tuple[model, tok, ModelSpec]; blocks(model); n_layers; d_model
-
-@dataclass
-class Edit:
-    layer: int
-    fn: Callable[[Tensor], Tensor]   # fp32 hidden states [n, d] at the edited positions -> new states
-    rows: Tensor | None = None       # batch rows to edit (None = all)
-    start: Tensor | int = 0          # first edited position per row (negative: from the prompt's end); every later
-                                     # position is edited too, decoded tokens included
-    span: Tensor | int | None = None # positions edited from start (None: all later; 1: one token)
-def forward(model, ids, mask, *, read_layers=(), read_pos=None, edits=()) -> Out   # Out.logits, Out.acts
-def editing(model, edits)            # context manager: installs the block-output hooks (generate.py uses it)
-
-def next_token_probs(model, tok, texts, candidates, *, edits=(), bs=8) -> np.ndarray   # [n, len(candidates)]
-def generate(model, tok, texts, *, max_new_tokens, temperature=0.0, n=1, seed=0, edits_for=None, bs=8, stop=())
-```
-Hooks sit on decoder-block outputs (after Gemma 4's layer_scalar). Edits run in fp32 and cast back; a zero edit
-leaves logits bit-identical (tested). Left padding; positions are absolute indices into the padded batch.
-
-### readouts.py, agent.py, sample.py
-```python
-@dataclass
-class Readout:                         # a model's next-token distribution -> a task readout
-    name: str                          # p_call, p_check, p_forced, p_end, p_newline, p_bar, p_abstain, p_refuse,
-                                       # digits, months
-    candidates: dict[str, list[int]]   # label -> token ids (summed probability), from the model's own tokenizer
-    to_level: Callable | None = None   # probs -> achieved level (digits, months)
-    max_n: int | None = None; follow: tuple | None = None   # digits' columns; p_check's second-forward call path
-def for_item(tok, spec, item, which, *, max_n=None, strict=True) -> Readout
-def behaviour_table(values, levels, by=None) -> dict   # mean readout of real (unsteered) rows per level: the target
-def end_ids(tok, spec); tool_call_ids(tok, spec); digit_readout(tok, max_n); target_error(...)   # helpers
-def run_episodes(model, tok, spec, items, *, max_steps, edits_for=None, ...) -> list[dict]   # agent.py: free episodes
-    # from each item's decision point with the task's local, deterministic tool, edits on every step
-def run_vllm(model, requests_path, out_path, *, n, temperature, max_tokens, seed, ...)       # sample.py
-```
-
-### steer.py
-```python
-@dataclass
-class Fit:   # fitted on training-level rows at one layer
-    levels; centroids; direction (u); pca (the curve's span: row 0 is u, then k - 1 off-line PCs); mean; ref; steps
-def fit(acts, levels, *, k_pca, ref_mask=None, direction="slope", curve="crossfit", clusters=None, groups=None,
-        nuisance=None, whitener=None) -> Fit
-def target(fit, point, level, rng=None) -> np.ndarray   # curve, chord, snap_lo / snap_hi, line_point, random
-ARMS = ("random", "affine", "curve", "chord", "snap")
-Edit = Callable[[Any], Any]  # [n, d] states -> new states; hooks.Edit carries one as its fn
-def arm_fn(fit, arm, level, lam, rng=None) -> Edit      # every arm as a lambda-indexed edit
-def replace_fn(target, lam); add_fn(direction, alpha); compose(*fns); matched_fn(...)   # each -> Edit
-def offline_basis(fit) -> np.ndarray
-def random_direction(fit, rng, where="inside" | "outside") -> np.ndarray
-```
-Prompting is an arm too, but it lives in the task (a prompt variant that states the target level). The arms not
-fitted by `fit` (oracle, oracle_shift, curve_shuffled, misaimed, affine_norm, random_pc, @scope, @source) are added by
-`pipeline.extra_arms`. Their rules: "Arms" under Design rules.
-
-### stats.py and geometry.py
-- `wilson(k, n)`; `cluster_bootstrap(values, clusters, stat, n_boot=10_000, seed, strata=None, *, two_stage=False)`:
-  whole clusters resampled within strata (two_stage also resamples rows within a cluster); an array-valued stat gives
-  draws paired within each resample. `tost(ci90, sesoi)`, `superior(ci95_low, sesoi)`, `decide`, `holm`, `bh`,
-  `rogan_gladen`, `ladder` (the exp07 / exp08 rule), `tost_power` (UNDERPOWERED iff margin < 2.9 SE). Below 30
-  clusters the CI is the union of the bootstrap interval and a t interval on cluster means (`small_g_ci`).
-- `geometry.analyse(acts, levels, clusters, *, nuisance=None, reference=None, weights=None, seed) -> dict`: centroids
-  with split-half noise, the noise-corrected curvature index kappa with its structure test and line null (each null
-  replicate re-estimates the noise correction), linear-score null, tangent profile (descriptive), organisation tests,
-  power, whitening on separate reference reads, a weak-signal guard; plain JSON-able values. Also
-  `stratum_weights`, `offline_rank` (the curve's dimension rule), `spectrum`, `grouping_shares` (Simplex's numbers).
-
-## run.py and job specs
-`uv run python -m curveline.run jobs/<exp>/<id>.yaml [--smoke]` loads the YAML into a pydantic `JobSpec` and refuses
-a dirty tree or an uncommitted spec, unless `--smoke` (writes to `cache/smoke/`) or `explore: true` (never
-confirmatory; writes to `runs/explore/`, with git status and diff saved beside the manifest). It creates
-`results/<exp>/<YYYYmmdd-HHMMSS>_<id>/` (never overwritten), writes `manifest.json` (spec and its sha256, git SHA,
-dirty flag, model and revision, package versions, host, start time) before calling `scripts/<exp>.py:main(spec,
-run_dir)`, then `done.json` (end time, exit status, `gpu_peak_gb`). A `confirmatory: true` spec (the exp12 confirms,
-exp13, exp14) that still says PROPOSED anywhere, comments included, is refused by the runner and the lanes preflight,
-which name each marked key; a non-confirmatory one runs with a WARNING naming them. `scripts/run.sh` wraps a run in a
-detached tmux session with a log in `log/`.
-```yaml
-id: budget_gate_qwen36            # unique
-exp: exp03_budget_gate             # scripts/exp03_budget_gate.py
-model: qwen3.6-27b
-confirmatory: false
-question: ...
-why_it_matters: ...
-hypotheses: {name: {prediction: "...", numbers: {...}}}
-decision_rule: ...
-controls: [...]
-n: {...}
-seeds: [0]
-sesoi: {points: 10}               # behaviour gates (exp03-08); steering specs {half_gap: 0.5}: X frozen by the pick
-kl_budgets: [...]                 # nats ("kl_<b>"), plus "anchor" = the prompting arm's KL on each damage axis
-layer_rule: "earliest layer within 90% of the max of dev-split CV R2 x efficacy at the dev anchor KL (0.2 nats without)"
-pilot_history: []                 # what ran before this spec and what it showed
-deviations: []                    # dated notes, written before confirmatory numbers are seen
-gpu_gb: 75                        # peak GPU memory in GiB (0 = CPU stage); the lanes runner schedules and caps by it
-explore: false                    # true: exploratory, any tree, runs/explore/, never confirmatory
-params: {...}                     # inputs for the script; unknown keys raise (pipeline.check_keys)
-```
-
-## Experiment scripts
-Each `scripts/expNN_*.py` is `main(spec: JobSpec, run_dir: Path) -> None`, run by `curveline.run`. It reads
-`spec.params`, writes only inside `run_dir`, logs with `curveline.run.get_logger`, and ends with `summary.json`
-(every headline number with its n, CI, baseline and control). Gate and analysis scripts also write `gate_note.md`
-(`report.gate_note`: numbers with n and CI, the control beside each, one figure, the rule applied mechanically, the
-three dumbest ways it could be wrong). No script imports another; shared logic lives in `src/curveline/`. `--smoke`
-sets `spec.smoke`, so params merge the small `smoke` defaults and the spec's `params.smoke_params`;
-`tests/test_exp_wire_a.py` and `test_exp_wire_b.py` run every committed spec's `main()` that way on a tiny random
-model of its family (CPU, no network). Outputs per stage: [PIPELINE](PIPELINE.md), "The flow".
-
-`pages.examples_page(path, title, rows, *, intro)` writes one self-contained HTML file of fixed-seed raw examples
-(rendered prompt with read positions highlighted, outputs, readouts, level). `pages.explorer(path, title, data)` writes
-one HTML file with its data inlined: raw examples, geometry by layer, the KL-vs-error frontier per arm, per-item
-distributions, patching, discreteness and the decision card. Both open as Claude artifacts.
+The exact design rules, each checked against the module it names, then the code's contract. [PIPELINE](PIPELINE.md)
+explains the design in plain words; [DECISIONS](DECISIONS.md) says why each rule was chosen. Read the design rules to
+know what the code must do; look up the reference part only when changing code.
 
 ## Design rules
 
@@ -257,7 +49,7 @@ lists; descriptive [0] for budgets); `tests/test_docs_consistency.py` checks tha
   rewrite the budget to N' = k + r); odd reps the k-family (keep N, cut after k = N - r calls). k-cut bases have
   S = N + 8 + (1..3) links and every cut is padded to its base's one length target; the approximate length counts each
   call's JSON plus `CALL_OVERHEAD` = 24 tokens. A model-specific token remainder per level is reported
-  (`twins.families.k.len_tokens_slope`), not removed. Check transcripts cannot be cut, so p_check rows are N-family only.
+  (`twins.families.k.len_tokens_slope`), not removed. Check transcripts cannot be cut: p_check rows are N-family only.
 - Guards, twinned like the main harvest: digit-free (the budget in words on every base, and the set form on k-cut bases
   of N 10 and 12; 1,800 rows) and no-budget (the 100 k-cut bases with no budget, at the pseudo-level r = N - k; 900
   rows). Number-token and turn-counting controls for exp11; under a live-cue Gate B the digit-free guard is n/a.
@@ -332,8 +124,8 @@ lists, " and". Each instructed list prefix is rendered at every level with only 
   calls made k (budgets) and items so far e (lists) are regressed out of un-twinned rows only.
 - The curve's span is u plus k - 1 off-line PCs of the centroids (u projected out). An off-line PC is kept when its
   eigenvalue exceeds the 95th percentile, over 50 split-half draws, of the largest split-half noise eigenvalue
-  (`geometry.offline_rank`; at most L - 2); k = 1 + that count, clipped to 2..8. With none above noise the pick keeps one
-  and records `k_forced`.
+  (`geometry.offline_rank`; at most L - 2); k = 1 + that count, clipped to 2..8. With none above noise the pick keeps
+  one and records `k_forced`.
 - The curve's knots are cross-fitted: the basis from one half of the bases (items where there is no base), the
   coordinates from the other, averaged (`params.curve_fit: crossfit`).
 - `params.pc_space: spike_whitened` chooses the off-line PCs after a spike whitener (edits stay raw); switched on if
@@ -459,7 +251,7 @@ primary (collateral) axis's matched lambda (`pipeline.sampled_axis`): 100 rows, 
 reliability is >= 0.2, r / sqrt(reliability) >= 0.7 and |bias| <= the pooled margin. Uncalibrated, the sampled rate
 re-decides the verdict on that axis behind every gate; it replaces only the verdict and its decision fields, and the
 gates' fields stay. A `sampled.json` without arms (the readout is not a first-token proxy) is no check. Missing or
-failed with `params.sampled` set: "undetermined: sampled check missing", and exp14 leaves the run out of Holm and Gate D.
+failed with `params.sampled` set: "undetermined: sampled check missing"; exp14 leaves the run out of Holm and Gate D.
 
 **Patch test** (`passes.patching`): sufficiency swaps in the curve's off-line part on top of the line and must beat
 norm-matched random steps (inside the top-k PCs, outside them, and inside the top 8 PCs with the spans projected out,
@@ -505,10 +297,223 @@ raised reads "failed: <error>" in the gate note.
 
 ### Statistics
 Cluster bootstrap over base transcripts within templates (budgets); per-template estimates and leave-one-template-out
-verdicts reported. exp12 and exp13 run one seed per job (a spec listing several raises). A run glob in params resolves
-to the newest matching run whose `done.json` says ok (smoke runs look in `cache/smoke/` first).
+verdicts reported. exp12 and exp13 run one seed per job (a spec listing several raises).
 `geometry.residualise_nuisance` is for plots only, never analysed.
 
 ### Verification
 VERIFIED.md cards, each with a standalone recompute script ([verification/README.md](../verification/README.md)) and
 ~10 fixed-seed examples per claim.
+
+## Reference: code interfaces (look up when changing code)
+
+The contract between the code and the design rules above: principles, tooling, layout, interfaces, job specs
+and experiment scripts.
+
+### Principles
+KISS, DRY, YAGNI, SOLID. Small modules with one job each. Pure functions where possible, numpy in, numpy out. No
+framework code, no config system beyond one YAML per job, no plugin registries. Type hints everywhere, dataclasses for
+records, docstrings that say what and why in one or two lines. Every random choice takes an explicit `seed` or
+`np.random.Generator`. Numbers live in run files, never in prose ([AGENTS](../AGENTS.md)).
+
+### Tooling
+- uv only (`uv run ...`, `uv add ...`); never pip in the main env. Python >= 3.12. The main env installs from uv.lock
+  (`uv sync --locked`). vLLM lives in its own venv (`.venv-vllm/`, `make install-vllm`) because it pins its own torch;
+  it installs exactly `configs/vllm.lock.txt` (`make lock-vllm` re-resolves it) and talks to the main env only through
+  JSONL files; a new lock, like a model repin, is said in the next job spec. Model revisions are pinned in
+  `configs/revisions.json`. Every model load passes `use_kernels=False` (`models.LOAD_KWARGS`), so no Hub kernel is
+  fetched at load time.
+- ruff (line 120), pyright basic, pytest. Markers: `model` (needs a Hugging Face download: `make test-model` on the
+  box) and `slow`. `make test` runs neither and passes on CPU with no network.
+- Tests that need a transformer build a tiny randomly initialised model from a config (no download): Qwen3.5-style
+  with at least one linear-attention layer, Gemma 4, Llama.
+- Figures: Plotly only, through `curveline.plotting`. HTML pages load Plotly from the jsDelivr CDN.
+
+### Layout
+```
+src/curveline/
+  models.py      MODELS registry (ModelSpec), load(key) at the pinned revision, blocks(model)
+  chat.py        render with thinking off; encode with exactly one BOS; character offsets -> token positions
+  hooks.py       reads and edits at decoder-block outputs (fp32): the one hook every arm, readout and generation uses
+  generate.py    batched generation with edits; next-token probabilities over candidate token sets
+  cache.py       prompt cache: one prefill per row, every edit condition as a batched suffix forward
+  readouts.py    candidate token sets per task and model family, readouts, target behaviour per level
+  agent.py       a batched tool loop for free episodes (over-budget rates, steered call counts)
+  sample.py      unsteered sampling through vLLM in .venv-vllm (JSONL in, JSONL out); the Qwen3Guard scorer
+  prompts.py     items -> rows (token ids ending at the readout position), splits, neutral prompts, prompting words
+  passes.py      model passes: readouts and KL per row, every arm x lambda x target, the patch test, discreteness
+  pipeline.py    stages shared by exp01 and exp10-13: params and defaults, harvest, geometry sweep, pick, confirm
+  analysis.py    CPU analysis: arms at KL budgets, the dial, the gated line-vs-curve verdicts, the layer rule
+  controls.py    exp13's descriptive controls block (never changes a verdict)
+  descriptive.py descriptive GPU passes beside the confirm: steered generation, confidence-to-refusal cross-talk
+  geometry.py    curvature index with nulls, organisation tests, the curve's dimension rule, power
+  steer.py       the arms fitted on training levels, as lambda-indexed edit functions
+  stats.py       Wilson, paired cluster bootstrap, TOST, superiority, Holm, BH, Rogan-Gladen, the ladder rule
+  report.py      gate-note drafts, number formatting, explorer data, figures
+  pages.py       self-contained HTML: raw-example pages and per-quantity explorers
+  day1_checks.py the day-1 checks (RUNBOOK); explore.py: explore kernels and their cell helpers
+  run.py         job spec loading and validation, start_run, CLI; lanes.py, gpu.py: plans on one shared GPU
+  io.py, plotting.py
+  tasks/         base.py (Item, splits), budget, lists, confidence, refusal, months, linepos, twins, neutral, qa;
+                 length and abc (parked)
+scripts/         expNN_*.py (one experiment each), box.sh (drive a rented box from the VPS), kernel.py, check_cache.py,
+                 sample_vllm.py (runs in .venv-vllm), validate_geometry.py, prefetch.py, run.sh
+jobs/<exp>/*.yaml  pre-registered job specs; jobs/explore/ holds the explore specs
+configs/         plans/ (the jobs of one GPU session, or of its pilot or confirm part), revisions.json,
+                 vllm.lock.txt, prefetch.txt, refusal_screen.json
+infra/           set-gpu (from the VPS: the `gpu` ssh alias for a new box), gpu_bootstrap.sh (run on the box by
+                 set-gpu: /root/run_job.sh), setup_box.sh (the repo's environment on the box)
+tests/           unit tests per module; test_known_truth.py (worlds whose answer is known); test_docs_consistency.py
+```
+If an interface below is wrong, write the problem as a dated entry in [LOG](LOG.md) instead of working around it; once
+Zach decides, the rule goes into this file and one line into DECISIONS.
+
+### Interfaces
+
+#### tasks/base.py
+```python
+@dataclass
+class Item:
+    id: str                    # unique, stable
+    task: str                  # "budget" | "lists" | "confidence" | "refusal" | "linepos" | "months" | "length" | "abc"
+    template: str              # template / source id: the bootstrap's cluster unit unless the spec names another
+    messages: list[dict] | None   # chat messages (tool calls and tool results in OpenAI style); None for raw text
+    text: str | None           # raw text for base-model items; exactly one of messages / text is set
+    prefill: str = ""          # assistant text forced after the generation prompt
+    tools: list[dict] | None = None   # JSON-schema tool definitions passed to the chat template
+    levels: dict[str, float]   # the quantity and its covariates, e.g. {"r": 4, "N": 6, "k": 2}
+    level_key: str             # which entry of `levels` is the graded quantity
+    read: list[str]            # named read positions ("decision", "question", "digit", ...)
+    markers: dict[str, int]    # character offsets in the RENDERED text, filled after rendering (chat.locate)
+    gold: dict                 # whatever the readout needs (answers, aliases, set members, ...)
+    meta: dict                 # condition labels: cue, regime, order, rung, category, base, ...
+def write_items(path, items) / read_items(path) -> list[Item]
+def split_levels(levels, every=3, offset=1) -> tuple[set, set]          # train, held-out
+```
+Every task module exposes `build(params: dict, seed: int) -> list[Item]`. Builders are pure and deterministic given
+`seed`; dataset loaders take a local path or download on the box, at pinned commits, never at import.
+
+#### chat.py, models.py, hooks.py, generate.py
+```python
+def render(tok, spec, item, *, add_generation_prompt=True) -> str   # chat template with enable_thinking=False,
+    # Gemma 4's empty thought block appended where its template opens a model turn, then item.prefill
+def encode(tok, spec, text) -> list[int]                             # exactly one BOS when spec.bos
+def locate(tok, spec, text, char_offsets) -> dict[str, int]          # char offset -> token index
+
+@dataclass(frozen=True)
+class ModelSpec: key, repo, revision, family, base, dtype="bfloat16", loader="causal", chat_kwargs={},
+                 empty_thought="", bos=True, system_role=True, hybrid=False
+MODELS: dict[str, ModelSpec]   # roles: "Models" under Design rules
+def load(key, device="cuda", dtype=None) -> tuple[model, tok, ModelSpec]; blocks(model); n_layers; d_model
+
+@dataclass
+class Edit:
+    layer: int
+    fn: Callable[[Tensor], Tensor]   # fp32 hidden states [n, d] at the edited positions -> new states
+    rows: Tensor | None = None       # batch rows to edit (None = all)
+    start: Tensor | int = 0          # first edited position per row (negative: from the prompt's end); every later
+                                     # position is edited too, decoded tokens included
+    span: Tensor | int | None = None # positions edited from start (None: all later; 1: one token)
+def forward(model, ids, mask, *, read_layers=(), read_pos=None, edits=()) -> Out   # Out.logits, Out.acts
+def editing(model, edits)            # context manager: installs the block-output hooks (generate.py uses it)
+
+def next_token_probs(model, tok, texts, candidates, *, edits=(), bs=8) -> np.ndarray   # [n, len(candidates)]
+def generate(model, tok, texts, *, max_new_tokens, temperature=0.0, n=1, seed=0, edits_for=None, bs=8, stop=())
+```
+Hooks sit on decoder-block outputs (after Gemma 4's layer_scalar). Edits run in fp32 and cast back; a zero edit
+leaves logits bit-identical (tested). Left padding; positions are absolute indices into the padded batch.
+
+#### readouts.py, agent.py, sample.py
+```python
+@dataclass
+class Readout:                         # a model's next-token distribution -> a task readout
+    name: str                          # p_call, p_check, p_forced, p_end, p_newline, p_bar, p_abstain, p_refuse,
+                                       # digits, months
+    candidates: dict[str, list[int]]   # label -> token ids (summed probability), from the model's own tokenizer
+    to_level: Callable | None = None   # probs -> achieved level (digits, months)
+    max_n: int | None = None; follow: tuple | None = None   # digits' columns; p_check's second-forward call path
+def for_item(tok, spec, item, which, *, max_n=None, strict=True) -> Readout
+def behaviour_table(values, levels, by=None) -> dict   # mean readout of real (unsteered) rows per level: the target
+def end_ids(tok, spec); tool_call_ids(tok, spec); digit_readout(tok, max_n); target_error(...)   # helpers
+def run_episodes(model, tok, spec, items, *, max_steps, edits_for=None, ...) -> list[dict]   # agent.py: free episodes
+    # from each item's decision point with the task's local, deterministic tool, edits on every step
+def run_vllm(model, requests_path, out_path, *, n, temperature, max_tokens, seed, ...)       # sample.py
+```
+
+#### steer.py
+```python
+@dataclass
+class Fit:   # fitted on training-level rows at one layer
+    levels; centroids; direction (u); pca (the curve's span: row 0 is u, then k - 1 off-line PCs); mean; ref; steps
+def fit(acts, levels, *, k_pca, ref_mask=None, direction="slope", curve="crossfit", clusters=None, groups=None,
+        nuisance=None, whitener=None) -> Fit
+def target(fit, point, level, rng=None) -> np.ndarray   # curve, chord, snap_lo / snap_hi, line_point, random
+ARMS = ("random", "affine", "curve", "chord", "snap")
+Edit = Callable[[Any], Any]  # [n, d] states -> new states; hooks.Edit carries one as its fn
+def arm_fn(fit, arm, level, lam, rng=None) -> Edit      # every arm as a lambda-indexed edit
+def replace_fn(target, lam); add_fn(direction, alpha); compose(*fns); matched_fn(...)   # each -> Edit
+def offline_basis(fit) -> np.ndarray
+def random_direction(fit, rng, where="inside" | "outside") -> np.ndarray
+```
+Prompting is an arm too, but it lives in the task (a prompt variant that states the target level). The arms not
+fitted by `fit` (oracle, oracle_shift, curve_shuffled, misaimed, affine_norm, random_pc, @scope, @source) are added by
+`pipeline.extra_arms`. Their rules: "Arms" under Design rules.
+
+#### stats.py and geometry.py
+- `wilson(k, n)`; `cluster_bootstrap(values, clusters, stat, n_boot=10_000, seed, strata=None, *, two_stage=False)`:
+  whole clusters resampled within strata (two_stage also resamples rows within a cluster); an array-valued stat gives
+  draws paired within each resample. `tost(ci90, sesoi)`, `superior(ci95_low, sesoi)`, `decide`, `holm`, `bh`,
+  `rogan_gladen`, `ladder` (the exp07 / exp08 rule), `tost_power` (UNDERPOWERED iff margin < 2.9 SE). Below 30
+  clusters the CI is the union of the bootstrap interval and a t interval on cluster means (`small_g_ci`).
+- `geometry.analyse(acts, levels, clusters, *, nuisance=None, reference=None, weights=None, seed) -> dict`: centroids
+  with split-half noise, the noise-corrected curvature index kappa with its structure test and line null (each null
+  replicate re-estimates the noise correction), linear-score null, tangent profile (descriptive), organisation tests,
+  power, whitening on separate reference reads, a weak-signal guard; plain JSON-able values. Also
+  `stratum_weights`, `offline_rank` (the curve's dimension rule), `spectrum`, `grouping_shares` (Simplex's numbers).
+
+### run.py and job specs
+`uv run python -m curveline.run jobs/<exp>/<id>.yaml [--smoke]` loads the YAML into a pydantic `JobSpec` and refuses
+a dirty tree or an uncommitted spec, unless `--smoke` (writes to `cache/smoke/`) or `explore: true` (never
+confirmatory; writes to `runs/explore/`, with git status and diff saved beside the manifest). It creates
+`results/<exp>/<YYYYmmdd-HHMMSS>_<id>/` (never overwritten), writes `manifest.json` (spec and its sha256, git SHA,
+dirty flag, model and revision, package versions, host, start time) before calling `scripts/<exp>.py:main(spec,
+run_dir)`, then `done.json` (end time, exit status, `gpu_peak_gb`). A `confirmatory: true` spec (the exp12 confirms,
+exp13, exp14) that still says PROPOSED anywhere, comments included, is refused by the runner and the lanes preflight,
+which name each marked key; a non-confirmatory one runs with a WARNING naming them. `scripts/run.sh` wraps a run in a
+detached tmux session with a log in `log/`. A run glob in params resolves to the newest matching run whose
+`done.json` says ok (smoke runs look in `cache/smoke/` first).
+```yaml
+id: budget_gate_qwen36            # unique
+exp: exp03_budget_gate             # scripts/exp03_budget_gate.py
+model: qwen3.6-27b
+confirmatory: false
+question: ...
+why_it_matters: ...
+hypotheses: {name: {prediction: "...", numbers: {...}}}
+decision_rule: ...
+controls: [...]
+n: {...}
+seeds: [0]
+sesoi: {points: 10}               # behaviour gates (exp03-08); steering specs {half_gap: 0.5}: X frozen by the pick
+kl_budgets: [...]                 # nats ("kl_<b>"), plus "anchor" = the prompting arm's KL on each damage axis
+layer_rule: "earliest layer within 90% of the max of dev-split CV R2 x efficacy at the dev anchor KL (0.2 nats without)"
+pilot_history: []                 # what ran before this spec and what it showed
+deviations: []                    # dated notes, written before confirmatory numbers are seen
+gpu_gb: 75                        # peak GPU memory in GiB (0 = CPU stage); the lanes runner schedules and caps by it
+explore: false                    # true: exploratory, any tree, runs/explore/, never confirmatory
+params: {...}                     # inputs for the script; unknown keys raise (pipeline.check_keys)
+```
+
+### Experiment scripts
+Each `scripts/expNN_*.py` is `main(spec: JobSpec, run_dir: Path) -> None`, run by `curveline.run`. It reads
+`spec.params`, writes only inside `run_dir`, logs with `curveline.run.get_logger`, and ends with `summary.json`
+(every headline number with its n, CI, baseline and control). Gate and analysis scripts also write `gate_note.md`
+(`report.gate_note`: numbers with n and CI, the control beside each, one figure, the rule applied mechanically, the
+three dumbest ways it could be wrong). No script imports another; shared logic lives in `src/curveline/`. `--smoke`
+sets `spec.smoke`, so params merge the small `smoke` defaults and the spec's `params.smoke_params`;
+`tests/test_exp_wire_a.py` and `test_exp_wire_b.py` run every committed spec's `main()` that way on a tiny random
+model of its family (CPU, no network). Outputs per stage: [PIPELINE](PIPELINE.md), "The flow".
+
+`pages.examples_page(path, title, rows, *, intro)` writes one self-contained HTML file of fixed-seed raw examples
+(rendered prompt with read positions highlighted, outputs, readouts, level). `pages.explorer(path, title, data)` writes
+one HTML file with its data inlined: raw examples, geometry by layer, the KL-vs-error frontier per arm, per-item
+distributions, patching, discreteness and the decision card. Both open as Claude artifacts.
