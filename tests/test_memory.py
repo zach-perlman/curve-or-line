@@ -174,3 +174,30 @@ def test_alloc_env_sets_expandable_segments_and_vllm_gets_none():
     assert gpu.alloc_env({})[gpu.ALLOC_CONF] == gpu.EXPANDABLE
     assert gpu.alloc_env({gpu.ALLOC_CONF: "max_split_size_mb:512"})[gpu.ALLOC_CONF] == "max_split_size_mb:512"
     assert gpu.ALLOC_CONF not in gpu.vllm_env({gpu.ALLOC_CONF: gpu.EXPANDABLE, "PATH": os.environ.get("PATH", "")})
+
+
+def test_short_prompts_batch_up_to_plain_bs_and_long_ones_stay_near_bs(monkeypatch):
+    """max_bs (params.plain_bs, 128) lets short prompts share a forward; a forward holds at most PLAIN_TOKENS tokens
+    beyond bs rows, so long rows stay at bs (CPU: no memory cap)."""
+    from curveline.pipeline import DEFAULTS
+
+    assert DEFAULTS["plain_bs"] == 128 and DEFAULTS["bs"] == 8
+    model, tok = tiny.model("llama"), tiny.tokenizer("gemma4")
+    g = torch.Generator().manual_seed(5)
+
+    def rows(n: int, length: int) -> list[Row]:
+        return [Row(f"r{i}", f"r{i}", "t", "decision", 0.0, torch.randint(20, tiny.VOCAB, (length,), generator=g)
+                    .tolist(), -1) for i in range(n)]  # fmt: skip
+
+    sizes: list[int] = []
+    real = hooks.forward
+    monkeypatch.setattr(hooks, "forward", lambda *a, **k: (sizes.append(a[1].shape[0]), real(*a, **k))[1])
+    monkeypatch.setattr(passes, "PLAIN_TOKENS", 1000)
+    passes.measure(model, tok, rows(40, 12), bs=8, max_bs=DEFAULTS["plain_bs"])
+    assert sizes == [40]  # 40 x 12 tokens <= 1000
+    sizes.clear()
+    passes.measure(model, tok, rows(20, 200), bs=8, max_bs=DEFAULTS["plain_bs"])
+    assert sizes == [8, 8, 4]  # 9 x 200 > 1000: bs
+    sizes.clear()
+    passes.measure(model, tok, rows(20, 12), bs=8)
+    assert sizes == [8, 8, 4]  # no max_bs: bs as before

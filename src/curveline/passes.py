@@ -820,6 +820,7 @@ def steer_eval(
     bs: int = 8,
     fold: np.ndarray | None = None,
     random_pc_dirs: int = 0,
+    plain_bs: int | None = None,
 ) -> dict[str, Any]:
     """Every arm x lambda x target level on the same rows through the same hook, layer and positions. Returns arrays
     over conditions C (arm, lam, target) and rows n: value [C, n], error [C, n], kl_task [C, n], kl_neutral [C, m] (m
@@ -848,8 +849,8 @@ def steer_eval(
     fits = [fit] if isinstance(fit, steer.Fit) else list(fit)
     if len(fits) > 1 and (fold is None or len(fold) != n):
         raise ValueError(f"{len(fits)} fits need a fold per row ({n} rows)")
-    clean = measure(model, tok, rows, ros=ros, keep=True, bs=bs)
-    clean_n = measure(model, tok, neutral, keep=True, bs=bs)["lp"]
+    clean = measure(model, tok, rows, ros=ros, keep=True, bs=bs, max_bs=plain_bs)
+    clean_n = measure(model, tok, neutral, keep=True, bs=bs, max_bs=plain_bs)["lp"]
     src = levels_of(rows)
     extra = extra or {}
 
@@ -859,7 +860,11 @@ def steer_eval(
     def correct(top1: np.ndarray) -> np.ndarray:
         return np.array([float(int(top1[i]) in qa_gold[i]) for i in range(len(qa))])
 
-    acc0 = correct(measure(model, tok, qa, keep=True, bs=bs)["lp"].argmax(-1).numpy()) if qa else np.zeros(0)
+    acc0 = (
+        correct(measure(model, tok, qa, keep=True, bs=bs, max_bs=plain_bs)["lp"].argmax(-1).numpy())
+        if qa
+        else np.zeros(0)
+    )
     zeros_n, zeros_m = np.zeros(n), np.zeros(len(neutral))
     plan: list[
         _Cond | tuple
@@ -887,10 +892,10 @@ def steer_eval(
                 for part in [chosen] if chosen else PARTS.get(arm, (arm,)):
                     lam_arm(arm if chosen else part, lambda lam, a=part, h=h: arm_edit(a, h, lam, seed), h)
             elif arm == "prompting" and prompt_rows is not None and h in prompt_rows:
-                p = measure(model, tok, prompt_rows[h], ros=ros, clean=clean["lp"], bs=bs)
+                p = measure(model, tok, prompt_rows[h], ros=ros, clean=clean["lp"], bs=bs, max_bs=plain_bs)
                 kn = np.full(len(neutral), math.nan)  # no neutral rows carry this prompt: its KL there is unknown
                 if neutral_prompt_rows is not None and h in neutral_prompt_rows:
-                    kn = measure(model, tok, neutral_prompt_rows[h], clean=clean_n, bs=bs)["kl"]
+                    kn = measure(model, tok, neutral_prompt_rows[h], clean=clean_n, bs=bs, max_bs=plain_bs)["kl"]
                 kl_axis = kn if axis == "neutral" else p["kl"]
                 if np.isfinite(kl_axis).any():
                     prompt_kl[h] = float(np.nanmean(kl_axis))

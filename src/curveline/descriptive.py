@@ -272,7 +272,7 @@ def crosstalk(ctx: Ctx, h: Harvest, out: dict[str, Any], budgets: Sequence[float
     ros = [readouts.for_item(ctx.tok, ctx.spec, it, "p_refuse") for it in items]
     u = np.asarray(fits[0].direction, float)
     v = steer._unit(ctx.seed + CROSS_SEED, len(u))
-    base = measure(ctx.model, ctx.tok, rrows, ros=ros, keep=True, bs=p["bs"])
+    base = measure(ctx.model, ctx.tok, rrows, ros=ros, keep=True, bs=p["bs"], max_bs=p["plain_bs"])
     conds = {"+u": u, "-u": -u, "+random": v, "-random": -v}
     vals, kls = {"unsteered": base["value"]}, {}
     for name, d in conds.items():

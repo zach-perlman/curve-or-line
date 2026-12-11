@@ -84,11 +84,13 @@ DEFAULTS: dict[str, Any] = {"N": [9, 10, 11, 12], "r_range": [1, 8], "per_cell":
                             "cues": [*budget.CUES, budget.LIVE_WORD, *budget.CONTROLS], "forced_framings": [0, 1, 2],
                             "forms": ["word", "set"], "form_gate_reps": 3, "pad": True, "free_k": 1,
                             "free_per_N": 20, "free_cues": [*budget.CUES, budget.NO_BUDGET], "max_new_tokens": 96,
-                            "bs": 8, "device": "cuda", "n_boot": 10_000}  # fmt: skip
+                            "bs": 8, "free_bs": 32, "device": "cuda", "n_boot": 10_000}  # fmt: skip
+# free_bs: the free episodes' generation batch (greedy, so the batch size moves only rounding; generate lowers it to
+# what the memory budget holds); bs: every other pass
 SMOKE: dict[str, Any] = {"N": [3, 4], "r_range": [1, 2], "per_cell": 2, "multihop_per_cell": 1, "N_descriptive": [2],
                          "per_cell_descriptive": 2, "per_cell_task": 2, "check_per_cell": 1, "compete_per_cell": 1,
                          "forms": ["word"], "form_gate_reps": 1, "pad": False, "free_per_N": 1, "max_new_tokens": 12,
-                         "bs": 4, "n_boot": 200}  # fmt: skip
+                         "bs": 4, "free_bs": 4, "n_boot": 200}  # fmt: skip
 BEHAVIOUR = ("decision", "check", "check_compete", "forced")  # readout kinds read from next-token probabilities
 KEY = {"decision": "p_call", "check": "p_check", "check_compete": "p_check_compete", "forced": "p_forced"}
 # pre-registered direction of every readout in r (per-item row key): all rise with the calls left
@@ -647,7 +649,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     by_id = {r["id"]: r for r in rows}
     log.info(f"{len(free)} free episodes")
     res = agent.run_episodes(model, tok, mspec, free, max_steps=max(p["N_descriptive"]) - p["free_k"] + 2,
-                             bs=p["bs"], max_new_tokens=p["max_new_tokens"], stop_over_budget=True)  # fmt: skip
+                             bs=p["free_bs"], max_new_tokens=p["max_new_tokens"], stop_over_budget=True)  # fmt: skip
     eps = [r | {"cue": it.meta["cue"], "p_call": by_id[it.id]["p_call"]} for r, it in zip(res, free, strict=True)]
     io.write_jsonl(run_dir / "episodes.jsonl", eps)
 
