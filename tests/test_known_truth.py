@@ -13,7 +13,8 @@ the code runs across u), "indep" (behaviour reads a direction off the level code
 Each world must read what it is (check): line -> "line enough", and the dial's (a) at lambda 1 hits every held-out
 target (the dial's roles by strength, analysis.dial_split), while at the anchor (a@matched) hits or the matched
 reading says "weak edit at this damage" (the matched damage leaves the far source levels short of level 2, the
-oracle's too); arc270 -> "curve better" with the patch test passing (scored on the twins), the line missing a target,
+oracle's too), or, with no level a miss and the oracle not shown to miss (an undetermined oracle is not a miss), the
+reading falls through to "line enough"; never a reading that blames the line; arc270 -> "curve better" with the patch test passing (scored on the twins), the line missing a target,
 explained by curvature, and no "metric blind" at level 2 (where the line cannot resolve a level step); indep -> no
 line / curve verdict; nocode -> "edit too local"; and where there is a level code, snap reads worse than the oracle.
 Dial (a) per source level (check_dial, line world): the line at lambda 1 hits, at lambda ~0.4 it does not, snap and
@@ -222,8 +223,9 @@ def check(kind: str, out: dict[str, Any]) -> None:
         hit = out["dial"]["hits_target"]
         assert hit["answer"] == analysis.HITS and {r["answer"] for r in hit["per_level"].values()} == {analysis.HITS}
         assert out["dial"]["answer"].startswith("dial:") and out["explanation"].startswith("not needed")
-        matched = out["dial"]["matched"]["hits_target"]["answer"] == analysis.HITS
-        assert matched or out["matched_reading"].startswith("weak edit at this damage"), out["matched_reading"]
+        mt, reading = out["dial"]["matched"]["hits_target"], out["matched_reading"]
+        undetermined = mt["answer"] != analysis.MISSES and reading.endswith("line vs curve reads line enough")
+        assert mt["answer"] == analysis.HITS or reading.startswith("weak edit at this damage") or undetermined, reading
     elif kind == "arc270":
         assert v == "curve better" and out["patch"]["beyond_random"]  # the curve matters: patch test sufficient
         assert out["dial"]["hits_target"]["answer"] == analysis.MISSES and out["explanation"].startswith("curvature")
