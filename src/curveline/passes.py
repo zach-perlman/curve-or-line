@@ -26,7 +26,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from curveline import cache, hooks, readouts, stats, steer
+from curveline import cache, hooks, memory, readouts, stats, steer
 from curveline.analysis import COLLATERAL_SETS, LAMBDA_ARMS, PARTS, bracket, collateral_axis, mean_ci, target_values
 from curveline.prompts import Row, levels_of
 from curveline.readouts import Readout
@@ -37,6 +37,9 @@ RANDOM_PC_SEED = 1000  # random_pc direction k is seeded seed + 1000 + k in ever
 # the patch test's norm-matched nulls (steer.random_direction): the first two gate beyond_random; inside_pc8
 # (the random_pc arm's space, the top PCs only) is descriptive
 PATCH_NULLS = ("inside", "outside", "inside_pc8")
+# tokens per whole-prompt forward once a chunk grows past bs rows (max_bs): a forward of a few thousand tokens already
+# keeps the GPU busy, so longer rows gain nothing from more rows per forward and only add memory risk
+PLAIN_TOKENS = 16384
 
 
 @dataclass(frozen=True, eq=False)
@@ -115,14 +118,16 @@ def measure(
     read_layers: Sequence[int] = (),
     keep: bool = False,
     bs: int = 8,
+    max_bs: int | None = None,
 ) -> dict[str, Any]:
     """One pass over rows with edit fn_of(i) at `layer` (None: unsteered): readout values, KL(steered || clean) at the
     last position, fp32 reads at each row's read position, and the log-probs (keep); every output in the rows' own
     order. With an edit (and USE_CACHE): measure_many with one condition, KL against the same batch's unedited rows
-    (`clean` [n, V] only says KL is wanted); without: whole prompts, KL against `clean`."""
+    (`clean` [n, V] only says KL is wanted); without: whole prompts, KL against `clean`, up to max_bs rows per forward
+    for short prompts (_measure_direct; params.plain_bs)."""
     if fn_of is None or not USE_CACHE:
         return _measure_direct(model, tok, rows, ros=ros, layer=layer, fn_of=fn_of, clean=clean,
-                               read_layers=read_layers, keep=keep, bs=bs)  # fmt: skip
+                               read_layers=read_layers, keep=keep, bs=bs, max_bs=max_bs)  # fmt: skip
     out = measure_many(model, tok, rows, [fn_of], ros=ros, layer=layer, kl=clean is not None,
                        read_layers=read_layers, keep=keep, bs=bs)[0]  # fmt: skip
     return {k: out[k] for k in ("value", "kl", "acts", "lp")}
@@ -347,33 +352,70 @@ def _measure_direct(
     read_layers: Sequence[int] = (),
     keep: bool = False,
     bs: int = 8,
+    max_bs: int | None = None,
 ) -> dict[str, Any]:
     """measure on whole prompts through hooks.forward (no prompt cache): unedited passes, and every pass when
-    USE_CACHE is off. KL against the given clean log-probs. Rows are batched in length order (less padding)."""
+    USE_CACHE is off. KL against the given clean log-probs.
+
+    Unedited rows that share their ids (the neutral reference: up to 16 read positions of one prompt) run as ONE
+    forward that reads every one of their positions: the same forward, so the same numbers as one forward each.
+    Prompts are batched in length order (less padding), bs per forward; with max_bs, up to max_bs while a forward
+    holds at most PLAIN_TOKENS tokens beyond bs rows. Either way at most what memory.forward_row_bytes says the
+    budget holds (memory.budget; no cap on the CPU), halved on a CUDA out-of-memory error (memory.chunks)."""
     n = len(rows)
     value = np.full(n, math.nan) if ros is not None else None
     mass = np.full(n, math.nan) if ros is not None else None
     kl = np.zeros(n) if clean is not None else None
     acts: dict[int, np.ndarray] = {}
     lp_all: torch.Tensor | None = None
-    order = np.argsort([len(r.ids) for r in rows], kind="stable")
-    for c in range(0, n, bs):
-        at = order[c : c + bs]
-        chunk = [rows[i] for i in at]
+    key: dict[tuple[int, ...], int] = {}
+    seq = [key.setdefault(tuple(r.ids), len(key)) for r in rows] if fn_of is None else list(range(n))
+    members: list[list[int]] = [[] for _ in range(max(seq, default=-1) + 1)]
+    for i, u in enumerate(seq):
+        members[u].append(i)
+    order = sorted(range(len(members)), key=lambda u: len(rows[members[u][0]].ids))
+    lengths = [len(rows[members[u][0]].ids) for u in order]
+    limit, cfg, top = memory.budget(hooks.device_of(model)), getattr(model, "config", None), max(bs, max_bs or bs)
+
+    def size(start: int) -> int:
+        def ok(m: int) -> bool:
+            t = lengths[start + m - 1]  # the chunk's longest prompt
+            if m > bs and m * t > PLAIN_TOKENS:
+                return False
+            return limit is None or cfg is None or m * memory.forward_row_bytes(cfg, t) <= limit
+
+        m = min(top, len(order) - start)
+        while m > 1 and not ok(m):
+            m -= max(1, m // 8)
+        return m
+
+    def run(a: int, b: int) -> None:
+        us = order[a:b]
+        reps = [members[u][0] for u in us]
+        chunk = [rows[i] for i in reps]
         ids, mask = hooks.pad_left([r.ids for r in chunk], _pad_id(tok))
-        edits = _edits(layer, [fn_of(int(i)) for i in at], chunk) if fn_of else []
-        read_pos = torch.tensor([[r.read_at] for r in chunk]) if read_layers else None
+        edits = _edits(layer, [fn_of(i) for i in reps], chunk) if fn_of else []
+        reads = [sorted({rows[i].read_at for i in members[u]}) for u in us]  # one read per distinct position
+        width = max(len(p) for p in reads)
+        read_pos = torch.tensor([p + p[:1] * (width - len(p)) for p in reads]) if read_layers else None
         out = hooks.forward(model, ids, mask, read_layers=read_layers, read_pos=read_pos, edits=edits)
-        lp = out.logits.log_softmax(-1)
+        at = [i for u in us for i in members[u]]  # every row of the chunk's prompts, each from its prompt's forward
+        src = torch.tensor([j for j, u in enumerate(us) for _ in members[u]])
+        col = torch.tensor([reads[j].index(rows[i].read_at) for j, u in enumerate(us) for i in members[u]])
+        logits = out.logits[src]
+        lp = logits.log_softmax(-1)
         if value is not None and mass is not None and ros is not None:
-            value[at], mass[at] = _values(out.logits, [ros[i] for i in at])
+            value[at], mass[at] = _values(logits, [ros[i] for i in at])
         if kl is not None and clean is not None:
             kl[at] = (lp.exp() * (lp - clean[torch.as_tensor(at)])).sum(-1).clamp_min(0).double().numpy()
-        for layer_, a in out.acts.items():
-            acts.setdefault(layer_, np.zeros((n, a.shape[-1]), np.float32))[at] = a[:, 0].numpy()
+        for layer_, x in out.acts.items():
+            acts.setdefault(layer_, np.zeros((n, x.shape[-1]), np.float32))[at] = x[src, col].numpy()
         if keep:
+            nonlocal lp_all
             lp_all = torch.empty((n, lp.shape[-1])) if lp_all is None else lp_all
             lp_all[torch.as_tensor(at)] = lp
+
+    memory.chunks(len(order), size, run)
     if value is not None and ros is not None:
         for idx in _groups([ro if _second_pass(ro) else None for ro in ros]):
             sub = [rows[i] for i in idx]
@@ -541,16 +583,22 @@ def self_test(model: Any, tok: Any, rows: Sequence[Row], layer: int) -> dict[str
 
 
 def harvest(
-    model: Any, tok: Any, rows: Sequence[Row], layers: Sequence[int], ros: dict[str, list[Readout]], bs: int = 8
+    model: Any,
+    tok: Any,
+    rows: Sequence[Row],
+    layers: Sequence[int],
+    ros: dict[str, list[Readout]],
+    bs: int = 8,
+    max_bs: int | None = None,
 ) -> tuple[dict[int, np.ndarray], dict[str, np.ndarray]]:
     """fp32 block outputs at each row's read position ({layer: [n, d]}) and its unsteered readout values per name, plus
     "<name>_mass" for a share readout (p_forced, p_end, ...): its label mass per row, from the same forward (it flags
-    rows whose share rests on little probability)."""
+    rows whose share rests on little probability). max_bs: measure's, for short prompts."""
     names = list(ros)
-    first = measure(model, tok, rows, ros=ros[names[0]] if names else None, read_layers=layers, bs=bs)
+    first = measure(model, tok, rows, ros=ros[names[0]] if names else None, read_layers=layers, bs=bs, max_bs=max_bs)
     outs = {names[0]: first} if names else {}
     for name in names[1:]:
-        outs[name] = measure(model, tok, rows, ros=ros[name], bs=bs)
+        outs[name] = measure(model, tok, rows, ros=ros[name], bs=bs, max_bs=max_bs)
     values = {}
     for name, o in outs.items():
         values[name] = o["value"]

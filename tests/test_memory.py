@@ -7,11 +7,13 @@ from __future__ import annotations
 import os
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import tiny
 import torch
 
-from curveline import cache, gpu, memory
+from curveline import cache, gpu, hooks, memory, passes
+from curveline.prompts import Row
 
 # shapes from the pinned checkpoints' config.json (text configs)
 QWEN36 = SimpleNamespace(
@@ -93,6 +95,51 @@ def test_chunks_halve_on_out_of_memory_and_stay_halved():
     assert seen == [(0, 2), (2, 4), (4, 6), (6, 8), (8, 10)]  # 8 -> 4 -> 2, then 2 for the rest
     with pytest.raises(torch.cuda.OutOfMemoryError):
         memory.chunks(3, lambda _: 1, lambda a, b: (_ for _ in ()).throw(torch.cuda.OutOfMemoryError("fake")))
+
+
+def _raise_once(real, too_big: int):
+    """A stand-in raising torch.cuda.OutOfMemoryError once, for the first call with a batch above too_big."""
+    state = {"raised": False}
+    sizes: list[int] = []
+
+    def fake(*a, **k):
+        b = (k["input_ids"] if "input_ids" in k else a[1]).shape[0]
+        sizes.append(b)
+        if b > too_big and not state["raised"]:
+            state["raised"] = True
+            raise torch.cuda.OutOfMemoryError("fake")
+        return real(*a, **k)
+
+    return fake, sizes, state
+
+
+def test_plain_passes_retry_at_half_the_batch(monkeypatch):
+    model, tok = tiny.model("qwen3_5"), tiny.tokenizer("qwen")
+    g = torch.Generator().manual_seed(3)
+    rows = [Row(f"r{i}", f"r{i}", "t", "decision", 0.0, torch.randint(20, tiny.VOCAB, (8 + i,), generator=g).tolist(),
+                -1) for i in range(10)]  # fmt: skip
+    ref = passes.measure(model, tok, rows, read_layers=[1], keep=True, bs=8)
+    fake, sizes, state = _raise_once(hooks.forward, 4)
+    monkeypatch.setattr(hooks, "forward", fake)
+    got = passes.measure(model, tok, rows, read_layers=[1], keep=True, bs=8)
+    assert state["raised"] and sizes[:3] == [8, 4, 4]  # 8 raised; the same rows again at 4, and 4 from then on
+    assert torch.allclose(got["lp"], ref["lp"], atol=1e-5) and np.allclose(got["acts"][1], ref["acts"][1], atol=1e-5)
+
+
+def test_plain_passes_cap_gemmas_long_rows_by_the_math_kernel(monkeypatch):
+    """The budget holds three rows of the longest prompt by forward_row_bytes (tiny Gemma 4's global layers have
+    head_dim 512, so the T x T scores count): no forward holds more."""
+    model, tok = tiny.model("gemma4"), tiny.tokenizer("gemma4")
+    g = torch.Generator().manual_seed(4)
+    rows = [Row(f"r{i}", f"r{i}", "t", "decision", 0.0, torch.randint(20, tiny.VOCAB, (30,), generator=g).tolist(),
+                -1) for i in range(8)]  # fmt: skip
+    assert memory.attn_bytes(model.config, 30, 30) > 0
+    monkeypatch.setattr(memory, "budget", lambda *a, **k: int(3.5 * memory.forward_row_bytes(model.config, 30)))
+    sizes: list[int] = []
+    real = hooks.forward
+    monkeypatch.setattr(hooks, "forward", lambda *a, **k: (sizes.append(a[1].shape[0]), real(*a, **k))[1])
+    passes.measure(model, tok, rows, bs=8, max_bs=128)
+    assert sizes == [3, 3, 2]
 
 
 def test_alloc_env_sets_expandable_segments_and_vllm_gets_none():
