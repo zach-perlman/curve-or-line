@@ -278,6 +278,25 @@ def test_random_pc_is_affines_edit_along_a_random_direction_in_the_top_pcs_off_u
         steer.pc_direction(empty, 0)
 
 
+def test_random_pc_is_one_direction_in_both_cross_fit_folds() -> None:
+    """The two folds' fits (overlapping pools, as the confirm's cross-fit) have nearly the same u and top-8 PCs, so
+    random_pc_k, drawn once in the full space per seed and projected per fold, is nearly one direction in both (it
+    used to be drawn on each fold's own PC basis: cosines anywhere in [-1, 1]); different seeds stay different."""
+    rng = np.random.default_rng(0)
+    d, L, per = 256, 5, 80
+    lv = np.repeat(np.arange(L, dtype=float), per)
+    scales = np.r_[np.linspace(40, 20, 8), np.ones(d - 8)]  # 8 well-separated top PCs
+    X = rng.standard_normal((L * per, d)) * scales + np.outer(lv, rng.standard_normal(d))
+    half = rng.permutation(len(lv)) < len(lv) // 2
+    drop_a, drop_b = np.zeros(len(lv), bool), np.zeros(len(lv), bool)
+    drop_a[np.flatnonzero(half)[:60]], drop_b[np.flatnonzero(~half)[:60]] = True, True
+    fa = steer.fit(X[~drop_a], lv[~drop_a], k_pca=3, seed=0)
+    fb = steer.fit(X[~drop_b], lv[~drop_b], k_pca=3, seed=0)
+    cos = [float(steer.pc_direction(fa, 1000 + k) @ steer.pc_direction(fb, 1000 + k)) for k in range(10)]
+    assert min(cos) > 0.95, cos
+    assert abs(float(steer.pc_direction(fa, 1000) @ steer.pc_direction(fa, 1001))) < 0.9
+
+
 def test_leakage_check() -> None:
     steer.leakage_check(["a", "b"], ["c"])
     with pytest.raises(ValueError, match="1 ids"):
