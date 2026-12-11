@@ -1,5 +1,5 @@
-"""exp14 (scripts/exp14_summary.py) on written exp13 summaries: Holm on the larger p-value over the damage axes and a
-model without a Gate B run (CPU, no model)."""
+"""exp14 (scripts/exp14_summary.py) on written exp13 summaries: Holm on the larger p-value over the damage axes, a
+model without a Gate B run, and Gate D's descriptive dial line (CPU, no model)."""
 
 from __future__ import annotations
 
@@ -97,3 +97,31 @@ def test_a_model_without_a_gate_b_run_is_read_as_usual(tmp_path):
     assert {r["verdict"] for r in s["runs"].values()} == {"curve better"} and set(s["holm"]) == set(runs)
     assert s["gate_D"]["budget"]["result"] == "replicated"
     assert set(_main(tmp_path / "b", runs, None)["summary"]["holm"]) == set(runs)  # no replication block at all
+
+
+def test_gate_d_reports_whether_the_dial_replicates(tmp_path):
+    """Beside Gate D's line-vs-curve rule (unchanged), the dial's (a) per held-out level at lambda 1, replica against
+    reference: the same hit or miss everywhere replicates, a hit against a miss does not, anything else (an
+    undetermined level, a dial read on an uncalibrated proxy, an excluded run) is inconclusive."""
+    hit, miss, und = analysis.HITS, analysis.MISSES, analysis.UNDERPOWERED
+    left = f"{analysis.HITS} (source 1 left out: < 10 rows)"
+    q = {"lists": {"2": hit, "5": miss}, "refusal": {"2": hit, "5": hit}, "confidence": {"2": hit, "5": hit},
+         "budget": {"2": hit, "5": hit}}  # fmt: skip
+    g = {"lists": {"2": left, "5": miss}, "refusal": {"2": miss, "5": hit}, "confidence": {"2": hit, "5": und},
+         "budget": {"2": hit, "5": hit}}  # fmt: skip
+    runs = {}
+    for rung in q:
+        for model, dials in (("qwen3.6-27b", q), ("gemma-4-31b-it", g)):
+            extra = {"sampled": {"applied": True}} if rung == "budget" and model == "gemma-4-31b-it" else {}
+            s = _summary(_cmp("line enough", 0.001), _cmp("line enough", 0.002), dials[rung], **extra)
+            runs[f"{rung}/{model}"] = _write(tmp_path / f"{rung}_{model}", s)
+    out = _main(tmp_path, runs, {"reference": "qwen3.6-27b", "replica": "gemma-4-31b-it"})
+    d = out["summary"]["gate_D"]
+    assert {r: v["result"] for r, v in d.items()} == dict.fromkeys(q, "replicated")  # the line-vs-curve rule
+    dial = {r: v["dial"]["result"] for r, v in d.items()}
+    assert dial == {"lists": "dial replicated", "refusal": "dial not replicated", "confidence": "dial inconclusive",
+                    "budget": "dial inconclusive"}  # fmt: skip
+    assert d["refusal"]["dial"]["per_level"]["2"] == {"reference": "hit", "replica": "miss", "result": "not replicated"}
+    assert d["budget"]["dial"]["note"].endswith("the sampled check did not calibrate")
+    assert "dial not replicated (level 2: hit vs miss; level 5: hit vs hit)" in out["note"]
+    assert E14.dial_replication({}, {})["result"] == "dial inconclusive"  # no dial at all (Gate B "none")
