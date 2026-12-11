@@ -287,6 +287,24 @@ def test_preflight_refuses_a_confirmatory_spec_that_still_says_proposed(root):
         Lanes(plan, root, query=lambda: None, out=lambda m: None).preflight()
 
 
+def test_preflight_warns_about_proposed_keys_in_the_specs_about_to_run(root):
+    """Non-confirmatory specs (gates, harvests, picks) that still say PROPOSED run, with a WARNING naming each key;
+    a job --skip-done skips is not about to run, so it gets none."""
+    for rel, key in (("jobs/explore/e1_budget.yaml", "e1"), ("jobs/explore/e2_harvest.yaml", "e2")):
+        d = yaml.safe_load((root / rel).read_text())
+        write(root / rel, yaml.safe_dump({**d, "params": {"n": 4}}).replace("n: 4", f"n: 4  # PROPOSED ({key})"))
+    e2 = root / "jobs/explore/e2_harvest.yaml"
+    _ran(root / "runs/explore/exp10_harvest/20261205-000000_e2_harvest", "ok", io.sha256(e2))
+    said: list[str] = []
+    plan = load_plan(make_plan(root, ["jobs/explore/e1_*.yaml", "jobs/explore/e2_*.yaml"]), root)
+    card = gpu.Card("H200", 140, 140, 0)
+    Lanes(plan, root, query=lambda: card, out=said.append).preflight(skip_done=True)  # a warning, not a refusal
+    warnings = [m for m in said if "WARNING" in m]
+    assert len(warnings) == 1 and "e1_budget.yaml (e1_budget, not confirmatory) runs with PROPOSED values: params.n " \
+        "(line" in warnings[0]  # fmt: skip
+    assert {j.id: j.state for j in plan.jobs} == {"e1_budget": "waiting", "e2_harvest": "done", "e2_probe": "waiting"}
+
+
 def _ran(run_dir: Path, status: str, spec_sha256: str | None) -> None:
     """A finished run dir: its manifest (with the spec's sha256 when given) and done.json."""
     io.write_json(run_dir / "manifest.json", {} if spec_sha256 is None else {"spec_sha256": spec_sha256})

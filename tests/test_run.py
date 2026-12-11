@@ -140,6 +140,22 @@ def test_a_confirmatory_spec_that_still_says_proposed_is_refused(repo):
     assert json.loads((runner.run(conf, root=repo) / "done.json").read_text())["status"] == "ok"
 
 
+def test_a_non_confirmatory_spec_that_still_says_proposed_runs_with_a_warning(repo, capsys):
+    """A pilot, gate or pick spec with PROPOSED values runs (never refused) and the runner prints a WARNING naming the
+    keys; a spec without the marker prints none."""
+    gate = repo / "jobs" / "exp99_probe" / "gate.yaml"
+    gate.write_text(yaml.safe_dump({**SPEC, "id": "gate"}, sort_keys=False).replace("n_items: 3", "n_items: 3  # PROPOSED"))  # fmt: skip
+    git(repo, "add", ".")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "gate")
+    capsys.readouterr()
+    assert (runner.run(gate, root=repo) / "done.json").exists()
+    err = capsys.readouterr().err
+    assert "WARNING: " in err and "gate.yaml (gate, not confirmatory) runs with PROPOSED values: params.n_items" in err
+    runner.run(repo / "jobs" / "exp99_probe" / "probe.yaml", root=repo)
+    assert "WARNING" not in capsys.readouterr().err
+    assert runner.proposed_warning(gate, load_spec(gate).model_copy(update={"confirmatory": True})) is None
+
+
 def test_proposed_keys_name_the_innermost_key_of_each_marked_line():
     text = """# header comment
 id: x

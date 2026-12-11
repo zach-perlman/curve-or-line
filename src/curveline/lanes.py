@@ -81,7 +81,7 @@ import yaml
 
 from curveline import gpu, io
 from curveline.models import revisions
-from curveline.run import JobSpec, check_committed, check_proposed, load_spec, run_base
+from curveline.run import JobSpec, check_committed, check_proposed, load_spec, proposed_warning, run_base
 
 ROOT = Path(__file__).resolve().parents[2]
 PREFETCH_LIST = ROOT / "configs" / "prefetch.txt"
@@ -489,7 +489,8 @@ class Lanes:
     # --- preflight -------------------------------------------------------------------------------------------------
     def preflight(self, skip_done: bool = False) -> None:
         """Refuse to start what cannot finish: real runs from a dirty tree, confirmatory specs that still say PROPOSED
-        (run.check_proposed), GPU jobs without a GPU or too big for it."""
+        (run.check_proposed), GPU jobs without a GPU or too big for it. Warn (never refuse) about the PROPOSED keys
+        left in the non-confirmatory specs about to run (gates, harvests, picks: run.proposed_warning)."""
         problems = []
         if not self.smoke:
             for j in self.plan.jobs:
@@ -541,6 +542,10 @@ class Lanes:
                     j.state, j.note = "done", f"finished earlier: {prior}"
                 elif why:
                     self.say(f"--skip-done: {j.id} runs again: {why}")
+        for j in (j for j in self.plan.jobs if j.state == "waiting" and isinstance(j.spec, JobSpec)):
+            warning = proposed_warning(j.path, j.spec)
+            if warning:
+                self.say(warning)
 
     # --- one scheduling step ---------------------------------------------------------------------------------------
     def step(self) -> bool:
