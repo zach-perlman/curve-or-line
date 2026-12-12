@@ -1,38 +1,49 @@
-"""exp14: the headline across rungs and models (CPU). Holm over every primary comparison, and the Gate D replication rule.
+"""exp14: the headline across rungs and models (CPU). Holm over every coherent verdict and every primary line-vs-curve
+comparison, and the Gate D replication rule.
 
 params.runs: {"<rung>/<model>[/<rotation>]": an exp13 run (dir or glob)}, e.g. "budget/qwen3.8-27b" (rotation A, the
 harvest's own held-out levels) and "budget/qwen3.8-27b/B" (budgets' rotation B: held out 3, 6 of the same harvest;
-params.split.heldout in its exp11-13 specs). From each run's summary.json:
-the pooled affine vs curve at its primary budget (heldout.by_budget.<primary>.comparisons.affine_vs_curve: verdict,
-label, estimate, CIs, p_equiv, p_superior, p_line_better) and its per-level verdicts. A verdict needs both damage axes
-(exp13 combine_axes), so each p-value is the larger of the primary axis's (heldout) and the co-primary axis's
-(heldout_axes) for the same comparison (p_by_axis beside it); a co-primary axis that reads "sampled check not run"
-where the primary's verdict stands alone ("task axis not sampled") is left out, its p-values being the uncalibrated
-proxy's. Holm across ALL of them (rungs x models x rotations), separately for equivalence (p_equiv), superiority
-(p_superior) and
-line superiority (p_line_better): a pooled "line enough" counts only with p_equiv_holm < 0.05, "curve better" only
-with p_superior_holm < 0.025 and "line better" only with p_line_better_holm < 0.025 (the one-sided 2.5%), and every
-gate of the run must have passed (its verdict is the gated one). The line side is "line enough" or "line better" (both
-are conclusive for the line).
+params.split.heldout in its exp11-13 specs).
 
-Gate D (params.replication = {reference: "<model>", replica: "<model>", gate_b: {"<model>": exp03 run}}; Gemma-4-31B-it
+The coherent setting (redesign 2026-12-12; exp13 dial.coherent at lambda 1): each run's pooled coherent verdict and
+p_coherent (the largest TOST p over its gating cells, view x level x source). Holm across every run with a p_coherent
+(rungs x models x rotations): "sets L (coherent)" reads "coherent (Holm)" only with p_coherent_holm < 0.05, else
+"undetermined (Holm)"; a split ("two quantities: ...", "rate match without the policy (profile miss)", "population
+switch"), "no dial" or a single-readout reading stays as it is (summary.json holm_coherent). A run without a coherent
+block (no roles: the action alone) reads "n/a: no coherent block".
+
+Line vs curve, kept: from each run's summary.json the pooled affine vs curve at its primary budget
+(heldout.by_budget.<primary>.comparisons.affine_vs_curve: verdict, label, estimate, CIs, p_equiv, p_superior,
+p_line_better) and its per-level verdicts. A verdict needs both damage axes (exp13 combine_axes), so each p-value is the
+larger of the primary axis's (heldout) and the co-primary axis's (heldout_axes) for the same comparison (p_by_axis
+beside it); a co-primary axis that reads "sampled check not run" where the primary's verdict stands alone ("task axis
+not sampled") is left out, its p-values being the uncalibrated proxy's. Holm across ALL of them (rungs x models x
+rotations), separately for equivalence (p_equiv), superiority (p_superior) and line superiority (p_line_better): a
+pooled "line enough" counts only with p_equiv_holm < 0.05, "curve better" only with p_superior_holm < 0.025 and "line
+better" only with p_line_better_holm < 0.025 (the one-sided 2.5%), and every gate of the run must have passed (its
+verdict is the gated one). The line side is "line enough" or "line better" (both are conclusive for the line).
+
+Gate D (params.replication = {reference: "<model>", replica: "<model>", gate_b: {"<model>": exp03 run}}; Nanbeige4.3-33B
 replicates Qwen3.8-27B), per rung with both runs: the reference model is params.replication.reference, except for
 budgets, where it is the model Gate B chose (pipeline.gate_b_branch: whose recommended primary comes earliest in exp03's
-order; a tie or a missing Gate B run keeps the default). "replicated" iff both pooled verdicts (after Holm) are
-conclusive on the same side (line: line enough / line better; curve: curve better); "not replicated" iff they are
-conclusive on opposite sides, or the two estimates have opposite signs with both 95% CIs excluding 0; "inconclusive"
-otherwise (gated, undetermined or unreached). The write-up claims a rung's headline for both models only if
-"replicated". Gate D is read per rotation (gate_D "<rung>" for rotation A, "<rung>/<rotation>" for another), each on its
-own held-out levels. Beside it, descriptive (the rule above unchanged), whether the dial's (a) replicates: per held-out level,
-the replica's dial (a) answer at lambda 1 (exp13 dial.hits_target: hit, miss or undetermined) against the reference's;
-"dial replicated" iff every level reads the same conclusive answer (hit / hit or miss / miss) in both, "dial not
-replicated" iff some level is a hit in one and a miss in the other, else "dial inconclusive" (also when either run's
-dial is read on a first-token proxy the sampled check did not calibrate, or either run is excluded). A run whose steer
-run set params.sampled but has no usable sampled check (exp13 summary sampled.missing: its verdicts rest on an
-unchecked first-token proxy) is EXCLUDED: outside Holm, its rung "inconclusive" in Gate D, listed loudly in note.md and
-summary.json "excluded". A model whose Gate B recommended "none" has no budget steering runs (lanes: not_needed): its
-budget rung reads "not steerable (Gate B: no readout)", outside Holm, and Gate D for budgets is then "inconclusive". A
-model with no Gate B run is not "none": its runs are read as usual.
+order; a tie or a missing Gate B run keeps the default). The rule (sign-off 3, 2026-12-12; GATE_D_RULE), on the
+coherent readings after Holm: "coherent replicated" iff both read "coherent (Holm)"; "same split replicated" iff both
+read the same conclusive non-coherent reading (a split, "no dial" or a single-readout reading); "not replicated" iff
+both are conclusive and differ; "inconclusive" otherwise (also with a run excluded, or a dial read on a first-token
+proxy the sampled check did not calibrate). Beside it, descriptive: line vs curve (line_vs_curve: "replicated" iff both
+pooled verdicts after Holm are conclusive on the same side, line: line enough / line better, curve: curve better; "not
+replicated" iff on opposite sides, or the two estimates have opposite signs with both 95% CIs excluding 0;
+"inconclusive" otherwise) and whether the dial's (a) replicates: per held-out level, the replica's dial (a) answer at
+lambda 1 (exp13 dial.hits_target: hit, miss or undetermined) against the reference's; "dial replicated" iff every level
+reads the same conclusive answer (hit / hit or miss / miss) in both, "dial not replicated" iff some level is a hit in
+one and a miss in the other, else "dial inconclusive" (also when either run's dial is read on a first-token proxy the
+sampled check did not calibrate, or either run is excluded). Gate D is read per rotation (gate_D "<rung>" for rotation
+A, "<rung>/<rotation>" for another), each on its own held-out levels. A run whose steer run set params.sampled but has
+no usable sampled check (exp13 summary sampled.missing: its verdicts rest on an unchecked first-token proxy) is
+EXCLUDED: outside both Holm families, its rung "inconclusive" in Gate D, listed loudly in note.md and summary.json
+"excluded". A model whose Gate B recommended "none" has no budget steering runs (lanes: not_needed): its budget rung
+reads "not steerable (Gate B: no readout)", outside Holm, and Gate D for budgets is then "inconclusive". A model with no
+Gate B run is not "none": its runs are read as usual.
 
 Pooled dial (a rung run in more than one rotation: budgets, A and B; summary.json pooled_dial, POOLED_RULE), per model:
 "hits" iff every rotation's run is present, not excluded and not read on an uncalibrated first-token proxy, and every
@@ -53,6 +64,19 @@ from curveline import analysis, io, pipeline, stats
 from curveline.run import JobSpec, get_logger
 
 DEFAULTS: dict[str, Any] = {"runs": {}, "replication": None}
+# the coherent setting (redesign 2026-12-12): Holm across rungs x models x rotations on p_coherent; Gate D's rule
+COHERENT_ALPHA = 0.05  # a pooled "sets L (coherent)" stands only with p_coherent_holm below this (IUT of 5% TOSTs)
+COHERENT_HOLM, UNDETERMINED_HOLM = "coherent (Holm)", "undetermined (Holm)"
+NO_COHERENT = "n/a: no coherent block (the run reads the action alone)"
+SINGLES = tuple(analysis.SINGLE.format(role=r) for r in ("action", "report"))
+SPLIT_READINGS = (*analysis.SPLITS, analysis.NO_DIAL, *SINGLES)  # conclusive readings other than coherent
+GATE_D_RULE = (f"per rung (and rotation), on each model's pooled coherent verdict after Holm: 'coherent replicated' iff "
+               f"both read '{COHERENT_HOLM}'; 'same split replicated' iff both read the same conclusive non-coherent "
+               f"reading ({', '.join(SPLIT_READINGS)}); 'not replicated' iff both are conclusive and differ; "
+               "'inconclusive' otherwise (undetermined, a run excluded or missing, or a dial read on a first-token proxy "
+               "the sampled check did not calibrate). Line vs curve replication is descriptive (sign-off 3, "
+               "2026-12-12)")  # fmt: skip
+GATE_D_RESULTS = ("coherent replicated", "same split replicated", "not replicated", "inconclusive")
 SIDES = {"line enough": "line", "line better": "line", "curve better": "curve"}  # conclusive verdicts by side
 THRESH = {"line enough": ("p_equiv_holm", 0.05), "line better": ("p_line_better_holm", 0.025),
           "curve better": ("p_superior_holm", 0.025)}  # fmt: skip
@@ -118,6 +142,7 @@ def headline(sdir: Path) -> dict[str, Any]:
     man = io.read_json(sdir / "manifest.json") if (sdir / "manifest.json").exists() else {}
     by_axis = p_by_axis(s, s["primary_budget"])
     dial = (s.get("dial") or {}).get("hits_target") or {}  # (a) at lambda 1 (exp13 dial_split)
+    coh = (s.get("dial") or {}).get("coherent") or {}  # the coherent setting at lambda 1 (exp13; {} without roles)
     samp = s.get("sampled") or {}
 
     def control(arm: str, pair: str) -> dict[str, Any]:  # the arm's error at the budget and its pair with affine
@@ -155,10 +180,14 @@ def headline(sdir: Path) -> dict[str, Any]:
         "dial_proxy": bool(samp.get("applied") or samp.get("missing") or samp.get("not_run")),
         "heldout_levels": (s.get("split") or {}).get("heldout_levels"),  # the run's rotation (exp13 split)
         "rotation_override": (s.get("split") or {}).get("heldout_override"),
+        "coherent": coh.get("verdict", NO_COHERENT),  # the pooled coherent verdict at lambda 1 (exp13 dial.coherent)
+        "p_coherent": coh.get("p_coherent"),
+        "coherent_levels": {h: r.get("verdict") for h, r in (coh.get("per_level") or {}).items()},
+        "coherent_matched": (coh.get("matched") or {}).get("verdict"),
     }
     if (s.get("sampled") or {}).get("missing"):  # proxy verdicts without their required sampled check
         row.update(excluded=f"sampled check missing: {s['sampled'].get('note')}", p_equiv=None, p_superior=None,
-                   p_line_better=None)  # fmt: skip
+                   p_line_better=None, p_coherent=None)  # fmt: skip
     return row
 
 
@@ -179,8 +208,50 @@ def holm_family(rows: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return out
 
 
+def coherent_holm(rows: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Holm over every run with a p_coherent (rungs x models x rotations; excluded runs have none): a pooled "sets L
+    (coherent)" reads COHERENT_HOLM only with p_coherent_holm < COHERENT_ALPHA, else UNDETERMINED_HOLM; every other
+    reading (a split, "no dial", undetermined) stays as it is."""
+    keys = [k for k, r in rows.items() if r.get("p_coherent") is not None]
+    if not keys:
+        return {}
+    adj = stats.holm([rows[k]["p_coherent"] for k in keys])
+    out = {}
+    for k, p in zip(keys, adj, strict=True):
+        v = rows[k]["coherent"]
+        if v == analysis.COHERENT:
+            v = COHERENT_HOLM if p < COHERENT_ALPHA else UNDETERMINED_HOLM
+        out[k] = {"p_coherent_holm": float(p), "verdict": v}
+    return out
+
+
+def coherent_reading(row: dict[str, Any]) -> str:
+    """A run's coherent reading for Gate D: its Holm verdict (coherent_holm), else its own verdict."""
+    return str((row.get("coherent_family") or {}).get("verdict", row.get("coherent", NO_COHERENT)))
+
+
+def gate_d_rule(ref: dict[str, Any], rep: dict[str, Any], note: str | None = None) -> dict[str, Any]:
+    """Gate D's rule for one rung (GATE_D_RULE, sign-off 3): on the coherent readings after Holm; `note` (an excluded
+    run) or a dial read on an uncalibrated first-token proxy make it inconclusive."""
+    a, b = coherent_reading(ref), coherent_reading(rep)
+    if note is None and (ref.get("dial_proxy") or rep.get("dial_proxy")):
+        note = "a dial read on a first-token proxy the sampled check did not calibrate"
+    conclusive = (COHERENT_HOLM, *SPLIT_READINGS)
+    if note:
+        result = "inconclusive"
+    elif a == b == COHERENT_HOLM:
+        result = "coherent replicated"
+    elif a == b and a in SPLIT_READINGS:
+        result = "same split replicated"
+    elif a in conclusive and b in conclusive:
+        result = "not replicated"
+    else:
+        result = "inconclusive"
+    return {"result": result, "reference": a, "replica": b, **({"note": note} if note else {})}
+
+
 def replication(ref: dict[str, Any], rep: dict[str, Any]) -> str:
-    """Gate D's rule (module docstring) for one rung."""
+    """The line-vs-curve replication for one rung (descriptive since sign-off 3; module docstring)."""
     a, b = SIDES.get(ref["verdict"]), SIDES.get(rep["verdict"])
     if a and a == b:
         return "replicated"
@@ -328,7 +399,11 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     family = holm_family(rows)
     for k, h in family.items():
         rows[k]["family"] = h
+    cfam = coherent_holm(rows)
+    for k, h in cfam.items():
+        rows[k]["coherent_family"] = h
     gate_d: dict[str, Any] = {}
+    lvc = "descriptive (sign-off 3, 2026-12-12): line vs curve after Holm, the former Gate D rule"
     rep = p["replication"]
     refs = references(rep, recs) if rep else {}
     if rep:  # per rung and rotation: gate_D "<rung>" (rotation A), "<rung>/<rotation>" (another)
@@ -338,37 +413,44 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             if a is None or b is None or "missing" in a or "missing" in b:
                 continue
             gk = rung if rot == ROTATION_A else f"{rung}/{rot}"
+            who = {"reference_model": pair["reference"], "replica_model": pair["replica"], "rotation": rot}
             if "excluded" in a or "excluded" in b:
                 why = "excluded: " + "; ".join(r["excluded"] for r in (a, b) if "excluded" in r)
-                gate_d[gk] = {"reference_model": pair["reference"], "replica_model": pair["replica"], "rotation": rot,
-                              "reference": a["verdict"], "replica": b["verdict"], "result": "inconclusive",
-                              "note": why, "dial": dial_replication(a, b, why)}  # fmt: skip
+                gate_d[gk] = {**who, **gate_d_rule(a, b, why),
+                              "line_vs_curve": {"reference": a["verdict"], "replica": b["verdict"],
+                                                "result": "inconclusive", "role": lvc},
+                              "dial": dial_replication(a, b, why)}  # fmt: skip
                 continue
             fa = {**a, "verdict": a.get("family", {}).get("verdict", a["verdict"])}
             fb = {**b, "verdict": b.get("family", {}).get("verdict", b["verdict"])}
-            gate_d[gk] = {"reference_model": pair["reference"], "replica_model": pair["replica"], "rotation": rot,
-                          "reference": fa["verdict"], "replica": fb["verdict"], "result": replication(fa, fb),
+            gate_d[gk] = {**who, **gate_d_rule(a, b),
+                          "line_vs_curve": {"reference": fa["verdict"], "replica": fb["verdict"],
+                                            "result": replication(fa, fb), "role": lvc},
                           "dial": dial_replication(a, b)}  # fmt: skip
     pooled = pooled_dial(rows, refs)
     excluded = {k: r["excluded"] for k, r in rows.items() if "excluded" in r}
     if excluded:
         log.warning(f"EXCLUDED from Holm and Gate D: {excluded}")
-    io.write_json(run_dir / "summary.json", {"runs": rows, "holm": family, "gate_D": gate_d, "pooled_dial": pooled,
-                                             "references": refs, "excluded": excluded,
-                                             "rule": spec.decision_rule})  # fmt: skip
+    io.write_json(run_dir / "summary.json", {"runs": rows, "holm": family, "holm_coherent": cfam, "gate_D": gate_d,
+                                             "gate_D_rule": GATE_D_RULE, "pooled_dial": pooled, "references": refs,
+                                             "excluded": excluded, "rule": spec.decision_rule})  # fmt: skip
 
     def err(x: Any) -> str:
         return "n/a" if not x or x.get("mean") is None else f"{x['mean']:.3g} [{x['lo']:.3g}, {x['hi']:.3g}]"
 
     lines = [f"# Headline across rungs and models ({spec.id})", "",
-             "| rung/model[/rotation] | verdict | Holm verdict | affine - curve [95% CI] | n (clusters) | unsteered error | "
-             "random error | prompting error | KL | seeds @ commit |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]  # fmt: skip
+             "| rung/model[/rotation] | coherent (Holm) | p_coherent [Holm] | verdict | Holm verdict | affine - curve "
+             "[95% CI] | n (clusters) | unsteered error | random error | prompting error | KL | seeds @ commit |",
+             "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]  # fmt: skip
     for k, r in rows.items():
         ci = r.get("ci95") or [None, None]
         est = "n/a" if r.get("estimate") is None or None in ci else f"{r['estimate']:.3g} [{ci[0]:.3g}, {ci[1]:.3g}]"
         ctl = r.get("controls") or {}
+        pc, ph = r.get("p_coherent"), (r.get("coherent_family") or {}).get("p_coherent_holm")
+        pcs = "n/a" if pc is None else f"{pc:.3g} [{ph:.3g}]" if ph is not None else f"{pc:.3g}"
         lines.append(
-            f"| {k} | {r.get('label', r['verdict'])} | {r.get('family', {}).get('verdict', 'n/a')} | {est} | "
+            f"| {k} | {coherent_reading(r)} | {pcs} | {r.get('label', r['verdict'])} | "
+            f"{r.get('family', {}).get('verdict', 'n/a')} | {est} | "
             f"{r.get('n', 'n/a')} ({r.get('n_clusters', 'n/a')}) | {err(r.get('baseline'))} | "
             f"{err((ctl.get('random') or {}).get('error'))} | {err((ctl.get('prompting') or {}).get('error'))} | "
             f"{r.get('kl', 'n/a')} | {r.get('seeds', 'n/a')} @ {str(r.get('commit') or 'n/a')[:10]} |"
@@ -377,12 +459,15 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         lines += ["", "**EXCLUDED from Holm and Gate D** (their verdicts rest on an unchecked first-token proxy):",
                   *[f"- {k}: {why}" for k, why in excluded.items()]]  # fmt: skip
     if gate_d:
-        lines += ["", "Gate D (line vs curve; beside it, descriptive, the dial's (a) at lambda 1 per held-out level):"]
+        lines += ["", f"Gate D (rule: {GATE_D_RULE}; beside it, descriptive, line vs curve and the dial's (a) at lambda 1 "
+                      "per held-out level):"]  # fmt: skip
         for r, d in gate_d.items():
-            dl = d.get("dial") or {}
+            dl, lc = d.get("dial") or {}, d.get("line_vs_curve") or {}
             lv = "; ".join(f"level {h}: {v['reference']} vs {v['replica']}" for h, v in dl.get("per_level", {}).items())
             lines += [
-                f"- {r}: {d['result']} ({d['reference_model']} {d['reference']} vs {d['replica_model']} {d['replica']})",
+                f"- {r}: {d['result']} ({d['reference_model']} {d['reference']} vs {d['replica_model']} {d['replica']})"
+                + (f"; {d['note']}" if d.get("note") else ""),
+                f"  - line vs curve (descriptive): {lc.get('result')} ({lc.get('reference')} vs {lc.get('replica')})",
                 f"  - {dl.get('result', 'dial inconclusive')} ({lv or 'no dial levels'}"
                 + (f"; {dl['note']})" if dl.get("note") else ")"),
             ]
@@ -398,4 +483,4 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                 lines.append(f"- {rung}: {x['result']} ({x['reference_model']} {x['reference']} vs "
                              f"{x['replica_model']} {x['replica']})")  # fmt: skip
     (run_dir / "note.md").write_text("\n".join(lines) + "\n")
-    log.info(f"{len(rows)} runs; Gate D {gate_d}")
+    log.info(f"{len(rows)} runs; Gate D {dict((k, v['result']) for k, v in gate_d.items())}")

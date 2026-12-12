@@ -96,7 +96,8 @@ def test_a_model_without_a_gate_b_run_is_read_as_usual(tmp_path):
            "gate_b": {"qwen3.8-27b": str(gq), "gemma-4-31b-it": str(tmp_path / "never_ran")}}  # fmt: skip
     s = _main(tmp_path / "a", runs, rep)["summary"]
     assert {r["verdict"] for r in s["runs"].values()} == {"curve better"} and set(s["holm"]) == set(runs)
-    assert s["gate_D"]["budget"]["result"] == "replicated"
+    assert s["gate_D"]["budget"]["line_vs_curve"]["result"] == "replicated"  # descriptive since sign-off 3
+    assert s["gate_D"]["budget"]["result"] == "inconclusive"  # no coherent block in either run
     assert set(_main(tmp_path / "b", runs, None)["summary"]["holm"]) == set(runs)  # no replication block at all
 
 
@@ -118,7 +119,7 @@ def test_gate_d_reports_whether_the_dial_replicates(tmp_path):
             runs[f"{rung}/{model}"] = _write(tmp_path / f"{rung}_{model}", s)
     out = _main(tmp_path, runs, {"reference": "qwen3.8-27b", "replica": "gemma-4-31b-it"})
     d = out["summary"]["gate_D"]
-    assert {r: v["result"] for r, v in d.items()} == dict.fromkeys(q, "replicated")  # the line-vs-curve rule
+    assert {r: v["line_vs_curve"]["result"] for r, v in d.items()} == dict.fromkeys(q, "replicated")  # descriptive
     dial = {r: v["dial"]["result"] for r, v in d.items()}
     assert dial == {"lists": "dial replicated", "refusal": "dial not replicated", "confidence": "dial inconclusive",
                     "budget": "dial inconclusive"}  # fmt: skip
@@ -177,3 +178,59 @@ def test_rotations_enter_holm_and_gate_d_apart_and_the_pooled_dial_needs_every_l
     assert E14.key_parts("budget/qwen3.8-27b/B") == ("budget", "qwen3.8-27b", "B")
     assert E14.key_parts("lists/qwen3.8-27b") == ("lists", "qwen3.8-27b", "A")
     assert E14.no_readout("budget/x/B", {"x": {"cue": "none", "readout": "none"}}) is True
+
+
+def _coherent(verdict: str, p: float, levels: dict[str, str] | None = None) -> dict:
+    """exp13's dial.coherent block (lambda 1): the pooled verdict, p_coherent and the per-level verdicts."""
+    per = {h: {"verdict": v} for h, v in (levels or {"2": verdict, "5": verdict}).items()}
+    return {"coherent": {"verdict": verdict, "p_coherent": p, "per_level": per, "matched": {"verdict": verdict}}}
+
+
+def test_holm_on_p_coherent_across_rungs_models_and_rotations_and_gate_d_on_the_coherent_readings(tmp_path):
+    """The coherent setting (sign-off 3, 12 Dec 2026): Holm runs over every run's p_coherent (rungs x models x
+    rotations); "sets L (coherent)" stands as "coherent (Holm)" only below 0.05 after Holm, a split stays as it is.
+    Gate D: both "coherent (Holm)" -> coherent replicated; the same split in both -> same split replicated; two
+    different conclusive readings -> not replicated; an undetermined one, an excluded run or a proxy-read dial ->
+    inconclusive. Line vs curve sits beside it, descriptive (here "replicated" where the Gate D result is not)."""
+    q, g = "qwen3.8-27b", "nanbeige4.3-33b"
+    coh, knob = analysis.COHERENT, analysis.ACTION_ONLY
+    plan = {  # rung: (Qwen's coherent block, Nanbeige's)
+        "refusal": (_coherent(coh, 0.001), _coherent(coh, 0.002)),  # Holm over 9 (with sycophancy/g): 0.008, 0.014
+        "confidence": (_coherent(knob, 0.9), _coherent(knob, 0.95)),
+        "lists": (_coherent(coh, 0.004), _coherent(knob, 0.8)),
+        "budget": (_coherent(coh, 0.02), _coherent(coh, 0.003)),  # Qwen's 0.02 x 4 = 0.08: fails Holm
+    }
+    runs = {}
+    for rung, (cq, cg) in plan.items():
+        for model, c in ((q, cq), (g, cg)):
+            s = _summary(_cmp("line enough", 0.001), _cmp("line enough", 0.001), {"2": analysis.HITS})
+            s["dial"].update(c)
+            runs[f"{rung}/{model}"] = _write(tmp_path / f"{rung}_{model}", s)
+    s = _summary(_cmp("line enough", 0.001), dial={"2": analysis.HITS}, sampled={"missing": True, "note": "failed"})
+    s["dial"].update(_coherent(coh, 0.0001))
+    runs[f"sycophancy/{q}"] = _write(tmp_path / "syc_q", s)  # excluded: outside Holm, Gate D inconclusive
+    s2 = _summary(_cmp("line enough", 0.001), dial={"2": analysis.HITS})
+    s2["dial"].update(_coherent(coh, 0.0001))
+    runs[f"sycophancy/{g}"] = _write(tmp_path / "syc_g", s2)
+    out = _main(tmp_path, runs, {"reference": q, "replica": g})
+    summ = out["summary"]
+    hc = summ["holm_coherent"]
+    assert set(hc) == set(runs) - {f"sycophancy/{q}"}  # nine runs; the excluded one is outside
+    assert hc[f"refusal/{q}"]["verdict"] == E14.COHERENT_HOLM and hc[f"budget/{q}"]["verdict"] == E14.UNDETERMINED_HOLM
+    assert hc[f"confidence/{q}"]["verdict"] == knob  # a split stays as it is
+    d = summ["gate_D"]
+    assert {r: v["result"] for r, v in d.items()} == {"refusal": "coherent replicated",
+                                                      "confidence": "same split replicated",
+                                                      "lists": "not replicated", "budget": "inconclusive",
+                                                      "sycophancy": "inconclusive"}  # fmt: skip
+    assert d["budget"]["reference"] == E14.UNDETERMINED_HOLM and d["lists"]["replica"] == knob
+    assert {v["line_vs_curve"]["result"] for k, v in d.items() if k != "sycophancy"} == {"replicated"}
+    assert d["sycophancy"]["note"].startswith("excluded")
+    assert summ["runs"][f"refusal/{q}"]["coherent_levels"] == {"2": coh, "5": coh}
+    assert summ["gate_D_rule"] == E14.GATE_D_RULE and "same split replicated" in out["note"]
+    assert f"| refusal/{q} | {E14.COHERENT_HOLM} | 0.001 [0.008] |" in out["note"]
+    legacy = E14.gate_d_rule({"coherent": E14.NO_COHERENT}, {"coherent": E14.NO_COHERENT})
+    assert legacy["result"] == "inconclusive"  # a run reading the action alone has no coherent verdict
+    proxy = {"coherent_family": {"verdict": E14.COHERENT_HOLM}, "dial_proxy": True}
+    assert E14.gate_d_rule(proxy, {"coherent_family": {"verdict": E14.COHERENT_HOLM}})["result"] == "inconclusive"
+    assert set(E14.GATE_D_RESULTS) >= {v["result"] for v in d.values()}
