@@ -206,7 +206,8 @@ on its own exp11 run's candidate layers.
   capped below a budget is compared "within budget".
 - exp12's own KL axis (`params.kl_axis`, default the task rows' readout KL) sets the pick's layer rule, the random arm's
   calibration and the dev anchor.
-- QA accuracy is reported beside KL.
+- QA accuracy is reported beside KL: top-1 first token after "Answer:" on 100 easy questions (`tasks/qa.py`) whose gold
+  answers are one word and never written after an article (no "Buenos Aires"; "The Sun" dropped, " The" not accepted).
 
 ### Verdicts
 **Headline metric** (`analysis.headline`): budgets and lists score each steered row against its own twin, error
