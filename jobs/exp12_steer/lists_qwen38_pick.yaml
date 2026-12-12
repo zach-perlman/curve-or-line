@@ -1,10 +1,10 @@
-id: steer_lists_qwen36_pick
+id: steer_lists_qwen38_pick
 exp: exp12_steer
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 gpu_gb: 100  # cached steering batches fill the declared room; leaves <=30 GB + headroom for the small lane
 question: >-
-  Which layer does the pre-registered rule pick for steering items left before the end of a closed set or an instructed count (0..6, decision point) in Qwen3.6-27B, using dev items and training levels only, and what margins, in-between status, curve dimension, confirm size and snap neighbours does it freeze?
+  Which layer does the pre-registered rule pick for steering items left before the end of a closed set or an instructed count (0..6, decision point) in Qwen3.8-27B, using dev items and training levels only, and what margins, in-between status, curve dimension, confirm size and snap neighbours does it freeze?
 why_it_matters: >-
   The layer, margins, in-between test and curve dimension are frozen here, before any confirm row is steered, so the held-out comparison of line and curve is untuned.
 hypotheses:
@@ -51,8 +51,8 @@ pilot_history: []
 deviations: []
 params:
   stage: pick
-  harvest: results/exp10_harvest/*_harvest_lists_qwen36_pilot
-  geometry: results/exp11_geometry/*_geometry_lists_qwen36_pilot
+  harvest: results/exp10_harvest/*_harvest_lists_qwen38_pilot
+  geometry: results/exp11_geometry/*_geometry_lists_qwen38_pilot
   readout: p_end
   target: behaviour
   kl_axis: task

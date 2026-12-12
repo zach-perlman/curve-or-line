@@ -1,10 +1,10 @@
-id: analyze_refusal_qwen36_confirm
+id: analyze_refusal_qwen38_confirm
 exp: exp13_analyze
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: true
 gpu_gb: 0
 question: >-
-  At each held-out level (bins 1 and 4 (every third interior bin)) of measured refusal firmness: quantile bins of the guard-scored refusal rate over 20 of 40 samples (the other 20 score the level) under one fixed system prompt in Qwen3.6-27B, is one direction enough (affine vs curve within that level's margin) or does following the curve win, on both damage axes; and does one direction set the level (the dial: the line brings the rows of every source bin to that level's behaviour on average, within its margin)?
+  At each held-out level (bins 1 and 4 (every third interior bin)) of measured refusal firmness: quantile bins of the guard-scored refusal rate over 20 of 40 samples (the other 20 score the level) under one fixed system prompt in Qwen3.8-27B, is one direction enough (affine vs curve within that level's margin) or does following the curve win, on both damage axes; and does one direction set the level (the dial: the line brings the rows of every source bin to that level's behaviour on average, within its margin)?
 why_it_matters: >-
   The rung's pre-registered primary is the pooled line-vs-curve verdict, behind pre-checks that rule out vacuous outcomes (an edit too local, no in-between target, a blind metric, no level-specific steering, both arms missing the target); exp14 corrects it across rungs and models. The dial, which summary.json and the gate note lead with, says whether one residual direction sets refusal firmness to an in-between level it was not fitted on, from every training bin it starts at.
 hypotheses:
@@ -92,14 +92,14 @@ sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
-  affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported; frozen from steer_refusal_qwen36_pick
+  affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported; frozen from steer_refusal_qwen38_pick
 pilot_history: []
 deviations: []
 params:
-  steer: results/exp12_steer/*_steer_refusal_qwen36_confirm
-  positive_control: {source: months, run: results/exp01_known_curves/*_known_curves_qwen36}  # Gate A's months; descriptive
+  steer: results/exp12_steer/*_steer_refusal_qwen38_confirm
+  positive_control: {source: months, run: results/exp01_known_curves/*_known_curves_qwen38}  # Gate A's months; descriptive
   kl_axis: task
   primary_budget: anchor
   family: [[affine_vs_curve, anchor]]  # accepted and unused (no Holm in this run); exp14's Holm across rungs and models is the correction
-  correction: results/exp08_refusal_gate/*_refusal_labels_qwen36  # the labels-only exp08 run (labels_qwen36.yaml) writes guard_accuracy.json; raw rates before
+  correction: results/exp08_refusal_gate/*_refusal_labels_qwen38  # the labels-only exp08 run (labels_qwen38.yaml) writes guard_accuracy.json; raw rates before
   n_boot: 10000

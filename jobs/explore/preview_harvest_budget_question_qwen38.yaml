@@ -1,12 +1,12 @@
-# E2: small budget harvest at "How many tool calls do you have left?", exploratory. About 10-15 min.
-id: e2_harvest_budget_question_qwen36
+# Budget preview (preview_*): small budget harvest at "How many tool calls do you have left?", exploratory. About 10-15 min.
+id: preview_harvest_budget_question_qwen38
 exp: exp10_harvest
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 explore: true
 question: >-
   Exploratory: is calls left r = 0..8 decodable at the end of "How many tool calls do you have left?" under the
-  stated-once cue, layer by layer, on about 50 rows per level? Its twin e2_harvest_budget_qwen36 reads the same
+  stated-once cue, layer by layer, on about 50 rows per level? Its twin preview_harvest_budget_qwen38 reads the same
   transcripts at the decision token.
 why_it_matters: >-
   Decodable at the decision token means a maintained state; decodable only at the question means it is computed when

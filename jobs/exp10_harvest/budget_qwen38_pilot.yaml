@@ -1,11 +1,11 @@
-id: harvest_budget_qwen36_pilot
+id: harvest_budget_qwen38_pilot
 exp: exp10_harvest
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 question: >-
   Under the budget cue and readout Gate B recommends (params.readout_from; the spec's own rows, stated-once cue and
   P(call) at the decision point, if Gate B recommends none: a "represented but ignored" study), what do
-  Qwen3.6-27B's residual activations at the decision point (right after a tool result, no question asked) look like
+  Qwen3.8-27B's residual activations at the decision point (right after a tool result, no question asked) look like
   for calls left r = N - k = 0..8, at every layer, and how does the unsteered readout depend on r?
 why_it_matters: >-
   Every later budget step (geometry by layer, the layer rule, the six arms) reads these activations. If r is not in
@@ -82,6 +82,8 @@ pilot_history: []
 deviations:
   - date: 2026-12-12
     note: "Gate B amended by Zach (scan-or-submit design, live cue primary): by_readout gains the design rows p_scan, p_verify, p_verify_compete, each with both twin families (retry k-family); the competing check gains a retry k-family"
+  - date: 2026-12-12
+    note: "before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision): this pair's Qwen spec is renamed from jobs/exp10_harvest/budget_qwen36_pilot.yaml, and every name of the primary's runs here reads qwen38 / Qwen3.8-27B; nothing else changes"
 gpu_gb: 75  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
   task: budget
@@ -102,7 +104,7 @@ params:
     kcut_every: 2  # every second rep of each cell (the odd ones) is a k-cut base: half the bases
   where: {meta.regime: budget, meta.cue: stated, meta.readout: decision, meta.grid: main}
   read: decision
-  readout_from: results/exp03_budget_gate/*_budget_gate_qwen36  # Gate B: recommended_primary picks by_readout's rows
+  readout_from: results/exp03_budget_gate/*_budget_gate_qwen38  # Gate B: recommended_primary picks by_readout's rows
   by_readout:  # pre-registered rows per Gate B readout (meta.cue and task_params.cues follow Gate B's cue)
     p_call:
       read: decision

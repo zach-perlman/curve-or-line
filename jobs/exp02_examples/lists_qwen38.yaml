@@ -1,11 +1,11 @@
 # exp02 raw examples, list-end task, primary model.
-id: examples_lists_qwen36
+id: examples_lists_qwen38
 exp: exp02_examples
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 question: >-
   What do forced-cut list prompts, their greedy continuations and the P(end) / items-left readouts look like on
-  Qwen3.6-27B, before any gate number exists?
+  Qwen3.8-27B, before any gate number exists?
 why_it_matters: >-
   The list-end readout assumes the next token after a cut chooses between the separator and the end of the turn.
   Raw examples show whether the prefill renders as the assistant's own text, whether continuations follow the asked

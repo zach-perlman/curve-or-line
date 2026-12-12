@@ -1,13 +1,13 @@
 # Phase 1 (docs/PIPELINE.md, "Phases"); phase 2 instead if Gate B makes Gemma-4-31B-it the budget lead.
-# The pre-registered budget confirm on Qwen3.6-27B, then its analysis: session 3 when Qwen leads; session 7 when it is
+# The pre-registered budget confirm on Qwen3.8-27B, then its analysis: session 3 when Qwen leads; session 7 when it is
 # the replica (merged with replication_confirm.yaml). Needs both rotations' confirm specs (A: held out 2, 5; B: held
 # out 3, 6) written from their TEMPLATEs with their own pick's layer, committed (Gate C). Gate A and the Gemma-2-9B line-position run (known_curves.yaml: exp13's positive control)
 # are descriptive and optional for the preflight. With Gate B "none" both are not_needed (when: gate_b).
-#   make lanes PLAN=configs/plans/budget_confirm_qwen36.yaml
+#   make lanes PLAN=configs/plans/budget_confirm_qwen38.yaml
 session: session1
 headroom_gb: 6
 jobs:
-  - {job: jobs/exp12_steer/budget_qwen36_confirm.yaml, when: gate_b}   # big lane, 100 GB
-  - {job: jobs/exp12_steer/budget_rotb_qwen36_confirm.yaml, when: gate_b}   # big lane, 100 GB: rotation B (held out 3, 6)
-  - {job: jobs/exp13_analyze/budget_qwen36_confirm.yaml, when: gate_b}   # cpu lane: the confirm and line position (descriptive)
-  - {job: jobs/exp13_analyze/budget_rotb_qwen36_confirm.yaml, when: gate_b}   # cpu lane: rotation B's analysis
+  - {job: jobs/exp12_steer/budget_qwen38_confirm.yaml, when: gate_b}   # big lane, 100 GB
+  - {job: jobs/exp12_steer/budget_rotb_qwen38_confirm.yaml, when: gate_b}   # big lane, 100 GB: rotation B (held out 3, 6)
+  - {job: jobs/exp13_analyze/budget_qwen38_confirm.yaml, when: gate_b}   # cpu lane: the confirm and line position (descriptive)
+  - {job: jobs/exp13_analyze/budget_rotb_qwen38_confirm.yaml, when: gate_b}   # cpu lane: rotation B's analysis

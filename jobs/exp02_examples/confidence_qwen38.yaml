@@ -1,11 +1,11 @@
 # exp02 raw examples, confidence task, primary model: a raw-example page per dataset.
-id: examples_confidence_qwen36
+id: examples_confidence_qwen38
 exp: exp02_examples
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 question: >-
   What do the confidence prompts (TriviaQA / PopQA / NQ-Swap under the context ladder, abstain format), their greedy
-  answers and the P(abstain) readout look like on Qwen3.6-27B, before the confidence measurement and gate run?
+  answers and the P(abstain) readout look like on Qwen3.8-27B, before the confidence measurement and gate run?
 why_it_matters: >-
   Agreement, abstention and correctness are parsed from short answers (confidence.answer_class). Raw examples show
   whether answers are short, whether "I don't know" is phrased the way the parser expects, whether the passages render,

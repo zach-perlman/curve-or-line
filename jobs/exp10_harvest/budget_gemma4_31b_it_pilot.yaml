@@ -1,4 +1,4 @@
-# Gemma-4-31B-it replication of the budget harvest (Gate D): the Qwen3.6-27B pilot spec on Gemma, same items and rule.
+# Gemma-4-31B-it replication of the budget harvest (Gate D): the Qwen3.8-27B pilot spec on Gemma, same items and rule.
 id: harvest_budget_gemma4_31b_it_pilot
 exp: exp10_harvest
 model: gemma-4-31b-it
@@ -83,6 +83,8 @@ pilot_history: []
 deviations:
   - date: 2026-12-12
     note: "Gate B amended by Zach (scan-or-submit design, live cue primary): by_readout gains the design rows p_scan, p_verify, p_verify_compete, each with both twin families (retry k-family); the competing check gains a retry k-family"
+  - date: 2026-12-12
+    note: "before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision): this pair's Qwen spec is renamed from jobs/exp10_harvest/budget_qwen36_pilot.yaml, and every name of the primary's runs here reads qwen38 / Qwen3.8-27B; nothing else changes"
 gpu_gb: 85  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
   task: budget

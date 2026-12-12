@@ -1,10 +1,10 @@
-id: steer_budget_rotb_qwen36_pick
+id: steer_budget_rotb_qwen38_pick
 exp: exp12_steer
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 gpu_gb: 100  # cached steering batches fill the declared room; leaves <=30 GB + headroom for the small lane
 question: >-
-  Which layer does the pre-registered rule pick for steering calls left r = N - k under rotation B (training levels 1, 2, 4, 5, 7; held out 3 and 6; 8 extrapolation; r = 0 descriptive only; under the cue and readout Gate B recommends) in Qwen3.6-27B, using dev items and training levels only, and what margins, in-between status, curve dimension, confirm size and snap neighbours does it freeze?
+  Which layer does the pre-registered rule pick for steering calls left r = N - k under rotation B (training levels 1, 2, 4, 5, 7; held out 3 and 6; 8 extrapolation; r = 0 descriptive only; under the cue and readout Gate B recommends) in Qwen3.8-27B, using dev items and training levels only, and what margins, in-between status, curve dimension, confirm size and snap neighbours does it freeze?
 why_it_matters: >-
   The layer, margins, in-between test and curve dimension are frozen here, before any confirm row is steered, so the held-out comparison of line and curve is untuned.
 hypotheses:
@@ -56,12 +56,14 @@ pilot_history: []
 deviations:
   - date: 2026-12-12
     note: "Zach dropped the prompting-arm phrasing that states a policy (before you must give your final answer) and fixed the singular at t = 1: three phrasings remain (budget.ARM_NOTES)"
+  - date: 2026-12-12
+    note: "before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision): this pair's Qwen spec is renamed from jobs/exp12_steer/budget_rotb_qwen36_pick.yaml, and every name of the primary's runs here reads qwen38 / Qwen3.8-27B; nothing else changes"
 params:
   stage: pick
-  harvest: results/exp10_harvest/*_harvest_budget_qwen36_pilot
-  geometry: results/exp11_geometry/*_geometry_budget_rotb_qwen36_pilot  # rotation B's candidates (checked)
+  harvest: results/exp10_harvest/*_harvest_budget_qwen38_pilot
+  geometry: results/exp11_geometry/*_geometry_budget_rotb_qwen38_pilot  # rotation B's candidates (checked)
   split: {heldout: [3, 6]}  # rotation B: held out 3, 6; training 1, 2, 4, 5, 7 (pipeline.rotate of the harvest)
-  readout_from: results/exp03_budget_gate/*_budget_gate_qwen36  # Gate B's recommended primary sets the readout; refuses 'none'
+  readout_from: results/exp03_budget_gate/*_budget_gate_qwen38  # Gate B's recommended primary sets the readout; refuses 'none'
   target: behaviour
   behaviour_by: framing  # p_forced: each framing's own target behaviour; other readouts: one pooled table
   kl_axis: task

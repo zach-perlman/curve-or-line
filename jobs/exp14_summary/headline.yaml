@@ -1,10 +1,10 @@
 id: summary_headline
 exp: exp14_summary
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: true
 gpu_gb: 0
 question: >-
-  Across every rung (budget, lists, confidence, refusal), both models (Qwen3.6-27B primary, Gemma-4-31B-it
+  Across every rung (budget, lists, confidence, refusal), both models (Qwen3.8-27B primary, Gemma-4-31B-it
   replication; for budgets the model Gate B chose is the reference) and, for budgets, both held-out rotations (A:
   held out 2, 5; B: held out 3, 6 of the same harvest), which primary comparisons (affine vs curve, pooled over the held-out levels at each rung's primary
   budget, the prompting arm's anchor) survive Holm, and does each rung's headline replicate on Gemma (Gate D)?
@@ -27,8 +27,8 @@ decision_rule: >-
   line hits the target). A run whose steer run required the sampled check but has no usable one (exp13 summary
   sampled.missing) is excluded: outside Holm, its rung "inconclusive" in Gate D. A model whose Gate B recommended
   "none" has no budget run: its budget rung reads "not steerable (Gate B: no readout)", outside Holm, and Gate D for
-  budgets is "inconclusive". Gate D per rung, reference = Qwen3.6-27B except for budgets, where it is the
-  model Gate B chose (the earlier branch of exp03's pre-registered order; a tie keeps Qwen3.6-27B): "replicated" iff
+  budgets is "inconclusive". Gate D per rung, reference = Qwen3.8-27B except for budgets, where it is the
+  model Gate B chose (the earlier branch of exp03's pre-registered order; a tie keeps Qwen3.8-27B): "replicated" iff
   reference and replica are conclusive on the same side after Holm; "not replicated" iff they are conclusive on
   opposite sides or their estimates have opposite signs with both 95% CIs excluding 0; else "inconclusive". The
   write-up claims a rung's headline for both models only if "replicated". Gate D is read per rotation (gate_D
@@ -55,19 +55,19 @@ pilot_history: []
 deviations: []
 params:
   runs:
-    budget/qwen3.6-27b: results/exp13_analyze/*_analyze_budget_qwen36_confirm
-    lists/qwen3.6-27b: results/exp13_analyze/*_analyze_lists_qwen36_confirm
-    confidence/qwen3.6-27b: results/exp13_analyze/*_analyze_confidence_qwen36_confirm
-    refusal/qwen3.6-27b: results/exp13_analyze/*_analyze_refusal_qwen36_confirm
+    budget/qwen3.8-27b: results/exp13_analyze/*_analyze_budget_qwen38_confirm
+    lists/qwen3.8-27b: results/exp13_analyze/*_analyze_lists_qwen38_confirm
+    confidence/qwen3.8-27b: results/exp13_analyze/*_analyze_confidence_qwen38_confirm
+    refusal/qwen3.8-27b: results/exp13_analyze/*_analyze_refusal_qwen38_confirm
     budget/gemma-4-31b-it: results/exp13_analyze/*_analyze_budget_gemma4_31b_it_confirm
-    budget/qwen3.6-27b/B: results/exp13_analyze/*_analyze_budget_rotb_qwen36_confirm  # rotation B: held out 3, 6
+    budget/qwen3.8-27b/B: results/exp13_analyze/*_analyze_budget_rotb_qwen38_confirm  # rotation B: held out 3, 6
     budget/gemma-4-31b-it/B: results/exp13_analyze/*_analyze_budget_rotb_gemma4_31b_it_confirm
     lists/gemma-4-31b-it: results/exp13_analyze/*_analyze_lists_gemma4_31b_it_confirm
     confidence/gemma-4-31b-it: results/exp13_analyze/*_analyze_confidence_gemma4_31b_it_confirm
     refusal/gemma-4-31b-it: results/exp13_analyze/*_analyze_refusal_gemma4_31b_it_confirm
   replication:
-    reference: qwen3.6-27b
+    reference: qwen3.8-27b
     replica: gemma-4-31b-it
     gate_b:  # budgets: the reference is the model whose Gate B branch comes earliest (pipeline.gate_b_branch)
-      qwen3.6-27b: results/exp03_budget_gate/*_budget_gate_qwen36
+      qwen3.8-27b: results/exp03_budget_gate/*_budget_gate_qwen38
       gemma-4-31b-it: results/exp03_budget_gate/*_budget_gate_gemma4_31b_it

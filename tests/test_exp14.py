@@ -84,16 +84,16 @@ def test_holm_reads_the_larger_p_value_over_the_damage_axes(tmp_path):
 def test_a_model_without_a_gate_b_run_is_read_as_usual(tmp_path):
     """no_readout read a model missing from Gate B's records as "none", then main() raised KeyError on recs[model]
     (bug-hunt probe 3); with no replication block every budget run read as "none". A missing Gate B run is not "none"."""
-    recs = {"qwen3.6-27b": {"cue": "stated", "readout": "p_call"}, "x": {"cue": "none", "readout": "none"}}
-    assert E14.no_readout("budget/gemma-4-31b-it", recs) is False and E14.no_readout("budget/qwen3.6-27b", {}) is False
+    recs = {"qwen3.8-27b": {"cue": "stated", "readout": "p_call"}, "x": {"cue": "none", "readout": "none"}}
+    assert E14.no_readout("budget/gemma-4-31b-it", recs) is False and E14.no_readout("budget/qwen3.8-27b", {}) is False
     assert E14.no_readout("budget/x", recs) is True and E14.no_readout("lists/x", recs) is False
     runs = {f"budget/{m}": _write(tmp_path / m, _summary(_cmp("curve better", 0.9, 0.001, est=0.3)))
-            for m in ("qwen3.6-27b", "gemma-4-31b-it")}  # fmt: skip
+            for m in ("qwen3.8-27b", "gemma-4-31b-it")}  # fmt: skip
     gq = tmp_path / "gq"
     io.write_json(gq / "summary.json", {"recommended_primary": {"cue": "stated", "readout": "p_call"}})
     io.write_json(gq / "done.json", {"status": "ok"})
-    rep = {"reference": "qwen3.6-27b", "replica": "gemma-4-31b-it",
-           "gate_b": {"qwen3.6-27b": str(gq), "gemma-4-31b-it": str(tmp_path / "never_ran")}}  # fmt: skip
+    rep = {"reference": "qwen3.8-27b", "replica": "gemma-4-31b-it",
+           "gate_b": {"qwen3.8-27b": str(gq), "gemma-4-31b-it": str(tmp_path / "never_ran")}}  # fmt: skip
     s = _main(tmp_path / "a", runs, rep)["summary"]
     assert {r["verdict"] for r in s["runs"].values()} == {"curve better"} and set(s["holm"]) == set(runs)
     assert s["gate_D"]["budget"]["result"] == "replicated"
@@ -112,11 +112,11 @@ def test_gate_d_reports_whether_the_dial_replicates(tmp_path):
          "budget": {"2": hit, "5": hit}}  # fmt: skip
     runs = {}
     for rung in q:
-        for model, dials in (("qwen3.6-27b", q), ("gemma-4-31b-it", g)):
+        for model, dials in (("qwen3.8-27b", q), ("gemma-4-31b-it", g)):
             extra = {"sampled": {"applied": True}} if rung == "budget" and model == "gemma-4-31b-it" else {}
             s = _summary(_cmp("line enough", 0.001), _cmp("line enough", 0.002), dials[rung], **extra)
             runs[f"{rung}/{model}"] = _write(tmp_path / f"{rung}_{model}", s)
-    out = _main(tmp_path, runs, {"reference": "qwen3.6-27b", "replica": "gemma-4-31b-it"})
+    out = _main(tmp_path, runs, {"reference": "qwen3.8-27b", "replica": "gemma-4-31b-it"})
     d = out["summary"]["gate_D"]
     assert {r: v["result"] for r, v in d.items()} == dict.fromkeys(q, "replicated")  # the line-vs-curve rule
     dial = {r: v["dial"]["result"] for r, v in d.items()}
@@ -139,41 +139,41 @@ def test_rotations_enter_holm_and_gate_d_apart_and_the_pooled_dial_needs_every_l
     "misses"; a missing or proxy-read rotation leaves it "undetermined"."""
     hit, miss = analysis.HITS, analysis.MISSES
     a, b = _rot([2.0, 5.0], None), _rot([3.0, 6.0], [3.0, 6.0])
-    dials = {("qwen3.6-27b", "A"): {"2": hit, "5": hit}, ("qwen3.6-27b", "B"): {"3": hit, "6": hit},
+    dials = {("qwen3.8-27b", "A"): {"2": hit, "5": hit}, ("qwen3.8-27b", "B"): {"3": hit, "6": hit},
              ("gemma-4-31b-it", "A"): {"2": hit, "5": hit}, ("gemma-4-31b-it", "B"): {"3": hit, "6": miss}}  # fmt: skip
     runs = {}
     for (model, rot), dial in dials.items():
         s = _summary(_cmp("line enough", 0.01), _cmp("line enough", 0.012), dial, **(a if rot == "A" else b))
         key = f"budget/{model}" + ("" if rot == "A" else "/B")
         runs[key] = _write(tmp_path / f"{model}_{rot}", s)
-    runs["lists/qwen3.6-27b"] = _write(tmp_path / "lq", _summary(_cmp("line enough", 0.012), dial={"1": hit}))
-    out = _main(tmp_path / "s1", runs, {"reference": "qwen3.6-27b", "replica": "gemma-4-31b-it"})
+    runs["lists/qwen3.8-27b"] = _write(tmp_path / "lq", _summary(_cmp("line enough", 0.012), dial={"1": hit}))
+    out = _main(tmp_path / "s1", runs, {"reference": "qwen3.8-27b", "replica": "gemma-4-31b-it"})
     s = out["summary"]
     assert set(s["holm"]) == set(runs)  # five runs in one family
-    assert s["holm"]["budget/qwen3.6-27b/B"]["p_equiv_holm"] == 0.06  # 0.012 x 5: rotation B counts in the family
-    assert s["runs"]["budget/qwen3.6-27b/B"]["heldout_levels"] == [3.0, 6.0]
-    assert s["runs"]["budget/qwen3.6-27b"]["rotation_override"] is None
+    assert s["holm"]["budget/qwen3.8-27b/B"]["p_equiv_holm"] == 0.06  # 0.012 x 5: rotation B counts in the family
+    assert s["runs"]["budget/qwen3.8-27b/B"]["heldout_levels"] == [3.0, 6.0]
+    assert s["runs"]["budget/qwen3.8-27b"]["rotation_override"] is None
     assert set(s["gate_D"]) == {"budget", "budget/B"} and s["gate_D"]["budget/B"]["rotation"] == "B"
     assert s["gate_D"]["budget/B"]["dial"]["per_level"]["6"]["result"] == "not replicated"
     pooled = s["pooled_dial"]
     assert set(pooled) == {"budget"} and pooled["budget"]["rotations"] == ["A", "B"]
     m = pooled["budget"]["models"]
-    assert m["qwen3.6-27b"]["reading"] == "hits" and m["gemma-4-31b-it"]["reading"] == "misses"
-    assert m["qwen3.6-27b"]["per_level"] == {"2": {"rotation": "A", "answer": "hit"}, "3": {"rotation": "B",
+    assert m["qwen3.8-27b"]["reading"] == "hits" and m["gemma-4-31b-it"]["reading"] == "misses"
+    assert m["qwen3.8-27b"]["per_level"] == {"2": {"rotation": "A", "answer": "hit"}, "3": {"rotation": "B",
         "answer": "hit"}, "5": {"rotation": "A", "answer": "hit"}, "6": {"rotation": "B", "answer": "hit"}}  # fmt: skip
     assert pooled["budget"]["replication"]["result"] == "dial not replicated"
     assert pooled["budget"]["rule"] == E14.POOLED_RULE and "Pooled dial over rotations" in out["note"]
     assert "- budget/B: " in out["note"]
     # a rotation missing, or read on an uncalibrated proxy: never "hits"
-    del runs["budget/qwen3.6-27b/B"]
+    del runs["budget/qwen3.8-27b/B"]
     m2 = _main(tmp_path / "s2", runs, None)["summary"]["pooled_dial"]["budget"]["models"]
-    assert m2["qwen3.6-27b"]["reading"] == "undetermined" and "rotation B: no run" in m2["qwen3.6-27b"]["why"][0]
+    assert m2["qwen3.8-27b"]["reading"] == "undetermined" and "rotation B: no run" in m2["qwen3.8-27b"]["why"][0]
     assert m2["gemma-4-31b-it"]["reading"] == "misses"
     rows = {
         "budget/x": {"verdict": "line enough", "dial_a": {"2": "hit"}, "dial_proxy": False},
         "budget/x/B": {"verdict": "line enough", "dial_a": {"3": "hit"}, "dial_proxy": True},
     }
     assert E14.pooled_reading(rows, "budget", "x", ["A", "B"])["reading"] == "undetermined"
-    assert E14.key_parts("budget/qwen3.6-27b/B") == ("budget", "qwen3.6-27b", "B")
-    assert E14.key_parts("lists/qwen3.6-27b") == ("lists", "qwen3.6-27b", "A")
+    assert E14.key_parts("budget/qwen3.8-27b/B") == ("budget", "qwen3.8-27b", "B")
+    assert E14.key_parts("lists/qwen3.8-27b") == ("lists", "qwen3.8-27b", "A")
     assert E14.no_readout("budget/x/B", {"x": {"cue": "none", "readout": "none"}}) is True

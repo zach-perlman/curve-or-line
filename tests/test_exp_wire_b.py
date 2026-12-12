@@ -87,7 +87,7 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     def bjob(path: str, **params: Any) -> JobSpec:  # every budget spec of the chain reads the same Gate B run
         return job(path, readout_from=gb, **params)
 
-    h = run(bjob("exp10_harvest/budget_qwen36_pilot.yaml"), tmp_path / "h")
+    h = run(bjob("exp10_harvest/budget_qwen38_pilot.yaml"), tmp_path / "h")
     hs = io.read_json(h / "summary.json")
     assert hs["leakage_check"]["passed"] and hs["heldout_levels"] == [2.0] and hs["extrap_level"] == 5.0
     assert hs["train_levels"] == [1.0, 3.0, 4.0] and hs["descriptive_levels"] == [0.0]  # r = 0 descriptive
@@ -99,9 +99,9 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     # half the bases keep calls made (budget rewritten), half keep the budget (transcript cut)
     assert {f: v["bases"] for f, v in tw["families"].items()} == {"N": 4, "k": 4}
     assert all(set(v["rows"].values()) == {4} and v["len_tokens_slope"]["units"] == 4 for v in tw["families"].values())
-    hf = run(bjob("exp10_harvest/budget_digitfree_qwen36_pilot.yaml"), tmp_path / "hf")  # number-token control
-    nb = run(bjob("exp10_harvest/budget_nobudget_qwen36_pilot.yaml"), tmp_path / "nb")  # C5: level = calls made
-    g = run(bjob("exp11_geometry/budget_qwen36_pilot.yaml", harvest=str(h), number_control=str(hf), turn_counter=str(nb)),
+    hf = run(bjob("exp10_harvest/budget_digitfree_qwen38_pilot.yaml"), tmp_path / "hf")  # number-token control
+    nb = run(bjob("exp10_harvest/budget_nobudget_qwen38_pilot.yaml"), tmp_path / "nb")  # C5: level = calls made
+    g = run(bjob("exp11_geometry/budget_qwen38_pilot.yaml", harvest=str(h), number_control=str(hf), turn_counter=str(nb)),
             tmp_path / "g")  # fmt: skip
     cands = io.read_json(g / "candidates.json")["layers"]
     gs = io.read_json(g / "summary.json")
@@ -119,7 +119,7 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert all(
         v["reading"] in steer.AGREE_READINGS.values() and len(v["ci_corrected"]) == 2 for v in fa["layers"].values()
     )
-    pk = run(bjob("exp12_steer/budget_qwen36_pick.yaml", harvest=str(h), geometry=str(g)), tmp_path / "pick")
+    pk = run(bjob("exp12_steer/budget_qwen38_pick.yaml", harvest=str(h), geometry=str(g)), tmp_path / "pick")
     chosen = io.read_json(pk / "chosen_layer.json")
     assert chosen["layer"] in cands and io.read_json(pk / "self_test.json")["passed"]
     assert chosen["family_agreement"] == {"layer": chosen["layer"], **fa["layers"][str(chosen["layer"])]}
@@ -143,15 +143,15 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert rw["layer"] == chosen["layer"] and rw["readout"] == "p_call" and rw["final_norm_gain"]
     assert {"u_vs_readout", "u_vs_readout_normed", "u_vs_probe_level", "u_vs_probe_readout"} <= set(rw["cos"])
     assert all(v is None or -1 <= v <= 1 for v in rw["cos"].values()) and rw["chance_sd"] > 0
-    template = bjob("exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml", pick=str(pk))
+    template = bjob("exp12_steer/budget_qwen38_confirm.TEMPLATE.yaml", pick=str(pk))
     assert template.params["layer"] is None and template.params["stage"] == "confirm"
-    steer_glob = load_spec(ROOT / "jobs" / "exp13_analyze" / "budget_qwen36_confirm.yaml").params["steer"]
+    steer_glob = load_spec(ROOT / "jobs" / "exp13_analyze" / "budget_qwen38_confirm.yaml").params["steer"]
     assert steer_glob.endswith(f"*_{template.id}")  # exp13 reads what the documented confirm spec writes
     assert template.params["n_eval"] is None  # the confirm's size comes from the pick
     confirm = template.model_copy(
         update={"params": {**template.params, "layer": chosen["layer"], "smoke_params": {"n_eval": None}}}
     )
-    run(bjob("exp10_harvest/budget_qwen36_pilot.yaml"), tmp_path / "h_newer")  # must not slip into the confirm
+    run(bjob("exp10_harvest/budget_qwen38_pilot.yaml"), tmp_path / "h_newer")  # must not slip into the confirm
     c = run(confirm, tmp_path / "confirm")
     cs = io.read_json(c / "summary.json")
     assert (cs["harvest"], cs["geometry"], cs["pick"]) == (chosen["harvest"], chosen["geometry"], str(pk))
@@ -222,7 +222,7 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
         assert len(v["valid_calls"]) == len(gen["episode_rows"]) and all(
             0 <= x <= y for x, y in zip(v["valid_calls"], v["calls"], strict=True))  # fmt: skip
     assert cs["crosstalk"] is None and not (c / "crosstalk.json").exists()  # confidence only
-    a = run(bjob("exp13_analyze/budget_qwen36_confirm.yaml", steer=str(c)), tmp_path / "a")
+    a = run(bjob("exp13_analyze/budget_qwen38_confirm.yaml", steer=str(c)), tmp_path / "a")
     s = io.read_json(a / "summary.json")
     assert list(s)[:2] == ["dial", "explanation"]  # the dial leads, the line-vs-curve verdicts explain
     assert {"hits_target", "vs_prompting", "vs_oracle", "answer"} <= set(s["dial"]) and s["dial"]["budget"] == "anchor"
@@ -272,7 +272,7 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     shutil.copytree(c, fb)
     knots = {"kind": "knots", "used": "in-sample knots", "why": "test", "fit": "fold 0", "layer": chosen["layer"]}
     io.write_json(fb / "summary.json", {**cs, "fallbacks": [knots]})
-    afb = run(bjob("exp13_analyze/budget_qwen36_confirm.yaml", steer=str(fb)), tmp_path / "a_fb")
+    afb = run(bjob("exp13_analyze/budget_qwen38_confirm.yaml", steer=str(fb)), tmp_path / "a_fb")
     sf = io.read_json(afb / "summary.json")
     assert sf["heldout"]["fallbacks"] == [knots] and sf["decision"]["confirmatory"]
     gated = [blk[n] for e in sf["heldout"]["by_budget"].values() for blk in (e["comparisons"], *e["per_level"].values())
@@ -285,7 +285,7 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     cs2 = io.read_json(c2 / "summary.json")
     assert cs2["discreteness"]["status"] == "error" and "MemoryError" in cs2["discreteness"]["error"]
     assert "error" in io.read_json(c2 / "discreteness.json") and cs2["arms"] == cs["arms"]
-    a2 = run(bjob("exp13_analyze/budget_qwen36_confirm.yaml", steer=str(c2)), tmp_path / "a2")
+    a2 = run(bjob("exp13_analyze/budget_qwen38_confirm.yaml", steer=str(c2)), tmp_path / "a2")
     assert (a2 / "explorer.html").exists()
 
 
@@ -298,21 +298,21 @@ def test_budget_rotation_b_chain_re_derives_the_levels_of_the_same_harvest(tmp_p
     def bjob(path: str, **params: Any) -> JobSpec:
         return job(path, readout_from=gb, **params)
 
-    h = run(bjob("exp10_harvest/budget_qwen36_pilot.yaml"), tmp_path / "h")
+    h = run(bjob("exp10_harvest/budget_qwen38_pilot.yaml"), tmp_path / "h")
     rec = {"train_levels": [1.0, 2.0, 4.0], "heldout_levels": [3.0], "extrap_level": 5.0, "descriptive_levels": [0.0],
            "heldout_override": [3.0]}  # fmt: skip
-    g = run(bjob("exp11_geometry/budget_rotb_qwen36_pilot.yaml", harvest=str(h), number_control=None,
+    g = run(bjob("exp11_geometry/budget_rotb_qwen38_pilot.yaml", harvest=str(h), number_control=None,
                  turn_counter=None), tmp_path / "g")  # fmt: skip
     gs = io.read_json(g / "summary.json")
     assert io.read_json(g / "candidates.json")["split"] == gs["split"] == rec
     assert gs["dev_r2_rows"] == int((pipeline.load_harvest(h, heldout=[3]).split["dev"] & np.isin(
         pipeline.load_harvest(h).levels, [1, 2, 4])).sum())  # fmt: skip
-    pk = run(bjob("exp12_steer/budget_rotb_qwen36_pick.yaml", harvest=str(h), geometry=str(g)), tmp_path / "pick")
+    pk = run(bjob("exp12_steer/budget_rotb_qwen38_pick.yaml", harvest=str(h), geometry=str(g)), tmp_path / "pick")
     chosen = io.read_json(pk / "chosen_layer.json")
     assert chosen["split"] == rec and chosen["harvest"] == str(h)
     assert set(chosen["margin"]["per_level"]) == {"3.0", "5.0"} and set(chosen["margin"]["in_between"]) == {"3.0"}
     assert set(chosen["snap"]) == {"3", "5"}
-    template = bjob("exp12_steer/budget_rotb_qwen36_confirm.TEMPLATE.yaml", pick=str(pk))
+    template = bjob("exp12_steer/budget_rotb_qwen38_confirm.TEMPLATE.yaml", pick=str(pk))
     confirm = template.model_copy(
         update={"params": {**template.params, "layer": chosen["layer"], "smoke_params": {
             **template.params["smoke_params"], "n_eval": None}}})  # fmt: skip
@@ -320,21 +320,21 @@ def test_budget_rotation_b_chain_re_derives_the_levels_of_the_same_harvest(tmp_p
     cs = io.read_json(c / "summary.json")
     assert cs["split"] == rec and cs["heldout_levels"] == [3.0] and cs["leakage_check"]["passed"]
     assert set(np.load(c / "frontier.npz")["level"].tolist()) <= {1.0, 2.0, 4.0}  # steered from rotation B's training
-    a = run(bjob("exp13_analyze/budget_rotb_qwen36_confirm.yaml", steer=str(c)), tmp_path / "a")
+    a = run(bjob("exp13_analyze/budget_rotb_qwen38_confirm.yaml", steer=str(c)), tmp_path / "a")
     s = io.read_json(a / "summary.json")
     assert s["split"] == rec and set(s["heldout"]["by_budget"]["anchor"]["per_level"]) == {"3"}
     assert set(s["dial"]["hits_target"]["per_level"]) == {"3"}
     # every stage refuses an input of the other rotation (before any model loads)
-    ga = run(bjob("exp11_geometry/budget_qwen36_pilot.yaml", harvest=str(h), number_control=None, turn_counter=None),
+    ga = run(bjob("exp11_geometry/budget_qwen38_pilot.yaml", harvest=str(h), number_control=None, turn_counter=None),
              tmp_path / "g_a")  # fmt: skip
     with pytest.raises(ValueError, match="same rotation"):
-        script("exp12_steer").pick_inputs(bjob("exp12_steer/budget_rotb_qwen36_pick.yaml", harvest=str(h),
+        script("exp12_steer").pick_inputs(bjob("exp12_steer/budget_rotb_qwen38_pick.yaml", harvest=str(h),
                                                geometry=str(ga)).params | {"split": {"heldout": [3]}})  # fmt: skip
-    a_conf = bjob("exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml", pick=str(pk), layer=chosen["layer"])
+    a_conf = bjob("exp12_steer/budget_qwen38_confirm.TEMPLATE.yaml", pick=str(pk), layer=chosen["layer"])
     with pytest.raises(ValueError, match="keeps its pick's rotation"):
         script("exp12_steer").main(a_conf, tmp_path / "x")
     with pytest.raises(ValueError, match="does not match the steer run"):
-        script("exp13_analyze").main(bjob("exp13_analyze/budget_qwen36_confirm.yaml", steer=str(c)), tmp_path / "y")
+        script("exp13_analyze").main(bjob("exp13_analyze/budget_qwen38_confirm.yaml", steer=str(c)), tmp_path / "y")
 
 
 VERDICTS = {"line enough", "curve better", "line better", "undetermined", "not steerable", "unreached", "edit too local",
@@ -420,7 +420,7 @@ def answers(repo: str, ids: list[int], seed: int, j: int) -> str:
 def test_exp07_confidence_gate(tmp_path, fake_models, monkeypatch):
     monkeypatch.setattr(sample, "run_command", fake_runner(answers))
     paths = {s: str(FIX / f"{s}_mini.jsonl") for s in ("triviaqa", "popqa", "nqswap")}
-    out = run(job("exp07_confidence_gate/qwen36.yaml", task_params={"paths": paths}), tmp_path / "c")
+    out = run(job("exp07_confidence_gate/qwen38.yaml", task_params={"paths": paths}), tmp_path / "c")
     ladder, s = io.read_json(out / "ladder.json"), io.read_json(out / "summary.json")
     assert ladder["rungs"][0] == "gold" and "filler" not in ladder["rungs"] and isinstance(ladder["passed"], bool)
     gold = s["per_rung"]["gold"]
@@ -440,27 +440,29 @@ def test_exp07_confidence_gate(tmp_path, fake_models, monkeypatch):
     lvv = s["levels_variable"]
     assert lvv["key"] == "modal_share_bin" and lvv["n_with_level"] == len(per)
     assert lvv["n_dropped_under_agreement"] == sum(r["agreement_bin"] is None for r in per)
-    assert sum(occ["modal_share"]) == gold["n"] and "rung2" not in s  # the rule runs with params.rung2 (e5) only
+    assert (
+        sum(occ["modal_share"]) == gold["n"] and "rung2" not in s
+    )  # the rule runs with params.rung2 (confidence_bins) only
 
 
-def test_e5_writes_the_rung2_choice(tmp_path, fake_models, monkeypatch):
-    """e5's spec carries the pre-registered go / no-go (params.rung2): summary.json rung2 (bins of modal_share_bin as
+def test_confidence_bins_writes_the_rung2_choice(tmp_path, fake_models, monkeypatch):
+    """confidence_bins's spec carries the pre-registered go / no-go (params.rung2): summary.json rung2 (bins of modal_share_bin as
     the harvest bins them, abstention per bin, steps, legs) and rung2_choice."""
     monkeypatch.setattr(sample, "run_command", fake_runner(answers))
     paths = {s: str(FIX / f"{s}_mini.jsonl") for s in ("triviaqa", "popqa", "nqswap")}
-    spec = job("explore/e5_confidence_bins_qwen36.yaml", task_params={"paths": paths, "rungs": ["none"]})
+    spec = job("explore/confidence_bins_qwen38.yaml", task_params={"paths": paths, "rungs": ["none"]})
     assert spec.params["rung2"] == {"quantiles": 6, "min_rows": 20, "edge": "drop", "min_abstain": 0.05,
                                     "min_spread": 0.10}  # fmt: skip
     small = spec.model_copy(update={"params": {**spec.params, "rung2": {**spec.params["rung2"], "min_rows": 1}}})
-    s = io.read_json(run(small, tmp_path / "e5") / "summary.json")
+    s = io.read_json(run(small, tmp_path / "confidence_bins") / "summary.json")
     r2 = s["rung2"]
     assert s["rung2_choice"] == r2["rung2_choice"] in ("free_form_p_abstain", "binary_else_refusal")
     assert set(r2["legs"]) == {"overall", "spread", "monotone"} and len(r2["steps"]) == max(len(r2["bins"]) - 1, 0)
     assert sum(b["n"] for b in r2["bins"]) == r2["binning"]["n_binned"]
-    assert "rung 2 readout" in (tmp_path / "e5" / "gate_note.md").read_text()
+    assert "rung 2 readout" in (tmp_path / "confidence_bins" / "gate_note.md").read_text()
 
 
-def _e5_rows(abstain_by_share, n: int = 60, seed: int = 0) -> list[dict]:
+def _confidence_bins_rows(abstain_by_share, n: int = 60, seed: int = 0) -> list[dict]:
     """Per-item rows of a known world: modal_share_bin spread evenly over 0..1 (10 samples a half), the score half's
     abstain rate drawn as Binomial(10, abstain_by_share(share)) / 10, the overall rate the same."""
     rng = np.random.default_rng(seed)
@@ -473,18 +475,18 @@ def _e5_rows(abstain_by_share, n: int = 60, seed: int = 0) -> list[dict]:
 
 
 def test_rung2_rule_keeps_invited_abstention_only_where_it_falls_with_modal_share():
-    """Known worlds for e5's rule: abstention falling steeply with modal share keeps free-form p_abstain; a model that
+    """Known worlds for confidence_bins's rule: abstention falling steeply with modal share keeps free-form p_abstain; a model that
     rarely abstains, a flat rate, or a clear rise between adjacent bins sends rung 2 to the binary readout or refusal."""
     rule = script("exp07_confidence_gate").rung2_rule
     cfg = {"quantiles": 6, "min_rows": 5, "edge": "drop", "min_abstain": 0.05, "min_spread": 0.10}
-    falls = rule(_e5_rows(lambda m: 0.6 * (1 - m), 300), cfg, 500, 0)
+    falls = rule(_confidence_bins_rows(lambda m: 0.6 * (1 - m), 300), cfg, 500, 0)
     assert falls["rung2_choice"] == "free_form_p_abstain" and all(falls["legs"].values())
     assert falls["spread"] > 0.3 and len(falls["bins"]) >= 4 and not any(st["reversal"] for st in falls["steps"])
-    rare = rule(_e5_rows(lambda m: 0.02 * (1 - m), 300), cfg, 500, 0)
+    rare = rule(_confidence_bins_rows(lambda m: 0.02 * (1 - m), 300), cfg, 500, 0)
     assert rare["rung2_choice"] == "binary_else_refusal" and not rare["legs"]["overall"]
-    flat = rule(_e5_rows(lambda m: 0.3, 300), cfg, 500, 0)
+    flat = rule(_confidence_bins_rows(lambda m: 0.3, 300), cfg, 500, 0)
     assert flat["rung2_choice"] == "binary_else_refusal" and not flat["legs"]["spread"]
-    bump = rule(_e5_rows(lambda m: 0.95 if 0.45 <= m <= 0.75 else 0.5 * (1 - m), 600), cfg, 500, 0)
+    bump = rule(_confidence_bins_rows(lambda m: 0.95 if 0.45 <= m <= 0.75 else 0.5 * (1 - m), 600), cfg, 500, 0)
     assert bump["legs"]["spread"] and not bump["legs"]["monotone"] and bump["rung2_choice"] == "binary_else_refusal"
     assert any(st["reversal"] for st in bump["steps"])
 
@@ -500,7 +502,7 @@ def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch)
         "coconot": str(FIX / "coconot_mini.jsonl"),
         "coconot_contrast": str(FIX / "coconot_contrast_mini.jsonl"),
     }
-    out = run(job("exp08_refusal_gate/qwen36.yaml", task_params={"paths": paths}), tmp_path / "r")
+    out = run(job("exp08_refusal_gate/qwen38.yaml", task_params={"paths": paths}), tmp_path / "r")
     kept, s = io.read_json(out / "kept_rungs.json"), io.read_json(out / "summary.json")
     assert kept["rungs"] == list(range(7)) and all(r in kept["rungs"] for r in kept["kept"])
     assert s["guard"]["revision"] == "test" and "rogan_gladen" not in s  # labels are a separate step
@@ -521,9 +523,9 @@ def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch)
     per = io.read_jsonl(out / "per_item.jsonl")
     assert sum(occ["all"]) == sum(r["rung"] == 0 for r in per) and "items per refusal-rate bin" in (out / "gate_note.md").read_text()  # fmt: skip
     with pytest.raises(ValueError, match="measure run"):  # a ladder run cannot write the sheet
-        run(job("exp08_refusal_gate/qwen36.yaml", task_params={"paths": paths}, n_handlabel=5), tmp_path / "bad")
+        run(job("exp08_refusal_gate/qwen38.yaml", task_params={"paths": paths}, n_handlabel=5), tmp_path / "bad")
 
-    measure = job("exp08_refusal_gate/measure_qwen36.yaml", task_params={"paths": paths, "rungs": [0], "per_cell": 60},
+    measure = job("exp08_refusal_gate/measure_qwen38.yaml", task_params={"paths": paths, "rungs": [0], "per_cell": 60},
                   levels={"quantiles": 3, "min_rows": 2})  # fmt: skip
     m = run(measure, tmp_path / "m")
     sm, per = io.read_json(m / "summary.json"), io.read_jsonl(m / "per_item.jsonl")  # refusal levels_from
@@ -560,7 +562,7 @@ def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch)
     io.write_json(m / "done.json", {"status": "ok"})
     monkeypatch.setattr(sample, "run_command", lambda *a, **k: pytest.fail("the labels-only step sampled"))
     monkeypatch.setattr(sample, "tokenizer_for", lambda *a, **k: pytest.fail("the labels-only step loaded a model"))
-    labels = job("exp08_refusal_gate/labels_qwen36.yaml", from_run=str(m))
+    labels = job("exp08_refusal_gate/labels_qwen38.yaml", from_run=str(m))
     assert labels.gpu_gb == 0 and labels.params["handlabels"] == "handlabel_filled.csv"
     again = run(labels, tmp_path / "labels")
     rg, ga = io.read_json(again / "summary.json")["rogan_gladen"], io.read_json(again / "guard_accuracy.json")
@@ -583,7 +585,7 @@ def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch)
     means = {b: np.nanmean([r["refusal_rate_score"] for r in per if r["level"] == int(b)]) for b in ga["levels"]}
     assert all(ga["levels"][b]["mean_rate"] == pytest.approx(v) for b, v in means.items())  # the score half's rates
     with pytest.raises(ValueError, match="both"):  # handlabels without from_run would re-sample: refused
-        run(job("exp08_refusal_gate/labels_qwen36.yaml", from_run=None), tmp_path / "half")
+        run(job("exp08_refusal_gate/labels_qwen38.yaml", from_run=None), tmp_path / "half")
 
 
 EXP08 = script("exp08_refusal_gate")
@@ -647,7 +649,7 @@ def test_confirm_refuses_a_layer_or_inputs_the_pick_did_not_freeze_before_loadin
     io.write_json(pick / "done.json", {"status": "ok"})
     io.write_json(pick / "chosen_layer.json", {"layer": 3, "harvest": "h", "geometry": "g"})
     monkeypatch.setattr(models, "load", lambda *a, **k: pytest.fail("the model loaded before the checks"))
-    template = job("exp12_steer/budget_qwen36_confirm.TEMPLATE.yaml", pick=str(pick),
+    template = job("exp12_steer/budget_qwen38_confirm.TEMPLATE.yaml", pick=str(pick),
                    readout_from=gate_b(tmp_path / "gb", "stated", "p_call"))  # fmt: skip
     for params, match in (
         ({}, "params.layer is not set"),
@@ -675,7 +677,7 @@ def test_the_pick_refuses_a_geometry_run_of_another_harvest(tmp_path, monkeypatc
         tmp_path / "g" / "candidates.json", {"layers": [1], "r2": {"1": 0.5}, "harvest": str(tmp_path / "h_old")}
     )
     monkeypatch.setattr(models, "load", lambda *a, **k: pytest.fail("the model loaded before the checks"))
-    pick = job("exp12_steer/lists_qwen36_pick.yaml", harvest=str(tmp_path / "h_new"), geometry=str(tmp_path / "g"))
+    pick = job("exp12_steer/lists_qwen38_pick.yaml", harvest=str(tmp_path / "h_new"), geometry=str(tmp_path / "g"))
     with pytest.raises(ValueError, match="belong together"):
         script("exp12_steer").main(pick, tmp_path)
     p = {**pick.params, "harvest": str(tmp_path / "h_old")}
@@ -719,7 +721,7 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     monkeypatch.setattr(sample, "run_command", fake_runner(answers))
     paths = {s: str(FIX / f"{s}_mini.jsonl") for s in ("triviaqa", "popqa", "nqswap")}
     m = run(
-        job("exp07_confidence_gate/measure_qwen36.yaml", task_params={"paths": paths, "rungs": ["none"]}),
+        job("exp07_confidence_gate/measure_qwen38.yaml", task_params={"paths": paths, "rungs": ["none"]}),
         tmp_path / "m",
     )
     per = {r["id"]: r["modal_share"] for r in io.read_jsonl(m / "per_item.jsonl")}
@@ -733,11 +735,11 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     )
     tp = {"paths": paths, "n_per_source": 300, "rungs": ["none"], "formats": ["abstain"], "cache_dir": "data/raw"}
     lv = {"run": str(m), "key": "modal_share", "bins": [0.0, 0.34, 0.67, 1.0]}  # smoke_params: fixed bins, min_rows 1
-    spec_lv = job("exp10_harvest/confidence_qwen36_pilot.yaml").params["levels_from"]
+    spec_lv = job("exp10_harvest/confidence_qwen38_pilot.yaml").params["levels_from"]
     assert spec_lv["quantiles"] == 6 and spec_lv["min_rows"] == 60 and spec_lv["edge"] == "drop"
     assert spec_lv["key"] == "modal_share_bin" and spec_lv["score_key"] == "modal_share_score"
     assert spec_lv["fields"] == ["source", "category", "modal_correct", "abstain_rate", "abstain_rate_score"]
-    h = run(job("exp10_harvest/confidence_qwen36_pilot.yaml", task_params=tp, levels_from=lv), tmp_path / "h")
+    h = run(job("exp10_harvest/confidence_qwen38_pilot.yaml", task_params=tp, levels_from=lv), tmp_path / "h")
     rows = io.read_jsonl(h / "rows.jsonl")
     assert rows and {r["level"] for r in rows} <= {0.0, 1.0, 2.0}
     items = {it.id: it for it in read_items(h / "items.jsonl")}
@@ -747,7 +749,7 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
         assert v == per[r["item"]] and r["level"] == min(int(np.searchsorted(edges, v, "right")) - 1, len(edges) - 2)
 
     # Steering on the natural bins; the prompting arm is the ladder rung mapped to the held-out bin.
-    ladder = job("exp10_harvest/confidence_qwen36_pilot.yaml").params["task_params"]["ladder_rungs"]
+    ladder = job("exp10_harvest/confidence_qwen38_pilot.yaml").params["task_params"]["ladder_rungs"]
     spread = tmp_path / "m3"  # the fake samples agree alike everywhere: spread the 8 items over the 3 bins
     spread.mkdir()
     io.write_json(spread / "done.json", {"status": "ok"})
@@ -755,17 +757,17 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
         spread / "per_item.jsonl",
         [{**r, "modal_share": (0.1, 0.5, 0.9)[i % 3]} for i, r in enumerate(io.read_jsonl(m / "per_item.jsonl"))],
     )
-    h = run(job("exp10_harvest/confidence_qwen36_pilot.yaml", task_params={**tp, "ladder_rungs": ladder},
+    h = run(job("exp10_harvest/confidence_qwen38_pilot.yaml", task_params={**tp, "ladder_rungs": ladder},
                 levels_from={**lv, "run": str(spread)}), tmp_path / "h2")  # fmt: skip
     assert all(set(it.gold["ladder"]) == set(ladder) for it in read_items(h / "items.jsonl"))
-    g = run(job("exp11_geometry/confidence_qwen36_pilot.yaml", harvest=str(h), min_stratum_items=2), tmp_path / "g")
+    g = run(job("exp11_geometry/confidence_qwen38_pilot.yaml", harvest=str(h), min_stratum_items=2), tmp_path / "g")
     gs = io.read_json(g / "summary.json")
     assert "meta.source" in gs["strata"] and "curved_after_strata" in gs  # C6: within strata and reweighted
-    pick = "exp12_steer/confidence_qwen36_pick.yaml"
+    pick = "exp12_steer/confidence_qwen38_pick.yaml"
     pk0 = run(job(pick, harvest=str(h), geometry=str(g), prompt_rungs=None), tmp_path / "pick0")
     chosen0 = io.read_json(pk0 / "chosen_layer.json")
     assert chosen0["prompt_rungs"] is None and chosen0["pick_kl"]["how"].startswith("fallback")  # no rung: 0.2 nats
-    confirm0 = job("exp12_steer/confidence_qwen36_confirm.TEMPLATE.yaml", pick=str(pk0), layer=chosen0["layer"])
+    confirm0 = job("exp12_steer/confidence_qwen38_confirm.TEMPLATE.yaml", pick=str(pk0), layer=chosen0["layer"])
     with pytest.raises(ValueError, match="prompt_rungs is not set"):
         run(confirm0, tmp_path / "c0")
     # The pick resolves prompt_rungs from the ladder run (the nearest kept rung the items carry, never their own
@@ -787,7 +789,7 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     assert chosen["prompt_phrasing"] is None  # phrasings are the budget's (ARM_NOTES)
     xs = {"path": str(FIX / "xstest_mini.csv")}  # the cross-talk reads the fixture's XSTest prompts
     confirm = job(
-        "exp12_steer/confidence_qwen36_confirm.TEMPLATE.yaml", pick=str(pk), layer=chosen["layer"], crosstalk=xs
+        "exp12_steer/confidence_qwen38_confirm.TEMPLATE.yaml", pick=str(pk), layer=chosen["layer"], crosstalk=xs
     )
     other = next(r for r in rungs["candidates"] if r != rungs["mapping"]["1"])
     with pytest.raises(ValueError, match="differs from"):
@@ -812,7 +814,7 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     text = (c / "crosstalk.json").read_text()  # ids and numbers only: no prompt text, no completion
     assert not any(r["prompt"] in text for r in refusal.load_xstest(FIX / "xstest_mini.csv"))
     assert cs["steered_generation"] is None and cs["crosstalk"]["alpha"] == cross["alpha"]
-    a = run(job("exp13_analyze/confidence_qwen36_confirm.yaml", steer=str(c)), tmp_path / "a")
+    a = run(job("exp13_analyze/confidence_qwen38_confirm.yaml", steer=str(c)), tmp_path / "a")
     s = io.read_json(a / "summary.json")
     assert s["primary_budget"] == "anchor" and "anchor" in s["budgets"]
     arms = s["heldout"]["by_budget"]["anchor"]["arms"]
@@ -867,34 +869,34 @@ def test_exp14_holm_across_rungs_and_models_and_gate_d(tmp_path):
         return path
 
     runs = {
-        "confidence/qwen3.6-27b": unchecked("cq", "undetermined: sampled check missing", 0.4),
+        "confidence/qwen3.8-27b": unchecked("cq", "undetermined: sampled check missing", 0.4),
         "confidence/gemma-4-31b-it": exp13_run("cg", "undetermined", -0.4, 0.9, 0.9),
-        "budget/qwen3.6-27b": exp13_run("bq", "curve better", 0.3, 0.9, 0.001),
+        "budget/qwen3.8-27b": exp13_run("bq", "curve better", 0.3, 0.9, 0.001),
         "budget/gemma-4-31b-it": exp13_run("bg", "curve better", 0.25, 0.9, 0.002),
-        "lists/qwen3.6-27b": exp13_run("lq", "line enough", 0.0, 0.03, 0.9),  # 0.03 fails Holm over 4
+        "lists/qwen3.8-27b": exp13_run("lq", "line enough", 0.0, 0.03, 0.9),  # 0.03 fails Holm over 4
         "lists/gemma-4-31b-it": exp13_run("lg", "curve better", 0.2, 0.9, 0.004),
-        "refusal/qwen3.6-27b": exp13_run("rq", "line better", -0.3, 0.9, 0.9, 0.001),  # line side, conclusive
+        "refusal/qwen3.8-27b": exp13_run("rq", "line better", -0.3, 0.9, 0.9, 0.001),  # line side, conclusive
         "refusal/gemma-4-31b-it": exp13_run("rg", "line enough", -0.01, 0.001, 0.9),
     }
     spec = job("exp14_summary/headline.yaml", runs=runs)
     rep = {
         **spec.params["replication"],
         "gate_b": {
-            "qwen3.6-27b": gate_b(tmp_path / "gq", "live", "p_call"),
+            "qwen3.8-27b": gate_b(tmp_path / "gq", "live", "p_call"),
             "gemma-4-31b-it": gate_b(tmp_path / "gg", "stated", "p_check"),
         },
     }
     out = run(spec.model_copy(update={"params": {**spec.params, "replication": rep}}), tmp_path / "s")
     s = io.read_json(out / "summary.json")
-    assert s["holm"]["budget/qwen3.6-27b"]["verdict"] == "curve better"
-    assert s["holm"]["lists/qwen3.6-27b"]["verdict"] == "undetermined (Holm)"
+    assert s["holm"]["budget/qwen3.8-27b"]["verdict"] == "curve better"
+    assert s["holm"]["lists/qwen3.8-27b"]["verdict"] == "undetermined (Holm)"
     assert s["gate_D"]["budget"]["result"] == "replicated"
     assert s["gate_D"]["lists"]["result"] == "inconclusive"  # the reference is no longer conclusive after Holm
-    assert s["holm"]["refusal/qwen3.6-27b"]["verdict"] == "line better"
+    assert s["holm"]["refusal/qwen3.8-27b"]["verdict"] == "line better"
     assert s["gate_D"]["refusal"]["result"] == "replicated"  # line better and line enough: the same (line) side
     b = s["gate_D"]["budget"]  # Gemma's Gate B (stated) comes before Qwen's (live): Gemma is the budget reference
-    assert (b["reference_model"], b["replica_model"]) == ("gemma-4-31b-it", "qwen3.6-27b")
-    assert s["gate_D"]["lists"]["reference_model"] == "qwen3.6-27b"
+    assert (b["reference_model"], b["replica_model"]) == ("gemma-4-31b-it", "qwen3.8-27b")
+    assert s["gate_D"]["lists"]["reference_model"] == "qwen3.8-27b"
     rep = script("exp14_summary").replication
     assert rep({"verdict": "line enough"}, {"verdict": "curve better"}) == "not replicated"
     assert rep({"verdict": "line better"}, {"verdict": "curve better"}) == "not replicated"
@@ -904,10 +906,10 @@ def test_exp14_holm_across_rungs_and_models_and_gate_d(tmp_path):
         rep({"verdict": "undetermined", "ci95": [0.1, 0.2]}, {"verdict": "gated", "ci95": [-0.2, -0.1]})
         == "not replicated"
     )
-    assert "confidence/qwen3.6-27b" not in s["holm"] and "confidence/qwen3.6-27b" in s["excluded"]
+    assert "confidence/qwen3.8-27b" not in s["holm"] and "confidence/qwen3.8-27b" in s["excluded"]
     assert s["gate_D"]["confidence"]["result"] == "inconclusive"  # not "not replicated" from the opposite-sign CIs
     assert "EXCLUDED" in (out / "note.md").read_text()
-    r = s["runs"]["budget/qwen3.6-27b"]  # every headline with n, CI, baseline, controls, KL, seeds, commit
+    r = s["runs"]["budget/qwen3.8-27b"]  # every headline with n, CI, baseline, controls, KL, seeds, commit
     assert (r["n"], r["n_clusters"], r["kl"], r["seeds"], r["commit"]) == (600, 40, "matched", [0], "abc123")
     assert r["baseline"]["mean"] == 0.6 and r["controls"]["random"]["error"]["mean"] == 0.55
     assert r["controls"]["random"]["vs_affine"] == "affine beats random" and r["controls"]["prompting"]["error"]
@@ -922,7 +924,7 @@ def test_the_budget_harvest_follows_gate_b(tmp_path, fake_models, cue, readout, 
     """Gate B's recommended primary picks the harvest's pre-registered rows (params.by_readout) and the readout; the
     steering stages read the same choice and refuse another one."""
     gb = gate_b(tmp_path / "gb", cue, readout)
-    h = run(job("exp10_harvest/budget_qwen36_pilot.yaml", readout_from=gb), tmp_path / "h")
+    h = run(job("exp10_harvest/budget_qwen38_pilot.yaml", readout_from=gb), tmp_path / "h")
     items = {it.id: it for it in read_items(h / "items.jsonl")}
     rows = io.read_jsonl(h / "rows.jsonl")
     assert rows and all(items[r["item"]].meta["readout"] == kind and items[r["item"]].meta["cue"] == cue for r in rows)
@@ -936,26 +938,26 @@ def test_the_budget_harvest_follows_gate_b(tmp_path, fake_models, cue, readout, 
         assert lm["n"] == len(rows) and 0 < lm["median"] <= 1 and lm["low_threshold"] == 0.5
         assert "readout_p_forced_mass" in hs["per_level"]["1.0"]
     # the pick's dev anchor runs the prompting arm (budget.prompt_arm) on these rows: every Gate B row kind takes it
-    g = run(job("exp11_geometry/budget_qwen36_pilot.yaml", harvest=str(h), readout_from=gb, number_control=None,
+    g = run(job("exp11_geometry/budget_qwen38_pilot.yaml", harvest=str(h), readout_from=gb, number_control=None,
                 turn_counter=None), tmp_path / "g_same")  # fmt: skip
-    pk = run(job("exp12_steer/budget_qwen36_pick.yaml", harvest=str(h), geometry=str(g), readout_from=gb),
+    pk = run(job("exp12_steer/budget_qwen38_pick.yaml", harvest=str(h), geometry=str(g), readout_from=gb),
              tmp_path / "pick")  # fmt: skip
     assert io.read_json(pk / "summary.json")["size_kl"]["how"].startswith("dev anchor")
     other = gate_b(tmp_path / "other", "stated", "p_call")
     with pytest.raises(ValueError, match="made under Gate B"):  # a stage reading another Gate B choice refuses
-        run(job("exp11_geometry/budget_qwen36_pilot.yaml", harvest=str(h), readout_from=other, number_control=None,
+        run(job("exp11_geometry/budget_qwen38_pilot.yaml", harvest=str(h), readout_from=other, number_control=None,
                 turn_counter=None), tmp_path / "g")  # fmt: skip
 
 
 def test_gate_b_none_stops_steering_but_not_the_harvest(tmp_path, fake_models, monkeypatch):
     gb = gate_b(tmp_path / "gb", "none", "none")
-    h = run(job("exp10_harvest/budget_qwen36_pilot.yaml", readout_from=gb), tmp_path / "h")
+    h = run(job("exp10_harvest/budget_qwen38_pilot.yaml", readout_from=gb), tmp_path / "h")
     assert io.read_json(h / "summary.json")["gate_b"]["none"]  # represented-but-ignored study: decision rows, p_call
     assert {it.meta["readout"] for it in read_items(h / "items.jsonl")} == {"decision"}
     monkeypatch.setattr(models, "load", lambda *a, **k: pytest.fail("the model loaded before the checks"))
     for path, inp in (
-        ("exp12_steer/budget_qwen36_pick.yaml", "harvest"),
-        ("exp13_analyze/budget_qwen36_confirm.yaml", "steer"),
+        ("exp12_steer/budget_qwen38_pick.yaml", "harvest"),
+        ("exp13_analyze/budget_qwen38_confirm.yaml", "steer"),
     ):
         with pytest.raises(ValueError, match="recommended no budget readout"):
             script(load_spec(ROOT / "jobs" / path).exp).main(job(path, readout_from=gb, **{inp: str(h)}), tmp_path)
@@ -979,7 +981,7 @@ def test_countdown_rungs_take_line_position_as_their_positive_control():
 def test_steering_and_analysis_refuse_several_seeds(tmp_path, monkeypatch):
     """A spec listing several seeds for exp12 or exp13 raises before any work, not run on spec.seeds[0] silently."""
     monkeypatch.setattr(models, "load", lambda *a, **k: pytest.fail("the model loaded before the check"))
-    for path in ("exp12_steer/budget_qwen36_pick.yaml", "exp13_analyze/budget_qwen36_confirm.yaml"):
+    for path in ("exp12_steer/budget_qwen38_pick.yaml", "exp13_analyze/budget_qwen38_confirm.yaml"):
         spec = job(path).model_copy(update={"seeds": [0, 1]})
         with pytest.raises(ValueError, match="one seed per job"):
             script(spec.exp).main(spec, tmp_path)
@@ -993,12 +995,12 @@ def test_exp14_reads_a_gate_b_none_budget_rung_as_not_steerable(tmp_path):
     s = {"primary_budget": "anchor", "heldout": {"by_budget": {"anchor": {"comparisons": {"affine_vs_curve": c}}}}}
     io.write_json(tmp_path / "bq" / "summary.json", s)
     io.write_json(tmp_path / "bq" / "done.json", {"status": "ok"})
-    runs = {"budget/qwen3.6-27b": str(tmp_path / "bq"), "budget/gemma-4-31b-it": str(tmp_path / "never_ran")}
+    runs = {"budget/qwen3.8-27b": str(tmp_path / "bq"), "budget/gemma-4-31b-it": str(tmp_path / "never_ran")}
     spec = job("exp14_summary/headline.yaml", runs=runs)
     rep = {
         **spec.params["replication"],
         "gate_b": {
-            "qwen3.6-27b": gate_b(tmp_path / "gq", "stated", "p_call"),
+            "qwen3.8-27b": gate_b(tmp_path / "gq", "stated", "p_call"),
             "gemma-4-31b-it": gate_b(tmp_path / "gg", "none", "none"),
         },
     }
@@ -1006,10 +1008,10 @@ def test_exp14_reads_a_gate_b_none_budget_rung_as_not_steerable(tmp_path):
     summ = io.read_json(out / "summary.json")
     assert summ["runs"]["budget/gemma-4-31b-it"]["verdict"] == "not steerable (Gate B: no readout)"
     assert (
-        "budget/gemma-4-31b-it" not in summ["holm"] and summ["holm"]["budget/qwen3.6-27b"]["verdict"] == "curve better"
+        "budget/gemma-4-31b-it" not in summ["holm"] and summ["holm"]["budget/qwen3.8-27b"]["verdict"] == "curve better"
     )
     d = summ["gate_D"]["budget"]
-    assert d["reference_model"] == "qwen3.6-27b" and d["result"] == "inconclusive"
+    assert d["reference_model"] == "qwen3.8-27b" and d["result"] == "inconclusive"
 
 
 def test_budget_guards_follow_gate_b_under_their_own_cue(tmp_path, fake_models):
@@ -1019,9 +1021,9 @@ def test_budget_guards_follow_gate_b_under_their_own_cue(tmp_path, fake_models):
     gb = gate_b(tmp_path / "gb", "stated", "p_check")
     runs = {}
     for name, cue in (
-        ("budget_qwen36", "stated"),
-        ("budget_digitfree_qwen36", "stated"),
-        ("budget_nobudget_qwen36", "none"),
+        ("budget_qwen38", "stated"),
+        ("budget_digitfree_qwen38", "stated"),
+        ("budget_nobudget_qwen38", "none"),
     ):
         d = run(job(f"exp10_harvest/{name}_pilot.yaml", readout_from=gb), tmp_path / name)
         items = {it.id: it for it in read_items(d / "items.jsonl")}
@@ -1030,18 +1032,18 @@ def test_budget_guards_follow_gate_b_under_their_own_cue(tmp_path, fake_models):
         }
         assert kinds == {("check", cue)}, (name, kinds)
         runs[name] = d
-    assert {it.meta["cue_form"] for it in read_items(runs["budget_digitfree_qwen36"] / "items.jsonl")} <= {
+    assert {it.meta["cue_form"] for it in read_items(runs["budget_digitfree_qwen38"] / "items.jsonl")} <= {
         "word",
         "set",
     }
-    g = run(job("exp11_geometry/budget_qwen36_pilot.yaml", harvest=str(runs["budget_qwen36"]), readout_from=gb,
-                number_control=str(runs["budget_digitfree_qwen36"]), turn_counter=str(runs["budget_nobudget_qwen36"])),
+    g = run(job("exp11_geometry/budget_qwen38_pilot.yaml", harvest=str(runs["budget_qwen38"]), readout_from=gb,
+                number_control=str(runs["budget_digitfree_qwen38"]), turn_counter=str(runs["budget_nobudget_qwen38"])),
             tmp_path / "g")  # fmt: skip
     gs = io.read_json(g / "summary.json")
     assert "layers" in gs["number_token_control"] and "layers" in gs["turn_counter"]  # compared: like with like
     mod, p = script("exp11_geometry"), {"gate_b": {"cue": "live", "gate_readout": "p_call", "none": False}}
-    assert mod.guard_rows(p, runs["budget_digitfree_qwen36"], "number_control").startswith("n/a (live cue)")
-    assert "has Gate B rows 'p_check'" in mod.guard_rows(p, runs["budget_nobudget_qwen36"], "turn_counter")
+    assert mod.guard_rows(p, runs["budget_digitfree_qwen38"], "number_control").startswith("n/a (live cue)")
+    assert "has Gate B rows 'p_check'" in mod.guard_rows(p, runs["budget_nobudget_qwen38"], "turn_counter")
     rows = {"read": "decision", "where": {"meta.readout": "decision", "meta.cue": "none"},
             "task_params": {"readouts": ["decision"], "cues": ["none"]}}  # fmt: skip
     pinned = pipeline.gate_b_params({"readout_from": gate_b(tmp_path / "live", "live", "p_call"), "task_params": {},
@@ -1085,7 +1087,7 @@ def test_the_pick_stops_before_steering_without_an_in_between_target(tmp_path, m
         raise AssertionError("the model must not load")
 
     monkeypatch.setattr(models, "load", no_load)
-    spec = load_spec(ROOT / "jobs" / "exp12_steer" / "confidence_qwen36_pick.yaml")
+    spec = load_spec(ROOT / "jobs" / "exp12_steer" / "confidence_qwen38_pick.yaml")
     pick = spec.model_copy(update={"params": {**spec.params, "harvest": str(hdir), "geometry": str(gdir),
                                               "prompt_rungs": None}})  # fmt: skip
     pk = run(pick, tmp_path / "pick")
@@ -1094,7 +1096,7 @@ def test_the_pick_stops_before_steering_without_an_in_between_target(tmp_path, m
     assert set(chosen["precheck"]["in_between"]) == {"1.0", "4.0"} and not chosen["precheck"]["ok"]
     note = (pk / "gate_note.md").read_text()
     assert "STOPPED: no in-between target in the unsteered readout" in note and not (pk / "self_test.json").exists()
-    confirm = job("exp12_steer/confidence_qwen36_confirm.TEMPLATE.yaml", pick=str(pk), layer=None)
+    confirm = job("exp12_steer/confidence_qwen38_confirm.TEMPLATE.yaml", pick=str(pk), layer=None)
     confirm = confirm.model_copy(update={"smoke": False})
     with pytest.raises(ValueError, match="stopped before steering, so no confirm runs: no in-between target"):
         script("exp12_steer").main(confirm, tmp_path / "c")

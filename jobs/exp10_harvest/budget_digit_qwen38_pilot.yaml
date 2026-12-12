@@ -1,12 +1,12 @@
 # Source-token harvest for the budget source arm (pipeline params.source; Dunefsky et al. 2607.12279: the countdown
 # lives at the token that states the quantity). The stated harvest's items, read at the budget digit.
-id: harvest_budget_digit_qwen36_pilot
+id: harvest_budget_digit_qwen38_pilot
 exp: exp10_harvest
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 question: >-
   For stated-once, budget-binding decision transcripts over N 9..12 (the main harvest's chain and multi-hop mix and
-  seed, one transcript per (N, k) cell at every k), what are Qwen3.6-27B's activations at the budget digit in the
+  seed, one transcript per (N, k) cell at every k), what are Qwen3.8-27B's activations at the budget digit in the
   system message, at every layer, by the budget N it states?
 why_it_matters: >-
   The source-token arm edits the token that states the budget, so later positions read an edited budget through

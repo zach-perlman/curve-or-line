@@ -22,7 +22,7 @@ from curveline.tasks.base import Item
 
 FIX = Path(__file__).parent / "fixtures"
 ROOT = Path(__file__).resolve().parents[1]
-QWEN = replace(MODELS["qwen3.6-27b"], revision="t")
+QWEN = replace(MODELS["qwen3.8-27b"], revision="t")
 GEMMA2 = replace(MODELS["gemma-2-9b"], revision="t")
 
 
@@ -401,7 +401,7 @@ def test_params_merge_smoke_and_resolve_runs(tmp_path):
     spec = JobSpec(
         id="x",
         exp="exp10_harvest",
-        model="qwen3.6-27b",
+        model="qwen3.8-27b",
         question="q",
         why_it_matters="w",
         params={"task_params": {"a": 1, "b": 2}, "smoke_params": {"task_params": {"b": 3}}},
@@ -619,7 +619,7 @@ def _harvest_items(p: dict, readout: str | None = None) -> list[Item]:
     return [it for it in items if lo <= it.levels["r"] <= hi]
 
 
-@pytest.mark.parametrize("name", ["budget_qwen36_pilot", "budget_gemma4_31b_it_pilot"])
+@pytest.mark.parametrize("name", ["budget_qwen38_pilot", "budget_gemma4_31b_it_pilot"])
 def test_budget_harvest_spec_has_two_twin_families_with_the_row_counts_it_states(name):
     """Every base transcript of the committed harvest spec (and its smoke version) is at every r inside level_range.
     N-family bases (even reps) rewrite only the budget, so k is constant and N = k + r moves with r; k-family bases
@@ -665,7 +665,7 @@ def test_budget_harvest_spec_has_two_twin_families_with_the_row_counts_it_states
             assert bases["N"] == 4 and len(per_base) == 8  # smoke: per N 6, 7 reps 0, 2 N-family and 1, 3 k-cut
 
 
-@pytest.mark.parametrize("name", ["budget_qwen36_pilot", "budget_gemma4_31b_it_pilot"])
+@pytest.mark.parametrize("name", ["budget_qwen38_pilot", "budget_gemma4_31b_it_pilot"])
 @pytest.mark.parametrize("readout", ["p_scan", "p_verify", "p_verify_compete"])
 def test_budget_harvest_routes_the_gate_b_design_rows_with_both_twin_families(name, readout):
     """Gate B amended 2026-12-12: whichever design wins (its share readout p_scan, p_verify or p_verify_compete),
@@ -715,7 +715,7 @@ def test_margin_is_half_the_mean_gap_between_neighbouring_training_levels():
     assert m["gaps"] == pytest.approx([0.2, 0.2, 0.1]) and m["value"] == pytest.approx(0.5 * 0.5 / 3)
     months = analysis.margin(np.zeros(12), np.arange(12.0), [0, 2, 3, 5, 6, 8, 9, 11], 0.5, "level")
     assert months["value"] == pytest.approx(0.5 * 11 / 7)  # target "level": the gaps are the level steps
-    spec = JobSpec(id="x", exp="exp13_analyze", model="qwen3.6-27b", question="q", why_it_matters="w",
+    spec = JobSpec(id="x", exp="exp13_analyze", model="qwen3.8-27b", question="q", why_it_matters="w",
                    sesoi={"half_gap": 0.5})  # fmt: skip
     assert analysis.sesoi_of(spec, m) == m["value"]
     with pytest.raises(ValueError, match="frozen by the pick"):
@@ -1503,7 +1503,7 @@ def test_reply_and_guard_windows_match_the_measured_targets_everywhere():
 
     jobs = Path(__file__).parent.parent / "jobs"
     assert pipeline.REPLY_TOKENS == {"p_refuse": 256, "p_abstain": 32} and pipeline.GUARD_TOKENS == 64
-    for model in ("qwen36", "gemma4_31b_it"):
+    for model in ("qwen38", "gemma4_31b_it"):
         for exp, name, readout in (("exp08_refusal_gate", "refusal", "p_refuse"),
                                    ("exp07_confidence_gate", "confidence", "p_abstain")):  # fmt: skip
             for spec in (f"measure_{model}", model):

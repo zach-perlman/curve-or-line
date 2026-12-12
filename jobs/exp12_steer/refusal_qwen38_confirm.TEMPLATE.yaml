@@ -1,14 +1,14 @@
-# TEMPLATE: copy to jobs/exp12_steer/refusal_qwen36_confirm.yaml, set params.layer to the pick run's chosen_layer.json
+# TEMPLATE: copy to jobs/exp12_steer/refusal_qwen38_confirm.yaml, set params.layer to the pick run's chosen_layer.json
 # "layer" (and pilot_history to that run), delete this comment, commit, then run it. Harvest,
 # geometry, margins, k, size, snap neighbours and prompt_rungs come from that pick run's chosen_layer.json
 # (params.pick).
-id: steer_refusal_qwen36_confirm
+id: steer_refusal_qwen38_confirm
 exp: exp12_steer
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: true
 gpu_gb: 100  # cached steering batches fill the declared room; leaves <=30 GB + headroom for the small lane
 question: >-
-  At the frozen layer, how close does each arm bring Qwen3.6-27B's readout (p_refuse) to the behaviour of real items at the held-out levels (bins 1 and 4 (every third interior bin)), at what damage (collateral KL over teacher-forced replies, and next-token KL on the task rows), and does the off-line part pass the patch test?
+  At the frozen layer, how close does each arm bring Qwen3.8-27B's readout (p_refuse) to the behaviour of real items at the held-out levels (bins 1 and 4 (every third interior bin)), at what damage (collateral KL over teacher-forced replies, and next-token KL on the task rows), and does the off-line part pass the patch test?
 why_it_matters: >-
   These per-row readouts and KLs are what exp13 compares per held-out level. The headline arms share one hook, layer, position rule, lambda grid and edit form; the curve's span contains the line's direction, so the two differ only in the off-line coordinates.
 hypotheses:
@@ -45,12 +45,12 @@ sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2]
 layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
-  affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported; frozen from steer_refusal_qwen36_pick's chosen_layer.json
+  affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported; frozen from steer_refusal_qwen38_pick's chosen_layer.json
 pilot_history: []
 deviations: []
 params:
   stage: confirm
-  pick: results/exp12_steer/*_steer_refusal_qwen36_pick
+  pick: results/exp12_steer/*_steer_refusal_qwen38_pick
   layer: null  # FILL IN from the pick run's chosen_layer.json (checked against it)
   prompt_rungs: null  # the pick's (chosen_layer.json prompt_rungs.mapping); a different mapping here is refused
   readout: p_refuse

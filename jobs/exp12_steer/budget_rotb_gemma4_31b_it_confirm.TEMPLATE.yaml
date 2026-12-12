@@ -54,7 +54,9 @@ layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
   affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported; frozen from steer_budget_rotb_gemma4_31b_it_pick's chosen_layer.json
 pilot_history: []
-deviations: []
+deviations:
+  - date: 2026-12-12
+    note: "before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision): this pair's Qwen spec is renamed from jobs/exp12_steer/budget_rotb_qwen36_confirm.TEMPLATE.yaml, and every name of the primary's runs here reads qwen38 / Qwen3.8-27B; nothing else changes"
 params:
   stage: confirm
   pick: results/exp12_steer/*_steer_budget_rotb_gemma4_31b_it_pick
@@ -80,7 +82,7 @@ params:
   # so it codes the stated budget N, not r; affine / curve@source
   # are fitted on N there and edit the digit only, toward N' = r* + k (the budget that leaves r* after the row's k
   # calls); rows whose N' falls outside the harvested N are not edited (blanked; edited_rows in summary.json); Gemma 4: the layer must sit below the KV-shared tail (checked)
-  source: null  # set {harvest: <a digit harvest of these items, as budget_digit_qwen36_pilot>, shift: k} to run them
+  source: null  # set {harvest: <a digit harvest of these items, as budget_digit_qwen38_pilot>, shift: k} to run them
   cluster: meta.base
   strata: template
   discreteness: {rows: 16, per_step: 4, n_random: 4}  # the random control is the median of 4 directions

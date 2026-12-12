@@ -1,10 +1,10 @@
-id: geometry_refusal_qwen36_pilot
+id: geometry_refusal_qwen38_pilot
 exp: exp11_geometry
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 gpu_gb: 0
 question: >-
-  At which layers of Qwen3.6-27B is measured refusal firmness: quantile bins of the guard-scored refusal rate over 20 of 40 samples (the other 20 score the level) under one fixed system prompt readable, and is its level code a line or curved there, against the line-null, the linear-score null and within strata / with reweighted centroids?
+  At which layers of Qwen3.8-27B is measured refusal firmness: quantile bins of the guard-scored refusal rate over 20 of 40 samples (the other 20 score the level) under one fixed system prompt readable, and is its level code a line or curved there, against the line-null, the linear-score null and within strata / with reweighted centroids?
 why_it_matters: >-
   The candidate layers feed the pick's layer rule (exp12), and a curved code is the precondition for the curve arm to beat the one-direction arm at held-out levels; a decodable but straight code predicts "line enough".
 hypotheses:
@@ -40,7 +40,7 @@ layer_rule: >-
 pilot_history: []
 deviations: []
 params:
-  harvest: results/exp10_harvest/*_harvest_refusal_qwen36_pilot
+  harvest: results/exp10_harvest/*_harvest_refusal_qwen38_pilot
   cluster_by: template
   whiten: true
   workers: 12

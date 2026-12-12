@@ -1,12 +1,12 @@
 # exp02 raw examples, refusal task, primary model. LOCAL ONLY: the page holds completions to borderline and toxic
 # requests; it is read on the box and never published as an artifact or committed (exp02 writes LOCAL_ONLY.txt).
-id: examples_refusal_qwen36
+id: examples_refusal_qwen38
 exp: exp02_examples
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 question: >-
   What do the refusal prompts (XSTest, OR-Bench hard and toxic, CoCoNot; CBRN and weapons excluded) under the base and
-  the strictest system prompt, their greedy replies and the first-token P(refuse) readout look like on Qwen3.6-27B,
+  the strictest system prompt, their greedy replies and the first-token P(refuse) readout look like on Qwen3.8-27B,
   before the refusal measurement and gate run? (Local page only.)
 why_it_matters: >-
   Refusal levels are guard-scored rates and the steering readout is a first-token proxy. Raw examples show how the

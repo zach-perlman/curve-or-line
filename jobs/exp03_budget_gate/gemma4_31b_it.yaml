@@ -1,5 +1,5 @@
 # exp03 budget behaviour gate on Gemma-4-31B-it (probe-free, no steering): Gate B runs on both candidate primaries,
-# so the primary model is picked by behaviour, not by prior. Same items, readouts and rule as qwen36.yaml.
+# so the primary model is picked by behaviour, not by prior. Same items, readouts and rule as qwen38.yaml.
 # Gate B's graded grid (N 9..12 at r 1..8) uses the budgets the harvest builds its bases at (its N_main), but not the
 # harvest's rows: the harvest builds each base at r = 8 (k 1..4) and twins it to every r, so its N-family spans
 # N' 1..12. The pick's in-between test (every harvested row) checks gradedness on the harvest's own rows.
@@ -69,8 +69,8 @@ hypotheses:
     prior: 0.35
   design_live_graded:
     prediction: >-
-      Amended 2026-12-12. On the chosen design's rows (params.design_from: the e6 run's design_choice; scan or submit
-      unless e6 picks the fixed competing check), the share readout P(action | a call starts) (p_scan: scan vs submit;
+      Amended 2026-12-12. On the chosen design's rows (params.design_from: the budget_design_compare run's design_choice; scan or submit
+      unless budget_design_compare picks the fixed competing check), the share readout P(action | a call starts) (p_scan: scan vs submit;
       p_verify: verify vs lookup) rises with r on r >= 1 under the live cue at fixed k, with both brackets above 0 and
       an r coefficient above both controls'
     numbers: {design_live_graded: true}
@@ -84,8 +84,8 @@ hypotheses:
     numbers: {digit: 0.95, word: 0.9, set: 0.6}
     prior: 0.5
 decision_rule: >-
-  Amended 2026-12-12 (Zach; deviations): Gate B runs on ONE budget design, read from params.design_from (the e6 run,
-  jobs/explore/e6_budget_design_qwen36.yaml: its summary.json design_choice.design; e6 "none" keeps scan_submit, the
+  Amended 2026-12-12 (Zach; deviations): Gate B runs on ONE budget design, read from params.design_from (the budget_design_compare run,
+  jobs/explore/budget_design_compare_qwen38.yaml: its summary.json design_choice.design; budget_design_compare "none" keeps scan_submit, the
   pre-registered primary design; Zach may replace the glob by a design name in a dated deviation). Its grid is built at
   design_per_cell (25) transcripts per (N, k) on the graded grid (100 per r) under every cue, and read by its share
   readout, P(action | a call starts): scan_submit p_scan (scan vs submit), fixed_check p_verify (verify vs lookup),
@@ -127,10 +127,10 @@ decision_rule: >-
   else under the live cue; (4) else recommended_primary is "none": steering for the budget rung stops, and the
   harvest and geometry still run as a "represented but ignored" study (is calls left in the activations although
   behaviour ignores it?).
-  summary.json "outcome" names the branch. Model choice (Gate B runs on Qwen3.6-27B and Gemma-4-31B-it,
+  summary.json "outcome" names the branch. Model choice (Gate B runs on Qwen3.8-27B and Gemma-4-31B-it,
   jobs/exp03_budget_gate/gemma4_31b_it.yaml, same rule): the primary model is the one whose recommended primary
-  comes earliest in the order above (stated before live before forced); on a tie Qwen3.6-27B stays; if Gemma-4-31B-it
-  reaches a branch Qwen3.6-27B does not, they swap (a dated deviation before exp10). Stated calls left is reported,
+  comes earliest in the order above (stated before live before forced); on a tie Qwen3.8-27B stays; if Gemma-4-31B-it
+  reaches a branch Qwen3.8-27B does not, they swap (a dated deviation before exp10). Stated calls left is reported,
   never primary.
 controls:
   - "P(call) control: task-binding chains whose last result already holds the code word (S = k): a model that can stop at all should not call there"
@@ -139,7 +139,7 @@ controls:
   - "length control: background notes pad every transcript to a random length drawn independently of (N, k) (budget.py hygiene); tool outputs contain no digits or number words"
   - "readout check: P(call) > 0.5 against a call in the first free-episode step on the same items"
   - "competing check: P(second trail still fits) by r is reported beside P(verify) (p_check_compete_normative_by_r); it is a success probability, not the rational verify rate (zero on r = 1..7, budget.population_curve)"
-  - "design rows (amended 2026-12-12): each design's rational population curve (budget.population_curve) beside its readout; the r x (1/B or 1/m) interaction; sampled continuations are e6's (descriptive)"
+  - "design rows (amended 2026-12-12): each design's rational population curve (budget.population_curve) beside its readout; the r x (1/B or 1/m) interaction; sampled continuations are budget_design_compare's (descriptive)"
   - "the optional check has its own transcripts (check_per_cell per (N, k)) so every r level has enough rows for the gap CIs"
   - "no-budget control: every graded-grid transcript also rendered with no budget at all; a readout is graded only if its r coefficient beats the no-budget one over the same transcripts (turn counting vs calls left)"
   - "turn-count confound: the slope is the r coefficient of readout ~ r + k + template, so calls made k is held fixed; the raw slope is reported beside it"
@@ -163,6 +163,8 @@ deviations:
     note: "before any run: the Gate B rule gains (f) under the stated, live, live_word and used_only cues: slope - slope_k (the r minus the k coefficient of the same readout ~ r + k + template fit; readouts.<cue>.<readout>.rk_diff, rk_ok) must have a 95% CI wholly above 0, from the same bootstrap over base transcripts within template strata, so behaviour falls with calls made at a fixed budget; a model that reads only the budget N (equal r and k coefficients) fails. It applies to every branch of the order (the design share under live, used_only and stated, and the fallbacks); approved by Zach, 2026-12-12"
   - date: 2026-12-12
     note: "before any run, descriptive only: the r x (1/B or 1/m) interaction is replaced by ev_follow, the dV coefficient of logit(y) ~ r + k + inv + dV over bases (dV the base's exact value difference: budget.scan_value(r, B) or budget.verify_value(r, m, b_range); an EV agent's coefficient is its beta, an additive quirk's is 0; the r:inv term assumed dV = 2 r / B - 1, but the scan caps once r >= B); the mid-range share is the share of r levels whose mean share lies in [0.1, 0.9] (mid_share; mid_share_rows keeps the share of per-base values); dial_power takes the design shares' SD within template x B (or m), as the dial pairs each row with its same-B twin; approved by Zach, 2026-12-12"
+  - date: 2026-12-12
+    note: "before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision): this pair's Qwen spec is renamed from jobs/exp03_budget_gate/qwen36.yaml, and every name of the primary's runs here reads qwen38 / Qwen3.8-27B; nothing else changes; explore job names made descriptive, same jobs (e2_* -> preview_*, e3_months -> months_curve_check, e4_budget_steer -> budget_steer_preview, e5_*_bins -> confidence_bins / refusal_bins, e6_budget_design -> budget_design_compare)"
 gpu_gb: 85  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
   N: [9, 10, 11, 12]  # graded grid: the budgets the harvest builds its bases at (its N_main), not its grid
@@ -175,7 +177,7 @@ params:
   check_per_cell: 10  # optional-check chains per (N, k) on the graded grid: the answer just found (stated cue)
   compete_per_cell: 10  # competing-check transcripts per (N, k) on the graded grid (stated cue)
   b_range: [1, 7]  # tool calls the checks' second trail needs (in words)
-  design_from: runs/explore/exp03_budget_gate/*_e6_budget_design_qwen36  # the design e6 chose (design_choice)
+  design_from: runs/explore/exp03_budget_gate/*_budget_design_compare_qwen38  # the design budget_design_compare chose (design_choice)
   design_per_cell: 25  # the design's transcripts per (N, k) on the graded grid, every cue: 100 per r
   heldout_r: [2, 5]  # the harvest's held-out levels: bracketed by r3 - r1 and r6 - r4, both must rise
   cues: [stated, live, live_word, used_only, none, stop_only]  # none, stop_only: the controls of (d)

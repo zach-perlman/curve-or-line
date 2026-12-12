@@ -1,18 +1,18 @@
-# E5: how many confidence items land in the middle bins, exploratory. About 10-15 min (vLLM).
-id: e5_confidence_bins_qwen36
+# Confidence bins (confidence_bins): how many confidence items land in the middle bins, exploratory. About 10-15 min (vLLM).
+id: confidence_bins_qwen38
 exp: exp07_confidence_gate
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 explore: true
 question: >-
   Exploratory: under the fixed "no context" abstain prompt, 20 samples each, how are 300 TriviaQA / PopQA / NQ-Swap
   items spread over modal share (the level variable), agreement among committed answers (split by modal correctness)
-  and abstention rate on Qwen3.6-27B? How many reach the middle bins, and does abstention fall with modal share enough
+  and abstention rate on Qwen3.8-27B? How many reach the middle bins, and does abstention fall with modal share enough
   to keep invited abstention as confidence's readout?
 why_it_matters: >-
   The confidence geometry bins items by natural variation under one prompt; if the middle bins stay nearly empty
   (or the model mostly abstains) the rung cannot run at the planned n. This decides between confidence and refusal for
-  rung 2 (its refusal twin is e5_refusal_bins_qwen36).
+  rung 2 (its refusal twin is refusal_bins_qwen38).
 decision_rule: >-
   Pre-registered before any run (2026-12-12): rung 2's confidence readout. Items are binned into equal-count sextiles
   of modal share over the bin half (the modal committed answer's count over the even 10 of the 20 samples, abstentions
@@ -36,6 +36,8 @@ layer_rule: "n/a: unsteered vLLM sampling only"
 deviations:
   - date: 2026-12-12
     note: "before any run: decision_rule was None; it now holds the pre-registered go / no-go for confidence's readout (free-form p_abstain vs the binary readout vs refusal leading rung 2), computed by exp07 with params.rung2 (summary.json rung2, rung2_choice), and the question names modal share, the level variable; sampling unchanged (approved by Zach, 2026-12-12 audit, p-conf)"
+  - date: 2026-12-12
+    note: "before any run on this model: primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision); file renamed from jobs/explore/e5_confidence_bins_qwen36.yaml; explore job names made descriptive, same jobs (e2_* -> preview_*, e3_months -> months_curve_check, e4_budget_steer -> budget_steer_preview, e5_*_bins -> confidence_bins / refusal_bins, e6_budget_design -> budget_design_compare)"
 gpu_gb: 110  # vLLM sampling share (sample.py derives gpu_memory_utilization from it); day1.yaml's small-lane sanity jobs (<= 22) still fit beside it: 110 + 22 + headroom 6 <= 140
 params:
   task_params:

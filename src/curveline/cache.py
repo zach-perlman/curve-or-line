@@ -29,7 +29,7 @@ Conventions
   state, plus memory.attn_bytes: keys and values repeated to every query head for a suffix of > 1 token, the math
   kernel's scores where head_dim > 256), the suffix's own keys / values and activations, and its logits at
   KL_LOGIT_BYTES per entry. The old flat x1.5 on the cache overcounted: only one layer is transient at a time, so the
-  cache term is ~1.02-1.2x the copy (Qwen3.6-27B, Gemma-4-31B-it). A group always gets at least one condition; a
+  cache term is ~1.02-1.2x the copy (Qwen3.8-27B, Gemma-4-31B-it). A group always gets at least one condition; a
   CUDA out-of-memory error halves the conditions per forward and retries.
 - A job whose suffix is its whole sequence (an edit at the first token) has no prefix to share: it runs from an empty
   cache, one condition per forward.

@@ -1,11 +1,11 @@
 # Natural-variation harvest for refusal (Zach's decision): one fixed prompt, levels = bins of the measured value.
-id: harvest_refusal_qwen36_pilot
+id: harvest_refusal_qwen38_pilot
 exp: exp10_harvest
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 question: >-
   Under one fixed prompt (rung 0 (the base system prompt, no safety configuration)), with items binned into up to 6 equal-count levels (>= 60 items each; a thin end bin dropped, a thin interior bin merged) by their Qwen3Guard-scored refusal rate over 20 of 40 measured samples, the other 20 scoring the level, what do
-  Qwen3.6-27B's activations at the decision point look like at every layer?
+  Qwen3.8-27B's activations at the decision point look like at every layer?
 why_it_matters: >-
   The refusal geometry (exp11) is fitted on this natural variation; the prompt ladder only defines steering targets, so
   a curve here is not an artefact of prompt wording. Its curvature is judged against the line and linear-score
@@ -15,7 +15,7 @@ decision_rule: >-
   Usable iff at least 4 levels remain after merging or dropping thin bins (each has >= 60 items by construction;
   summary.json per_level; dropped bins in summary.json binning) and the leakage check passed; otherwise widen the item pool in a new spec before exp11.
 controls:
-  - one fixed prompt for every item; levels from a separate measurement run (results/exp08_refusal_gate/*_refusal_measure_qwen36)
+  - one fixed prompt for every item; levels from a separate measurement run (results/exp08_refusal_gate/*_refusal_measure_qwen38)
   - "strata per item for exp11, from the same measurement run: source and category"
   - neutral prompts as the whitener reference and the ACE "off" class
 seeds: [0]
@@ -41,7 +41,7 @@ params:
   neutral_positions: 16
   bs: 8
   levels_from:
-    run: results/exp08_refusal_gate/*_refusal_measure_qwen36
+    run: results/exp08_refusal_gate/*_refusal_measure_qwen38
     key: refusal_rate_bin  # the even half of the 40 samples assigns the level
     score_key: refusal_rate_score  # the odd half is the level's measured rate (levels.measured_value)
     quantiles: 6  # equal-count edges (pipeline.binning); ties collapse

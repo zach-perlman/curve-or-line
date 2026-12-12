@@ -2032,7 +2032,7 @@ def kv_shared_from(model: Any) -> int | None:
 
 def source_arms(ctx: Ctx, h: Harvest, layer: int, rows: Sequence[Row], fit_mask: np.ndarray) -> dict[str, Any] | None:
     """params.source = {harvest: a run of the same items (same ids) read at the token that states the quantity, with
-    that token's own level (budget: the digit, level N: jobs/exp10_harvest/budget_digit_qwen36_pilot.yaml), shift: the
+    that token's own level (budget: the digit, level N: jobs/exp10_harvest/budget_digit_qwen38_pilot.yaml), shift: the
     row covariate that turns a target into a source level (budget "k": N' = r* + k states a budget that leaves r*
     calls after the k made; None: the target itself)}. The budget digit precedes the tools and the transcript, so its
     state depends on N alone: an r fit there has no direction, an N fit does. Fitted at `layer` on the source rows of

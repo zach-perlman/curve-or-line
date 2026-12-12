@@ -1,10 +1,10 @@
 # exp04 lists enumeration gate on the primary model (behaviour only).
-id: lists_gate_qwen36
+id: lists_gate_qwen38
 exp: exp04_lists_gate
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 question: >-
-  For which closed sets and (order, format) conditions does Qwen3.6-27B enumerate the set exactly under greedy
+  For which closed sets and (order, format) conditions does Qwen3.8-27B enumerate the set exactly under greedy
   decoding (no omission, extra or duplicate; nothing deduplicated) and also answer "How many X are there?" with K?
 why_it_matters: >-
   "Items left" is only defined when the model knows the set: the forced-cut items read P(end) after item e of a list

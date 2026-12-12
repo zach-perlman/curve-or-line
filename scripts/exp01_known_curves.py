@@ -14,7 +14,7 @@ the Simplex / Gurnee character-count curve, a code check), with the same library
 Gate A, per gating task (params.tasks.<t>.gating, default true): the known curve is "curved" and not a line plus an
 end-level hinge, its patch is beyond random (lower 95% bounds above params.patch_floor, default half the pooled margin),
 every planted line is neither curved nor beyond random, and the planted arc is called curved. Gate A passes iff every
-gating task passes (gating set: months on Qwen3.6; linepos is a code check). tasks.<t>.positive_control: affine vs curve
+gating task passes (gating set: months on Qwen3.8; linepos is a code check). tasks.<t>.positive_control: affine vs curve
 (pooled, with its margins and gates) at the task's primary budget; exp13 re-reads it at each rung's own primary budget
 (pipeline.controls_at), descriptive by default; with positive_control.gate true it lets "line enough" stand only if the
 control (months or linepos) reads "curve better" there and its planted arc is curved.

@@ -1,11 +1,11 @@
 # Lists harvest, lookup control: canonical and alphabetical exhaustion, the same balanced levels.
-id: harvest_lists_lookup_qwen36_pilot
+id: harvest_lists_lookup_qwen38_pilot
 exp: exp10_harvest
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 question: >-
   The lookup control for the lists harvest: right after item e of a closed set listed in canonical or alphabetical
-  order (prefilled; conditions exp04 kept), where the last item's identity tells items left, what do Qwen3.6-27B's
+  order (prefilled; conditions exp04 kept), where the last item's identity tells items left, what do Qwen3.8-27B's
   activations look like for items left 0..6, at every layer?
 why_it_matters: >-
   In a memorised sequence the boundary is a lookup ("Neptune is last"), not a count. If the primary (any-order,
@@ -20,7 +20,7 @@ decision_rule: >-
   passed; otherwise widen the pools or reps in a new spec. lookup_decodable is read off exp11 beside the primary run.
 controls:
   - "balance: only lists with K > 6 (sets: 7, 8, 9, 10, 12 and 50 items; instructed K 7..12), each cut once at every items-left level 0..6"
-  - only the (set, order, format) conditions exp04 kept (task_params.kept_from); the primary harvest is jobs/exp10_harvest/lists_qwen36_pilot.yaml
+  - only the (set, order, format) conditions exp04 kept (task_params.kept_from); the primary harvest is jobs/exp10_harvest/lists_qwen38_pilot.yaml
   - p_end counts ".", "\n\n" and end of turn as ending and, in comma lists, " and" as near-end (readouts.list_end_readout)
   - the top level (6) set aside as extrapolation, then 1 and 4 held out of all fitting
   - neutral prompts as the whitener reference and the ACE "off" class
@@ -45,7 +45,7 @@ params:
     instructed_reps: 1
     readouts: [decision]
     max_left: 6
-    kept_from: results/exp04_lists_gate/*_lists_gate_qwen36
+    kept_from: results/exp04_lists_gate/*_lists_gate_qwen38
   where: {meta.role: lookup_control, meta.readout: decision}
   read: decision
   level_key: items_left

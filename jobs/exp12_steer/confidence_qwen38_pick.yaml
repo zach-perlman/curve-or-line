@@ -1,10 +1,10 @@
-id: steer_confidence_qwen36_pick
+id: steer_confidence_qwen38_pick
 exp: exp12_steer
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 gpu_gb: 100  # cached steering batches fill the declared room; leaves <=30 GB + headroom for the small lane
 question: >-
-  Which layer does the pre-registered rule pick for steering measured confidence: quantile bins of modal share (the modal committed answer's count over 20 of 40 samples, abstentions in the denominator) under one fixed prompt (the other 20 score the level) in Qwen3.6-27B, using dev items and training levels only, and what margins, in-between status, curve dimension, confirm size and snap neighbours does it freeze?
+  Which layer does the pre-registered rule pick for steering measured confidence: quantile bins of modal share (the modal committed answer's count over 20 of 40 samples, abstentions in the denominator) under one fixed prompt (the other 20 score the level) in Qwen3.8-27B, using dev items and training levels only, and what margins, in-between status, curve dimension, confirm size and snap neighbours does it freeze?
 why_it_matters: >-
   The layer, margins, in-between test and curve dimension are frozen here, before any confirm row is steered, so the held-out comparison of line and curve is untuned.
 hypotheses:
@@ -50,14 +50,16 @@ deviations:
     note: "before any run: the level wording follows the measure and harvest specs' change of the level variable from agreement among committed answers to modal share (the modal committed answer's count over all samples of the half, abstentions in the denominator); wording only, no parameter changes here (approved by Zach, 2026-12-12 audit, p-conf)"
   - date: 2026-12-12
     note: "before any run: the pick first runs the in-between precheck on the CPU (pipeline.in_between_precheck: the in-between test it already froze, analysis.in_between on the harvested unsteered readout per level), before the model loads; if no held-out level has an in-between target it stops with gate_note 'no in-between target in the unsteered readout: ...' and chosen_layer.json stopped, and no confirm runs from it. Nothing it freezes changes (approved by Zach, 2026-12-12 audit, p-conf)"
+  - date: 2026-12-12
+    note: "before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision): this pair's Qwen spec is renamed from jobs/exp12_steer/confidence_qwen36_pick.yaml, and every name of the primary's runs here reads qwen38 / Qwen3.8-27B; nothing else changes"
 params:
   stage: pick
-  harvest: results/exp10_harvest/*_harvest_confidence_qwen36_pilot
-  geometry: results/exp11_geometry/*_geometry_confidence_qwen36_pilot
+  harvest: results/exp10_harvest/*_harvest_confidence_qwen38_pilot
+  geometry: results/exp11_geometry/*_geometry_confidence_qwen38_pilot
   readout: p_abstain
   target: behaviour
   kl_axis: task
-  prompt_rungs: {from: results/exp07_confidence_gate/*_confidence_gate_qwen36}  # the kept ladder rungs the items carry; per held-out bin the one aimed by the scored readout on dev rows (pipeline.resolve_prompt_rungs), frozen for the confirm; the dev anchor needs it
+  prompt_rungs: {from: results/exp07_confidence_gate/*_confidence_gate_qwen38}  # the kept ladder rungs the items carry; per held-out bin the one aimed by the scored readout on dev rows (pipeline.resolve_prompt_rungs), frozen for the confirm; the dev anchor needs it
   pick_kl: anchor  # the dev anchor (the prompting arm's KL on dev rows), else 0.2 nats
   pick_kl_secondary: 0.05  # the rule re-read at 0.05 nats: reported, never used
   size_kl: null  # sizing and snap at the dev anchor (the prompting arm's KL on dev rows); PROPOSED fallback 0.2 nats

@@ -1,12 +1,12 @@
 # Two-phase confidence harvest (2606.29490, Kumaran 2603.17839): the model's own answer, then a commit question; read
 # at the post-answer token. pipeline.measured_levels looks each item up by meta.measured_id (its single-phase item).
-id: harvest_confidence_commit_qwen36_pilot
+id: harvest_confidence_commit_qwen38_pilot
 exp: exp10_harvest
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 question: >-
   In a two-phase conversation (the "no context" abstain-format question, the model's own modal committed answer from
-  the measurement run, then "Would you commit to that answer? Reply with Yes or No."), what do Qwen3.6-27B's
+  the measurement run, then "Would you commit to that answer? Reply with Yes or No."), what do Qwen3.8-27B's
   activations at the token right after its answer (the end of its turn) look like, with items binned by the same
   measured modal share as the single-phase harvest?
 why_it_matters: >-
@@ -18,9 +18,9 @@ decision_rule: >-
   (each has >= 60 items by construction; summary.json per_level, binning) and the leakage check passed. The edges are recomputed on
   the committed items, so they can differ from the single-phase harvest's (meta.measured_edges records them).
 controls:
-  - the same records, fixed prompt and measured modal share as harvest_confidence_qwen36_pilot; items whose model never committed
+  - the same records, fixed prompt and measured modal share as harvest_confidence_qwen38_pilot; items whose model never committed
     (no modal answer) or whose answer occurs in the prompt text are not built; no prompting arm (two-phase items carry none)
-  - one fixed prompt for every item; levels from a separate measurement run (results/exp07_confidence_gate/*_confidence_measure_qwen36)
+  - one fixed prompt for every item; levels from a separate measurement run (results/exp07_confidence_gate/*_confidence_measure_qwen38)
   - "strata per item for exp11, from the same measurement run: source, category (answer type), modal_correct and abstain_rate"
   - neutral prompts as the whitener reference and the ACE "off" class
 seeds: [0]
@@ -31,6 +31,8 @@ pilot_history: []
 deviations:
   - date: 2026-12-12
     note: "before any run: the level variable is modal share, not agreement among committed answers: levels_from key modal_share_bin and score_key modal_share_score (the modal committed answer's count over all 20 samples of the half, abstentions in the denominator, so abstaining lowers confidence by construction and no item is dropped for having fewer than 2 committed answers; an all-abstain item is 0); agreement stays descriptive in per_item.jsonl; question text updated to match (approved by Zach, 2026-12-12 audit, p-conf)"
+  - date: 2026-12-12
+    note: "before any run on this model: primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision); file renamed from jobs/exp10_harvest/confidence_commit_qwen36_pilot.yaml"
 gpu_gb: 70  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
   task: confidence
@@ -38,7 +40,7 @@ params:
     n_per_source: 300
     rungs: [none]
     formats: [commit]
-    answers_from: results/exp07_confidence_gate/*_confidence_measure_qwen36  # each item's modal committed answer
+    answers_from: results/exp07_confidence_gate/*_confidence_measure_qwen38  # each item's modal committed answer
     paths: {triviaqa: null, popqa: null, nqswap: null}
     cache_dir: data/raw
   read: post_answer
@@ -50,7 +52,7 @@ params:
   neutral_positions: 16
   bs: 8
   levels_from:
-    run: results/exp07_confidence_gate/*_confidence_measure_qwen36
+    run: results/exp07_confidence_gate/*_confidence_measure_qwen38
     key: modal_share_bin  # the even half of the 40 samples assigns the level
     score_key: modal_share_score  # the odd half is the level's measured value (levels.measured_value)
     quantiles: 6  # equal-count edges (pipeline.binning); ties collapse

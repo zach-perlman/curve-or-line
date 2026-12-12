@@ -1,6 +1,6 @@
 """Download model snapshots into the HF cache and pin each one's resolved revision in configs/revisions.json.
 
-    uv run python scripts/prefetch.py qwen3.6-27b [gemma-4-31b-it ...]      (or: make prefetch MODEL=qwen3.6-27b)
+    uv run python scripts/prefetch.py qwen3.8-27b [gemma-4-31b-it ...]      (or: make prefetch MODEL=qwen3.8-27b)
     uv run python scripts/prefetch.py --session session1                    (or: make prefetch SESSION=session1)
     uv run python scripts/prefetch.py --session session1 --pin-only         (or: make pin; Hub API only, seconds)
 

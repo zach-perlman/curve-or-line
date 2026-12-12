@@ -1,12 +1,12 @@
-# Gate A on the primary model: months is the gating known curve on Qwen3.6, with a planted line and a planted arc in
+# Gate A on the primary model: months is the gating known curve on Qwen3.8, with a planted line and a planted arc in
 # the same real activations. Line position runs on Gemma-2-9B (the Simplex code check).
-id: known_curves_qwen36
+id: known_curves_qwen38
 exp: exp01_known_curves
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 gpu_gb: 70
 question: >-
-  On Qwen3.6-27B (hybrid gated-DeltaNet, thinking off), is month arithmetic read at the answer token (a Wurgaft-style
+  On Qwen3.8-27B (hybrid gated-DeltaNet, thinking off), is month arithmetic read at the answer token (a Wurgaft-style
   control: answer-month centroids at the final token, a circle) called curved, does its off-line part move behaviour
   beyond norm-matched random steps on top of the one-direction edit, and does the curve arm beat the one-direction
   arm; and in the same real activations, is a planted line called straight and a planted mild arc called curved?

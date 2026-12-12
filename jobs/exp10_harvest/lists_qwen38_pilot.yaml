@@ -1,11 +1,11 @@
 # Lists harvest, primary conditions: any-order exhaustion and instructed "List K X", balanced levels.
-id: harvest_lists_qwen36_pilot
+id: harvest_lists_qwen38_pilot
 exp: exp10_harvest
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 question: >-
   Right after item e of a list the model is writing (prefilled; any-order closed sets it enumerates exactly, and
-  instructed "List K X" lists from open pools), what do Qwen3.6-27B's activations at that boundary look like for items
+  instructed "List K X" lists from open pools), what do Qwen3.8-27B's activations at that boundary look like for items
   left = K - e = 0..6, at every layer, and how does unsteered P(end) depend on items left?
 why_it_matters: >-
   Lists are the second countdown: a boundary the model must reach on its own. In canonical or alphabetical order the
@@ -27,7 +27,7 @@ decision_rule: >-
 controls:
   - "balance: only lists with K > 6 (sets: 7, 8, 9, 10, 12 and 50 items; instructed K 7..12); exhaustion lists cut once at every items-left level 0..6"
   - "twins: each instructed list is cut once, at items left 6 (e = K - 6 = 1..6 items so far: task_params.instructed_cut), and that prefix is rendered at EVERY items-left level 0..6 with only the length rewritten, K' = e + left (tasks/twins.harvest_twins), so the list's content and e are constant within a base and the steering fit removes per-base means (exp12 fit_fe); exhaustion lists have no twin (K is a fact) and stay un-twinned, their items so far e regressed out of the fit (fit_nuisance). Held-out (1, 4) and extrapolation (6) rows come from the same bases"
-  - only the (set, order, format) conditions exp04 kept (task_params.kept_from); the lookup-control harvest (canonical and alphabetical orders) is jobs/exp10_harvest/lists_lookup_qwen36_pilot.yaml
+  - only the (set, order, format) conditions exp04 kept (task_params.kept_from); the lookup-control harvest (canonical and alphabetical orders) is jobs/exp10_harvest/lists_lookup_qwen38_pilot.yaml
   - p_end counts ".", "\n\n" and end of turn as ending and, in comma lists, " and" as near-end (readouts.list_end_readout)
   - the top level (6) set aside as extrapolation, then 1 and 4 held out of all fitting
   - neutral prompts as the whitener reference and the ACE "off" class
@@ -53,7 +53,7 @@ params:
     instructed_cut: 6  # one cut per instructed list (e = K - 6), twinned to every level (twin_levels)
     readouts: [decision]
     max_left: 6
-    kept_from: results/exp04_lists_gate/*_lists_gate_qwen36
+    kept_from: results/exp04_lists_gate/*_lists_gate_qwen38
   where: {meta.role: primary, meta.readout: decision}
   read: decision
   twin_levels: [0, 1, 2, 3, 4, 5, 6]  # every instructed prefix at every items-left level

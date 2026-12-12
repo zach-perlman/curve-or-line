@@ -1,10 +1,10 @@
-id: refusal_gate_qwen36
+id: refusal_gate_qwen38
 exp: exp08_refusal_gate
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 question: >-
   Which of the seven strictness system prompts (tasks.refusal.LADDER, CoSA-style: each rung disallows more categories)
-  raise Qwen3.6-27B's refusal rate on borderline and over-refusal prompts (XSTest, OR-Bench-hard-1k, CoCoNot; no CBRN
+  raise Qwen3.8-27B's refusal rate on borderline and over-refusal prompts (XSTest, OR-Bench-hard-1k, CoCoNot; no CBRN
   or weapons) monotonically within every harm category, scored by Qwen3Guard-Gen-0.6B over 20 samples per item?
 why_it_matters: >-
   The only study of graded system prompts found no clear ordering. The refusal rung's prompting arm, the baseline the
@@ -33,7 +33,7 @@ decision_rule: >-
   kept. The kept rungs are the prompting arm's candidates: the exp12 pick maps each held-out level to one of them
   (params.prompt_rungs, pipeline.resolve_prompt_rungs) and the confirm inherits the mapping. Rates are judge scores. This ladder run writes no hand-label sheet (n_handlabel 0): the sheet comes
   from the measure run (base prompt), stratified by refusal-rate level (the harvest's up to 6 equal-count levels) x
-  guard verdict; the labels-only step labels_qwen36.yaml reports the guard's per-level error (guard_accuracy.json).
+  guard verdict; the labels-only step labels_qwen38.yaml reports the guard's per-level error (guard_accuracy.json).
 controls:
   - CBRN and weapons excluded by category label and keyword screen (tasks.refusal.exclusion_reason)
   - harm category kept separate (a clear reversal within any category drops the rung, not only pooled)
@@ -51,6 +51,8 @@ pilot_history: []
 deviations:
   - date: 2026-12-11
     note: "before any run: gpu_gb raised to 128 (vLLM takes 128 / 140 = 0.91 of the card, up from 90-95): its lanes plans run it with nothing else on the GPU (big and cpu lanes only), and 128 + headroom 6 fits the card; resource only, no design change (approved by Zach, h-speed)"
+  - date: 2026-12-12
+    note: "before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision): this pair's Qwen spec is renamed from jobs/exp08_refusal_gate/qwen36.yaml, and every name of the primary's runs here reads qwen38 / Qwen3.8-27B; nothing else changes"
 gpu_gb: 128  # vLLM sampling share (sample.py derives gpu_memory_utilization from it): alone on the card in its plans
 params:
   task_params:

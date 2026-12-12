@@ -5,5 +5,5 @@
 session: session1
 headroom_gb: 6
 jobs:
-  - jobs/exp12_steer/confidence_qwen36_confirm.yaml
-  - jobs/exp13_analyze/confidence_qwen36_confirm.yaml
+  - jobs/exp12_steer/confidence_qwen38_confirm.yaml
+  - jobs/exp13_analyze/confidence_qwen38_confirm.yaml

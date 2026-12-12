@@ -23,7 +23,7 @@ ROWS = [
     {"id": "budget-0002", "level": 2, "split": "train", "prompt": "short"},
 ]
 DATA = {
-    "meta": {"quantity": "tool calls left", "model": "qwen3.6-27b", "layer": 2},
+    "meta": {"quantity": "tool calls left", "model": "qwen3.8-27b", "layer": 2},
     "examples": ROWS,
     "geometry": {
         "layer": 2,
@@ -55,7 +55,7 @@ DATA = {
 
 
 def run_path(tmp_path, name):
-    d = tmp_path / "results" / "exp03_budget_gate" / "20261203-120000_budget_gate_qwen36"
+    d = tmp_path / "results" / "exp03_budget_gate" / "20261203-120000_budget_gate_qwen38"
     d.mkdir(parents=True)
     return d / name
 
@@ -66,7 +66,7 @@ def test_examples_page_is_self_contained_escaped_and_stamped(tmp_path):
     assert "<script" not in page and "<img" not in page
     assert "&lt;/script&gt;&lt;script&gt;" in page and "Budget &lt;gate&gt;" in page and "Seed 0 &amp; co." in page
     assert not re.search(r"""(src|href)=["']?(https?:)?//""", page)  # no external assets
-    assert "20261203-120000_budget_gate_qwen36" in page and "generated 20" in page
+    assert "20261203-120000_budget_gate_qwen38" in page and "generated 20" in page
     assert '<mark data-label="N">6</mark>' in page and '<mark data-label="decision">4</mark>' in page
     assert 'name="viewport"' in page and "&quot;3&quot;: 0.2" in page
 
@@ -92,7 +92,7 @@ def test_explorer_inlines_data_safely_and_loads_only_plotly(tmp_path):
     data = inline(page, "data")
     assert data["examples"][0]["outputs"]["line"] == "3 " + EVIL
     assert data["geometry"]["layers"]["2"]["kappa"] is None  # NaN -> null: JSON.parse accepts it
-    assert "20261203-120000_budget_gate_qwen36" in page and "generated 20" in page
+    assert "20261203-120000_budget_gate_qwen38" in page and "generated 20" in page
     for key, _ in pages.PANELS:
         assert f'<div id="{key}"></div>' in page
 
@@ -114,7 +114,7 @@ def test_explorer_script_parses(tmp_path):
 
 
 def test_frame_and_save(tmp_path):
-    fig = plotting.frame("Is the line enough?", x="KL (nats)", y="Error (levels)", subtitle="qwen3.6-27b, n=200", note="src: run X")  # fmt: skip
+    fig = plotting.frame("Is the line enough?", x="KL (nats)", y="Error (levels)", subtitle="qwen3.8-27b, n=200", note="src: run X")  # fmt: skip
     for arm in ("affine", "curve", "random"):
         fig.add_trace(go.Scatter(x=[0, 1], y=[1, 0], name=arm, mode="lines+markers", **plotting.arm_style(arm)))
     html_path = plotting.save(fig, tmp_path / "frontier.png")
@@ -123,7 +123,7 @@ def test_frame_and_save(tmp_path):
     assert f'<script src="{plotting.PLOTLY_CDN}">' in page and "<title>Is the line enough?</title>" in page
     back = json.loads((tmp_path / "frontier.json").read_text())
     layout = back["layout"]
-    assert layout["title"]["subtitle"]["text"] == "qwen3.6-27b, n=200"
+    assert layout["title"]["subtitle"]["text"] == "qwen3.8-27b, n=200"
     assert layout["xaxis"]["title"]["text"] == "KL (nats)" and layout["legend"]["orientation"] == "h"
     assert [t["line"]["color"] for t in back["data"]] == [plotting.BLUE, plotting.VERMILLION, plotting.GREY]
     assert back["data"][2]["line"]["dash"] == "dot"

@@ -1,7 +1,7 @@
-# E2: probe R^2 by layer and centroid PCA on the small exploratory budget harvest (question read).
-id: e2_geometry_budget_question_qwen36
+# Budget preview (preview_*): probe R^2 by layer and centroid PCA on the small exploratory budget harvest (question read).
+id: preview_geometry_budget_question_qwen38
 exp: exp11_geometry
-model: qwen3.6-27b
+model: qwen3.8-27b
 explore: true
 confirmatory: false
 gpu_gb: 0
@@ -18,7 +18,7 @@ kl_budgets: [0.05, 0.2]
 layer_rule: n/a (exploratory)
 deviations: []
 params:
-  harvest: runs/explore/exp10_harvest/*_e2_harvest_budget_question_qwen36
+  harvest: runs/explore/exp10_harvest/*_preview_harvest_budget_question_qwen38
   cluster_by: meta.base
   whiten: true
   workers: 12

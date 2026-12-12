@@ -22,7 +22,7 @@ TRAIN_B, HELD_B = [1.0, 2.0, 4.0, 5.0, 7.0], [3.0, 6.0]
 LEVELS_TEXT_B = "rotation B: train 1, 2, 4, 5, 7; held out 3, 6"
 # budget harvests whose level is not calls left r (their own quantity, their own split); the no-budget guards read the
 # main harvest's k-cut bases at the pseudo-level r = N - k, so they are not here
-OTHER_QUANTITY = {"harvest_budget_digit_qwen36_pilot": "N"}
+OTHER_QUANTITY = {"harvest_budget_digit_qwen38_pilot": "N"}
 # "held out 2, 5", "held-out levels r = 2 and r = 5", "held-out level (2, 5", "held-out r = 2 and 5"
 HELD_PAIR = re.compile(r"held[- ]out (?:levels? )?(?:r = )?\(?(\d+)(?:, | and )(?:r = )?(\d+)")
 
@@ -79,7 +79,7 @@ def _harvest_of(spec: JobSpec) -> JobSpec:
 
 def test_the_budget_specs_find_their_chains():
     assert len(HARVESTS) >= 8 and len(CHAIN) >= 16  # main, digit-free, no-budget, digit harvests; exp11-13 per model
-    for model in ("qwen36", "gemma4_31b_it"):  # both rotations' geometry, pick, confirm and analysis per model
+    for model in ("qwen38", "gemma4_31b_it"):  # both rotations' geometry, pick, confirm and analysis per model
         for rot in ("", "rotb_"):
             assert {f"geometry_budget_{rot}{model}_pilot", f"steer_budget_{rot}{model}_pick",
                     f"steer_budget_{rot}{model}_confirm", f"analyze_budget_{rot}{model}_confirm"} <= set(SPECS)  # fmt: skip
@@ -119,7 +119,7 @@ def test_every_budget_geometry_pick_confirm_and_analysis_reads_a_harvest_with_th
     assert gate is None or gate == harvest.params.get("readout_from"), spec.id  # one Gate B run along the chain
 
 
-@pytest.mark.parametrize("model", ["qwen36", "gemma4_31b_it"])
+@pytest.mark.parametrize("model", ["qwen38", "gemma4_31b_it"])
 def test_gate_b_reads_the_harvest_grid_and_its_held_out_levels(model):
     gate = SPECS[f"budget_gate_{model}"][1].params
     harvest = SPECS[f"harvest_budget_{model}_pilot"][1].params

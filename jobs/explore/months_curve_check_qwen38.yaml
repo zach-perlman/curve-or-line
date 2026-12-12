@@ -1,13 +1,13 @@
-# E3: does the months positive control work at all on Qwen3.6, and at what KL? One layer band, one
+# Months curve check (months_curve_check): does the months positive control work at all on Qwen3.8, and at what KL? One layer band, one
 # sweep: affine vs curve vs 3 random directions at 6 lambdas, 2 held-out months, about 100 rows. Exploratory.
-id: e3_months_qwen36
+id: months_curve_check_qwen38
 exp: exp01_known_curves
-model: qwen3.6-27b
+model: qwen3.8-27b
 explore: true
 confirmatory: false
 gpu_gb: 70
 question: >-
-  On Qwen3.6-27B, is the answer month at the final token on a circle (PCA, kappa), and do the curve arm and the affine
+  On Qwen3.8-27B, is the answer month at the final token on a circle (PCA, kappa), and do the curve arm and the affine
   arm move the month readout toward held-out months (2 and 7) at small KL, with 3 random directions as the floor?
 why_it_matters: >-
   Months is the known curve exp13 re-reads, descriptively, at the confidence and refusal rungs' budgets (the positive

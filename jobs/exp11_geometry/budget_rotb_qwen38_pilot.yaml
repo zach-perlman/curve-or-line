@@ -1,10 +1,10 @@
-id: geometry_budget_rotb_qwen36_pilot
+id: geometry_budget_rotb_qwen38_pilot
 exp: exp11_geometry
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 gpu_gb: 0
 question: >-
-  At which layers of Qwen3.6-27B is calls left r = N - k (1..8, under the cue and readout Gate B recommends; r = 0 is descriptive only and left out of the geometry) readable when its candidate layers are ranked on rotation B's training levels (1, 2, 4, 5, 7; held out 3 and 6), and is its level code a line or curved there, against the line-null, the linear-score null?
+  At which layers of Qwen3.8-27B is calls left r = N - k (1..8, under the cue and readout Gate B recommends; r = 0 is descriptive only and left out of the geometry) readable when its candidate layers are ranked on rotation B's training levels (1, 2, 4, 5, 7; held out 3 and 6), and is its level code a line or curved there, against the line-null, the linear-score null?
 why_it_matters: >-
   Rotation B's pick chooses its layer among these candidates, ranked without its own held-out levels 3 and 6 (rotation A's exp11 ranks on 1, 3, 4, 6, 7, which include them). The candidate layers feed the pick's layer rule (exp12), and a curved code is the precondition for the curve arm to beat the one-direction arm at held-out levels; a decodable but straight code predicts "line enough".
 hypotheses:
@@ -55,9 +55,11 @@ layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
   affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported
 pilot_history: []
-deviations: []
+deviations:
+  - date: 2026-12-12
+    note: "before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision): this pair's Qwen spec is renamed from jobs/exp11_geometry/budget_rotb_qwen36_pilot.yaml, and every name of the primary's runs here reads qwen38 / Qwen3.8-27B; nothing else changes"
 params:
-  harvest: results/exp10_harvest/*_harvest_budget_qwen36_pilot  # rotation A's harvest: no new harvest
+  harvest: results/exp10_harvest/*_harvest_budget_qwen38_pilot  # rotation A's harvest: no new harvest
   split: {heldout: [3, 6]}  # rotation B: held out 3, 6; training 1, 2, 4, 5, 7 (pipeline.rotate of the harvest)
   cluster_by: meta.base
   whiten: true
@@ -70,8 +72,8 @@ params:
   bh_q: 0.1  # PROPOSED: FDR of the exploratory sweep
   organisation: {"additive": ["N", "k"]}
   nuisance: ["len_approx"]  # not calls made k: k = N - r moves with the level inside a k-cut base
-  number_control: "results/exp10_harvest/*_harvest_budget_digitfree_qwen36_pilot"
-  turn_counter: "results/exp10_harvest/*_harvest_budget_nobudget_qwen36_pilot"
-  readout_from: "results/exp03_budget_gate/*_budget_gate_qwen36"  # Gate B: the harvest must have been made under the same choice (checked; runs on 'none')
+  number_control: "results/exp10_harvest/*_harvest_budget_digitfree_qwen38_pilot"
+  turn_counter: "results/exp10_harvest/*_harvest_budget_nobudget_qwen38_pilot"
+  readout_from: "results/exp03_budget_gate/*_budget_gate_qwen38"  # Gate B: the harvest must have been made under the same choice (checked; runs on 'none')
   smoke_params:
     split: {heldout: [3]}  # the smoke harvest has r 0..5 (train 1, 3, 4; held out 2): rotation B's 3 only

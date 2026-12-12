@@ -1,5 +1,5 @@
 # Phase 1 (docs/PIPELINE.md, "Phases"); phase 2 instead if Gate B makes Gemma-4-31B-it the budget lead.
-# The budget pilot on Qwen3.6-27B through the layer pick: session 2 when Qwen leads (merged with known_curves.yaml),
+# The budget pilot on Qwen3.8-27B through the layer pick: session 2 when Qwen leads (merged with known_curves.yaml),
 # session 7 when it is the replica (merged with replication.yaml). Harvests and geometry always run; the pick only if
 # Gate B found a graded readout (when: gate_b: with Gate B "none" it is marked not_needed and budget steering stops,
 # while the harvests and geometry still run as the "represented but ignored" study). Two held-out rotations of the one
@@ -7,11 +7,11 @@
 session: session1
 headroom_gb: 6
 jobs:
-  - jobs/exp10_harvest/budget_qwen36_pilot.yaml
-  - jobs/exp10_harvest/budget_digitfree_qwen36_pilot.yaml   # number-token control
-  - jobs/exp10_harvest/budget_nobudget_qwen36_pilot.yaml    # turn-counter control
-  - jobs/exp11_geometry/budget_qwen36_pilot.yaml            # cpu lane: after the three harvests
-  - jobs/exp11_geometry/budget_rotb_qwen36_pilot.yaml       # cpu lane: rotation B's candidates (held out 3, 6), same harvest
-  - {job: jobs/exp12_steer/budget_qwen36_pick.yaml, when: gate_b}   # after the geometry and the cache check report
-  - {job: jobs/exp12_steer/budget_rotb_qwen36_pick.yaml, when: gate_b}   # rotation B's pick, after its geometry
-  - jobs/exp10_harvest/budget_digit_qwen36_pilot.yaml       # source-token arms (optional in the confirm)
+  - jobs/exp10_harvest/budget_qwen38_pilot.yaml
+  - jobs/exp10_harvest/budget_digitfree_qwen38_pilot.yaml   # number-token control
+  - jobs/exp10_harvest/budget_nobudget_qwen38_pilot.yaml    # turn-counter control
+  - jobs/exp11_geometry/budget_qwen38_pilot.yaml            # cpu lane: after the three harvests
+  - jobs/exp11_geometry/budget_rotb_qwen38_pilot.yaml       # cpu lane: rotation B's candidates (held out 3, 6), same harvest
+  - {job: jobs/exp12_steer/budget_qwen38_pick.yaml, when: gate_b}   # after the geometry and the cache check report
+  - {job: jobs/exp12_steer/budget_rotb_qwen38_pick.yaml, when: gate_b}   # rotation B's pick, after its geometry
+  - jobs/exp10_harvest/budget_digit_qwen38_pilot.yaml       # source-token arms (optional in the confirm)

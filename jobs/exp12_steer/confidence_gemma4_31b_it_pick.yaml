@@ -50,6 +50,8 @@ deviations:
     note: "before any run: the level wording follows the measure and harvest specs' change of the level variable from agreement among committed answers to modal share (the modal committed answer's count over all samples of the half, abstentions in the denominator); wording only, no parameter changes here (approved by Zach, 2026-12-12 audit, p-conf)"
   - date: 2026-12-12
     note: "before any run: the pick first runs the in-between precheck on the CPU (pipeline.in_between_precheck: the in-between test it already froze, analysis.in_between on the harvested unsteered readout per level), before the model loads; if no held-out level has an in-between target it stops with gate_note 'no in-between target in the unsteered readout: ...' and chosen_layer.json stopped, and no confirm runs from it. Nothing it freezes changes (approved by Zach, 2026-12-12 audit, p-conf)"
+  - date: 2026-12-12
+    note: "before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision): this pair's Qwen spec is renamed from jobs/exp12_steer/confidence_qwen36_pick.yaml, and every name of the primary's runs here reads qwen38 / Qwen3.8-27B; nothing else changes"
 params:
   stage: pick
   harvest: results/exp10_harvest/*_harvest_confidence_gemma4_31b_it_pilot

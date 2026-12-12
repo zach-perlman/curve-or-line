@@ -1,10 +1,10 @@
-# exp00 sanity for qwen3.6-27b: primary model.
-id: sanity_qwen36_27b
+# exp00 sanity for qwen3.8-27b: primary model.
+id: sanity_qwen38_27b
 exp: exp00_sanity
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 question: >-
-  Does qwen3.6-27b load at its pinned revision with hooks that edit and read exactly where intended, the thinking-off
+  Does qwen3.8-27b load at its pinned revision with hooks that edit and read exactly where intended, the thinking-off
   template, and readout tokens that exist in its own vocabulary?
 why_it_matters: >-
   Every later number on this model goes through these hooks, templates and token-id sets. A silent failure here (a

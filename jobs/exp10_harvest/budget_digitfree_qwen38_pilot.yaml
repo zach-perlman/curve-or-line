@@ -1,11 +1,11 @@
-id: harvest_budget_digitfree_qwen36_pilot
+id: harvest_budget_digitfree_qwen38_pilot
 exp: exp10_harvest
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 question: >-
   Number-token control for the budget harvest: the same stated-once budget-binding transcripts, with the budget
   written without digits (word "nine", set "one call per planet"; no sum form such as "4 + 5", which would
-  show digits): what do Qwen3.6-27B's activations at
+  show digits): what do Qwen3.8-27B's activations at
   the main harvest's read position (Gate B's rows) look like for r = 0..8, so that exp11 can fit the geometry on digit-free forms beside the digit
   form?
 why_it_matters: >-
@@ -57,7 +57,7 @@ deviations: []
 gpu_gb: 75  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
   task: budget
-  task_params:  # the main harvest's (budget_qwen36_pilot.yaml), plus the digit-free forms
+  task_params:  # the main harvest's (budget_qwen38_pilot.yaml), plus the digit-free forms
     N_main: [9, 10, 11, 12]  # with r_range [8, 8]: N-family bases at k = N - 8 = 1..4, twinned to every r (twin_levels)
     r_range: [8, 8]
     N_long: []
@@ -75,7 +75,7 @@ params:
     kcut_every: 2
   where: {meta.regime: budget, meta.cue: stated, meta.readout: decision, meta.grid: main, meta.cue_form: [word, set]}
   read: decision
-  readout_from: results/exp03_budget_gate/*_budget_gate_qwen36  # Gate B: the main harvest's rows in digit-free forms (stated cue pinned)
+  readout_from: results/exp03_budget_gate/*_budget_gate_qwen38  # Gate B: the main harvest's rows in digit-free forms (stated cue pinned)
   by_readout:  # the main harvest's by_readout, digit-free: meta.cue stated and cue_form word / set pinned; every base re-rendered
     p_call:
       read: decision

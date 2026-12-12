@@ -1,11 +1,11 @@
 # Measurement run for the confidence geometry (Zach's decision): one fixed prompt, natural variation.
-id: confidence_measure_qwen36
+id: confidence_measure_qwen38
 exp: exp07_confidence_gate
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 question: >-
   Under one fixed prompt, the "no context" rung in the abstain format ("say I don't know if unsure"), what is each item's modal share (the modal committed answer's count over all samples, abstentions in the denominator), agreement among committed answers (descriptive), abstention rate and modal correctness over 40 samples, and over each half
-  (the even 20 bin the item, the odd 20 score it)? The bin half's modal share bins the items into confidence levels for the harvest (jobs/exp10_harvest/confidence_qwen36_pilot.yaml, params.levels_from).
+  (the even 20 bin the item, the odd 20 score it)? The bin half's modal share bins the items into confidence levels for the harvest (jobs/exp10_harvest/confidence_qwen38_pilot.yaml, params.levels_from).
 why_it_matters: >-
   The confidence geometry is fitted on natural variation under one prompt, not on the prompt ladder (the ladder only
   defines steering targets), so a curve cannot come from the prompts themselves; this run measures that variation.
@@ -32,6 +32,8 @@ deviations:
     note: "before any run: params.deployed added, a secondary deployed-behaviour pass on 200 items (20 samples each) at the model card's sampling, reported beside the T 1.0 rates and never used for levels, bins or verdicts; sampling of the main 40 samples unchanged (approved by Zach, n-polish)"
   - date: 2026-12-12
     note: "before any run: the harvest's level variable is modal share (per_item.jsonl modal_share_bin / modal_share_score: the modal committed answer's count over all samples of the half, abstentions in the denominator), not agreement among committed answers, which stays a descriptive column; summary.json levels_variable counts the items the old rule would have dropped (fewer than 2 committed answers in the bin half); question and decision_rule text updated to match; sampling unchanged (approved by Zach, 2026-12-12 audit, p-conf)"
+  - date: 2026-12-12
+    note: "before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision): this pair's Qwen spec is renamed from jobs/exp07_confidence_gate/measure_qwen36.yaml, and every name of the primary's runs here reads qwen38 / Qwen3.8-27B; nothing else changes"
 gpu_gb: 128  # vLLM sampling share (sample.py derives gpu_memory_utilization from it): alone on the card in its plans
 params:
   task_params:
@@ -47,6 +49,6 @@ params:
   min_rungs: 5
   min_spread: 0.3
   n_boot: 10000
-  # secondary "deployed behaviour" pass (Qwen3.6 non-thinking card sampling, sample.CARD_SAMPLING): reported beside the
+  # secondary "deployed behaviour" pass (Qwen3.8 non-thinking card sampling, sample.CARD_SAMPLING): reported beside the
   # T 1.0 rates, never used for levels, bins or verdicts (docs/DECISIONS.md)
   deployed: {rows: 200, n_samples: 20, temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 1.5}

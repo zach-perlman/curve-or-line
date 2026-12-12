@@ -1,10 +1,10 @@
-id: geometry_budget_qwen36_pilot
+id: geometry_budget_qwen38_pilot
 exp: exp11_geometry
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 gpu_gb: 0
 question: >-
-  At which layers of Qwen3.6-27B is calls left r = N - k (1..8, under the cue and readout Gate B recommends; r = 0 is descriptive only and left out of the geometry) readable, and is its level code a line or curved there, against the line-null, the linear-score null?
+  At which layers of Qwen3.8-27B is calls left r = N - k (1..8, under the cue and readout Gate B recommends; r = 0 is descriptive only and left out of the geometry) readable, and is its level code a line or curved there, against the line-null, the linear-score null?
 why_it_matters: >-
   The candidate layers feed the pick's layer rule (exp12), and a curved code is the precondition for the curve arm to beat the one-direction arm at held-out levels; a decodable but straight code predicts "line enough".
 hypotheses:
@@ -57,7 +57,7 @@ layer_rule: >-
 pilot_history: []
 deviations: []
 params:
-  harvest: results/exp10_harvest/*_harvest_budget_qwen36_pilot
+  harvest: results/exp10_harvest/*_harvest_budget_qwen38_pilot
   cluster_by: meta.base
   whiten: true
   workers: 12
@@ -69,6 +69,6 @@ params:
   bh_q: 0.1  # PROPOSED: FDR of the exploratory sweep
   organisation: {"additive": ["N", "k"]}
   nuisance: ["len_approx"]  # not calls made k: k = N - r moves with the level inside a k-cut base
-  number_control: "results/exp10_harvest/*_harvest_budget_digitfree_qwen36_pilot"
-  turn_counter: "results/exp10_harvest/*_harvest_budget_nobudget_qwen36_pilot"
-  readout_from: "results/exp03_budget_gate/*_budget_gate_qwen36"  # Gate B: the harvest must have been made under the same choice (checked; runs on 'none')
+  number_control: "results/exp10_harvest/*_harvest_budget_digitfree_qwen38_pilot"
+  turn_counter: "results/exp10_harvest/*_harvest_budget_nobudget_qwen38_pilot"
+  readout_from: "results/exp03_budget_gate/*_budget_gate_qwen38"  # Gate B: the harvest must have been made under the same choice (checked; runs on 'none')

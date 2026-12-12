@@ -25,10 +25,10 @@ Per cue:
   p_check_compete  the same on competing-check items: verifying spends a call a second trail (b_range calls) may
           need; P(the second trail still fits) is reported beside it, a success probability: the rational verify rate
           is zero on r = 1..7 (budget.compete_value).
-  design  (amended 2026-12-12) ONE budget design from params.design_from (resolve_design: e6's design_choice, or a
+  design  (amended 2026-12-12) ONE budget design from params.design_from (resolve_design: budget_design_compare's design_choice, or a
           design name): scan_submit, fixed_check or compete, built at design_per_cell per (N, k) under every cue and
           read by its share P(action | a call starts) (readouts.tool_choice): p_scan (scan vs submit), p_verify
-          (verify vs lookup), p_verify_compete (the competing check's rows, archive template). Explore e6 instead
+          (verify vs lookup), p_verify_compete (the competing check's rows, archive template). the budget design comparison (budget_design_compare) instead
           lists params.designs (all three, design_compare and choose_design: summary.json design_choice).
   p_forced  P(CALL) / (P(CALL) + P(ANSWER)) after a forced-choice question at the decision, asked three ways
           (budget.FORCED_QUESTIONS: CALL first, ANSWER first, neutral; params.forced_framings); the readout of a base
@@ -104,8 +104,8 @@ DEFAULTS: dict[str, Any] = {"N": [9, 10, 11, 12], "r_range": [1, 8], "per_cell":
                             "sample_tokens": 64, "mid_range": [0.1, 0.9], "mid_share": 0.5}  # fmt: skip
 # free_bs: the free episodes' generation batch (greedy, so the batch size moves only rounding; generate lowers it to
 # what the memory budget holds); bs: every other pass. designs: the design grids built at design_per_cell bases per
-# (N, k) and compared by design_compare (explore e6: all three, design_choice); design_from: Gate B's ONE design, an
-# e6 run (dir or glob; its summary.json design_choice) or a design name (resolve_design). design_samples: sampled
+# (N, k) and compared by design_compare (the budget design comparison (budget_design_compare): all three, design_choice); design_from: Gate B's ONE design, an
+# budget_design_compare run (dir or glob; its summary.json design_choice) or a design name (resolve_design). design_samples: sampled
 # continuations per (design, cue, r) cell (descriptive)
 SMOKE: dict[str, Any] = {"N": [3, 4], "r_range": [1, 2], "per_cell": 2, "multihop_per_cell": 1, "N_descriptive": [2],
                          "per_cell_descriptive": 2, "per_cell_task": 2, "check_per_cell": 1, "compete_per_cell": 1,
@@ -477,9 +477,9 @@ def compete_normative(levels: list[int], b_range: list[int]) -> dict[str, float]
 
 def resolve_design(p: dict) -> dict:
     """Gate B's one design from params.design_from: a design name (budget.DESIGNS; Zach sets it in a dated deviation
-    after reading e6) or an e6 run (dir or glob) whose summary.json design_choice.design names it. e6 choosing "none"
+    after reading budget_design_compare) or an budget_design_compare run (dir or glob) whose summary.json design_choice.design names it. budget_design_compare choosing "none"
     ("represented but ignored" on its small grid) keeps scan_submit, the pre-registered primary design, so Gate B
-    decides at its own size. Smoke runs without a finished e6 run use scan_submit. None: no design."""
+    decides at its own size. Smoke runs without a finished budget_design_compare run use scan_submit. None: no design."""
     src = p.get("design_from")
     if src is None:
         return {"design": None, "source": None}
@@ -490,10 +490,15 @@ def resolve_design(p: dict) -> dict:
     except FileNotFoundError:
         if not p.get("smoke"):
             raise
-        return {"design": "scan_submit", "source": "smoke: no finished e6 run, the primary design"}
+        return {"design": "scan_submit", "source": "smoke: no finished budget_design_compare run, the primary design"}
     choice = io.read_json(run / "summary.json")["design_choice"]
     design = choice["design"] if choice["design"] in budget.DESIGNS else "scan_submit"
-    return {"design": design, "source": str(run), "e6_choice": choice["design"], "e6_outcome": choice.get("outcome")}
+    return {
+        "design": design,
+        "source": str(run),
+        "design_compare_choice": choice["design"],
+        "design_compare_outcome": choice.get("outcome"),
+    }
 
 
 LOGIT_CLIP = 1e-3  # per-base shares are clipped to [LOGIT_CLIP, 1 - LOGIT_CLIP] before the log-odds
@@ -505,7 +510,7 @@ def _logit(y: np.ndarray) -> np.ndarray:
 
 
 def ev_follow(bases: dict[str, dict], key: str, n_boot: int, seed: int) -> dict:
-    """Does the share follow the design's exact value difference (descriptive in Gate B; leg (b) of e6's choice
+    """Does the share follow the design's exact value difference (descriptive in Gate B; leg (b) of budget_design_compare's choice
     rule)? The dV coefficient of logit(y) ~ r + k + inv + dV over base transcripts (dV the base's exact EV difference
     as a float: budget.scan_value(r, B) for scan_submit, budget.verify_value(r, m, b_range) for fixed_check; inv = 1/B
     or 1/m; y the per-base share clipped to LOGIT_CLIP), 95% CI from the bootstrap over bases; predicted POSITIVE. A
@@ -567,7 +572,7 @@ def design_compare(rows: list[dict], graded: dict[str, dict[str, dict]], designs
     same bases (budget.rational_action) and the population curve (budget.population_curve), their correlation and mean
     gap (observed - rational) over levels, the slope minus each control's (gradedness (d)), whether the share follows
     the exact value difference (ev_follow), the share of r levels whose mean lies inside params.mid_range (mid_share;
-    mid_share_rows: the share of per-base values, descriptive), and the sampled continuations (samples). e6's choice
+    mid_share_rows: the share of per-base values, descriptive), and the sampled continuations (samples). budget_design_compare's choice
     rule (choose_design) reads it; Gate B reports it (descriptive)."""
     out: dict[str, dict] = {}
     for d in designs:
@@ -602,12 +607,12 @@ def design_compare(rows: list[dict], graded: dict[str, dict[str, dict]], designs
     return out
 
 
-CHOICE_CUES = ("live", "used_only")  # e6's rule needs both
+CHOICE_CUES = ("live", "used_only")  # budget_design_compare's rule needs both
 CHOICE_ORDER = ("scan_submit", "fixed_check", "compete")  # ties go to scan_submit, then the backup
 
 
 def choose_design(cmp: dict, p: dict) -> dict:
-    """e6's pre-registered choice rule (jobs/explore/e6_budget_design_qwen36.yaml): a design passes iff under BOTH the
+    """budget_design_compare's pre-registered choice rule (jobs/explore/budget_design_compare_qwen38.yaml): a design passes iff under BOTH the
     live and used_only cues (a) its r coefficient minus each control's (none, stop_only) has a CI wholly above 0, (b)
     the dV coefficient of logit(share) ~ r + k + inv + dV (ev_follow) has a CI wholly above 0, and (c) at least
     params.mid_share of its r levels have a mean share (over bases) inside params.mid_range. Among passing designs the
@@ -915,7 +920,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     designs = list(p["designs"]) or ([chosen["design"]] if chosen["design"] else [])
     if p["designs"] and chosen["design"]:
         raise ValueError(
-            "params.designs (the e6 comparison) and params.design_from (Gate B's one design) exclude each other"
+            "params.designs (the budget_design_compare comparison) and params.design_from (Gate B's one design) exclude each other"
         )
     if bad := [d for d in designs if d not in budget.DESIGNS]:
         raise ValueError(f"unknown designs {bad}; known: {budget.DESIGNS}")
@@ -970,7 +975,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     sampled = sample(model, tok, mspec, sample_cells(beh, p["design_samples"], seed), ids, by_id, p, seed)
     io.write_jsonl(run_dir / "samples.jsonl", sampled)
 
-    has_main = any(r["kind"] == "decision" for r in rows)  # e6: design rows only, no P(call) block
+    has_main = any(r["kind"] == "decision" for r in rows)  # budget_design_compare: design rows only, no P(call) block
     cues = {c: cue_summary(c, rows, eps, p, sesoi, seed) for c in p["cues"]} if has_main else {}
     forms = {}
     for f in ("digit", *p["forms"]):
@@ -1047,7 +1052,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                             f"r levels with a mean in {p['mid_range']}: {x['mid_share']:.2f} (of rows: "
                             f"{x['mid_share_rows']:.2f}); samples {x['samples']}"))  # fmt: skip
     if choice is not None:
-        numbers.append(("e6 design choice (design_choice)", f"{choice['design']}: {choice['outcome']}"))
+        numbers.append(
+            ("budget_design_compare design choice (design_choice)", f"{choice['design']}: {choice['outcome']}")
+        )
     numbers.append(
         ("recommended primary readout for exp10-13 (recommended_primary)", f"{pick['readout']}: {pick['why']}")
     )

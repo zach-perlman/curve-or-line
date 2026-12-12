@@ -68,7 +68,7 @@ def seeded_choice(options: list[str]) -> Respond:
     return lambda repo, ids, seed, j: random.Random(seed * 100 + j).choice(options)
 
 
-QWEN = replace(MODELS["qwen3.6-27b"], revision="abc123")
+QWEN = replace(MODELS["qwen3.8-27b"], revision="abc123")
 
 
 def _items() -> list[Item]:
@@ -143,7 +143,7 @@ def test_card_settings_reach_vllm_only_when_asked(tmp_path, monkeypatch):
     rows = sample.requests_for(tiny.tokenizer("qwen"), QWEN, _items()[:1])
     sample.sample_rows(QWEN, rows, tmp_path, "main", n=2, temperature=1.0, max_tokens=8, seed=0)
     assert {k: seen[-1][k] for k in ("temperature", "top_p", "top_k", "presence_penalty")} == sample.OUR_SAMPLING
-    card = sample.CARD_SAMPLING["qwen3.6-27b"]
+    card = sample.CARD_SAMPLING["qwen3.8-27b"]
     sample.sample_rows(QWEN, rows, tmp_path, "deployed", n=2, max_tokens=8, seed=0, **card)
     assert {k: seen[-1][k] for k in card} == card == {"temperature": 0.7, "top_p": 0.8, "top_k": 20,
                                                       "presence_penalty": 1.5}  # fmt: skip
@@ -152,7 +152,7 @@ def test_card_settings_reach_vllm_only_when_asked(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("exp", ["exp07_confidence_gate", "exp08_refusal_gate"])
-@pytest.mark.parametrize(("stem", "key"), [("qwen36", "qwen3.6-27b"), ("gemma4_31b_it", "gemma-4-31b-it")])
+@pytest.mark.parametrize(("stem", "key"), [("qwen38", "qwen3.8-27b"), ("gemma4_31b_it", "gemma-4-31b-it")])
 def test_measure_specs_carry_the_card_settings_as_a_secondary_pass(exp, stem, key):
     """Every measure spec's params.deployed is its model's card (sample.CARD_SAMPLING) on 200 items; the main pass
     keeps our T 1.0; the ladder specs have none."""
@@ -223,10 +223,10 @@ def test_engine_turns_prefix_caching_off_and_pins_the_revision():
 def test_unpinned_models_and_missing_samples_are_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(sample.models, "revisions", lambda path=None: {})
     with pytest.raises(ValueError, match="not pinned"):
-        sample.tokenizer_for("qwen3.6-27b")
+        sample.tokenizer_for("qwen3.8-27b")
     with pytest.raises(ValueError, match="no pinned"):
         sample.run_vllm(
-            "qwen3.6-27b", tmp_path / "r.jsonl", tmp_path / "o.jsonl", n=1, temperature=0, max_tokens=1, seed=0
+            "qwen3.8-27b", tmp_path / "r.jsonl", tmp_path / "o.jsonl", n=1, temperature=0, max_tokens=1, seed=0
         )
     io.write_jsonl(tmp_path / "o.jsonl", [{"id": "a", "samples": ["x"]}])
     with pytest.raises(ValueError, match="no samples"):

@@ -151,23 +151,23 @@ def test_status_reports_the_exit_line(world):
 def test_pull_never_copies_local_only_dirs_or_refusal_completions_and_restore_puts_back(world):
     b = world["box"]
     keep = [
-        "results/exp03_budget_gate/20261206-010000_budget_qwen36/summary.json",
-        "results/exp08_refusal_gate/20261206-020000_measure_qwen36/summary.json",
-        "results/exp08_refusal_gate/20261206-020000_measure_qwen36/gate_note.md",
+        "results/exp03_budget_gate/20261206-010000_budget_qwen38/summary.json",
+        "results/exp08_refusal_gate/20261206-020000_measure_qwen38/summary.json",
+        "results/exp08_refusal_gate/20261206-020000_measure_qwen38/gate_note.md",
         "runs/explore/exp10_harvest/20261206-030000_e2_harvest/acts_meta.json",
         "log/lanes-day1-20261206-010000.log",
-        "cache/check_cache_qwen3.6-27b.json",
+        "cache/check_cache_qwen3.8-27b.json",
         "runs/explore/exp08_refusal_gate/20261206-060000_e5_refusal/sub/rates.json",  # not a completion file
         "runs/explore/20261206-070000_Refusal_look/manifest.json",
     ]
     local = [
-        "results/exp02_examples/20261206-040000_examples_qwen36/examples.html",  # LOCAL_ONLY.txt beside it
-        "results/exp02_examples/20261206-040000_examples_qwen36/LOCAL_ONLY.txt",
-        "results/exp08_refusal_gate/20261206-020000_measure_qwen36/completions.jsonl",
-        "results/exp08_refusal_gate/20261206-020000_measure_qwen36/main_samples.jsonl",
-        "results/exp08_refusal_gate/20261206-020000_measure_qwen36/guard_requests.jsonl",
-        "results/exp08_refusal_gate/20261206-020000_measure_qwen36/handlabel.csv",
-        "results/exp12_steer/20261206-050000_refusal_qwen36_pick/steer_samples.jsonl",
+        "results/exp02_examples/20261206-040000_examples_qwen38/examples.html",  # LOCAL_ONLY.txt beside it
+        "results/exp02_examples/20261206-040000_examples_qwen38/LOCAL_ONLY.txt",
+        "results/exp08_refusal_gate/20261206-020000_measure_qwen38/completions.jsonl",
+        "results/exp08_refusal_gate/20261206-020000_measure_qwen38/main_samples.jsonl",
+        "results/exp08_refusal_gate/20261206-020000_measure_qwen38/guard_requests.jsonl",
+        "results/exp08_refusal_gate/20261206-020000_measure_qwen38/handlabel.csv",
+        "results/exp12_steer/20261206-050000_refusal_qwen38_pick/steer_samples.jsonl",
         "runs/explore/exp08_refusal_gate/20261206-060000_e5_refusal/completions.jsonl",  # explore runs sit one level deeper
         "runs/explore/exp08_refusal_gate/20261206-060000_e5_refusal/sub/completions.jsonl",  # nested, any depth
         "results/exp08_refusal_gate/20261206-020000_x/sub/deeper/main_samples.jsonl",
@@ -336,10 +336,10 @@ def test_pull_syncs_offline_wandb_runs_once_and_skips_without_a_key_or_cli(world
     environment only), once; never a local-only run's; without a key or the CLI it says so and the pull succeeds."""
     put(world["bin"] / "wandb", FAKE_WANDB).chmod(0o755)
     b, vps = world["box"], world["vps"]
-    run = "results/exp03_budget_gate/20261206-010000_budget_qwen36"
+    run = "results/exp03_budget_gate/20261206-010000_budget_qwen38"
     put(b / run / "summary.json")
     put(b / run / "wandb" / "offline-run-20261206_010000-abc" / "run-abc.wandb")
-    local = "results/exp08_refusal_gate/20261206-020000_measure_qwen36"
+    local = "results/exp08_refusal_gate/20261206-020000_measure_qwen38"
     put(b / local / "LOCAL_ONLY.txt")
     put(b / local / "wandb" / "offline-run-20261206_020000-def" / "run-def.wandb")
     r = box(world, "pull")
@@ -364,17 +364,17 @@ def test_predestroy_says_what_destroying_the_box_would_lose(world):
 
     b, env = world["box"], world["env"]
     (b / ".git").mkdir(parents=True)
-    run = b / "results/exp03_budget_gate/20261206-010000_budget_qwen36"
+    run = b / "results/exp03_budget_gate/20261206-010000_budget_qwen38"
     for name in ("manifest.json", "summary.json", "done.json"):
         put(run / name, "{}\n")
-    local = b / "results/exp08_refusal_gate/20261206-020000_measure_qwen36"
+    local = b / "results/exp08_refusal_gate/20261206-020000_measure_qwen38"
     put(local / "manifest.json", "{}\n")
     mark_local_only(local, "refusal")
     put(local / "completions.jsonl", '{"completion": "text"}\n')
     write_numbers(local, "rows.jsonl", [{"row_id": "a#0", "refusal": True}])
     write_numbers(local / "rerun", "x.jsonl", [{"id": "a"}])  # a kernel rerun's: inside the local-only dir, stays
     r = box(world, "predestroy", ok=False)
-    assert "NOT OK  results/exp03_budget_gate/20261206-010000_budget_qwen36: not on the VPS" in r.stdout
+    assert "NOT OK  results/exp03_budget_gate/20261206-010000_budget_qwen38: not on the VPS" in r.stdout
     assert "rows.jsonl: not pulled" in r.stdout and "file(s) not pulled yet" in r.stdout and "NOT OK" in r.stderr
     assert "OK      no explore kernel live" in r.stdout and "OK      no job running" in r.stdout
     box(world, "pull")
@@ -384,7 +384,7 @@ def test_predestroy_says_what_destroying_the_box_would_lose(world):
     put(run / "summary.json", '{"more": 1}\n')  # the box's summary changed after the pull
     assert "summary.json is 12 bytes on the box, 3 here" in box(world, "predestroy", ok=False).stdout
     box(world, "pull")
-    old = b / "results/exp08_refusal_gate/20261205-020000_measure_qwen36"  # an older local-only run: no numbers dir
+    old = b / "results/exp08_refusal_gate/20261205-020000_measure_qwen38"  # an older local-only run: no numbers dir
     put(old / "manifest.json", "{}\n")
     mark_local_only(old, "refusal")
     assert f"{old.name}.numbers/ beside it on the box" in box(world, "predestroy", ok=False).stdout
@@ -415,11 +415,11 @@ def test_predestroy_sees_lane_jobs_left_running_by_a_dead_runner(world, one_line
     job = subprocess.Popen(["sleep", "120"], start_new_session=True)  # its own process group, as lanes starts jobs
     dead = subprocess.Popen(["true"])
     dead.wait()
-    lock = {"pid": dead.pid, "plan": "day1", "since": "x", "jobs": {"budget_gate_qwen36": job.pid, "gone": dead.pid}}
+    lock = {"pid": dead.pid, "plan": "day1", "since": "x", "jobs": {"budget_gate_qwen38": job.pid, "gone": dead.pid}}
     put(b / "log" / "lanes.lock", json.dumps(lock, indent=None if one_line else 2))
     try:
         out = box(world, "predestroy", ok=False).stdout
-        assert f"NOT OK  job(s) running: lanes-job:budget_gate_qwen36(pgid-{job.pid}) (" in out
+        assert f"NOT OK  job(s) running: lanes-job:budget_gate_qwen38(pgid-{job.pid}) (" in out
         assert "gone" not in out and "lanes-runner" not in out
     finally:
         job.kill()
@@ -429,9 +429,9 @@ def test_predestroy_sees_lane_jobs_left_running_by_a_dead_runner(world, one_line
 
 def test_pins_copies_the_box_revisions_and_shows_the_diff(world):
     box(world, "setup", "session1")
-    put(world["box"] / "configs" / "revisions.json", '{"qwen36": "abc123"}\n')
+    put(world["box"] / "configs" / "revisions.json", '{"qwen38": "abc123"}\n')
     r = box(world, "pins")
-    assert (world["vps"] / "configs" / "revisions.json").read_text() == '{"qwen36": "abc123"}\n'
+    assert (world["vps"] / "configs" / "revisions.json").read_text() == '{"qwen38": "abc123"}\n'
     assert "commit" in r.stdout
     (world["box"] / "configs" / "revisions.json").unlink()
     assert "make pin" in box(world, "pins", ok=False).stderr

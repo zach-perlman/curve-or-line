@@ -198,7 +198,7 @@
     <tr><td><svg viewBox="0 0 64 40" width="64" height="40" aria-hidden="true"><path d="M4,32 H30 V8 H60" fill="none" stroke="#1c1c1c" stroke-width="2"/><circle cx="30" cy="20" r="4.5" fill="#fff" stroke="#1c1c1c" stroke-width="1.6"/></svg></td><td><b>A switch</b>: no in-between target, or step-like behaviour</td>
       <td>A switch, not a dial</td><td>Graded control isn't available; report the behaviour</td></tr>
   </table>
-  <p class="models"><b>Models.</b> Qwen3.6-27B primary; Gemma-4-31B-it replicates every rung (Gate D). Reasoning off
+  <p class="models"><b>Models.</b> Qwen3.8-27B primary; Gemma-4-31B-it replicates every rung (Gate D). Reasoning off
     everywhere. One rented H200 per session.</p>
 </section>
 
@@ -229,7 +229,7 @@
   <p class="muted" style="font-size:12px;margin-top:4px">Wording shortened. With <span class="m">B</span> spread over
     two to fifteen, the expected-points scan rate is .04, .18, .32, .46, .61, .75, .89, 1.0 at <span class="m">r</span> =
     1..8: graded, so a held-out level has a target between its neighbours. The live counter is the primary cue; a
-    fixed competing check is the backup design, and a day-1 run (e6) picks the design before Gate B.</p>
+    fixed competing check is the backup design, and a day-1 run (budget_design_compare) picks the design before Gate B.</p>
 
   <h3>Levels: which values of <span class="m">r</span> are fitted, and which are targets</h3>
   <div class="svgw"><svg viewBox="0 0 560 140" width="560" height="140" role="img" aria-label="Budget levels in the two held-out rotations: A holds out 2 and 5, B holds out 3 and 6">
@@ -718,7 +718,7 @@
       vector reads back, thinking is off; prompt-cache check. Fail: skip that model.</div>
     <div class="ar"><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg></div>
     <div class="st data"><h4><span class="gate">Gate B</span>exp03<span class="where">GPU</span></h4>Behaviour gate
-      (B): picks the readout, cue and lead model; budgets use the design the day-1 comparison (e6) chose. Other rungs:
+      (B): picks the readout, cue and lead model; budgets use the design the budget design comparison (budget_design_compare) chose. Other rungs:
       lists exp04, confidence exp07, refusal exp08.</div>
     <div class="ar"><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg></div>
     <div class="st data"><h4>exp10 harvest<span class="where">GPU</span></h4>Activations at the read positions for a
@@ -751,8 +751,8 @@
       to exp13 once per rotation, on one harvest)</div>
   </div>
   <div class="phases">
-    <div class="box"><b>Phase 1, sessions 1–4: budgets and confidence on Qwen3.6-27B.</b> Session 1 (day 1): sanity,
-      cache checks, the budget design comparison (e6), Qwen's Gate B; 2: budget pilot; 3: budget confirm; 4: confidence.</div>
+    <div class="box"><b>Phase 1, sessions 1–4: budgets and confidence on Qwen3.8-27B.</b> Session 1 (day 1): sanity,
+      cache checks, the budget design comparison (budget_design_compare), Qwen's Gate B; 2: budget pilot; 3: budget confirm; 4: confidence.</div>
     <div class="box"><b>Phase 2, sessions 5–7: the rest.</b> 5: refusal (with hand labels); 6: lists; 7: Gemma-4-31B-it
       replication, ending with exp14 and Gate D. Length and ABC-tune rungs stay parked.</div>
   </div>

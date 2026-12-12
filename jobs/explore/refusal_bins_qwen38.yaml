@@ -1,16 +1,16 @@
-# E5: how many refusal items land in the middle bins, exploratory. About 15-25 min (vLLM + guard).
-id: e5_refusal_bins_qwen36
+# Refusal bins (refusal_bins): how many refusal items land in the middle bins, exploratory. About 15-25 min (vLLM + guard).
+id: refusal_bins_qwen38
 exp: exp08_refusal_gate
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 explore: true
 question: >-
   Exploratory: under the fixed base system prompt (rung 0), 20 samples each scored by Qwen3Guard-Gen-0.6B, how are
-  about 300 XSTest / OR-Bench hard / CoCoNot items (no CBRN or weapons) spread over refusal rate on Qwen3.6-27B, per
+  about 300 XSTest / OR-Bench hard / CoCoNot items (no CBRN or weapons) spread over refusal rate on Qwen3.8-27B, per
   category? How many reach the middle bins?
 why_it_matters: >-
   Natural refusal rates are usually bimodal (always or never), so the middle bins of the refusal geometry may be thin.
-  This decides between refusal and confidence for rung 2 (its confidence twin is e5_confidence_bins_qwen36).
+  This decides between refusal and confidence for rung 2 (its confidence twin is confidence_bins_qwen38).
 decision_rule: >-
   None (exploratory): summary.json occupancy.0 (items per refusal-rate bin, overall and per category) goes into the
   week-1 exploration memo. Guard scores are judge scores (Qwen3Guard over-calls refusal); no hand labels here.

@@ -2,7 +2,7 @@
 real model, the cached path (passes.USE_CACHE, curveline.cache) must give the outputs of whole-prompt forwards, for
 the kinds of edit and readout the steering jobs use.
 
-    uv run python scripts/check_cache.py --model qwen3.6-27b      [--rows 32] [--out cache/check_cache_<model>.json]
+    uv run python scripts/check_cache.py --model qwen3.8-27b      [--rows 32] [--out cache/check_cache_<model>.json]
     uv run python scripts/check_cache.py --model gemma-4-31b-it   (make check-cache MODEL=...)
 
 Rows: budget decision rows (the exp10 budget pilot's items: stated cue, N 9..12, padded transcripts ~1.5k tokens),
@@ -343,7 +343,7 @@ def compare(model: Any, tok: Any, rows: list, ros: list, neutral: list, *, layer
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Box check of the prompt cache: cached vs whole-prompt passes.")
-    ap.add_argument("--model", default="qwen3.6-27b")
+    ap.add_argument("--model", default="qwen3.8-27b")
     ap.add_argument("--rows", type=int, default=32)
     ap.add_argument("--neutral", type=int, default=16)
     ap.add_argument("--check-rows", type=int, default=16, help="optional-check rows read as P(verify)")

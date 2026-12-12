@@ -1,11 +1,11 @@
 # exp02 raw examples, budget task, primary model.
-id: examples_budget_qwen36
+id: examples_budget_qwen38
 exp: exp02_examples
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 question: >-
   What do budget prompts, free greedy tool episodes and the P(call) / stated-calls-left readouts look like on
-  Qwen3.6-27B, before any gate number exists?
+  Qwen3.8-27B, before any gate number exists?
 why_it_matters: >-
   Aggregates hide rendering defects (tool schema missing, thinking visible, anchors off the budget digit or counter),
   tool calls our parser misses, and degenerate generations. Zach reads these 20 before trusting exp03.

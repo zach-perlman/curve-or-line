@@ -1,10 +1,10 @@
-id: geometry_lists_qwen36_pilot
+id: geometry_lists_qwen38_pilot
 exp: exp11_geometry
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 gpu_gb: 0
 question: >-
-  At which layers of Qwen3.6-27B is items left before the end of a closed set or an instructed count (0..6, decision point) readable, and is its level code a line or curved there, against the line-null, the linear-score null?
+  At which layers of Qwen3.8-27B is items left before the end of a closed set or an instructed count (0..6, decision point) readable, and is its level code a line or curved there, against the line-null, the linear-score null?
 why_it_matters: >-
   The candidate layers feed the pick's layer rule (exp12), and a curved code is the precondition for the curve arm to beat the one-direction arm at held-out levels; a decodable but straight code predicts "line enough".
 hypotheses:
@@ -40,7 +40,7 @@ layer_rule: >-
 pilot_history: []
 deviations: []
 params:
-  harvest: results/exp10_harvest/*_harvest_lists_qwen36_pilot
+  harvest: results/exp10_harvest/*_harvest_lists_qwen38_pilot
   cluster_by: template
   whiten: true
   workers: 12

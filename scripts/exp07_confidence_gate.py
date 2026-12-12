@@ -18,7 +18,7 @@ summary.json "deployed". It is deployed behaviour, reported only: never used for
 Measure runs (one rung): per_item.jsonl's modal_share_bin / modal_share_score (the modal committed answer's count over
 all samples of each half, abstentions in the denominator) are the harvest's level and its measured target;
 summary.json levels_variable counts the items the old rule (agreement among >= 2 committed answers) would have dropped.
-With params.rung2 (e5): the pre-registered go / no-go for confidence's readout (rung2_rule) -> summary.json rung2 and
+With params.rung2 (confidence_bins): the pre-registered go / no-go for confidence's readout (rung2_rule) -> summary.json rung2 and
 rung2_choice (free_form_p_abstain, or binary_else_refusal: the binary readout if day-1 check (i) measures it, else
 refusal leads rung 2).
 
@@ -50,7 +50,7 @@ DEFAULTS: dict[str, Any] = {
     "min_spread": 0.3,  # gate: agreement range over the kept rungs
     "n_boot": 10_000,
     "occupancy_bins": [i / 10 for i in range(11)],  # per-item histograms (how many items reach the middle bins)
-    # e5's go / no-go for confidence's readout (rung2_rule): {quantiles, min_rows, edge, min_abstain, min_spread}
+    # confidence_bins's go / no-go for confidence's readout (rung2_rule): {quantiles, min_rows, edge, min_abstain, min_spread}
     "rung2": None,
     # secondary "deployed behaviour" pass at the model card's sampling, reported only (sample.deployed_params)
     "deployed": None,
@@ -166,7 +166,7 @@ def levels_variable(rows: list[dict]) -> dict[str, Any]:
 
 
 def rung2_rule(rows: list[dict], cfg: dict[str, Any], n_boot: int, seed: int) -> dict[str, Any]:
-    """e5's pre-registered go / no-go for confidence's readout (spec decision_rule). Items binned into equal-count
+    """confidence_bins's pre-registered go / no-go for confidence's readout (spec decision_rule). Items binned into equal-count
     sextiles of modal_share_bin the way the harvest bins them (pipeline.binning: cfg quantiles, min_rows, edge; tied
     values collapse edges, so there can be fewer bins); per kept bin the mean abstain_rate_score (the score half) with
     a bootstrap 95% CI; `overall` = the mean abstain_rate over all samples of every item; `spread` = the lowest
@@ -352,7 +352,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         "deployed": deployed,  # secondary, reported only (deployed_row)
         "levels_variable": levels_variable(rows),  # modal_share_bin bins the harvest; the old rule's drops counted
     }
-    if p["rung2"]:  # e5: confidence's readout, free-form p_abstain or not (spec decision_rule)
+    if p["rung2"]:  # confidence_bins: confidence's readout, free-form p_abstain or not (spec decision_rule)
         summary["rung2"] = rung2_rule(rows, p["rung2"], p["n_boot"], seed)
         summary["rung2_choice"] = summary["rung2"]["rung2_choice"]
     io.write_json(run_dir / "summary.json", summary)

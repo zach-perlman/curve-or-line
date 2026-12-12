@@ -2,13 +2,13 @@
 # Session 2, budget pilot (docs/RUNBOOK.md, "Session 2"): Gate A and its reports (descriptive: exp13 reads them as
 # positive controls, waiting for them when they run in its plan but never blocked by their failure), and the raw budget
 # examples. Run it merged with the LEAD model's budget pilot (Gate B picked the lead in session 1):
-#   make lanes PLAN="configs/plans/known_curves.yaml configs/plans/budget_pilot_qwen36.yaml"           (Qwen3.6-27B leads)
+#   make lanes PLAN="configs/plans/known_curves.yaml configs/plans/budget_pilot_qwen38.yaml"           (Qwen3.8-27B leads)
 #   make lanes PLAN="configs/plans/known_curves.yaml configs/plans/budget_pilot_gemma4_31b_it.yaml"    (Gemma-4-31B-it leads)
-# Then read Gate A (exp01 qwen36) and the pick; Gate C: write the lead's budget confirm spec from its TEMPLATE, commit.
+# Then read Gate A (exp01 qwen38) and the pick; Gate C: write the lead's budget confirm spec from its TEMPLATE, commit.
 session: session1
 headroom_gb: 6
 jobs:
-  - jobs/exp01_known_curves/qwen36.yaml       # Gate A (descriptive): months, planted line and arc (big lane)
-  - jobs/exp02_examples/budget_qwen36.yaml    # raw budget examples
+  - jobs/exp01_known_curves/qwen38.yaml       # Gate A (descriptive): months, planted line and arc (big lane)
+  - jobs/exp02_examples/budget_qwen38.yaml    # raw budget examples
   - jobs/exp01_known_curves/gemma2_9b.yaml    # small lane: line position (budget/lists exp13's positive control) + Simplex check
   - jobs/exp01_known_curves/qwen3_8b_base.yaml  # small lane (report)

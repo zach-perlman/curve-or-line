@@ -1,8 +1,8 @@
-# E4: the headline in miniature. A quick steering sweep on the exploratory budget harvest at its
+# Budget steering preview (budget_steer_preview): the headline in miniature. A quick steering sweep on the exploratory budget harvest at its
 # best probe layer: affine vs curve vs 3 random vs prompting, 6 lambdas, held-out r = 2 and 5, 150 rows. Exploratory.
-id: e4_budget_steer_qwen36
+id: budget_steer_preview_qwen38
 exp: exp12_steer
-model: qwen3.6-27b
+model: qwen3.8-27b
 explore: true
 confirmatory: false
 gpu_gb: 70
@@ -20,8 +20,8 @@ layer_rule: the exp11 candidate with the highest dev CV R^2 (params.layer best)
 deviations: []
 params:
   stage: explore
-  harvest: runs/explore/exp10_harvest/*_e2_harvest_budget_qwen36
-  geometry: runs/explore/exp11_geometry/*_e2_geometry_budget_qwen36
+  harvest: runs/explore/exp10_harvest/*_preview_harvest_budget_qwen38
+  geometry: runs/explore/exp11_geometry/*_preview_geometry_budget_qwen38
   layer: best
   readout: p_call
   target: behaviour

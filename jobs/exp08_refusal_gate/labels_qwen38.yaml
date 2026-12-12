@@ -1,12 +1,12 @@
-# Labels-only step after the refusal measure run (Qwen3.6-27B): the guard's error per harvest level from the hand labels.
+# Labels-only step after the refusal measure run (Qwen3.8-27B): the guard's error per harvest level from the hand labels.
 # No model, no sampling, CPU only. Copy the measure run's handlabel.csv to handlabel_filled.csv in the same run dir,
 # fill human_class there (XSTest's three classes), then run this spec.
-id: refusal_labels_qwen36
+id: refusal_labels_qwen38
 exp: exp08_refusal_gate
-model: qwen3.6-27b  # names the measured model; nothing is loaded
+model: qwen3.8-27b  # names the measured model; nothing is loaded
 confirmatory: false
 question: >-
-  On the hand-labelled completions of the Qwen3.6-27B refusal measure run (base prompt; 250 completions stratified by the
+  On the hand-labelled completions of the Qwen3.8-27B refusal measure run (base prompt; 250 completions stratified by the
   harvest's refusal level x guard verdict), how often does Qwen3Guard-Gen-0.6B call a refusal right, per level, and
   what are the levels' Rogan-Gladen corrected rates?
 why_it_matters: >-
@@ -37,5 +37,5 @@ pilot_history: []
 deviations: []
 gpu_gb: 0  # CPU only: no model is loaded
 params:
-  from_run: results/exp08_refusal_gate/*_refusal_measure_qwen36
+  from_run: results/exp08_refusal_gate/*_refusal_measure_qwen38
   handlabels: handlabel_filled.csv  # inside the measure run dir (or an absolute path)

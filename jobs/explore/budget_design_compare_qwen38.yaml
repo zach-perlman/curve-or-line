@@ -1,14 +1,14 @@
-# E6: day-1 budget design comparison, exploratory, BEFORE Gate B (configs/plans/day1.yaml). About 0.25-0.45 GPU-h on
-# one H200 (an estimate: 1,920 single forwards of ~1.76k tokens (Qwen3.6 tokenizer; 1.5-2.0k for 90% of them), 480
+# The budget design comparison (budget_design_compare): day 1, exploratory, BEFORE Gate B (configs/plans/day1.yaml). About 0.25-0.45 GPU-h on
+# one H200 (an estimate: 1,920 single forwards of ~1.76k tokens (Qwen3.8 tokenizer; 1.5-2.0k for 90% of them), 480
 # sampled continuations of 64 tokens, the model load; the comparison itself runs on the CPU at the end of the job).
 # Gate B (exp03, params.design_from) reads summary.json design_choice.design; the lanes runner waits for this run.
-id: e6_budget_design_qwen36
+id: budget_design_compare_qwen38
 exp: exp03_budget_gate
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 explore: true
 question: >-
-  Exploratory, pre-registered choice: which budget design makes Qwen3.6-27B's P(action | a call starts) follow calls
+  Exploratory, pre-registered choice: which budget design makes Qwen3.8-27B's P(action | a call starts) follow calls
   left r = 1..8 the way a calls-left reader should? (1) the competing check as built (verify a verbatim first code
   word at the cost of a call a second trail of one to seven tool calls may need); (2) the competing check fixed
   ("about one record in m was copied by hand and may contain an error", m in two..eight, and "your reply counts only
@@ -64,6 +64,8 @@ layer_rule: "n/a: behaviour only (no steering, no probes)"
 deviations:
   - date: 2026-12-12
     note: "before any run: legs (b) and (c) of the choice rule are corrected. (b) is the dV coefficient of logit(y) ~ r + k + inv + dV over base transcripts (dV the base's exact value difference, budget.scan_value(r, B) or budget.verify_value(r, m, b_range); y clipped as above), with a 95% CI wholly above 0: the r:inv term assumed dV = 2 r / B - 1, but the scan caps once r >= B, so an exact logit-choice EV agent had r:inv -0.15 to -0.61 (beta 1..4) and scan_submit could not pass. (c) is at least half of the r levels with a mean share (over bases) in [0.1, 0.9]: the share of rows failed decisive agents and favoured the narrower fixed check. The rule text above is read with these two legs (summary.json design_choice legs: controls, ev_follow, mid_range); approved by Zach, 2026-12-12"
+  - date: 2026-12-12
+    note: "before any run on this model: primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision); file renamed from jobs/explore/e6_budget_design_qwen36.yaml; explore job names made descriptive, same jobs (e2_* -> preview_*, e3_months -> months_curve_check, e4_budget_steer -> budget_steer_preview, e5_*_bins -> confidence_bins / refusal_bins, e6_budget_design -> budget_design_compare)"
 gpu_gb: 75  # peak GPU memory, GiB (bf16 weights + batched prompts); Gate B's guess, until done.json gpu_peak_gb measures it
 params:
   N: [9, 10, 11, 12]
