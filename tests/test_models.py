@@ -45,6 +45,18 @@ def test_registry_prompting_facts():
     assert [k for k, s in MODELS.items() if s.base] == ["gemma-4-31b", "qwen3.5-9b-base", "gemma-2-9b", "qwen3-8b-base"]
 
 
+def test_gemma2_loads_with_eager_attention_and_the_others_unchanged():
+    """Gemma-2-9B caps its attention logits, which SDPA ignores: it loads eager; no other model names a kernel."""
+    for key, spec in MODELS.items():
+        kw = models.load_kwargs(spec, device="cpu")
+        assert kw["use_kernels"] is False and kw["dtype"] == torch.bfloat16 and kw["device_map"] == "cpu"
+        if key == "gemma-2-9b":
+            assert kw["attn_implementation"] == "eager"
+        else:
+            assert "attn_implementation" not in kw and spec.attn_implementation is None
+            assert set(kw) == {"revision", "dtype", "device_map", "use_kernels"}
+
+
 def test_pinned_reads_revisions(tmp_path, monkeypatch):
     path = tmp_path / "revisions.json"
     assert pinned("qwen3.6-27b", path).revision is None

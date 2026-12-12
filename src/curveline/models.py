@@ -9,6 +9,8 @@ Conventions
 - Every model load passes use_kernels=False (LOAD_KWARGS): transformers >= 5.25 defaults to True and swaps in Hub
   kernels fetched at load time, code no pin covers, which could change the numbers between boxes. Every
   from_pretrained of a model goes through _from_pretrained (tests/test_pins.py checks it).
+- Gemma-2-9B loads with eager attention (spec.attn_implementation): it caps its attention logits (softcap 50), which
+  the default SDPA kernel ignores; every other model keeps transformers' default (Gemma 4 has no attention softcap).
 """
 
 from __future__ import annotations
@@ -55,6 +57,7 @@ class ModelSpec:
     bos: bool = True  # the model wants exactly one BOS first
     system_role: bool = True  # Gemma 2 has none: system text goes into the first user turn
     hybrid: bool = False  # Qwen3.5/3.6 gated-DeltaNet (linear-attention) layers
+    attn_implementation: str | None = None  # passed to from_pretrained when set (Gemma 2: "eager", for its softcap)
 
 
 GEMMA4_EMPTY_THOUGHT = "<|channel>thought\n<channel|>"
@@ -80,7 +83,7 @@ MODELS: dict[str, ModelSpec] = {
         # Line-position controls: Gemma-2-9B (Simplex's prose spiral) and Qwen3-8B-Base, the checkpoint Simplex's code
         # runs as "Qwen3-8B" (models.yaml: Qwen/Qwen3-8B-Base, use_bos false). Base models read raw text only.
         ModelSpec(key="gemma-2-9b", repo="google/gemma-2-9b", revision=None, family="gemma2", base=True,
-                  system_role=False),
+                  system_role=False, attn_implementation="eager"),
         ModelSpec(key="qwen3-8b-base", repo="Qwen/Qwen3-8B-Base", revision=None, family="qwen3", base=True,
                   bos=False),
         # Refusal scorer (exp08, through vLLM only): a classifier with its own template, no thinking switch.
@@ -117,13 +120,25 @@ def tokenizer(spec: ModelSpec) -> Any:
 LOAD_KWARGS: dict[str, Any] = {"use_kernels": False}  # no Hub kernels (transformers >= 5.25 defaults to them)
 
 
+def load_kwargs(spec: ModelSpec, device: str = "cuda", dtype: str | None = None) -> dict[str, Any]:
+    """from_pretrained arguments for a pinned spec: revision, dtype, device map, LOAD_KWARGS and, where the spec sets
+    one, its attention implementation (Gemma 2: eager)."""
+    attn = {"attn_implementation": spec.attn_implementation} if spec.attn_implementation else {}
+    return {
+        "revision": spec.revision,
+        "dtype": _dtype(dtype or spec.dtype),
+        "device_map": device,
+        **attn,
+        **LOAD_KWARGS,
+    }
+
+
 def load(key: str, device: str = "cuda", dtype: str | None = None) -> tuple[Any, Any, ModelSpec]:
     """(model in eval mode, tokenizer, pinned spec) for a registry key, at its pinned revision."""
     spec = pinned(key)
     if spec.revision is None:
         raise ValueError(f"{key} is not pinned in {REVISIONS}: run `make prefetch MODEL={key}` first")
-    kwargs = {"revision": spec.revision, "dtype": _dtype(dtype or spec.dtype), "device_map": device, **LOAD_KWARGS}
-    model = _from_pretrained(spec, kwargs).eval()
+    model = _from_pretrained(spec, load_kwargs(spec, device, dtype)).eval()
     expected = model.config.get_text_config().num_hidden_layers
     if n_layers(model) != expected:
         raise ValueError(f"{key}: found {n_layers(model)} decoder blocks, config says {expected}")

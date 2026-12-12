@@ -51,6 +51,15 @@ def test_attention_transients_count_gemmas_math_kernel_and_gqa_repeats():
     assert memory.forward_row_bytes(GEMMA4_31B, T) > 2 * memory.forward_row_bytes(QWEN36, T)
 
 
+def test_eager_attention_counts_every_layers_scores():
+    """Gemma-2-9B loads eager (models.py): its scores are materialised on every layer, softcap and fp32 softmax too."""
+    gemma2 = SimpleNamespace(hidden_size=3584, num_hidden_layers=42, num_attention_heads=16, num_key_value_heads=8,
+                             head_dim=256, vocab_size=256000, layer_types=["sliding_attention", "full_attention"] * 21)  # fmt: skip
+    assert memory.attn_bytes(gemma2, T, T) == 2 * 16 * 256 * T * 2  # SDPA: the GQA repeat only
+    gemma2._attn_implementation = "eager"
+    assert memory.attn_bytes(gemma2, T, T) == 2 * 16 * 256 * T * 2 + 16 * T * T * memory.EAGER_ATTN_BYTES
+
+
 def test_cache_member_bytes_are_about_the_copy_not_one_and_a_half():
     row = memory.kv_bytes(QWEN36, T)
     layer = 2 * 4 * 256 * 2 * T  # the largest layer: one full-attention layer's keys and values

@@ -10,7 +10,9 @@ Conventions
   transformers repeats each layer's keys and values to every query head (sdpa_attention.repeat_kv; a single query
   position packs the heads instead). Layers whose head_dim exceeds SDPA_FLASH_MAX (Gemma 4's global layers: 512) may
   fall back to the math kernel, which materialises heads x queries x keys scores (MATH_ATTN_BYTES per score: the bf16
-  scores, the masked copy and the softmax), one layer at a time.
+  scores, the masked copy and the softmax), one layer at a time. Eager attention (Gemma 2, for its softcap:
+  models.py) always materialises them, at EAGER_ATTN_BYTES per score (bf16 scores, the softcapped and masked copies,
+  the fp32 softmax and its bf16 cast).
 - Activations: ACT_PER_HIDDEN bytes per token per hidden unit for one block's MLP and residual transients (the gated
   MLP's up / gate / product at ~3.4x hidden in bf16, the residual and norms), as cache.py has always counted them.
 - Gated-DeltaNet recurrent states are counted in fp32 (they are accumulated in fp32), conv states in the model dtype.
@@ -27,6 +29,7 @@ import torch
 
 __all__ = [
     "ACT_PER_HIDDEN",
+    "EAGER_ATTN_BYTES",
     "MATH_ATTN_BYTES",
     "SDPA_FLASH_MAX",
     "attn_bytes",
@@ -41,6 +44,7 @@ __all__ = [
 ACT_PER_HIDDEN = 40  # bytes per token per hidden unit: one block's activations at a time
 MATH_ATTN_BYTES = 6  # bytes per attention score on the math kernel: bf16 scores, masked copy, softmax
 SDPA_FLASH_MAX = 256  # transformers sends GQA to SDPA's fused kernels only up to this head_dim (use_gqa_in_sdpa)
+EAGER_ATTN_BYTES = 12  # per score under eager attention: bf16 scores, softcapped and masked copies, fp32 softmax, cast
 FORWARD_LOGIT_BYTES = 10  # per logit kept by hooks.forward on the GPU: bf16 output, fp32 copy, gathered copy
 SAMPLE_LOGIT_BYTES = 16  # per vocab entry and row in generate: fp32 logits, processed scores, softmax probabilities
 BUDGET_SHARE = 0.85  # of the room a batch may plan for; the rest absorbs allocator fragmentation and small tensors
@@ -90,16 +94,19 @@ def kv_bytes(cfg: Any, tokens: int, dtype_bytes: int = 2) -> float:
 
 def attn_bytes(cfg: Any, queries: int, keys: int, dtype_bytes: int = 2) -> float:
     """The largest one-layer attention transient of one row: keys and values repeated to every query head (more than
-    one query position) plus the math kernel's scores (head_dim > SDPA_FLASH_MAX), on the worst attention layer.
-    Sliding layers are counted over every key (the math kernel masks a full score matrix)."""
+    one query position) plus the math kernel's scores (head_dim > SDPA_FLASH_MAX; every layer under eager attention,
+    EAGER_ATTN_BYTES each), on the worst attention layer. Sliding layers are counted over every key (the math kernel
+    masks a full score matrix)."""
     t = text_config(cfg)
     heads = int(t.num_attention_heads)
+    eager = "eager" in (getattr(cfg, "_attn_implementation", None), getattr(t, "_attn_implementation", None))
     worst = 0.0
     for kind, kv, hd in set(_layers(t)):
         if kind == "linear_attention":
             continue
         rep = 2 * heads * hd * keys * dtype_bytes if queries > 1 and heads > kv else 0.0
-        math = heads * queries * keys * MATH_ATTN_BYTES if hd > SDPA_FLASH_MAX else 0.0
+        score = EAGER_ATTN_BYTES if eager else MATH_ATTN_BYTES if hd > SDPA_FLASH_MAX else 0.0
+        math = heads * queries * keys * score
         worst = max(worst, rep + math)
     return worst
 
