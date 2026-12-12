@@ -38,6 +38,7 @@ __all__ = [
     "forward_row_bytes",
     "generate_row_bytes",
     "kv_bytes",
+    "suffix_member_bytes",
     "text_config",
 ]
 
@@ -72,24 +73,57 @@ def _layers(t: Any) -> list[tuple[str, int, int]]:
     return out
 
 
+def _stored(t: Any) -> list[tuple[str, int, int]]:
+    """The layers that store a cache: all but a KV-shared tail (Gemma 4's num_kv_shared_layers)."""
+    layers = _layers(t)
+    return layers[: len(layers) - int(getattr(t, "num_kv_shared_layers", None) or 0)]
+
+
+def _layer_kv(cfg: Any, tokens: int, dtype_bytes: int = 2) -> list[float]:
+    """One row's cache bytes per stored layer after `tokens` tokens (kv_bytes' rules)."""
+    t = text_config(cfg)
+    shared = int(getattr(t, "num_kv_shared_layers", None) or 0)
+    window = (getattr(t, "sliding_window", None) or tokens) if not shared else tokens
+    out = []
+    for kind, kv, hd in _stored(t):
+        if kind == "linear_attention":
+            nv, dk, dv = t.linear_num_value_heads, t.linear_key_head_dim, t.linear_value_head_dim
+            conv = 2 * t.linear_num_key_heads * dk + nv * dv
+            out.append(float(nv * dk * dv * 4 + conv * t.linear_conv_kernel_dim * dtype_bytes))
+        else:
+            out.append(
+                float(2 * kv * hd * dtype_bytes * (min(tokens, window) if kind == "sliding_attention" else tokens))
+            )
+    return out
+
+
 def kv_bytes(cfg: Any, tokens: int, dtype_bytes: int = 2) -> float:
     """Bytes of one row's cache after `tokens` tokens: keys and values of every attention layer (sliding layers keep
     at most sliding_window tokens), gated-DeltaNet recurrent (fp32) and conv states. A KV-shared tail (Gemma 4's
     num_kv_shared_layers) stores nothing, and then every sliding layer is counted at full length (the layers it
     shares from keep it)."""
-    t = text_config(cfg)
-    layers = _layers(t)
-    shared = int(getattr(t, "num_kv_shared_layers", None) or 0)
-    window = (getattr(t, "sliding_window", None) or tokens) if not shared else tokens
     total = 0.0
-    for kind, kv, hd in layers[: len(layers) - shared]:
-        if kind == "linear_attention":
-            nv, dk, dv = t.linear_num_value_heads, t.linear_key_head_dim, t.linear_value_head_dim
-            conv = 2 * t.linear_num_key_heads * dk + nv * dv
-            total += nv * dk * dv * 4 + conv * t.linear_conv_kernel_dim * dtype_bytes
-        else:
-            total += 2 * kv * hd * dtype_bytes * (min(tokens, window) if kind == "sliding_attention" else tokens)
+    for x in _layer_kv(cfg, tokens, dtype_bytes):
+        total += x
     return total
+
+
+def suffix_member_bytes(cfg: Any, prefix: int, suffix: int, n_logits: int = 1, dtype_bytes: int = 2) -> float:
+    """cache.member_bytes from the config alone, before any prefill: one member of a cached batch whose rows share a
+    `prefix`-token cache and recompute a `suffix`-token suffix (an edit from the anchor: companion renderings and
+    anchor reads recompute the anchor-to-end span, not 1, so fewer conditions fit a forward). Its copy of the prefix
+    cache (kv_bytes), the largest stored layer's transient copy, the worst attention transient of the suffix's queries
+    over every key (attn_bytes, as cache.run counts it), the suffix's own keys / values (the stored attention layers'
+    bytes per token) and activations, its logits. On the tiny models in fp32 it equals the terms cache.run measures
+    (tests); pipeline.companion_cost reports it per companion."""
+    from curveline import cache  # cache imports this module
+
+    t = text_config(cfg)
+    per = _layer_kv(cfg, prefix, dtype_bytes)
+    kv_token = float(sum(2 * kv * hd * dtype_bytes for kind, kv, hd in _stored(t) if kind != "linear_attention"))
+    attn = attn_bytes(cfg, suffix, prefix + suffix)
+    return cache.member_bytes(sum(per), max(per, default=0.0), attn, suffix, kv_token, int(t.hidden_size), n_logits,
+                              int(t.vocab_size))  # fmt: skip
 
 
 def attn_bytes(cfg: Any, queries: int, keys: int, dtype_bytes: int = 2) -> float:
