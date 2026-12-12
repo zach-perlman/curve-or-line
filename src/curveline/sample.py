@@ -5,7 +5,9 @@ Conventions
   template, thinking-off block, prefill and BOS are exactly those of the hooked runs (vLLM applies no template and adds
   no special tokens).
 - scripts/sample_vllm.py (vllm + stdlib only) runs in .venv-vllm with prefix caching OFF, plain temperature sampling
-  (top_p 1, top_k off, the checkpoint's generation_config ignored) and one seed per request. Seeds fix the random draws,
+  (top_p 1, top_k off, no presence penalty, the checkpoint's generation_config ignored) and one seed per request. The
+  model cards' settings (CARD_SAMPLING) are used only for the measure runs' secondary "deployed behaviour" pass and the
+  day-1 sampling check, never for levels or verdicts (docs/DECISIONS.md). Seeds fix the random draws,
   but batching can still shift the numbers slightly; VLLM_BATCH_INVARIANT=1 aborts on gated-DeltaNet models, so it is
   not used.
 - Request rows: {"id", "prompt" (the rendered text, for reading), "prompt_ids"}. Sample rows: {"id", "samples",
@@ -36,6 +38,12 @@ ROOT = Path(__file__).resolve().parents[2]
 VLLM_PYTHON = ROOT / ".venv-vllm" / "bin" / "python"
 SCRIPT = ROOT / "scripts" / "sample_vllm.py"
 GUARD = models.MODELS[models.GUARD]
+OUR_SAMPLING = {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "presence_penalty": 0.0}  # every measured rate
+# The model cards' recommended sampling (Qwen3.6: non-thinking mode): deployed behaviour, reported beside ours only
+CARD_SAMPLING = {
+    "qwen3.6-27b": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5},
+    "gemma-4-31b-it": {"temperature": 1.0, "top_p": 0.95, "top_k": 64, "presence_penalty": 0.0},
+}
 
 
 def pin(spec: ModelSpec) -> ModelSpec:
@@ -104,9 +112,13 @@ def run_vllm(
     seed: int,
     max_model_len: int = 8192,
     gpu_memory_utilization: float | None = None,
+    top_p: float = 1.0,
+    top_k: int = 0,
+    presence_penalty: float = 0.0,
 ) -> dict[str, list[str]]:
     """Sample n continuations per request with vLLM (.venv-vllm) and read them back: {request id: samples}.
-    gpu_memory_utilization None: the job's declared share (curveline.gpu.vllm_utilization)."""
+    gpu_memory_utilization None: the job's declared share (curveline.gpu.vllm_utilization). top_p / top_k /
+    presence_penalty: off unless passed (CARD_SAMPLING's deployed-behaviour pass)."""
     spec = models.pinned(model) if isinstance(model, str) else model
     if spec.revision is None:
         raise ValueError(f"{spec.key} has no pinned revision")
@@ -137,6 +149,12 @@ def run_vllm(
         str(max_model_len),
         "--gpu-memory-utilization",
         str(gpu_memory_utilization),
+        "--top-p",
+        str(top_p),
+        "--top-k",
+        str(top_k),
+        "--presence-penalty",
+        str(presence_penalty),
     ]
     run_command(cmd)
     return read_samples(out_path, [r["id"] for r in io.read_jsonl(requests_path)])

@@ -123,6 +123,34 @@ def test_run_vllm_round_trip_with_fake_engine(tmp_path, monkeypatch):
     assert out[0]["finish_reasons"] == ["stop"] * 5 and (tmp_path / "main_requests.jsonl").exists()
 
 
+def test_card_settings_reach_vllm_only_when_asked(tmp_path, monkeypatch):
+    """Default sampling is ours (top_p 1, top_k off, no presence penalty); the deployed-behaviour pass passes the card's
+    settings through to vLLM's SamplingParams."""
+    seen: list[dict] = []
+
+    def run(cmd: list[str]) -> None:
+        def engine(args):
+            class Params(FakeParams):
+                def __init__(self, **kw: Any) -> None:
+                    super().__init__(**kw)
+                    seen.append(kw)
+
+            return FakeLLM(args.model, seeded_choice(["a"])), Params
+
+        SV.main(cmd[2:], engine_fn=engine)
+
+    monkeypatch.setattr(sample, "run_command", run)
+    rows = sample.requests_for(tiny.tokenizer("qwen"), QWEN, _items()[:1])
+    sample.sample_rows(QWEN, rows, tmp_path, "main", n=2, temperature=1.0, max_tokens=8, seed=0)
+    assert {k: seen[-1][k] for k in ("temperature", "top_p", "top_k", "presence_penalty")} == sample.OUR_SAMPLING
+    card = sample.CARD_SAMPLING["qwen3.6-27b"]
+    sample.sample_rows(QWEN, rows, tmp_path, "deployed", n=2, max_tokens=8, seed=0, **card)
+    assert {k: seen[-1][k] for k in card} == card == {"temperature": 0.7, "top_p": 0.8, "top_k": 20,
+                                                      "presence_penalty": 1.5}  # fmt: skip
+    assert sample.CARD_SAMPLING["gemma-4-31b-it"] == {"temperature": 1.0, "top_p": 0.95, "top_k": 64,
+                                                      "presence_penalty": 0.0}  # fmt: skip
+
+
 def test_request_seeds_differ_by_id_and_seed():
     assert SV.request_seed(0, "a") != SV.request_seed(0, "b") != SV.request_seed(1, "b")
     assert 0 <= SV.request_seed(123, "x") < 2**31 - 1

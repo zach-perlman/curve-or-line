@@ -7,7 +7,10 @@ Conventions
 - Each chunk of `bs` rows is left-padded on its own, so edits for chunks count positions from the prompt's end
   (negative starts; hooks module docstring).
 - Generation is plain greedy (temperature 0) or plain temperature sampling: the checkpoint's sampling defaults
-  (top-k, top-p, min-p, penalties, suppressed tokens) are not used, only its EOS ids. transformers fills every field
+  (top-k, top-p, min-p, penalties, suppressed tokens) are not used, only its EOS ids. top_p, top_k and
+  presence_penalty are off unless passed (the day-1 sampling check's model-card settings); the presence penalty, as
+  vLLM's, subtracts its value from the logit of every token already in the generated reply (not the prompt), before
+  the temperature, top-k and top-p. transformers fills every field
   a GenerationConfig leaves None from model.generation_config, so generate runs against a bare one holding only the
   checkpoint's special-token ids (restored afterwards). Stop strings are cut from the output, as vLLM does.
 - The KV cache is always dynamic: a checkpoint's generation_config.cache_implementation ("static", "sliding_window")
@@ -144,6 +147,21 @@ def _set_rng_state(state: tuple[Tensor, list[Tensor] | None]) -> None:
         torch.cuda.set_rng_state_all(state[1])
 
 
+class PresencePenalty:
+    """A logits processor: subtract `penalty` from the logit of each token already generated after the first `start`
+    columns (the padded prompt), as vLLM's presence_penalty (output tokens only)."""
+
+    def __init__(self, penalty: float, start: int) -> None:
+        self.penalty, self.start = float(penalty), int(start)
+
+    def __call__(self, input_ids: Tensor, scores: Tensor) -> Tensor:
+        out = input_ids[:, self.start :]
+        if not self.penalty or out.shape[1] == 0:
+            return scores
+        seen = torch.zeros_like(scores, dtype=torch.bool).scatter_(1, out.to(scores.device), True)
+        return scores - self.penalty * seen.to(scores.dtype)
+
+
 @torch.no_grad()
 def _new_ids(
     model: nn.Module,
@@ -160,19 +178,24 @@ def _new_ids(
     bos: bool | None,
     share: bool = True,
     mem_bytes: int | None = None,
+    top_p: float = 1.0,
+    top_k: int = 0,
+    presence_penalty: float = 0.0,
 ) -> list[list[Tensor]]:
     """generate's engine: the new token ids per prompt ([len(texts)][n] tensors, padding after EOS included)."""
-    from transformers import GenerationConfig
+    from transformers import GenerationConfig, LogitsProcessorList
 
     if temperature < 0 or (temperature == 0 and n > 1):
         raise ValueError(f"need temperature > 0 for n > 1 samples (greedy repeats itself), got {temperature}, n={n}")
     seqs = encode_all(tok, texts, bos)
     order = [i for i in range(len(seqs)) for _ in range(n)]
     sample = temperature > 0
+    if not sample and (top_p < 1.0 or top_k or presence_penalty):
+        raise ValueError("top_p, top_k and presence_penalty need temperature > 0 (sampling)")
     kw: dict[str, Any] = {
         "max_new_tokens": max_new_tokens,
         "do_sample": sample,
-        **({"temperature": temperature, "top_k": 0, "top_p": 1.0} if sample else {}),
+        **({"temperature": temperature, "top_k": int(top_k), "top_p": float(top_p)} if sample else {}),
         "pad_token_id": _pad_id(tok),
         "eos_token_id": model.generation_config.eos_token_id or tok.eos_token_id,  # pyright: ignore[reportAttributeAccessIssue]
         "stop_strings": list(stop) or None,
@@ -201,6 +224,7 @@ def _new_ids(
         ids, mask = hooks.pad_left([seqs[i] for i in rows.tolist()], _pad_id(tok))
         edits = list(edits_for(rows)) if edits_for else []
         extra: dict[str, Any] = {"generation_config": config}
+        procs = LogitsProcessorList([PresencePenalty(presence_penalty, ids.shape[1])] if presence_penalty else [])
         key: dict[tuple[int, ...], int] = {}
         src = [key.setdefault(tuple(seqs[i]), len(key)) for i in rows.tolist()]
         need = _need(edits, len(src), ids.shape[1])
@@ -211,8 +235,9 @@ def _new_ids(
             del base
         with hooks.editing(model, edits):
             seq = model.generate(  # pyright: ignore[reportCallIssue]
-                input_ids=ids.to(device), attention_mask=mask.to(device), tokenizer=tok if stop else None, **extra
-            )
+                input_ids=ids.to(device), attention_mask=mask.to(device), tokenizer=tok if stop else None,
+                logits_processor=procs, **extra,
+            )  # fmt: skip
         for i, new in zip(rows.tolist(), seq[:, ids.shape[1] :], strict=True):
             outs[i].append(new.cpu())
 
@@ -247,13 +272,18 @@ def generate(
     stop: Sequence[str] = (),
     bos: bool | None = None,
     share: bool = True,
+    top_p: float = 1.0,
+    top_k: int = 0,
+    presence_penalty: float = 0.0,
 ) -> list[list[str]]:
     """n continuations per prompt ([len(texts)][n] strings), edits active on prompt and generated positions. Rows are
     the prompts repeated n times; edits_for(rows) gets each chunk's rows as indices into `texts` and returns that
     chunk's edits (rows/start relative to the chunk). Sampling is seeded once (torch.manual_seed(seed)): repeatable
-    for a fixed seed, bs, memory budget and machine (module docstring). share: prompt sharing (module docstring)."""
+    for a fixed seed, bs, memory budget and machine (module docstring). share: prompt sharing (module docstring).
+    top_p, top_k, presence_penalty: off by default (module docstring)."""
     new = _new_ids(model, tok, texts, max_new_tokens=max_new_tokens, temperature=temperature, n=n, seed=seed,
-                   edits_for=edits_for, bs=bs, stop=stop, bos=bos, share=share)  # fmt: skip
+                   edits_for=edits_for, bs=bs, stop=stop, bos=bos, share=share, top_p=top_p, top_k=top_k,
+                   presence_penalty=presence_penalty)  # fmt: skip
     return [[_cut(tok.decode(x, skip_special_tokens=True), stop) for x in row] for row in new]
 
 
@@ -271,16 +301,20 @@ def generate_ids(
     bs: int = 8,
     bos: bool | None = None,
     share: bool = True,
+    top_p: float = 1.0,
+    top_k: int = 0,
+    presence_penalty: float = 0.0,
 ) -> list[list[list[int]]]:
     """generate's continuations as token ids ([len(texts)][n] lists), cut before the first id in `end` (EOS and
     end-of-turn ids: readouts.end_ids) or the EOS ids generation stops at (HF pads after them), so special tokens (a
     tool-call start) survive, unlike decoded text with skip_special_tokens. Teacher-forced collateral KL and the
-    day-1 sampled check read these."""
+    day-1 sampled check read these. top_p, top_k, presence_penalty: as generate."""
     eos: Any = model.generation_config.eos_token_id or tok.eos_token_id  # pyright: ignore[reportAttributeAccessIssue]
     eos_ids = [x for x in (eos if isinstance(eos, (list, tuple)) else [eos]) if x is not None]
     stops = {int(x) for x in [*end, *eos_ids]}
     new = _new_ids(model, tok, texts, max_new_tokens=max_new_tokens, temperature=temperature, n=n, seed=seed,
-                   edits_for=edits_for, bs=bs, stop=(), bos=bos, share=share)  # fmt: skip
+                   edits_for=edits_for, bs=bs, stop=(), bos=bos, share=share, top_p=top_p, top_k=top_k,
+                   presence_penalty=presence_penalty)  # fmt: skip
     out: list[list[list[int]]] = []
     for row in new:
         cut = []
