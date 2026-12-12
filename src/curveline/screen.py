@@ -20,7 +20,7 @@ Rung type (rung_type): "coherent rung" iff the action and >= 1 report pass shari
 the passing one with the higher partial rank correlation with L given the fixed effects, report_choice; equal to two
 decimals -> the digit report); "single-readout rung" iff exactly one side passes; "drop" iff none passes or the
 stratified set has fewer than MIN_BINS bins of >= MIN_ITEMS items.
-Modulator (modulator): the action under each modulator value m (abstain@t, policy@s) on the logit scale, ~ bin + m +
+Modulator (modulator): the action under each modulator value m (e.g. confidence's abstain@t) on the logit scale, ~ bin + m +
 fixed effects, records clustered: used iff beta_m's 95% CI lies on the instructed side AND the implied boundary shift
 |beta_m (max m - min m) / beta_bin| >= SHIFT_BINS bins. An ideal threshold follower is additive on the logit scale, so
 the bin x m interaction is ~ 0: it is reported (a second fit), never gating. `kept` (used only): the m values whose

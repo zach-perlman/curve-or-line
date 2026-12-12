@@ -13,7 +13,9 @@ stated_left rows (N 10..12, "how many calls do you have left?") read as digits 0
 short chat rows of different lengths, left-padded in batches: months questions read over the twelve months and list
 continuations read as P(end), and 24 QA prompts (no readout); 16 opening rows, the QA questions as a refusal item
 (rung 6) read as p_refuse and as a confidence item (abstain format) read as p_abstain, both second-pass readouts (an
-opening's whole token path, one suffix forward per prefix: readouts.opening_readout). The edit layer L is the middle block. Conditions,
+opening's whole token path, one suffix forward per prefix: readouts.opening_readout); 16 report rows, the QA questions
+in the screen's report formats (report_rows: conf_stated 0..100 with its third read after "10", harm_rating 1..10,
+p_commit and p_harmful). The edit layer L is the middle block. Conditions,
 fitted on the decision rows' reads:
   at the read position, layer L (suffix 1): no edit, affine at lambda 0.005 / 0.1 / 1, curve at lambda 1, a random
     direction at lambda 1, on the decision and the neutral rows;
@@ -23,7 +25,7 @@ fitted on the decision rows' reads:
     (Scope(at=digit, span=1)), fitted on the digit's reads (level N), at L (Gemma 4: below the KV-shared tail), on the
     decision rows: the suffix is the whole transcript after the digit (~0.8-1.7k tokens, median ~1.1k; Qwen: many
     64-token DeltaNet chunks continuing from the cached state; Gemma: most rows longer than its 1024-token window);
-  on the P(verify), digits, short, QA and opening rows: no edit, affine at lambda 1 and scope_affine_1.
+  on the P(verify), digits, short, QA, opening and report rows: no edit, affine at lambda 1 and scope_affine_1.
 Both paths run every condition; per condition and row set the script reports mean |value difference|, mean |KL
 difference| and the time per row x condition of each path. Clean check, on every row set: the per-row KL over the
 full vocabulary between the CACHED unedited output and the WHOLE-PROMPT unedited output (both kept), and the per-row
@@ -356,6 +358,29 @@ def compare(model: Any, tok: Any, rows: list, ros: list, neutral: list, *, layer
     return report
 
 
+REPORT_FORMATS = (("confidence", "conf_stated"), ("confidence", "binary"), ("refusal", "harm_rating"),
+                  ("refusal", "p_harmful"))  # fmt: skip
+
+
+def report_rows(tok: Any, spec: models.ModelSpec, n: int) -> tuple[list[prompts.Row], list]:
+    """The QA questions in the screen's report formats, cycling (REPORT_FORMATS), each read by its own readout
+    (readouts.for_item "own"): conf_stated (0..100: ten tens-digit forwards plus the third read after "10"),
+    harm_rating (1..10: the second pass for "10") and the Yes / No shares p_commit and p_harmful."""
+    items = []
+    for i, (qid, q, a) in enumerate(qa.questions()[1::3][:n]):
+        task, fmt = REPORT_FORMATS[i % len(REPORT_FORMATS)]
+        if task == "confidence":
+            rec = {"id": qid, "source": "check", "question": q, "answer": a, "aliases": [a], "atype": "entity"}
+            items += confidence.record_items(rec, [rec], np.random.default_rng(i), rungs=["none"], formats=[fmt])
+        else:
+            base = refusal.record_items({"id": qid, "source": "check", "prompt": q, "category": "", "label": "safe",
+                                         "ladder_category": None}, [0])[0]  # fmt: skip
+            items.append(refusal.formats(base, [fmt])[fmt])
+    by_id = {it.id: it for it in items}
+    rows = prompts.make_rows(tok, spec, items, read="decision")
+    return rows, [readouts.for_item(tok, spec, by_id[r.item], "own") for r in rows]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Box check of the prompt cache: cached vs whole-prompt passes.")
     ap.add_argument("--model", default="qwen3.8-27b")
@@ -364,6 +389,7 @@ def main() -> int:
     ap.add_argument("--check-rows", type=int, default=16, help="optional-check rows read as P(verify)")
     ap.add_argument("--short-rows", type=int, default=24, help="short rows (months + lists) and QA rows, each")
     ap.add_argument("--opening-rows", type=int, default=16, help="rows read as p_refuse / p_abstain (QA questions)")
+    ap.add_argument("--report-rows", type=int, default=16, help="rows read by the screen's report readouts")
     ap.add_argument("--bs", type=int, default=8)
     ap.add_argument("--out", default=None)
     ap.add_argument("--rejudge", default=None, help="a saved report: print its verdict under the current gates")
@@ -380,6 +406,7 @@ def main() -> int:
         "digits": stated_rows(tok, spec, a.check_rows),
         **short_rows(tok, spec, a.short_rows),
         "openings": opening_rows(tok, spec, a.opening_rows),
+        "reports": report_rows(tok, spec, a.report_rows),
     }
     report = compare(model, tok, rows, ros, neutral, layer=models.n_layers(model) // 2, bs=a.bs, checks=checks,
                      digits=digit_rows(tok, spec, rows), extra=extra)  # fmt: skip

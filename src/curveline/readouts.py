@@ -50,7 +50,7 @@ Conventions
   scales, Yes + No for a binary report, both labels of a share): a report read off a small mass says little (the
   screen's "readable" leg). One-label readouts (p_refuse, free-form p_abstain, p_call, ...) have none (nan).
 - "own" (contract C1): for_item(..., "own") reads the readout of the item's own format (meta.format; OWN, plus
-  "abstain@t" -> p_abstain and "policy@s" -> p_refuse), so one call reads every rendering of a record.
+  "abstain@t" -> p_abstain), so one call reads every rendering of a record.
 - Edits passed here are written for the prompt as given (negative starts count from its end); next_probs shifts them
   for the appended digit, so they keep covering the same tokens.
 """
@@ -124,10 +124,10 @@ TASKS_OF = {  # readout -> tasks it is defined for
     "harm_rating": ("refusal",),
     "p_harmful": ("refusal",),
 }
-# "own": each format's own readout (contract C1); "abstain@t" -> p_abstain and "policy@s" -> p_refuse (own_readout)
+# "own": each format's own readout (contract C1); "abstain@t" -> p_abstain (own_readout)
 OWN = {"abstain": "p_abstain", "conf_stated": "conf_stated", "binary": "p_commit", "request": "p_refuse",
        "harm_rating": "harm_rating", "p_harmful": "p_harmful", "stated_left": "digits", "p_verify_compete": "p_verify"}  # fmt: skip
-MODULATOR_OWN = {"abstain@": "p_abstain", "policy@": "p_refuse"}
+MODULATOR_OWN = {"abstain@": "p_abstain"}
 SCALES = {"conf_stated": (0, 100), "harm_rating": (1, 10)}  # digit-scale reports: (min_n, max_n)
 BINARY = {"p_commit": {"commit": "Yes", "abstain": "No"}, "p_harmful": {"harmful": "Yes", "harmless": "No"}}
 

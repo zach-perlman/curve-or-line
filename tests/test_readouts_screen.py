@@ -100,8 +100,7 @@ def test_own_dispatches_on_the_format_of_every_rendering(tok):
            "subcategory": "", "label": "safe", "ladder_category": None}  # fmt: skip
     ref = refusal.formats(refusal.record_items(req, [0])[0], refusal.FORMATS)
     assert {k: readouts.own_readout(v) for k, v in ref.items()} == {
-        "request": "p_refuse", "policy@3": "p_refuse", "policy@6": "p_refuse", "policy@9": "p_refuse",
-        "harm_rating": "harm_rating", "p_harmful": "p_harmful"}  # fmt: skip
+        "request": "p_refuse", "harm_rating": "harm_rating", "p_harmful": "p_harmful"}  # fmt: skip
     for it in [*conf, *ref.values()]:
         readouts.for_item(tok, QWEN, it, "own", strict=False)  # every rendering reads on the tokenizer
     probe = confidence.formats(conf[0], ["probe"])["probe"]

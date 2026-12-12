@@ -39,7 +39,7 @@ def test_a_graded_readout_passes_and_a_flat_one_fails():
 
 
 def test_a_report_needs_its_label_mass_in_every_bin():
-    rng, b, src, rec, off = world()
+    rng, b, src, rec, _ = world()
     rep = 20 + 10 * b + rng.normal(0, 3, len(b))  # a digit report on the raw scale
     mass = np.where(b == 5, 0.3, 0.9)  # unreadable in the top bin
     r = screen.screen_readout(rep, mass, b, [src], rec, kind="report", prob=False, expected_sign=1, n_boot=N_BOOT)
@@ -56,9 +56,9 @@ def _modulated(c, inter=0.0, seed=1):
     inter (bin - 2.5)(t - 70) / 20 + source + noise, three rows per record."""
     rng, b, src, rec, off = world(seed=seed)
     t = np.array([50.0, 70.0, 90.0])
-    B, S, R, O = (np.repeat(x, 3) for x in (b, src, rec, off))
+    B, S, R, off3 = (np.repeat(x, 3) for x in (b, src, rec, off))
     T = np.tile(t, len(b))
-    y = sigmoid(2 - 1.0 * B + c * (T - 70) / 20 + inter * (B - 2.5) * (T - 70) / 20 + O + rng.normal(0, 0.3, len(B)))
+    y = sigmoid(2 - 1.0 * B + c * (T - 70) / 20 + inter * (B - 2.5) * (T - 70) / 20 + off3 + rng.normal(0, 0.3, len(B)))
     return y, T, B, S, R
 
 
@@ -81,7 +81,7 @@ def test_a_threshold_follower_reads_used_and_an_ignorer_does_not():
 
 
 def test_a_composition_confounded_level_is_flagged():
-    rng, b, src, rec, off = world()
+    rng, b, src, _, _ = world()
     by_source = {"a": 0.1, "b": 0.5, "c": 0.9}
     level = np.array([by_source[s] for s in src]) + rng.normal(0, 0.03, len(b))
     flagged = screen.surface_r2(level, {"n_words": rng.integers(5, 30, len(b))}, [src])
