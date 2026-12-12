@@ -34,6 +34,7 @@ __all__ = [
     "t_cluster_ci",
     "tost",
     "tost_power",
+    "tost_pvalues",
     "wilson",
 ]
 
@@ -176,6 +177,27 @@ def _t_pvalues(values: ArrayLike, clusters: ArrayLike | None, sesoi: float) -> t
         return float(t.cdf((mean - x) / se, df)) if se > 0 else float(mean >= x)
 
     return max(p_above(-sesoi), p_below(sesoi)), p_above(sesoi), p_below(-sesoi)
+
+
+def tost_pvalues(draws: ArrayLike, margin: float, values: ArrayLike, clusters: ArrayLike | None) -> dict[str, Any]:
+    """One-sided bootstrap p-values of an equivalence test of a mean within +-margin, from its cluster-bootstrap
+    `draws`: p_lower (H0: mean <= -margin) = P*(draw <= -margin), p_upper (H0: mean >= margin) = P*(draw >= margin),
+    p (TOST) = the larger. With fewer than SMALL_G clusters of `values` the t tests on cluster means are computed too
+    and the larger p is kept at each side, as small_g_ci takes the wider interval. p < 0.05 matches a 90% interval
+    inside (-margin, margin)."""
+    s = np.asarray(draws, float)
+    lo, hi = float(np.mean(s <= -margin)), float(np.mean(s >= margin))
+    method = "bootstrap"
+    if len(_cluster_means(values, clusters)) < SMALL_G:
+        from scipy.stats import t
+
+        m = _cluster_means(values, clusters)
+        if len(m) >= 2:
+            mean, se, df = float(m.mean()), float(m.std(ddof=1)) / math.sqrt(len(m)), len(m) - 1
+            tl = float(t.sf((mean + margin) / se, df)) if se > 0 else float(mean <= -margin)
+            th = float(t.cdf((mean - margin) / se, df)) if se > 0 else float(mean >= margin)
+            lo, hi, method = max(lo, tl), max(hi, th), f"bootstrap and t, the larger (G = {len(m)} < {SMALL_G})"
+    return {"p": max(lo, hi), "p_lower": lo, "p_upper": hi, "method": method}
 
 
 def tost(ci90: tuple[float, float] | ArrayLike, sesoi: float) -> str:
