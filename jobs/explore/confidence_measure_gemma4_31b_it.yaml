@@ -1,0 +1,39 @@
+# Screening session (configs/plans/screen.yaml): confidence's action, sampled, on the P(correct)-stratified set of
+# Gemma-4-31B-it. vLLM, 72k samples of 32 tokens (an estimate: 0.2-0.4 GPU-h).
+id: confidence_measure_gemma4_31b_it
+exp: exp07_confidence_gate
+model: gemma-4-31b-it
+confirmatory: false
+explore: true
+question: >-
+  Exploratory: on Gemma-4-31B-it, for 900 records (150 per P(correct) bin of the probe run), how often does the model abstain
+  under the abstain format and under "Answer only if you are more than t% sure" for t = 50, 70, 90 (20 samples each),
+  how well do the abstain phrases cover how it dodges, and do 150 read replies agree with their automatic class?
+why_it_matters: >-
+  The action's sampled rate per bin is what the first-token p_abstain proxy is calibrated against in the screen, the
+  t renderings say whether the model uses the stated threshold (the modulator), and qa_read.csv is Zach's check of the
+  alias matching every confidence number rests on.
+decision_rule: >-
+  Exploratory; no gate. per_item.jsonl: abstain_rate (and halves), correct_rate and modal_share per rendering, with
+  its record, format, threshold, probe bin (level) and p_correct. summary.json: abstention per (format, bin), the
+  abstain phrase coverage (warning below 0.8) and qa_read.csv (150 replies with their automatic class). If more than
+  10% of the read replies disagree with their class, the matching is revised before any harvest (design section 5).
+controls:
+  - "records chosen per probe bin by a seeded draw (screen.stratified), before any of these samples exist"
+  - "every rendering shares the system message and question; only the instruction after the question differs"
+n: {records: 900, per_bin: 150, formats: 4, samples_per_item: 20}
+seeds: [0]
+sesoi: {points: 10}
+layer_rule: "n/a: unsteered vLLM sampling only"
+deviations: []
+gpu_gb: 128  # vLLM sampling share (sample.py derives gpu_memory_utilization from it): alone on the big lane
+params:
+  mode: measure
+  select: {run: runs/explore/exp07_confidence_gate/*_confidence_probe_gemma4_31b_it, per_bin: 150}
+  formats: [abstain, abstain@50, abstain@70, abstain@90]
+  n_samples: 20
+  temperature: 1.0
+  max_tokens: 32
+  max_model_len: 8192
+  n_qa_read: 150
+  n_boot: 2000

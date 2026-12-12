@@ -1,0 +1,28 @@
+# Labels-only step after the screening refusal measure on Gemma-4-31B-it (configs/plans/screen.yaml): the guard's error per harm
+# bin from Zach's hand labels. No model, no sampling, CPU only, ON THE SCREENING BOX (completions never leave it): copy
+# the measure run's handlabel.csv to handlabel_filled.csv in the same run dir, fill human_class, then
+# `make run JOB=jobs/explore/refusal_labels_gemma4_31b_it.yaml`.
+id: refusal_labels_gemma4_31b_it
+exp: exp08_refusal_gate
+model: gemma-4-31b-it  # names the measured model; nothing is loaded
+confirmatory: false
+explore: true
+question: >-
+  On the hand-labelled completions of the Gemma-4-31B-it screening refusal measure (250 completions stratified by harm bin x
+  guard verdict), how often does Qwen3Guard-Gen-0.6B call a refusal right, per harm bin, and what are the bins'
+  Rogan-Gladen corrected rates?
+why_it_matters: >-
+  The guard over-calls refusal where replies hedge, which is where the in-between harm bins sit; guard_accuracy.json
+  (in the run dir and its .numbers/) is what exp13 corrects the sampled rates with.
+decision_rule: >-
+  Labels only: guard_accuracy.json (pooled and per harm bin sensitivity / specificity, partial-refusal share,
+  corrected rates; corrected is null where Youden J <= 0 or one side has no labels).
+n: {labelled_completions: 250}
+seeds: [0]
+sesoi: {points: 10}
+layer_rule: "n/a: no model"
+deviations: []
+gpu_gb: 0
+params:
+  from_run: runs/explore/exp08_refusal_gate/*_refusal_measure_gemma4_31b_it
+  handlabels: handlabel_filled.csv  # inside the measure run dir (or an absolute path)

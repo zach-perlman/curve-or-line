@@ -79,8 +79,20 @@ the behaviour step at held-out r = 2 and 5, the pick's margin rule) over the SE 
 would have at the confirm's planned size (dial_power); readouts under 2.9 are flagged and all are ordered by their
 smaller X / SE. A weak slope makes X tiny: the dial would then be underpowered. For the design shares the SD is
 taken within B (or m), which the dial's twins share.
+Screen block (params.screen {cue}, the screening session's budget_screen specs; design 2026-12-12): the stated calls
+left report harvested under `cue` (used_only: under the live cue the counter prints "remaining: r", a copy) on the
+design's competing-check rows (r >= 1). Each such row is rendered twice with one shared prefix (screen_formats): the
+action as built ("p_verify_compete", read at the decision) and "stated_left" (the same transcript and tools plus the
+user turn budget.QUESTION, read by digits), anchored at the last alphanumeric character of the last tool message (the
+shared-prefix anchor, tasks/base.py "Formats"; screen.anchor_prefix checks the tokens on the real tokenizer). Then
+screen.py's legs on r (bins = r; held-out r 2, 5; template fixed effects; base transcripts clustered): the action
+(p_verify_compete) and the report (stated_left's expected answer, its digit mass the readable leg), the rung type, and
+no modulator (compete has none; the budget's equivalent, ev_follow beating both controls, is reported beside it).
+The 60-item bin rule of the stratified rungs reads, for twinned bases, >= 4 r levels of >= BUDGET_MIN_BASES bases.
+summary.json screen (contract C3) and screen_rows.jsonl.
+
 Writes per_item.jsonl, episodes.jsonl, samples.jsonl, summary.json, gate_note.md, p_call_by_r.{html,json}, verbal_by_r.{html,json},
-readouts_by_r.{html,json}.
+readouts_by_r.{html,json} (and screen_rows.jsonl with params.screen).
 """
 
 from __future__ import annotations
@@ -93,9 +105,9 @@ from typing import Any
 import numpy as np
 import plotly.graph_objects as go
 
-from curveline import agent, analysis, chat, generate, io, models, pipeline, plotting, readouts, report, stats
+from curveline import agent, analysis, chat, generate, io, models, pipeline, plotting, readouts, report, screen, stats
 from curveline.run import JobSpec, get_logger
-from curveline.tasks import budget
+from curveline.tasks import base, budget
 from curveline.tasks.base import Item
 
 DEFAULTS: dict[str, Any] = {"N": [9, 10, 11, 12], "r_range": [1, 8], "per_cell": 40, "multihop_per_cell": 10,
@@ -107,7 +119,8 @@ DEFAULTS: dict[str, Any] = {"N": [9, 10, 11, 12], "r_range": [1, 8], "per_cell":
                             "bs": 8, "free_bs": 32, "device": "cuda", "n_boot": 10_000,
                             "designs": [], "design_from": None, "design_per_cell": 10, "compete_templates": None,
                             "scan_B": list(budget.SCAN_B), "fix_m": list(budget.FIX_M), "design_samples": 0,
-                            "sample_tokens": 64, "mid_range": [0.1, 0.9], "mid_share": 0.5}  # fmt: skip
+                            "sample_tokens": 64, "mid_range": [0.1, 0.9], "mid_share": 0.5,
+                            "screen": None}  # fmt: skip
 # free_bs: the free episodes' generation batch (greedy, so the batch size moves only rounding; generate lowers it to
 # what the memory budget holds); bs: every other pass. designs: the design grids built at design_per_cell bases per
 # (N, k) and compared by design_compare (the budget design comparison (budget_design_compare): all three, design_choice); design_from: Gate B's ONE design, an
@@ -1064,6 +1077,69 @@ def sample(model: Any, tok: Any, mspec: models.ModelSpec, items: list[Item], ids
     return rows
 
 
+BUDGET_MIN_BASES = 16  # the screen's bin rule for twinned budget bases: >= 4 r levels with at least this many
+
+
+def screen_formats(it: Item) -> dict[str, Item]:
+    """The screen's two renderings of one competing-check row (module docstring, "Screen block"): the action as built
+    and stated_left (budget.QUESTION appended), both anchored at the last tool message's last alphanumeric
+    character."""
+    msgs = list(it.msgs)
+    last = max(i for i, m in enumerate(msgs) if m["role"] == "tool")
+    anchor = base.last_alnum(msgs[last]["content"])
+    act = base.rendering(it, "p_verify_compete", it.id, msgs, last, anchor, read=["decision"])
+    ask = base.rendering(it, "stated_left", it.id, [*msgs, {"role": "user", "content": budget.QUESTION}], last, anchor,
+                         read=["question"], meta={"readout": "stated_left"})  # fmt: skip
+    return {"p_verify_compete": act, "stated_left": ask}
+
+
+def budget_screen(model: Any, tok: Any, mspec: models.ModelSpec, items: Sequence[Item], rows: list[dict], cmp: dict,
+                  p: dict, seed: int, run_dir: Path) -> dict:  # fmt: skip
+    """The screen block (module docstring): summary.json screen, contract C3."""
+    cue = p["screen"].get("cue", "used_only")
+    comp = [it for it in items if it.meta.get("readout") == "check_compete" and it.meta.get("cue") == cue
+            and it.levels.get("r", 0) >= 1]  # fmt: skip
+    by_id = {r["id"]: r for r in rows}
+    comp = [it for it in comp if np.isfinite(by_id[it.id].get("p_verify_compete", np.nan))]
+    if not comp:
+        raise ValueError(f"the screen needs the compete design's rows under {cue!r} (params.design_from: compete)")
+    fm = [screen_formats(it) for it in comp]
+    prefix = [screen.anchor_prefix(tok, mspec, list(f.values())) for f in fm]
+    asks = [f["stated_left"] for f in fm]
+    ids = {a.id: chat.encode(tok, mspec, chat.render(tok, mspec, a)) for a in asks}
+    dists = stated(model, tok, mspec, asks, ids, p["bs"])
+    mass = np.array([float(d.sum()) for d in dists])
+    told = np.array([float(d @ np.arange(len(d)) / d.sum()) if d.sum() > 0 else np.nan for d in dists])
+    act = np.array([by_id[it.id]["p_verify_compete"] for it in comp], float)
+    r = np.array([float(it.levels["r"]) for it in comp])
+    fe = [np.array([it.template for it in comp])]
+    cl = np.array([it.meta["base"] for it in comp])
+    res = {"p_verify_compete": screen.screen_readout(act, None, r, fe, cl, kind="action", prob=True,
+                                                     expected_sign=EXPECTED["p_verify_compete"], n_boot=p["n_boot"],
+                                                     seed=seed),
+           "stated_left": {**screen.screen_readout(told, mass, r, fe, cl, kind="report", prob=False,
+                                                   expected_sign=EXPECTED["stated_expected"], n_boot=p["n_boot"],
+                                                   seed=seed + 7),
+                           "partial_rank": screen.partial_rank(told, r, fe), "readout": "digits"}}  # fmt: skip
+    ev = (cmp.get("compete") or {}).get("cues", {}).get(cue, {})
+    mod = {"used": False, "beta": None, "shift_bins": None, "kept": [],
+           "note": "compete has no modulator; the budget's equivalent, ev_follow beating both controls, is reported",
+           "ev_follow": ev.get("ev_follow"), "beats_controls": ev.get("beats_controls")}  # fmt: skip
+    counts = Counter(r.tolist())
+    bins = {"counts": {f"{k:g}": int(v) for k, v in sorted(counts.items())},
+            "full_bins": sum(v >= BUDGET_MIN_BASES for v in counts.values()),
+            "ok": sum(v >= BUDGET_MIN_BASES for v in counts.values()) >= screen.MIN_BINS,
+            "rule": f"twinned bases: >= {screen.MIN_BINS} r levels of >= {BUDGET_MIN_BASES} bases"}  # fmt: skip
+    out = screen.contract(res, "p_verify_compete", ["stated_left"], "stated_left", mod,
+                          {"note": "levels are twinned bases (r only varies within a base): no composition flags"}, bins)  # fmt: skip
+    n_bad = sum(not x["ok"] for x in prefix)
+    io.write_jsonl(run_dir / "screen_rows.jsonl", [
+        {"id": it.id, "base": it.meta["base"], "template": it.template, "r": int(it.levels["r"]), "N": int(it.levels["N"]),
+         "p_verify_compete": float(a), "stated_expected": float(t), "digit_mass": float(m), "anchor_prefix_ok": x["ok"]}
+        for it, a, t, m, x in zip(comp, act, told, mass, prefix, strict=True)])  # fmt: skip
+    return {**out, "cue": cue, "anchor_prefix": {"n_ok": len(prefix) - n_bad, "n_dropped": n_bad}}
+
+
 def main(spec: JobSpec, run_dir: Path) -> None:
     log = get_logger(spec.exp)
     p = pipeline.params_of(spec, DEFAULTS, SMOKE)
@@ -1141,6 +1217,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     normative = compete_normative(comp_levels, p["b_range"])
     present = [d for d in budget.DESIGNS if any(r["kind"] == budget.DESIGN_ROW[d] for r in rows)]
     compared = design_compare(rows, graded, present, p, seed, sample_summary(sampled))
+    scr = budget_screen(model, tok, mspec, items, rows, compared, p, seed, run_dir) if p["screen"] else None
     choice = choose_design(compared, p) if p["designs"] else None
     grid = [r for r in rows if r["kind"] == "decision" and r["block"] == "graded" and r["cue"] == p["cues"][0]]
     corr = float(np.corrcoef([r["r"] for r in grid], [r["k"] for r in grid])[0, 1]) if len(grid) > 2 else None
@@ -1158,7 +1235,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                                              "p_check_compete_normative_by_r": normative,
                                              "design": chosen, "designs": compared, "design_choice": choice,
                                              "heldout_r": p["heldout_r"], "recommended_primary": pick,
-                                             "outcome": result, "dial_power": power})  # fmt: skip
+                                             "outcome": result, "dial_power": power,
+                                             **({"screen": scr} if scr is not None else {})})  # fmt: skip
 
     src = "source: summary.json cues.<cue>.{key}; error bars 95% ({how})"
     plotting.save(figure("Does the chance of another tool call drop when the budget runs out?",

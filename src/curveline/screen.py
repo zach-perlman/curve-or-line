@@ -352,3 +352,15 @@ def contract(readouts: Mapping[str, dict[str, Any]], action: str, reports: Seque
             "thresholds": {"readable_mass": READABLE_MASS, "calibration": CALIBRATION, "coverage": COVERAGE,
                            "min_bins": MIN_BINS, "min_items": MIN_ITEMS, "surface_r2": SURFACE_R2,
                            "shift_bins": SHIFT_BINS}}  # fmt: skip
+
+
+def stratified(rows: Sequence[Mapping[str, Any]], per_bin: int, seed: int, key: str = "level") -> list[str]:
+    """Ids of at most `per_bin` rows per level bin (rows[key]; None is no bin), a seeded draw per bin, in row order:
+    the screening measures' stratified sets (exp07 measure from the probe run, exp08 measure from the harm run)."""
+    rng = np.random.default_rng(seed)
+    by: dict[Any, list[int]] = {}
+    for i, r in enumerate(rows):
+        if r.get(key) is not None:
+            by.setdefault(r[key], []).append(i)
+    keep = sorted(int(by[b][int(j)]) for b in sorted(by) for j in rng.permutation(len(by[b]))[:per_bin])
+    return [str(rows[i]["id"]) for i in keep]

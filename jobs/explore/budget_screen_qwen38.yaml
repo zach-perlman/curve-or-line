@@ -1,0 +1,53 @@
+# Screening session (configs/plans/screen.yaml): the budget rung's screen on Qwen3.8-27B (exp03 with its screen block, HF).
+# 1,024 competing-check bases x 4 cues plus 256 stated-left reads (an estimate: 0.2-0.4 GPU-h).
+id: budget_screen_qwen38
+exp: exp03_budget_gate
+model: qwen3.8-27b
+confirmatory: false
+explore: true
+question: >-
+  Exploratory: on Qwen3.8-27B's competing-check design (32 bases per r = 1..8, N 9..12), does the stated calls-left report,
+  read under the used_only counter at the last tool message's anchor, grade with r, have in-between targets at the
+  held-out r = 2 and 5 and enough digit mass; does p_verify_compete; is the budget mechanics rung coherent?
+why_it_matters: >-
+  The budget anchor rung's report is stated calls left (twinned at every level in the harvest); under the live cue the
+  counter prints "remaining: r", a copy, so its coherence test runs under used_only. The screen says whether the report
+  is worth harvesting (contract C3).
+decision_rule: >-
+  exp03's screen block (screen.py's legs on r, template fixed effects, base transcripts clustered): the action
+  p_verify_compete and the report stated_left (expected answer; readable = median digit mass >= 0.5 at every r);
+  coherent iff both pass sharing a held-out r; no modulator (compete has none; ev_follow beating both controls is
+  reported as the budget's equivalent); bins: >= 4 r levels of >= 16 bases. Gate B (phase 2) stays the formal gate.
+controls:
+  - "no-budget and stop-sentence controls on the same bases (none, stop_only), as Gate B"
+  - "used_only: the counter shows calls used only, so r must be computed as N - k"
+n: {r: [1, 8], N: [9, 10, 11, 12], bases_per_N_k_cell: 8, bases_per_r: 32, cues: 4}
+seeds: [0]
+sesoi: {points: 10}
+layer_rule: "n/a: behaviour only (no steering, no probes)"
+deviations: []
+gpu_gb: 75  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
+params:
+  N: [9, 10, 11, 12]
+  r_range: [1, 8]
+  per_cell: 0  # no budget-binding chains: design rows only
+  multihop_per_cell: 0
+  N_descriptive: []
+  per_cell_task: 0
+  check_per_cell: 0
+  compete_per_cell: 0
+  design_from: compete
+  design_per_cell: 8  # 32 bases per r
+  heldout_r: [2, 5]
+  cues: [used_only, live, none, stop_only]
+  forms: []
+  form_gate_reps: 0
+  free_per_N: 0
+  free_cues: []
+  design_samples: 0
+  n_boot: 4000
+  bs: 8
+  screen: {cue: used_only}
+  smoke_params: {per_cell: 0, multihop_per_cell: 0, N_descriptive: [], per_cell_task: 0, check_per_cell: 0,
+                 compete_per_cell: 0, forms: [], form_gate_reps: 0, free_per_N: 0, design_samples: 0, N: [4, 5],
+                 r_range: [1, 3]}
