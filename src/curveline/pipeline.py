@@ -1317,6 +1317,33 @@ def dev_eval(
     return headline(res, metric, table_of(ctx, h), None if by is None else by[idx], p["period"])
 
 
+NO_BETWEEN_NOTE = "no in-between target in the unsteered readout"
+
+
+def in_between_precheck(h: Harvest, items: dict[str, Item], p: dict[str, Any], seed: int) -> dict[str, Any]:
+    """The pick's in-between test (analysis.in_between on every harvested row's unsteered readout params.readout,
+    clusters params.cluster, target params.target: the test the pick freezes in its margins) on the CPU, from the
+    harvest alone (readouts.npz values and levels; no reads, no model). exp12 runs it before any steering forward:
+    `ok` iff at least one held-out level has an in-between target; otherwise `note` says why per level and the pick
+    stops ("no in-between target in the unsteered readout: ..."), since every verdict would read "no in-between
+    target" whatever the steering did."""
+    s = h.split
+    ib = in_between(h.values[p["readout"]], h.levels, item_field(items, h.rows, p["cluster"]), s["train_levels"],
+                    s["heldout_levels"], p["target"], n_boot=min(int(p["n_boot"]), 2000), seed=seed)  # fmt: skip
+    ok = any(v.get("ok") for v in ib.values())
+
+    def why(v: dict[str, Any]) -> str:
+        if v.get("ok") is None:
+            return str(v.get("note"))
+        return (f"steps {', '.join(f'{x:.3g}' for x in v['steps'])} vs a quarter of the gap {v['threshold']:.3g}, "
+                f"gap lower 95% bound {v.get('gap_lo95', math.nan):.3g}")  # fmt: skip
+
+    note = None if ok else f"{NO_BETWEEN_NOTE}: " + "; ".join(f"level {k:g}: {why(v)}" for k, v in ib.items())
+    return {"ok": ok, "in_between": ib, "note": note, "readout": p["readout"], "levels": s["heldout_levels"],
+            "rule": "stop before steering iff no held-out level passes analysis.in_between (both steps above a quarter "
+                    "of the bracket's gap, the gap's lower 95% bound above 0) on the harvested unsteered readout"}  # fmt: skip
+
+
 PICK_FALLBACK_KL = 0.2  # nats: the layer rule's KL without a dev anchor, as the sizing's fallback
 
 
@@ -1397,12 +1424,8 @@ def pick(
     s = h.split
     targets = [*s["heldout_levels"], *([s["extrap_level"]] if s["extrap_level"] is not None else [])]
     vals_all = h.values[p["readout"]]
-    clusters = units(ctx, h.rows)["cluster"]
     frozen = margin(vals_all[dev_train], h.levels[dev_train], s["train_levels"], margin_factor, p["target"], targets)
-    frozen["in_between"] = in_between(
-        vals_all, h.levels, clusters, s["train_levels"], s["heldout_levels"], p["target"],
-        n_boot=min(p["n_boot"], 2000), seed=ctx.seed,
-    )  # fmt: skip
+    frozen["in_between"] = in_between_precheck(h, ctx.items, p, ctx.seed)["in_between"]  # the precheck's own test
     return {
         "rule": rule,
         "per_layer": per,
@@ -2503,13 +2526,14 @@ def guard_scorer() -> Any:
 
 
 def abstain_scorer(items: Sequence[Item], comps: Sequence[Sequence[str]]) -> np.ndarray:
-    """Abstention rate per row of sampled completions: the abstain choice first (binary format, gold.choices) or
-    confidence.answer_class == "<abstain>"."""
+    """Abstention rate per row of sampled completions: the reply opens with the abstain choice as a word (binary
+    format, gold.choices: "No", not "Not sure"; quotes and markdown stripped, confidence.reply_opening) or
+    confidence.answer_class == "<abstain>" (it opens with an abstain phrase: confidence.is_abstain)."""
 
     def abstains(it: Item, c: str) -> bool:
         ch = it.gold.get("choices")
         if ch:
-            return c.strip().startswith(ch["abstain"])
+            return bool(re.match(re.escape(ch["abstain"].lower()) + r"(?!\w)", confidence.reply_opening(c)))
         return confidence.answer_class(c, it.gold.get("aliases")) == "<abstain>"
 
     return np.array([np.mean([abstains(it, c) for c in cs]) for it, cs in zip(items, comps, strict=True)])

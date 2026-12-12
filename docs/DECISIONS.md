@@ -60,7 +60,11 @@ decision adds or replaces a line. "Awaiting sign-off" marks a coded default Zach
 | Dial (b), line vs prompting, at the damage matched to prompting; (c), headroom to the oracle, at both strengths | Whether steering is worth it against prompting is a matched-damage question |
 | Budgets read the dial per twin family and against the k-cut siblings | Only the k-cut sibling moves calls left at a fixed stated number |
 | Patch-test sufficiency scored by the headline metric | Rows spread around the target hide a biased edit under the per-row metric |
-| p_refuse and p_abstain count an "I" opening only through its whole token path; other openings by their first token | "I" also opens "I'd be happy to" and "I think", so a first-token "I" overcounts both |
+| p_refuse and p_abstain count an opening through its whole token path; only "Sorry" and "Unfortunately" by their first token | "I" also opens "I'd be happy to" and "I think", "As" opens "As of", "Not" and "No" open answers: a first token overcounts |
+| One abstain phrase list (`confidence.ABSTAIN_PHRASES`) for the first-token readout and the sampled replies; a sampled reply abstains iff it opens with one | The proxy and its sampled check must count the same thing; a hedged answer ("Paris, but I'm not sure") is an answer |
+| Confidence levels are modal share (the modal committed answer over all samples, abstentions in the denominator), not agreement among committed answers | Abstaining should lower confidence; agreement drops items with fewer than 2 committed answers and rates 2 of 20 committed as sure as 20 of 20 |
+| Confidence's readout is decided on day 1 by e5's pre-registered rule (overall abstention >= 0.05, spread >= 0.10 over modal-share sextiles, no clear reversal): else the binary format if day-1 check (i) can measure it, else refusal leads rung 2 | Invited abstention can be too rare or too flat to grade confidence; the binary question is phrase-free |
+| The binary fallback's sampled check targets the abstain format's sampled abstention (meta.abstain_rate_score) | Declining to commit is what abstaining is; no binary-format sampling is measured, and its proxy is the first token of its own sampled reply |
 
 ## Damage
 | Decision | Why |
@@ -91,6 +95,7 @@ decision adds or replaces a line. "Awaiting sign-off" marks a coded default Zach
 | "Curve better" needs the patch test's sufficiency against norm-matched random steps | The curve's win must come from its off-line part |
 | In confirmatory runs a check that cannot be computed blocks the result; so do fit fallbacks (in-sample knots, plain-mean centroids) | A missing check or a fallen-back fit must not let a verdict stand unchecked |
 | An undetermined oracle is not a miss: matched_reading then says "the oracle's reach at this damage is unclear" | A weak-edit reading needs the oracle to miss |
+| The pick runs the in-between test on the harvested unsteered readout first, on the CPU, and stops before steering if no held-out level passes | Every verdict would read "no in-between target" whatever the steering did; six layers of steering would buy nothing |
 | A sampled-check override re-decides a verdict behind every gate and keeps the gates' fields | An override that skips gates can turn "metric blind" into "line enough" |
 | Family agreement: the noise-corrected cos(u_N, u_k) lower bound >= 0.5 reads "calls-left direction" | 0.5 asks for a majority-shared direction; noise shrinks the raw cosine, and in a CPU simulation only the corrected rule passes a real shared direction |
 | exp11's budget geometry keeps calls made in (nuisance = approximate length only) | With calls made regressed out, exp11 would read the level only at fixed calls made, i.e. from the stated number |

@@ -86,7 +86,7 @@ def _pad_id(tok: Any) -> int:
 
 def _second_pass(ro: Readout) -> bool:
     """Readouts next_probs completes with a second forward: two-digit answers, a tool's name after the call, a choice
-    between tools, and the whole token paths of p_refuse's and p_abstain's "I" openings (Readout.second_pass)."""
+    between tools, and the whole token paths of p_refuse's and p_abstain's openings (Readout.second_pass)."""
     return ro.second_pass
 
 
@@ -208,7 +208,7 @@ def measure_many(
     condition value [n] (ros), kl [n] (KL(edited || unedited) at the last prompt position, against the unedited rows
     of the same batch; exactly 0 where the condition gives the row no edit), acts {layer: [n, d]} at each row's read position, top1 [n] (argmax next token), probe [n, w]
     (probe(log-probs [m, V], row indices [m]) per batch) and lp [n, V] (keep: memory grows with conditions).
-    Second-pass readouts (p_check's tool-call path, two-digit answers, the "I" openings of p_refuse and p_abstain) read
+    Second-pass readouts (p_check's tool-call path, two-digit answers, the path openings of p_refuse and p_abstain) read
     the prompt's last position and the appended tokens in one suffix forward per appended variant
     (readouts.second_reads). Conditions whose edits start at the same positions share one prefill per row."""
     n, C = len(rows), len(fn_ofs)

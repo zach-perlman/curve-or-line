@@ -1,4 +1,4 @@
-"""Day-1 checks: eight checks (a)-(h), run from an explore kernel before the first steering run, that say whether the
+"""Day-1 checks: nine checks (a)-(i), run from an explore kernel before the first steering run, that say whether the
 headline metric and the damage axis can see what the decision needs, and whether the models run as we assume. Each
 wraps the repo's own passes (prompt cache, hooks, readouts); none gates anything (docs/RUNBOOK.md, "Day-1 checks").
 
@@ -21,14 +21,17 @@ error and the others still run. The target is a training level: day 1 never uses
     of times the median (massive activations) put their noise into the curve's off-line PCs: then switch the fit to
     pc_space spike_whitened (exp12 params.pc_space; RUNBOOK "Day-1 checks").
 
-run_extra(model, tok, spec, run_dir=RUN_DIR, harvest=None) runs (f)-(h), guarded the same way, and merges their keys
-into the same day1_checks.json (Gemma's in its own kernel: day 1 has no Gemma harvest, so its rows are budget decision
-rows built here):
+run_extra(model, tok, spec, run_dir=RUN_DIR, harvest=None, e5_run=None) runs (f)-(i), guarded the same way, and
+merges their keys into the same day1_checks.json (Gemma's in its own kernel: day 1 has no Gemma harvest, so its rows
+are budget decision rows built here):
 (f) sampling_check: replies at our sampling (T 1.0, untruncated) against the model card's on ~100 confidence and ~100
     refusal prompts: tokens outside the card's nucleus, guard parse failures, refusal and abstain rates, agreement.
 (g) thought_channel (Gemma 4): P(<|channel>) and P(text first) at decision positions after tool results.
 (h) left_padding (Qwen3.5/3.6): readouts of rows batched with left padding against each row alone, beside the
     rounding floor of unpadded batches.
+(i) confidence_readouts (with e5_run, e5's finished run): on e5's items, the free-form first-token p_abstain and the
+    binary format's P(commit) per item, against the sampled abstain rate and modal share (Spearman), and each readout's
+    spread over modal-share sextiles: can the binary fallback readout be measured if e5's rung2_choice needs it?
 
 memory_probe(model, tok, spec, harvest, run_dir=RUN_DIR) is a separate call from the same kernel (a minute or two):
 each enlarged batch size (plain passes, the sampled check, steered generation shared and not, Gate B's free episodes,
@@ -65,6 +68,7 @@ __all__ = [
     "EXTRA_CHECKS",
     "candidate_layers",
     "centroid_shifts",
+    "confidence_readouts",
     "decision_rows",
     "folded_mean",
     "kl_share",
@@ -452,7 +456,7 @@ def run_all(
 # (f)-(h): sampling settings, Gemma's thought channel, left padding (their own call: run_extra)
 # ---------------------------------------------------------------------------------------------------------------
 
-EXTRA_CHECKS = ("sampling_check", "thought_channel", "left_padding")  # (f)-(h), in order
+EXTRA_CHECKS = ("sampling_check", "thought_channel", "left_padding", "confidence_readouts")  # (f)-(i), in order
 CHANNEL = "<|channel>"  # Gemma 4's thought-channel opener
 # (f) runs on HF generate in the kernel, not vLLM: the kernel already holds the model, and vLLM would load a second
 # copy of the weights in its own venv and process beside it
@@ -691,17 +695,20 @@ def run_extra(
     thought_samples: int = 4,
     thought_tokens: int = 48,
     n_padding: int = 8,
+    e5_run: str | Path | None = None,
+    n_confidence: int | None = None,
     seed: int = 0,
     bs: int = 8,
     gen_bs: int = 64,
 ) -> dict[str, Any]:
-    """Checks (f)-(h) with the kernel's model, each guarded as in run_all, their keys merged into
+    """Checks (f)-(i) with the kernel's model, each guarded as in run_all, their keys merged into
     <run_dir>/day1_checks.json (beside run_all's, if it ran first in this kernel; a file written for another model
     raises). (f) sampling_check on sampling_items(n_prompts) (or `items`: (confidence, refusal)), `samples` replies per
     prompt per setting, the guard pipeline.guard_verdicts (or `guard`). (g) thought_channel on Gemma 4 only (else
     {"skipped"}), (h) left_padding on the hybrid (gated-DeltaNet) models only (else {"skipped"}): their rows are the
     harvest's decision rows (an exp10 run dir or glob, read with its first readout) or, without one, decision_rows
-    (n_thought rows; (h) takes n_padding of them)."""
+    (n_thought rows; (h) takes n_padding of them). (i) confidence_readouts on e5's run (e5_run, a dir or glob, e.g.
+    E5_RUN; None: {"skipped"}), n_confidence items (None: all)."""
     path, log = Path(run_dir) / OUT, get_logger("day1_checks")
     out: dict[str, Any] = io.read_json(path) if path.exists() else {"model": spec.key, "errors": [], "seconds": {}}
     if out.get("model") != spec.key:
@@ -710,7 +717,8 @@ def run_extra(
     out.setdefault("seconds", {})
     out["extra_params"] = {"harvest": None if harvest is None else str(harvest), "n_prompts": n_prompts,
                            "samples": samples, "n_thought": n_thought, "thought_samples": thought_samples,
-                           "thought_tokens": thought_tokens, "n_padding": n_padding, "seed": seed}  # fmt: skip
+                           "thought_tokens": thought_tokens, "n_padding": n_padding, "seed": seed,
+                           "e5_run": None if e5_run is None else str(e5_run), "n_confidence": n_confidence}  # fmt: skip
     kept: dict[str, Any] = {}
 
     def rows_and_ros() -> tuple[list[Row], list[Readout]]:
@@ -740,7 +748,7 @@ def run_extra(
         out[check] = got
         out["seconds"][check] = round(time.time() - t0, 2)
         io.write_json(path, out)
-        log.info(f"({'fgh'[EXTRA_CHECKS.index(check)]}) {check}: {'error' if 'error' in got else 'ok'} "
+        log.info(f"({'fghi'[EXTRA_CHECKS.index(check)]}) {check}: {'error' if 'error' in got else 'ok'} "
                  f"in {out['seconds'][check]:.1f} s")  # fmt: skip
 
     def sampling() -> dict[str, Any]:
@@ -761,10 +769,93 @@ def run_extra(
         rows, ros = rows_and_ros()
         return left_padding(model, tok, rows, ros, bs=n_padding)
 
+    def readouts_i() -> dict[str, Any]:
+        if e5_run is None:
+            return {"skipped": "no e5 run given (e5_run): (i) reads e5's items and sampled rates"}
+        return confidence_readouts(model, tok, spec, e5_run, n=n_confidence, seed=seed, bs=bs)
+
     guarded("sampling_check", sampling)
     guarded("thought_channel", thought)
     guarded("left_padding", padding)
+    guarded("confidence_readouts", readouts_i)
     return out
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# (i): confidence's two readouts against e5's sampled behaviour (run_extra, with e5_run)
+# ---------------------------------------------------------------------------------------------------------------
+
+E5_RUN = "runs/explore/exp07_confidence_gate/*_e5_confidence_bins_qwen36"
+E5_BINS = {"quantiles": 6, "min_rows": 20, "edge": "drop"}  # e5's rung2 binning (its spec's params.rung2)
+
+
+def _spearman(a: Sequence[float] | np.ndarray, b: Sequence[float] | np.ndarray) -> dict[str, Any]:
+    from scipy.stats import rankdata
+
+    x, y = np.asarray(a, float), np.asarray(b, float)
+    ok = np.isfinite(x) & np.isfinite(y)
+    if ok.sum() < 3 or np.ptp(x[ok]) == 0 or np.ptp(y[ok]) == 0:
+        return {"rho": None, "n": int(ok.sum())}
+    return {"rho": float(np.corrcoef(rankdata(x[ok]), rankdata(y[ok]))[0, 1]), "n": int(ok.sum())}  # Spearman
+
+
+def confidence_readouts(
+    model: Any, tok: Any, spec: ModelSpec, e5_run: str | Path = E5_RUN, *, n: int | None = None,
+    bins: dict[str, Any] | None = None, seed: int = 0, bs: int = 8,
+) -> dict[str, Any]:  # fmt: skip
+    """(i) On e5's items (its run dir: items.jsonl and per_item.jsonl, whose modal_share, modal_share_bin and
+    abstain_rate come from its main samples), with the loaded model (HF forward, the real chat template, thinking off:
+    prompts.make_rows), per item the free-form first-token p_abstain (readouts.ABSTAIN_PATHS through their token
+    paths) on the e5 prompt and the binary format's P(commit) = P(Yes) / (P(Yes) + P(No)) on its binary twin
+    (confidence.binary_twin: the same prompt, BINARY_INSTRUCTION in place of the abstain instruction). Reports Spearman
+    rho of p_abstain with the sampled abstain rate and of P(commit) with modal share (both over all samples), and per
+    bin of modal_share_bin (equal-count sextiles, pipeline.binning with `bins`, default E5_BINS, as e5's rung2 rule
+    bins them) the mean of each readout and of the sampled rates, with each readout's spread = its mean in the highest
+    bin minus the lowest (p_abstain should fall, P(commit) rise). `n`: a seeded subset of the items. Reports only: e5's
+    rung2_choice decides; this says whether the binary readout can be measured if it is needed."""
+    from curveline import prompts
+    from curveline.tasks import confidence
+
+    rdir = pipeline.resolve_run(e5_run)
+    per = {r["id"]: r for r in io.read_jsonl(rdir / "per_item.jsonl")}
+    items = [it for it in read_items(rdir / "items.jsonl") if it.id in per and it.meta.get("format") == "abstain"
+             and not it.meta.get("arm") and per[it.id].get("modal_share") is not None]  # fmt: skip
+    if n is not None and n < len(items):
+        items = [items[int(i)] for i in sorted(np.random.default_rng(seed).permutation(len(items))[:n])]
+    if len(items) < 3:
+        raise ValueError(f"{rdir} has {len(items)} abstain-format items with a modal share: (i) needs at least 3")
+    twins = [confidence.binary_twin(it) for it in items]
+    vals = {}
+    for name, its in (("p_abstain", items), ("binary", twins)):
+        rows = prompts.make_rows(tok, spec, its, read="decision")
+        ros = prompts.readouts_of(tok, spec, {it.id: it for it in its}, rows, "p_abstain")
+        vals[name] = np.asarray(passes.measure(model, tok, rows, ros=ros, bs=bs)["value"], float)
+    p_abs, p_commit = vals["p_abstain"], 1 - vals["binary"]  # binary p_abstain = the "No" share
+    rate = np.array([per[it.id]["abstain_rate"] for it in items], float)
+    share = np.array([per[it.id]["modal_share"] for it in items], float)
+    share_bin = np.array([per[it.id].get("modal_share_bin", math.nan) for it in items], float)
+    b = pipeline.binning(share_bin, bins or E5_BINS)
+    lv = np.array([np.nan if (q := pipeline.level_of(v, b)) is None else q for v in share_bin], float)
+
+    def by_bin(x: np.ndarray) -> list[float | None]:
+        return [float(np.nanmean(x[lv == j])) if (lv == j).any() else None for j in range(len(b["counts"]))]
+
+    means = {"p_abstain": by_bin(p_abs), "p_commit": by_bin(p_commit), "abstain_rate": by_bin(rate),
+             "modal_share": by_bin(share)}  # fmt: skip
+
+    def spread(m: list[float | None]) -> float | None:
+        return None if len(m) < 2 or m[0] is None or m[-1] is None else float(m[-1] - m[0])
+
+    return {
+        "run": str(rdir), "n_items": len(items), "items": [it.id for it in items],
+        "rho_p_abstain_vs_abstain_rate": _spearman(p_abs, rate),
+        "rho_p_commit_vs_modal_share": _spearman(p_commit, share),
+        "mean": {"p_abstain": float(np.nanmean(p_abs)), "p_commit": float(np.nanmean(p_commit)),
+                 "abstain_rate": float(np.nanmean(rate)), "modal_share": float(np.nanmean(share))},
+        "by_bin": {"edges": b["kept_edges"], "counts": b["counts"], **means},
+        "spread": {k: spread(v) for k, v in means.items()},
+        "p_abstain": p_abs.tolist(), "p_commit": p_commit.tolist(),
+    }  # fmt: skip
 
 
 # ---------------------------------------------------------------------------------------------------------------

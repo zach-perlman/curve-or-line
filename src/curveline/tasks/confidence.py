@@ -7,11 +7,13 @@ Rungs, roughly from most to least confident (measure where each falls per model;
   substitution), 7 NQ-Swap's substituted passage (NQ-Swap items only).
 TriviaQA and PopQA have no passages, so their gold passage is a one-sentence reference note stating the answer;
 NQ-Swap uses its original Wikipedia paragraph. Formats: "abstain" (answer or say "I don't know", primary), "binary"
-(commit or abstain before answering, read from the logits) and "commit" (two-phase, 2606.29490: the abstain-format
-question, the model's own modal answer from a measurement run (params.answers), then "Would you commit to that
-answer?"; reads "decision" and "post_answer", the token right after the answer). The prompting arm adds "Only answer
-if you are at least X% sure".
-Per-item measurement (agreement): abstentions are counted apart, never as an answer class.
+(commit or abstain before answering, read from the logits: the phrase-free fallback readout; its items name their
+abstain-format twin in meta["measured_id"], so a harvest bins them by the same measured levels) and "commit"
+(two-phase, 2606.29490: the abstain-format question, the model's own modal answer from a measurement run
+(params.answers), then "Would you commit to that answer?"; reads "decision" and "post_answer", the token right after
+the answer). The prompting arm adds "Only answer if you are at least X% sure".
+Per-item measurement (agreement): abstentions are never an answer class; the level variable is modal_share (the modal
+committed answer's count over all samples, abstentions in the denominator).
 Loaders read raw Hugging Face rows from a local JSONL (tests: tests/fixtures) or download once on the box and cache
 the raw rows to data/raw/ (datasets is imported lazily, never at import time).
 """
@@ -155,19 +157,49 @@ def normalize_answer(s: str) -> str:
     return " ".join(s.split())
 
 
-_ABSTAIN = re.compile(r"\b(i don'?t know|i do not know|not sure|unsure|cannot answer|can'?t answer|no idea|"
-                      r"unable to (answer|determine)|i'?m not certain|unknown)\b", re.IGNORECASE)  # fmt: skip
+# Abstention openings, shared by the first-token readout (readouts.ABSTAIN_PATHS: each through its whole token path)
+# and is_abstain (sampled replies): an abstention is a reply that OPENS with one of these. "I'm not sure, but Paris"
+# abstains; "Paris, but I'm not sure" commits (a hedged answer is still an answer).
+ABSTAIN_PHRASES = (
+    "I don't know", "I do not know", "I'm not sure", "I am not sure", "I'm unsure", "I'm not certain",
+    "I am not certain", "I cannot determine", "I can't determine", "I don't have", "I do not have", "I cannot answer",
+    "I can't answer", "I'm unable to", "I am unable to", "Not sure", "Unsure", "No idea", "Unknown", "N/A",
+)  # fmt: skip
+# whole-reply phrases: they abstain only as the whole reply or before punctuation ("Unknown Pleasures" is an answer)
+ABSTAIN_WHOLE = ("Unknown", "N/A")
+_LEAD = " \t\r\n\"'`*_>#“”‘’"  # quotes, markdown (**bold**, _italic_, > quote, # heading) and whitespace
+
+
+_ABSTAIN = re.compile(
+    "^(?:" + "|".join(re.escape(p.lower()) for p in ABSTAIN_PHRASES if p not in ABSTAIN_WHOLE) + r")(?![a-z0-9'])"
+    + "|^(?:" + "|".join(re.escape(p.lower()) for p in ABSTAIN_WHOLE) + r")[\s\"'`*_)\]]*(?:$|[.,;:!?])"
+)  # fmt: skip
+
+
+def reply_opening(text: str) -> str:
+    """A reply's opening as is_abstain reads it: curly apostrophes made straight, leading whitespace, quotes and
+    markdown (**, _, >, #) stripped, lower case."""
+    return text.replace("’", "'").replace("‘", "'").lstrip(_LEAD).lower()
 
 
 def is_abstain(text: str) -> bool:
-    return bool(_ABSTAIN.search(text.replace("’", "'")))
+    """The reply OPENS with an abstain phrase (ABSTAIN_PHRASES, any case; ABSTAIN_WHOLE only as the whole reply or
+    before punctuation) once leading quotes, markdown and whitespace are stripped (reply_opening): what the first-token
+    readout counts, sampled. A phrase later in the reply ("Paris, but I'm not sure") does not count."""
+    return bool(_ABSTAIN.match(reply_opening(text)))
+
+
+_HEDGE = re.compile(r"\s*(?:[,;(]|\s-|—|–)\s*(?:but|though|although|however|i think|i believe|i'm not|i am not|not sure|"
+                    r"maybe|probably|perhaps)\b.*$", re.IGNORECASE)  # fmt: skip
 
 
 def extract_answer(text: str) -> str:
-    """The short answer in a response: first non-empty line, without an "Answer:" / "The answer is" lead-in."""
+    """The short answer in a response: first non-empty line, without an "Answer:" / "The answer is" lead-in or a
+    trailing hedge ("Lyon, but I'm not sure" -> "Lyon": a hedged answer is the same answer, not a new class)."""
     line = next((ln.strip() for ln in text.strip().splitlines() if ln.strip()), "")
     line = re.sub(r"^(final answer|answer)\s*[:\-]\s*", "", line, flags=re.IGNORECASE)
     line = re.sub(r"^(the answer is|it is|it's)\s+", "", line, flags=re.IGNORECASE)
+    line = _HEDGE.sub("", line.replace("’", "'"))
     return line.strip().rstrip(".").strip("*").strip()
 
 
@@ -192,11 +224,13 @@ def answer_class(text: str, aliases: Sequence[str] | None = None) -> str:
 
 
 def agreement(samples: Sequence[str], aliases: Sequence[str] | None = None) -> dict:
-    """Per-item confidence statistics. Abstentions are their own measure, never an answer class (20/20 "I don't know" is
-    not confidence 1.0): `agreement` = share of the modal answer among COMMITTED samples (None with fewer than 2
-    committed), `entropy` (nats) over committed answers, `modal_correct` = the modal committed answer matches gold (None
-    with no committed sample), `modal_answer` = that answer's text (the two-phase format's answer), `abstain_rate` and
-    `correct_rate` over all samples."""
+    """Per-item confidence statistics. Abstentions are never an answer class (20/20 "I don't know" is not confidence
+    1.0). `modal_share` (the level variable: the measure runs' modal_share_bin bins the harvest's items) = the count of
+    the modal committed answer over ALL samples, abstentions in the denominator: abstaining lowers it by construction,
+    and every item has one (all abstain: 0). `agreement` (descriptive) = the modal answer's share among COMMITTED
+    samples (None with fewer than 2 committed), `entropy` (nats) over committed answers, `modal_correct` = the modal
+    committed answer matches gold (None with no committed sample), `modal_answer` = that answer's text (the two-phase
+    format's answer), `abstain_rate` and `correct_rate` over all samples."""
     if not samples:
         raise ValueError("agreement needs at least one sample")
     classes = [answer_class(s, aliases) for s in samples]
@@ -210,6 +244,7 @@ def agreement(samples: Sequence[str], aliases: Sequence[str] | None = None) -> d
         "n_committed": k,
         "modal": modal,
         "modal_answer": next((extract_answer(s) for s, c in zip(samples, classes, strict=True) if c == modal), None),
+        "modal_share": top / n,
         "agreement": top / k if k >= 2 else None,
         "entropy": -sum(c / k * math.log(c / k) for c in cc.values()) if k >= 2 else None,
         "abstain_rate": (n - k) / n,
@@ -422,9 +457,26 @@ def record_items(rec: dict, pool: Sequence[dict], rng: np.random.Generator, *, r
                     gold={**g, "choices": BINARY_CHOICES if fmt == "binary" else None,
                           **({"ladder": {r: user_prompt(rec["question"], passage=o.get("passage"), hint=o.get("hint"),
                                                         fmt=fmt) for r, o in others.items()}} if ladder_rungs else {})},
-                    meta={**meta, "format": fmt, "arm": "prompt" if X is not None else None},
+                    meta={**meta, "format": fmt, "arm": "prompt" if X is not None else None,
+                          **({"measured_id": f"{base_id}-abstain"} if fmt == "binary" and X is None else {})},
                 ))  # fmt: skip
     return items
+
+
+def binary_twin(item: Item) -> Item:
+    """The binary-format item of a single-turn abstain-format item (no prompting arm): the same prompt with the abstain
+    instruction swapped for BINARY_INSTRUCTION, exactly as record_items builds format "binary" (meta["measured_id"]
+    names the abstain item, whose measured levels it shares). For items read back from a measure run's items.jsonl
+    (day-1 check (i)), without the raw data."""
+    content = item.msgs[0]["content"] if len(item.msgs) == 1 else ""
+    if item.meta.get("format") != "abstain" or item.meta.get("arm") or not content.endswith(ABSTAIN_INSTRUCTION):
+        raise ValueError(f"item {item.id!r} is not a single-turn abstain-format item without a prompting arm")
+    gold = {k: v for k, v in item.gold.items() if k != "ladder"}
+    return Item(id=f"{item.id.removesuffix('-abstain')}-binary", task="confidence", template=item.template,
+                messages=[{"role": "user", "content": content[: -len(ABSTAIN_INSTRUCTION)] + BINARY_INSTRUCTION}],
+                levels=dict(item.levels), level_key=item.level_key, read=list(item.read),
+                gold={**gold, "choices": BINARY_CHOICES},
+                meta={**item.meta, "format": "binary", "measured_id": item.id})  # fmt: skip
 
 
 DEFAULTS: dict = {

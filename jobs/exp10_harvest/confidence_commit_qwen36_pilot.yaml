@@ -8,7 +8,7 @@ question: >-
   In a two-phase conversation (the "no context" abstain-format question, the model's own modal committed answer from
   the measurement run, then "Would you commit to that answer? Reply with Yes or No."), what do Qwen3.6-27B's
   activations at the token right after its answer (the end of its turn) look like, with items binned by the same
-  measured agreement as the single-phase harvest?
+  measured modal share as the single-phase harvest?
 why_it_matters: >-
   Confidence in a given answer is decodable after the answer (R2 ~0.75 at the post-answer newline vs ~0.2 before it,
   Kumaran 2603.17839) and Gemma's commit/abstain decision is read there (2606.29490, a bimodal axis). The single-phase
@@ -18,7 +18,7 @@ decision_rule: >-
   (each has >= 60 items by construction; summary.json per_level, binning) and the leakage check passed. The edges are recomputed on
   the committed items, so they can differ from the single-phase harvest's (meta.measured_edges records them).
 controls:
-  - the same records, fixed prompt and measured agreement as harvest_confidence_qwen36_pilot; items whose model never committed
+  - the same records, fixed prompt and measured modal share as harvest_confidence_qwen36_pilot; items whose model never committed
     (no modal answer) or whose answer occurs in the prompt text are not built; no prompting arm (two-phase items carry none)
   - one fixed prompt for every item; levels from a separate measurement run (results/exp07_confidence_gate/*_confidence_measure_qwen36)
   - "strata per item for exp11, from the same measurement run: source, category (answer type), modal_correct and abstain_rate"
@@ -28,7 +28,9 @@ sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2]
 layer_rule: decided by exp12 pick (not run for confidence yet)
 pilot_history: []
-deviations: []
+deviations:
+  - date: 2026-12-12
+    note: "before any run: the level variable is modal share, not agreement among committed answers: levels_from key modal_share_bin and score_key modal_share_score (the modal committed answer's count over all 20 samples of the half, abstentions in the denominator, so abstaining lowers confidence by construction and no item is dropped for having fewer than 2 committed answers; an all-abstain item is 0); agreement stays descriptive in per_item.jsonl; question text updated to match (approved by Zach, 2026-12-12 audit, p-conf)"
 gpu_gb: 70  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
   task: confidence
@@ -49,8 +51,8 @@ params:
   bs: 8
   levels_from:
     run: results/exp07_confidence_gate/*_confidence_measure_qwen36
-    key: agreement_bin  # the even half of the 40 samples assigns the level
-    score_key: agreement_score  # the odd half is the level's measured value (levels.measured_value)
+    key: modal_share_bin  # the even half of the 40 samples assigns the level
+    score_key: modal_share_score  # the odd half is the level's measured value (levels.measured_value)
     quantiles: 6  # equal-count edges (pipeline.binning); ties collapse
     min_rows: 60  # every level >= 60 items
     edge: drop  # a thin bin at either end is dropped (reported: summary.json binning), a thin interior bin merged

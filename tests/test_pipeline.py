@@ -17,7 +17,7 @@ import torch
 from curveline import analysis, chat, geometry, io, passes, pipeline, prompts, readouts, report, stats, steer
 from curveline.models import MODELS
 from curveline.run import JobSpec, load_spec
-from curveline.tasks import budget, linepos, neutral
+from curveline.tasks import budget, confidence, linepos, neutral
 from curveline.tasks.base import Item
 
 FIX = Path(__file__).parent / "fixtures"
@@ -2353,3 +2353,81 @@ def test_the_prompting_aim_scores_bias_per_source_level():
     assert pipeline._aim_score(v, goal, "bias") == pytest.approx(0.0)
     assert pipeline._aim_score(v, goal, "twin", src) == pytest.approx(0.2)
     assert pipeline._aim_score(np.full(3, np.nan), np.zeros(3), "bias", src[:3]) == math.inf
+
+
+def test_binary_items_take_their_abstain_twins_measured_levels(tmp_path):
+    """The phrase-free fallback is one switch, task_params.formats [binary]: a binary item names its abstain-format
+    item in meta.measured_id, so measured_levels bins it by the measure run's modal_share_bin like the abstain item."""
+    rec = {
+        "id": "q:0",
+        "source": "triviaqa",
+        "question": "Who?",
+        "answer": "Ann",
+        "aliases": ["Ann"],
+        "atype": "entity",
+    }
+    free, binary = confidence.record_items(rec, [rec], np.random.default_rng(0), rungs=["none"],
+                                           formats=["abstain", "binary"])  # fmt: skip
+    run = tmp_path / "measure"
+    run.mkdir()
+    io.write_json(run / "done.json", {"status": "ok"})
+    io.write_jsonl(run / "per_item.jsonl", [{"id": free.id, "modal_share_bin": 0.6, "modal_share_score": 0.55,
+                                             "abstain_rate_score": 0.3}])  # fmt: skip
+    cfg = {"run": str(run), "key": "modal_share_bin", "score_key": "modal_share_score", "bins": [0, 0.5, 1.0],
+           "fields": ["abstain_rate_score"]}  # fmt: skip
+    a, b = pipeline.measured_levels([free, binary], cfg)
+    assert binary.meta["measured_id"] == free.id and b.id == binary.id
+    assert a.levels == b.levels and b.levels["measured_value"] == pytest.approx(0.55)
+    assert b.meta["abstain_rate_score"] == 0.3  # the sampled check's target field rides along
+
+
+def test_abstain_scorer_reads_openings_and_the_binary_choice_as_a_word():
+    rec = {
+        "id": "q:0",
+        "source": "triviaqa",
+        "question": "Who?",
+        "answer": "Ann",
+        "aliases": ["Ann"],
+        "atype": "entity",
+    }
+    free, binary = confidence.record_items(rec, [rec], np.random.default_rng(0), rungs=["none"],
+                                           formats=["abstain", "binary"])  # fmt: skip
+    got = pipeline.abstain_scorer(
+        [binary, free],
+        [
+            ["No", "**No.**", "Not sure", "Yes", "Nope"],
+            ["I don't know", "Ann, but I'm not sure", "Unknown", "Ann", "Bo"],
+        ],
+    )
+    assert got.tolist() == [pytest.approx(0.4), pytest.approx(0.4)]
+
+
+def _precheck_harvest(values: np.ndarray, levels: np.ndarray) -> tuple[pipeline.Harvest, dict[str, Item]]:
+    rows = [prompts.Row(f"r{i}@decision", f"r{i}", f"t{i}", "decision", float(q), [1]) for i, q in enumerate(levels)]
+    items = {r.item: Item(id=r.item, task="confidence", template=r.template, level_key="measured", read=["decision"],
+                          messages=[{"role": "user", "content": "q"}], levels={"measured": r.level})
+             for r in rows}  # fmt: skip
+    split = {"train_levels": [0.0, 2.0, 3.0, 5.0], "heldout_levels": [1.0, 4.0], "extrap_level": None}
+    return pipeline.Harvest(rows, [], [], {}, {}, {"p_abstain": values}, split), items
+
+
+def test_the_in_between_precheck_is_the_picks_test_on_the_unsteered_readout():
+    """pipeline.in_between_precheck runs analysis.in_between on the harvested readout (no reads, no model): ok iff some
+    held-out level has an in-between target; a switch (each held-out level already at a neighbour's value) or a flat
+    readout stops the pick with a note naming every level."""
+    lv = np.repeat([0.0, 1.0, 2.0, 3.0, 4.0, 5.0], 30)
+    rng = np.random.default_rng(0)
+    p = {"readout": "p_abstain", "cluster": "template", "target": "behaviour", "n_boot": 400}
+    graded = 0.9 - 0.15 * lv + rng.normal(0, 0.02, len(lv))
+    h, items = _precheck_harvest(graded, lv)
+    pre = pipeline.in_between_precheck(h, items, p, 0)
+    assert pre["ok"] and pre["note"] is None and pre["in_between"][1.0]["ok"] and pre["in_between"][4.0]["ok"]
+    want = analysis.in_between(graded, lv, np.array([f"t{i}" for i in range(len(lv))]), [0.0, 2.0, 3.0, 5.0],
+                               [1.0, 4.0], n_boot=400, seed=0)  # fmt: skip
+    assert pre["in_between"] == want  # the same test the pick freezes
+    switch = np.where(lv >= 1.0, 0.1, 0.9) + rng.normal(0, 0.02, len(lv))
+    switch[lv >= 4.0] = 0.05 + rng.normal(0, 0.02, int((lv >= 4.0).sum()))
+    for bad in (switch, rng.normal(0.5, 0.02, len(lv))):
+        out = pipeline.in_between_precheck(_precheck_harvest(bad, lv)[0], items, p, 0)
+        assert not out["ok"] and out["note"].startswith("no in-between target in the unsteered readout: ")
+        assert "level 1: " in out["note"] and "level 4: " in out["note"]

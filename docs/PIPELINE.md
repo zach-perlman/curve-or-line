@@ -26,8 +26,9 @@ Each is checked against the code it names.
   **rotation** of the same harvest (rotation B: train 1, 2, 4, 5, 7; held out 3, 6; extrapolation and r = 0 as
   above; `params.split.heldout`, `pipeline.rotate`, which keeps the harvest's dev / test bases) with its own geometry,
   pick, confirm and analysis, so four interior levels are tested, each between two training levels. Lists (items
-  left 0..6): held out 1, 4; extrapolation 6. Confidence and refusal: bins of measured behaviour, bins 1 and 4 of six
-  held out.
+  left 0..6): held out 1, 4; extrapolation 6. Confidence and refusal: bins of measured behaviour (confidence: modal
+  share, the modal committed answer's count over 20 samples with abstentions in the denominator; refusal: the guard's
+  refusal rate), bins 1 and 4 of six held out.
 - **Rung**: one graded quantity studied: rung 0 the known curves (months, line position), the countdown rungs
   (budgets, lists), rung 2 (confidence, refusal); length and ABC tunes parked (code kept, never run). A **ladder
   rung** is one prompt of exp07 / exp08's prompt ladder, which gives the prompting arm its targets.
@@ -152,7 +153,9 @@ RUNBOOK's cost table); for budgets stages 4-7 run once per rotation (A and B) on
    more action" quirk cannot mimic (the interaction test). The choice feeds every later
    budget stage (`params.readout_from`). Other rungs fill this slot: lists exp04 (which lists the model writes out
    exactly), confidence exp07 and refusal exp08 (a measure run that bins items by sampled behaviour, and a prompt ladder
-   for the prompting arm; exp08 also writes the hand-label sheet).
+   for the prompting arm; exp08 also writes the hand-label sheet). Before confidence's harvest, e5's `rung2_choice`
+   says whether the free-form p_abstain stays its readout, or the binary format (`task_params.formats: [binary]`) or
+   refusal takes rung 2.
 3. **Harvest** (`exp10_harvest`): every base rendered at every level of its twin family -> `acts_L*.npz`,
    `items.jsonl`, `readouts.npz`, the splits. Budgets add two guard harvests: digit-free (the budget in words) and
    no-budget (no budget stated).
@@ -161,7 +164,9 @@ RUNBOOK's cost table); for budgets stages 4-7 run once per rotation (A and B) on
    tokens, turn counting).
 5. **Pick** (`exp12_steer`, `stage: pick`, dev rows) -> `chosen_layer.json`: layer, margins X, in-between test, k,
    confirm size, snap neighbours, power flags, read-vs-write cosines, the budget prompting note or the confidence /
-   refusal prompt rungs. Then **Gate C**: Zach writes the confirm spec from its TEMPLATE and commits it.
+   refusal prompt rungs. It first runs the in-between test on the harvested unsteered readout, on the CPU: with no
+   held-out level in between its neighbours it stops before steering ("no in-between target in the unsteered
+   readout"), and no confirm runs. Then **Gate C**: Zach writes the confirm spec from its TEMPLATE and commits it.
 6. **Confirm** (`exp12_steer`, `stage: confirm`, test rows) -> `frontier.npz` (every arm x lambda x held-out level:
    readout, twin, KL on each damage axis), `per_item.jsonl`, `patching.json`, `discreteness.json`, `sampled.json`,
    `loo_curve.json`, the descriptive passes (steered generation for budgets, cross-talk for confidence).

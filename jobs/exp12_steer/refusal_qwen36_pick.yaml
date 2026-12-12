@@ -45,7 +45,9 @@ layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
   affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported
 pilot_history: []
-deviations: []
+deviations:
+  - date: 2026-12-12
+    note: "before any run: the pick first runs the in-between precheck on the CPU (pipeline.in_between_precheck: the in-between test it already froze, analysis.in_between on the harvested unsteered readout per level), before the model loads; if no held-out level has an in-between target it stops with gate_note 'no in-between target in the unsteered readout: ...' and chosen_layer.json stopped, and no confirm runs from it. Nothing it freezes changes (approved by Zach, 2026-12-12 audit, p-conf)"
 params:
   stage: pick
   harvest: results/exp10_harvest/*_harvest_refusal_qwen36_pilot

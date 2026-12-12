@@ -4,7 +4,7 @@ model: gemma-4-31b-it
 confirmatory: true
 gpu_gb: 0
 question: >-
-  At each held-out level (bins 1 and 4 (every third interior bin)) of measured confidence: quantile bins of agreement among committed answers over 20 of 40 samples under one fixed prompt (the other 20 score the level) in Gemma-4-31B-it, does one direction set the level (the dial: the line brings the rows of every source bin to that level's behaviour on average, within its margin, at full strength, lambda 1; and at the damage matched to the prompting arm, does steering beat prompting?), and where it does not, why: does following the curve win, is the level switch-like, or is the edit too weak at that damage?
+  At each held-out level (bins 1 and 4 (every third interior bin)) of measured confidence: quantile bins of modal share (the modal committed answer's count over 20 of 40 samples, abstentions in the denominator) under one fixed prompt (the other 20 score the level) in Gemma-4-31B-it, does one direction set the level (the dial: the line brings the rows of every source bin to that level's behaviour on average, within its margin, at full strength, lambda 1; and at the damage matched to the prompting arm, does steering beat prompting?), and where it does not, why: does following the curve win, is the level switch-like, or is the edit too weak at that damage?
 why_it_matters: >-
   The rung's headline is the dial: whether one residual direction sets confidence to an in-between level it was not fitted on, from every training bin it starts at. The line-vs-curve verdicts, behind pre-checks that rule out vacuous outcomes (an edit too local, no in-between target, a blind metric, no level-specific steering, both arms missing the target), are read as the explanation of a miss.
 hypotheses:
@@ -96,7 +96,9 @@ layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
   affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported; frozen from steer_confidence_gemma4_31b_it_pick
 pilot_history: []
-deviations: []
+deviations:
+  - date: 2026-12-12
+    note: "before any run: the level wording follows the measure and harvest specs' change of the level variable from agreement among committed answers to modal share (the modal committed answer's count over all samples of the half, abstentions in the denominator); wording only, no parameter changes here (approved by Zach, 2026-12-12 audit, p-conf)"
 params:
   steer: results/exp12_steer/*_steer_confidence_gemma4_31b_it_confirm
   positive_control: {source: months, run: results/exp01_known_curves/*_known_curves_gemma4_31b_it}  # Gate A's months; descriptive

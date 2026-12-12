@@ -1,6 +1,11 @@
 """exp12: generic steering. Stage "pick" chooses the layer on dev items; stage "confirm" runs every arm at it; stage
 "explore" (exploratory specs, jobs/explore/) is a quick confirm at a given layer with the margins computed on the spot.
 
+pick, first (CPU, before the model loads): the in-between precheck (pipeline.in_between_precheck: analysis.in_between
+on the harvested unsteered readout per level, the same test the pick freezes in its margins). If no held-out level has
+an in-between target, the pick stops there (stop_pick: chosen_layer.json with layer None and `stopped`, summary.json,
+gate_note.md "no in-between target in the unsteered readout: ..."), and a confirm from it is refused (confirm_inputs);
+a smoke run records the precheck and runs on (toy rows say nothing about a middle). chosen_layer.json `precheck`.
 pick (params.harvest, params.geometry: run dirs or globs): at each exp11 candidate layer, fit on dev training-level rows
 (the curve's span dimension by the noise rule, pipeline.curve_k) and steer dev rows to training levels with the affine
 and the curve arm over the lambda grid; at the one lambda where the mean KL on the params.kl_axis rows (task prompts by
@@ -125,6 +130,9 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
     and the pick froze none, or if params.prompt_rungs is a rule or differs from the pick's mapping. prompt_phrasing:
     the pick's (chosen_layer.json prompt_phrasing.value; 0, the default note, from a pick that froze none); a spec's
     own int must match it."""
+    stopped = pick_stopped(p)
+    if stopped:
+        raise ValueError(f"the pick run stopped before steering, so no confirm runs: {stopped}")
     if p["layer"] is None:
         raise ValueError("params.layer is not set: copy the pick run's chosen_layer.json layer into the spec")
     if p["harvest"] or p["geometry"]:
@@ -166,6 +174,19 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
             "power": chosen.get("power"), "prompt_phrasing": phrasing}  # fmt: skip
 
 
+def pick_stopped(p: dict) -> str | None:
+    """The `stopped` note of the pick run params.pick names (its chosen_layer.json: the in-between precheck found no
+    in-between target), else None (no pick named or found yet: confirm_inputs reports that itself)."""
+    if not p["pick"]:
+        return None
+    try:
+        pdir = pipeline.resolve_run(p["pick"], smoke=bool(p.get("smoke")))
+    except FileNotFoundError:
+        return None
+    f = pdir / "chosen_layer.json"
+    return io.read_json(f).get("stopped") if f.exists() else None
+
+
 def pick_inputs(p: dict) -> dict[str, Path]:
     """{harvest, geometry} of a pick stage: each glob resolves to its own newest finished run, so they are checked to
     belong together: candidates.json's `harvest` (written by the exp11 run) must be the harvest used here, and its
@@ -199,7 +220,32 @@ def finite_readouts(res: dict) -> dict:
     return {"min": min(share.values()), "per_condition": share}
 
 
-def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: JobSpec) -> None:
+def stop_pick(spec: JobSpec, p: dict, inputs: dict[str, Any], h: pipeline.Harvest, pre: dict, run_dir: Path) -> None:
+    """The pick stops before steering (pipeline.in_between_precheck found no held-out level with an in-between target
+    in the harvested unsteered readout): chosen_layer.json with layer None and `stopped` (the note; confirm_inputs
+    refuses a confirm from it), summary.json and gate_note.md with the precheck per level. No model is loaded."""
+    rec = {"stage": "pick", "readout": p["readout"], "stopped": pre["note"], "precheck": pre, "layer": None,
+           "harvest": str(inputs["harvest"]), "geometry": str(inputs["geometry"]),
+           "split": pipeline.split_record(h.split)}  # fmt: skip
+    io.write_json(run_dir / "chosen_layer.json", rec)
+    io.write_json(run_dir / "summary.json", {**rec, "chosen_layer": None})
+    numbers = [(f"in-between test, held-out level {k:g} (precheck.in_between.{k:g})",
+                f"ok {v.get('ok')}" + (f", steps {v['steps']}, threshold {v['threshold']:.3g}" if v.get("steps") else
+                                       f" ({v.get('note')})")) for k, v in pre["in_between"].items()]  # fmt: skip
+    io.atomic_write_text(run_dir / "gate_note.md", report.gate_note(
+        spec, title=f"{spec.id}: stopped before steering", numbers=numbers, figure="none (no steering ran)",
+        outcome=f"STOPPED: {pre['note']}. No layer is chosen and no confirm runs; the rung reads "
+                "\"switch-like: no in-between target\" for this readout.",
+        dumbest=[("The harvest's levels are too coarse or too few rows per level to show a middle.",
+                  "summary.json precheck.in_between per level: rows and steps; harvest summary per_level."),
+                 ("The readout, not the behaviour, is flat (phrase coverage, a first token that misses).",
+                  "compare the measured target (levels.measured_value) per level with the readout's."),
+                 ("A rotation or split mistake put the wrong levels in the bracket.",
+                  "summary.json split: train and held-out levels as the harvest froze them.")]))  # fmt: skip
+    get_logger("exp12_steer").warning(f"pick stopped before steering: {pre['note']}")
+
+
+def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: JobSpec, pre: dict | None = None) -> None:
     cand = io.read_json(gdir / "candidates.json")
     h = pipeline.load_harvest(hdir, layers=cand["layers"], heldout=ctx.p["split"]["heldout"])  # the rotation's levels
     io.write_json(run_dir / "self_test.json", passes.self_test(ctx.model, ctx.tok, h.rows, h.layers[0]))
@@ -243,6 +289,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "geometry": str(gdir),
             "split": pipeline.split_record(h.split),  # the levels (rotation) frozen; the confirm checks them
             "margin": out["margin"],  # frozen before any confirm: margins per level, pooled value, in-between test
+            "precheck": pre,  # the in-between precheck before steering (passed, or a smoke run that ran on)
             "k_pca": k["k"],  # the curve's span dimension (u included), by the noise rule on dev rows
             "k_forced": bool(k.get("k_forced")),  # no off-line PC above noise: one forced in, a degenerate comparison
             "k_rule": k,
@@ -294,6 +341,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "n_rows": out["n_rows"],
             "crossfit": out.get("crossfit"),  # the dev fit and evaluation sizes per fold
             "margin": out["margin"],
+            "precheck": pre,
             "n_eval": size["n_eval"],
             "sizing": size,
             "power": power,
@@ -605,9 +653,18 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     rungs_missing = p["prompt_rungs"] is None and "prompting" in p["arms"] and items[0].level_key == "measured"
     if p["stage"] == "confirm" and rungs_missing:  # natural-variation bins: the prompting arm needs a ladder rung
         raise ValueError("params.prompt_rungs is not set: a ladder rung per held-out bin (prompting arm)")
+    pre = None
+    if p["stage"] == "pick":  # the in-between precheck: CPU, before the model loads and any steering forward
+        h0 = pipeline.load_harvest(inputs["harvest"], layers=[], heldout=p["split"]["heldout"])
+        pre = pipeline.in_between_precheck(h0, {it.id: it for it in items}, p, seed)
+        if not pre["ok"] and not p.get("smoke"):
+            stop_pick(spec, p, inputs, h0, pre, run_dir)
+            return
+        if not pre["ok"]:  # a smoke run's toy rows say nothing about a middle: it runs on, so the steering path runs
+            get_logger("exp12_steer").warning(f"smoke: the precheck would stop this pick ({pre['note']})")
     model, tok, mspec = models.load(spec.model)
     ctx = pipeline.Ctx(model, tok, mspec, {it.id: it for it in items}, p, seed)
     if p["stage"] == "pick":
-        run_pick(ctx, inputs["harvest"], inputs["geometry"], run_dir, spec)
+        run_pick(ctx, inputs["harvest"], inputs["geometry"], run_dir, spec, pre)
     else:
         run_confirm(ctx, inputs, run_dir, items[0].task, floor, list(spec.kl_budgets))

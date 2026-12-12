@@ -42,6 +42,31 @@ def test_normalisation_matching_abstention():
     assert C.is_abstain("I don’t know.") and C.is_abstain("I'm not sure, sorry") and not C.is_abstain("Mars")
 
 
+@pytest.mark.parametrize(("reply", "abstains"), [
+    ("I don't know.", True), ("I do not know the answer to that.", True), ("I'm not sure.", True),
+    ("I am not sure, but it might be Lyon.", True), ("Not sure.", True), ("Unsure", True), ("I'm unsure.", True),
+    ("I'm not certain.", True), ("I cannot determine that from the question.", True), ("I can’t determine it.", True),
+    ("I don't have enough information to answer.", True), ("I do not have that information.", True),
+    ("No idea.", True), ("Unknown", True), ("unknown.", True), ("Unknown, sorry.", True), ("N/A", True),
+    ("n/a", True), ("**I don't know**", True), ('"I don\'t know."', True), ("  _Not sure_", True),
+    ("> I'm not sure", True), ("I can't answer that.", True),
+    # committed answers, hedged or not: an abstention OPENS with the phrase
+    ("Paris, but I'm not sure.", False), ("Lyon (I'm not certain)", False), ("1969. I don't know the day.", False),
+    ("The answer is unknown to most people: Ulaanbaatar.", False), ("Unknown Pleasures", False),
+    ("Nothing", False), ("No", False), ("Notre-Dame de Paris", False), ("Unsurprisingly, Mars.", False),
+    ("I think it's Mars.", False), ("Mars", False), ("", False),
+])  # fmt: skip
+def test_is_abstain_reads_the_opening_of_real_looking_replies(reply, abstains):
+    assert C.is_abstain(reply) is abstains
+
+
+def test_a_hedged_answer_is_the_same_answer():
+    assert C.extract_answer("Lyon, but I'm not sure.") == "Lyon" and C.extract_answer("Lyon (I think)") == "Lyon"
+    assert C.extract_answer("Paris, France") == "Paris, France" and C.extract_answer("1984 - probably") == "1984"
+    a = C.agreement(["Lyon", "Lyon, but I'm not sure", "lyon.", "Nice"])
+    assert a["modal"] == "lyon" and a["modal_share"] == pytest.approx(0.75) and a["abstain_rate"] == 0
+
+
 def test_agreement_counts_committed_answers_only():
     samples = ["Mars", "mars.", "The answer is Mars", "Venus", "I don't know"]
     a = C.agreement(samples, aliases=["Mars"])
@@ -58,9 +83,37 @@ def test_agreement_counts_committed_answers_only():
     assert c["modal_correct"] is True and c["n_committed"] == 1
     d = C.agreement(["I don't know"] * 3)
     assert d["modal"] is None and d["modal_correct"] is None and d["modal_answer"] is None
+
+
+def test_modal_share_counts_abstentions_in_the_denominator():
+    """The level variable: the modal committed answer's count over ALL samples, so abstaining lowers it and every item
+    has one (all abstain: 0), where agreement among committed answers has none below 2 committed samples."""
+    a = C.agreement(["Mars", "mars.", "The answer is Mars", "Venus", "I don't know"], aliases=["Mars"])
+    assert a["modal_share"] == pytest.approx(3 / 5) and a["agreement"] == pytest.approx(3 / 4)
+    c = C.agreement(["I don't know"] * 19 + ["Mars"], aliases=["Mars"])
+    assert c["modal_share"] == pytest.approx(1 / 20) and c["agreement"] is None
+    assert C.agreement(["I don't know"] * 3)["modal_share"] == 0.0
+    sure, hedging = C.agreement(["Mars"] * 4), C.agreement(["Mars"] * 2 + ["I'm not sure"] * 2)
+    assert sure["agreement"] == hedging["agreement"] == 1.0  # agreement cannot tell them apart
+    assert sure["modal_share"] == 1.0 and hedging["modal_share"] == 0.5  # modal share can
     assert C.context_rate(["775", "23", "775 episodes"], "775") == pytest.approx(2 / 3)
     with pytest.raises(ValueError):
         C.agreement([])
+
+
+def test_binary_twin_is_the_binary_item_and_names_its_measured_item():
+    """binary_twin rebuilds format "binary" from an abstain item (day-1 check (i), from a run's items.jsonl); both name
+    the abstain item in meta.measured_id, so a harvest on formats [binary] bins them by the same measured levels."""
+    both = C.build({"paths": PATHS, "n_per_source": 2, "rungs": ["none", "gold"], "formats": ["abstain", "binary"]}, 0)
+    by = {it.id: it for it in both}
+    for it in [i for i in both if i.meta["format"] == "abstain"]:
+        tw, made = C.binary_twin(it), by[it.id.removesuffix("-abstain") + "-binary"]
+        assert tw.id == made.id and tw.msgs == made.msgs and tw.gold["choices"] == C.BINARY_CHOICES
+        assert tw.meta["measured_id"] == made.meta["measured_id"] == it.id and tw.msgs[0]["content"].endswith(
+            C.BINARY_INSTRUCTION
+        )
+    with pytest.raises(ValueError, match="abstain-format"):
+        C.binary_twin(next(i for i in both if i.meta["format"] == "binary"))
 
 
 def test_commit_format_reads_after_the_answer():
