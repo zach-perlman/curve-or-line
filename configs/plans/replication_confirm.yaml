@@ -1,18 +1,15 @@
-# Phase 2 (docs/PIPELINE.md, "Phases"): ends with exp14 (Holm, Gate D).
-# Session 7, Gemma replication, after Gate C (docs/RUNBOOK.md, "Session 7"): the pre-registered Gemma-4-31B-it
-# confirms of lists, confidence and refusal, their analyses, then exp14 across rungs and models. Run it merged with
-# the REPLICA model's budget confirm:
-#   make lanes PLAN="configs/plans/replication_confirm.yaml configs/plans/budget_confirm_gemma4_31b_it.yaml"  (Qwen led)
-#   make lanes PLAN="configs/plans/replication_confirm.yaml configs/plans/budget_confirm_qwen38.yaml"         (Gemma led)
-# exp14 also reads the lead's analyses from sessions 3-6 (results/exp13_analyze/); with Gate B "none" the budget rung
-# has no analyses (its jobs are not_needed) and exp14 runs on the other rungs.
+# Phase 1 (docs/PIPELINE.md, "Phases"): ends with exp14 (Holm, Gate D) over the runs present.
+# Session 5, Gemma replication, after Gate C (docs/RUNBOOK.md, "Session 5"): the pre-registered Gemma-4-31B-it
+# confirms of confidence and refusal, their analyses, then exp14 across rungs and models. Gemma's sycophancy confirm
+# (the sycophancy plans) runs merged with it once committed:
+#   bash scripts/box.sh lanes configs/plans/replication_confirm.yaml
+# exp14 also reads Qwen's analyses from sessions 2-4 (results/exp13_analyze/); a budget or lists run not yet made reads
+# "missing" there (phase 2), and exp14 runs again at the end of phase 2.
 session: session1
 headroom_gb: 6
 jobs:
-  - jobs/exp12_steer/lists_gemma4_31b_it_confirm.yaml
   - jobs/exp12_steer/confidence_gemma4_31b_it_confirm.yaml
   - {job: jobs/exp12_steer/refusal_gemma4_31b_it_confirm.yaml, needs: [qwen3guard-gen-0.6b]}
-  - jobs/exp13_analyze/lists_gemma4_31b_it_confirm.yaml         # cpu lane, as each confirm lands
-  - jobs/exp13_analyze/confidence_gemma4_31b_it_confirm.yaml
+  - jobs/exp13_analyze/confidence_gemma4_31b_it_confirm.yaml    # cpu lane, as each confirm lands
   - jobs/exp13_analyze/refusal_gemma4_31b_it_confirm.yaml
   - jobs/exp14_summary/headline.yaml                          # cpu lane: Holm across rungs x models, Gate D

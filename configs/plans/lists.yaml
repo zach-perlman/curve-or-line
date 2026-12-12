@@ -1,7 +1,8 @@
-# Phase 2 (docs/PIPELINE.md, "Phases").
-# Session 6, lists (docs/RUNBOOK.md, "Session 6"): list ends through the layer pick. Then write the lists confirm spec
-# from its TEMPLATE (layer from the pick), commit, and run configs/plans/lists_confirm.yaml.
-#   make lanes PLAN=configs/plans/lists.yaml
+# Phase 2 (docs/PIPELINE.md, "Phases"): lower priority than the budget methods anchor.
+# Session 8, lists (docs/RUNBOOK.md, "Session 8"): list ends through the layer pick on Qwen3.8-27B, then on
+# Gemma-4-31B-it (its replication). Then write both lists confirm specs from their TEMPLATEs (layer from each pick),
+# commit, and run configs/plans/lists_confirm.yaml.
+#   bash scripts/box.sh lanes configs/plans/lists.yaml
 session: session1
 headroom_gb: 6
 jobs:
@@ -11,3 +12,7 @@ jobs:
   - jobs/exp12_steer/lists_qwen38_pick.yaml
   - jobs/exp10_harvest/lists_lookup_qwen38_pilot.yaml # lookup control: fills the big lane while exp11 runs
   - jobs/exp02_examples/lists_qwen38.yaml
+  - jobs/exp04_lists_gate/gemma4_31b_it.yaml          # the Gemma replication of lists
+  - jobs/exp10_harvest/lists_gemma4_31b_it_pilot.yaml
+  - jobs/exp11_geometry/lists_gemma4_31b_it_pilot.yaml   # cpu lane
+  - jobs/exp12_steer/lists_gemma4_31b_it_pick.yaml

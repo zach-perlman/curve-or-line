@@ -39,65 +39,48 @@ cost"; every number there is an estimate until `done.json` says otherwise.
    expected). Destroy the box: smoke runs only, nothing to keep. Read the core code yourself before day 1.
 
 ### Session 1, day 1 (the H200: driver >= 580, >= 300 GB disk)
-1. `bash infra/set-gpu HOST PORT`
-2. `bash scripts/box.sh setup session1`, then `status col-setup-<MMDD-HHMM>` until `EXIT 0`. Setup fetches only the
-   0.8B; the plan downloads the rest while jobs run. `session1` names the download set in `configs/prefetch.txt` that
-   every H200 session uses; it is not session 1.
-3. `bash scripts/box.sh run testmodel "make test-model"`, then `status col-testmodel-<MMDD-HHMM>` until `EXIT 0`.
-4. `bash scripts/box.sh lanes configs/plans/day1.yaml`; every few minutes `bash scripts/box.sh status
-   col-lanes-day1-<MMDD-HHMM>`; the plan is done when the log ends `EXIT 0`. It runs sanity on every session model,
-   both cache checks (Gemma's after a model swap), Qwen's Gate B, and the quick jobs (budget previews, months curve check, budget steering preview, confidence bins): explore specs that
-   write to `runs/explore/` and feed the exploration memo. Gate B names its design (`params.design_from:
-   compete`, Zach's deviation of 2026-12-12), so it waits for no explore run; budget_design_compare already ran on
-   Qwen3.8-27B on 2026-12-12 and is left out of day1.yaml (its spec's 2026-12-12 deviation changed its sha256, so `--skip-done` would rerun it).
-5. Read budget_design_compare, then Qwen's Gate B (an estimated 2.30-3.40 GPU-h) on the box or after `bash scripts/box.sh pull` ("Reading day 1",
-   steps 3-4; `pull` can run any number of times). If it misses branch 1, run `bash scripts/box.sh lanes
-   configs/plans/gate_b_gemma.yaml` (Gemma's exp03) once day1.yaml has ended.
-6. With every plan ended and the box still up: the day-1 checks in an explore kernel ("Day-1 checks"; `box.sh sync`,
-   then `box.sh kernel start`), one card per check, then `bash scripts/box.sh kernel stop <name>`. They need a model
-   on the card, so they run BEFORE the pull, `predestroy` and destroying the box.
-7. `bash scripts/box.sh pull` (it also copies the kernel's `runs/explore/` dir and syncs the offline W&B runs), then
+Day 1 started on 2026-12-12 under the budget-first plan: sanity on Qwen3.8-27B and the small models, Qwen's cache
+check, the budget previews, budget_design_compare and the budget steering preview ran, and months_curve_check crashed
+(6 months problems per month; now 22). Then the scope changed (safety rungs first, [DECISIONS](DECISIONS.md) "Question
+and scope"), so Qwen's Gate B moved to phase 2. What remains is the rung-2 part:
+1. On a new box: `bash infra/set-gpu HOST PORT`, `bash scripts/box.sh setup session1` (then `status
+   col-setup-<MMDD-HHMM>` until `EXIT 0`; `session1` names the download set in `configs/prefetch.txt` that every H200
+   session uses, not session 1), `bash scripts/box.sh restore` (12 Dec's runs and Qwen's cache report), and `bash
+   scripts/box.sh run testmodel "make test-model"` until `EXIT 0`.
+2. `bash scripts/box.sh lanes configs/plans/day1.yaml -- --skip-done`; every few minutes `bash scripts/box.sh status
+   col-lanes-day1-<MMDD-HHMM>`; done when the log ends `EXIT 0`. It skips what ran on 12 Dec and runs confidence_bins
+   and refusal_bins on both models, months_curve_check again, and Gemma's sanity and cache check (one model swap).
+3. With the plan ended and the box still up: the day-1 checks that matter for rung 2 in an explore kernel ("Day-1
+   checks"; `box.sh sync`, then `box.sh kernel start`), one card per check, then `bash scripts/box.sh kernel stop
+   <name>`. They need a model on the card, so they run BEFORE the pull, `predestroy` and destroying the box.
+4. `bash scripts/box.sh pull` (it also copies the kernel's `runs/explore/` dir and syncs the offline W&B runs), then
    `bash scripts/box.sh predestroy` (NOT OK while a kernel is live); destroy the box only when every check says OK.
-8. Write the exploration memo as a dated entry in [LOG](LOG.md): what the quick jobs and the day-1 checks showed (by
-   file and key), the `pc_space` decision (before the first pick) and what the explore sessions should ask.
-
-The refusal_bins look is optional, in phase 2 (refusal.yaml's header).
+5. Write the exploration memo as a dated entry in [LOG](LOG.md): what the bins checks, months_curve_check and the
+   day-1 checks showed (by file and key), the `pc_space` decision (before the first pick) and what the explore
+   sessions should ask.
 
 ### Reading day 1, in order
-1. Each model's `sanity.json` / `rendered.txt`: zero edit = identical logits, injected vector read back, known facts at
-   >= 6 of 8 top-1, thinking off, digit tokens. A failed sanity run skips that model's jobs; fix it first.
-2. `cache/check_cache_qwen3.8-27b.json` and `cache/check_cache_gemma-4-31b-it.json`: PASS or FAIL ("The prompt cache
-   check"); its measured ms per row x condition replace the cost estimates.
-3. **budget_design_compare**, the budget design comparison (the rule: [SPEC](SPEC.md), "Gate B rule"). In
-   `runs/explore/exp03_budget_gate/<stamp>_budget_design_compare_qwen38/summary.json` read `design_choice` (design,
-   passed, the legs per design and cue: controls (on the side of the cue's own slope), ev_follow (threshold designs
-   only), mid_range, same_direction (used_only's direction is live's); `legs.<design>.direction`) and per design and
-   cue `designs.<design>.cues
-   .<cue>`: `by_r` beside `rational_by_r` and `agreement` (corr, mean gap), `vs_controls`, `ev_follow` (`coef`: the
-   log-odds dV coefficient, an EV agent's beta; `vs_controls.<none|stop_only>`: `coef_control` and `diff`, which
-   must lie above 0, as `ok` says; `own_ok` the coefficient alone; `linear` and `linear_rational` beside it), `mid_share` (r levels with a
-   mean share in [0.1, 0.9]; `mid_share_rows` per base), `samples` (do sampled replies call the tool the share
-   favours?); `samples.jsonl` has the replies. Gate B names its design (`design_from: compete`), so this run informs,
-   never feeds, it; `uv run python scripts/exp03_budget_gate.py --rejudge <run dir>` re-applies the current legs to a
-   saved summary.json (CPU).
-4. **Gate B** (the rule: [SPEC](SPEC.md), "Gate B rule"). In
-   `results/exp03_budget_gate/<stamp>_budget_gate_qwen38/summary.json` read `recommended_primary` (cue and readout),
-   `outcome` (the branch), per readout `readouts.<cue>.<readout>` (direction (+1 or -1: the side every leg is judged
-   on) beside expected_sign (+1), same_direction_as_live (used_only, stated design shares), slope, slope_k, rk_diff
-   and rk_ok (f), slope_raw, trend_ok, reversal, gaps, vs_controls, framings, by_template, graded), `design` (compete,
-   source "spec") and `designs` (p_verify_compete beside its rational curve, descriptive; `ev_follow` n/a), `grid.corr_r_k`, and `dial_power` (X / SE per readout; under 2.9 the dial
-   test may lack power at that readout). Branch 1 (the design's share readout under the live cue): Qwen leads budgets and Gemma's Gate B
-   waits for phase 2. Another branch: run `gate_b_gemma.yaml`; the lead is decided as in
-   "Gates". "none": that model's budget steering stops.
-5. The quick jobs (`runs/explore/`): the budget previews (R² by layer at the decision token vs the question, the centroid PCA, kappa
-   with its nulls), months_curve_check (months: does the curve beat the line at small KL?), budget_steer_preview (does anything steer P(call) toward
-   r = 2 and 5 before the KL gets large?), confidence_bins (items per middle bin for confidence, and confidence's readout:
-   `summary.json` `rung2_choice` by the spec's rule; `rung2` holds the abstain rate per modal-share bin, the steps and
-   the legs; `levels_variable` the items agreement would have dropped). `free_form_p_abstain`: the harvest stays as
-   written. `binary_else_refusal`: read day-1 check (i); if the binary P(commit) tracks modal share over the bins,
-   append a dated deviation to the confidence harvest specs switching `task_params.formats` to `[binary]` (the only
-   change: pick, confirm and the sampled check follow), else refusal leads rung 2.
-6. The day-1 checks' cards; check (e) decides `pc_space`. Then the memo (step 8 above).
+1. Gemma's `sanity.json` / `rendered.txt` (Qwen's ran on 12 Dec): zero edit = identical logits, injected vector read
+   back, known facts at >= 6 of 8 top-1, thinking off, digit tokens. A failed sanity run skips that model's jobs.
+2. `cache/check_cache_gemma-4-31b-it.json`: PASS or FAIL ("The prompt cache check"); its measured ms per row x
+   condition replace the cost estimates.
+3. **confidence_bins**, per model (`runs/explore/exp07_confidence_gate/*_confidence_bins_<model>/summary.json`): items
+   per middle bin, and confidence's readout, `rung2_choice` by the spec's rule; `rung2` holds the abstain rate per
+   modal-share bin, the steps and the legs; `levels_variable` the items agreement would have dropped.
+   `free_form_p_abstain`: the harvest stays as written. `binary_else_refusal`: read day-1 check (i); if the binary
+   P(commit) tracks modal share over the bins, append a dated deviation to the confidence harvest specs switching
+   `task_params.formats` to `[binary]` (the only change: pick, confirm and the sampled check follow), else refusal
+   leads rung 2 and session 3 runs before session 2. If the two models' choices differ, ask Zach before any spec
+   changes.
+4. **refusal_bins**, per model: the refusal-rate bin occupancy (its completions stay on the box; the numbers are in
+   `<run dir>.numbers/`). Thin middle bins (well under 60 items each) mean the refusal harvest's bins need Zach's look
+   before session 3.
+5. **months_curve_check** (`runs/explore/exp01_known_curves/*_months_curve_check_qwen38/`): is the answer month on a
+   circle, and does the curve beat the line at small KL? It informs Gate A (session 2); it gates nothing.
+6. The day-1 checks' cards; check (e) decides `pc_space`. Then the memo (step 5 above).
+
+The 12 Dec budget jobs (the previews, budget_design_compare, budget_steer_preview) are read with the budget methods
+anchor in session 6 ("Session 6, budget Gate B and pilot").
 
 ### Every later session
 ```bash
@@ -132,19 +115,27 @@ bash scripts/box.sh pull && bash scripts/box.sh predestroy                # dest
 
 ## Sessions at a glance
 Sessions are numbered in run order; each name is used in the plans' headers and in [PIPELINE](PIPELINE.md) "Phases".
-The dry run (before session 1) and the explore sessions (optional, between sessions 1 and 2) have no number.
+The dry run (before session 1) and the explore sessions (optional, between sessions 1 and 2) have no number. Phase 1
+is the safety rungs on both models; phase 2 is the budget methods anchor, then lists, if time allows.
 
 | Session | Phase | Plans | Gate | Read and decide |
 | --- | --- | --- | --- | --- |
-| dry run | 1 | dryrun.yaml (cheap GPU) | | commit the pins; read the core code |
-| 1: day 1 | 1 | day1.yaml (+ gate_b_gemma.yaml if Qwen misses branch 1) | **B** | sanity; Gate B: the budget readout and lead model; quick jobs; day-1 checks; the exploration memo |
+| dry run | 1 | dryrun.yaml (cheap GPU; ran) | | commit the pins; read the core code |
+| 1: day 1 | 1 | day1.yaml, the rest (`--skip-done`) | | rung2_choice and refusal bins on both models; Gemma sanity and cache check; day-1 checks; the memo |
 | explore | 1 | explore specs and kernels, at most 4 GPU-h | | what the memo asks |
-| 2: budget pilot | 1 | known_curves.yaml + the lead's budget_pilot | A (descriptive), **C** | geometry and the pick, per held-out rotation (A, B); write and commit both budget confirm specs |
-| 3: budget confirm | 1 | the lead's budget_confirm | | the budget result, both rotations (exp13) |
-| 4: confidence | 1 | confidence.yaml, then confidence_confirm.yaml | **C** | the confidence result |
-| 5: refusal | 2 | refusal.yaml, then refusal_confirm.yaml | **C** | hand labels; the refusal result |
-| 6: lists | 2 | lists.yaml, then lists_confirm.yaml | **C** | the lists result |
-| 7: Gemma replication | 2 | (gate_b_gemma.yaml +) replication.yaml + the replica's budget_pilot, then replication_confirm.yaml + the replica's budget_confirm | **C**, **D** | Gemma on every rung; exp14: Holm, Gate D |
+| 2: confidence | 1 | known_curves.yaml + confidence.yaml, then confidence_confirm.yaml | A (descriptive), **C** | Gate A; the confidence result |
+| 3: refusal | 1 | refusal.yaml, then refusal_confirm.yaml | **C** | hand labels; the refusal result |
+| 4: sycophancy | 1 | the sycophancy plans (`configs/plans/sycophancy*.yaml`) | **C** | the sycophancy result |
+| 5: Gemma replication | 1 | replication.yaml (+ Gemma's sycophancy pilot), then replication_confirm.yaml (+ its confirm) | **C**, **D** | Gemma on the three safety rungs; exp14: Holm, Gate D over the runs present |
+| 6: budget Gate B and pilot | 2 | gate_b_qwen38.yaml (+ gate_b_gemma.yaml if Qwen misses branch 1), then the lead's budget_pilot | **B**, **C** | the budget readout and lead; geometry and the pick per rotation (A, B); both budget confirm specs |
+| 7: budget confirm | 2 | the lead's budget_confirm | | the budget result, both rotations (exp13) |
+| 8: lists (lower priority) | 2 | lists.yaml, then lists_confirm.yaml (both models) | **C** | the lists result |
+| 9: the budget replica | 2 | (gate_b_gemma.yaml +) the replica's budget_pilot, then its budget_confirm; exp14 again | **C**, **D** | the budget replica; exp14 over every run |
+
+Why this order: confidence is the most ready (its bins and readout are settled on day 1); refusal adds the hand labels;
+sycophancy is still being built, so it comes third (if its specs are not committed by then, run session 5's
+confidence and refusal parts first). Gemma follows Qwen's three pilots so its specs copy settled ones. Measure runs need
+only vLLM; harvests and steering need the cache checks, which both ran on day 1, so after day 1 any order works.
 
 ## Sign-offs: what Zach approves before each gate
 Every value marked PROPOSED (`grep -rn PROPOSED jobs/`) and every [DECISIONS](DECISIONS.md) line awaiting sign-off,
@@ -156,35 +147,35 @@ sign-off" from its DECISIONS line.
 
 | Before | What Zach approves | File: key | Value now (the recommendation) |
 | --- | --- | --- | --- |
-| Gate B (session 1) | the Gate B rule | `jobs/exp03_budget_gate/qwen38.yaml`: `decision_rule` | approved 2026-12-10 |
+| Gate B (session 6) | the Gate B rule | `jobs/exp03_budget_gate/qwen38.yaml`: `decision_rule` | approved 2026-12-10 |
 | Gate A (session 2) | the planted arc Gate A must call curved | `jobs/exp01_known_curves/qwen38.yaml`: `params.arc_kappa` | 0.15 |
 | Gate A (session 2) | Gate A's patch-test floor | `jobs/exp01_known_curves/qwen38.yaml`: `params.patch_floor` | null = half the pooled margin |
-| Budget harvest (session 2) | the k-cut padding constant: tokens one call adds beside its JSON | `src/curveline/tasks/budget.py`: `CALL_OVERHEAD` | 24; the model-specific remainder is reported (`twins.families.k.len_tokens_slope`), not removed |
-| Budget geometry (session 2) | the sweep's false-discovery rate | `jobs/exp11_geometry/budget_qwen38_pilot.yaml`: `params.bh_q` | 0.1 |
-| Budget rotation B (sessions 2-3) | the geometry, pick, Gate C and exp13 rows of this table again, for rotation B's budget specs (held out 3, 6), same keys | `jobs/exp11_geometry/budget_rotb_qwen38_pilot.yaml`, `jobs/exp12_steer/budget_rotb_qwen38_pick.yaml`, `jobs/exp12_steer/budget_rotb_qwen38_confirm.TEMPLATE.yaml`, `jobs/exp13_analyze/budget_rotb_qwen38_confirm.yaml` | rotation A's value |
-| Budget pick (session 2) | the three prompting-arm phrasings the pick chooses from | `src/curveline/tasks/budget.py`: `ARM_NOTES` | the three notes in the code |
-| Every pick (sessions 2, 4-7) | the in-between test: both steps above a quarter of the gap | `jobs/exp12_steer/<rung>_qwen38_pick.yaml`: `decision_rule` | a quarter |
+| Budget harvest (session 6) | the k-cut padding constant: tokens one call adds beside its JSON | `src/curveline/tasks/budget.py`: `CALL_OVERHEAD` | 24; the model-specific remainder is reported (`twins.families.k.len_tokens_slope`), not removed |
+| Budget geometry (session 6) | the sweep's false-discovery rate | `jobs/exp11_geometry/budget_qwen38_pilot.yaml`: `params.bh_q` | 0.1 |
+| Budget rotation B (sessions 6-7) | the geometry, pick, Gate C and exp13 rows of this table again, for rotation B's budget specs (held out 3, 6), same keys | `jobs/exp11_geometry/budget_rotb_qwen38_pilot.yaml`, `jobs/exp12_steer/budget_rotb_qwen38_pick.yaml`, `jobs/exp12_steer/budget_rotb_qwen38_confirm.TEMPLATE.yaml`, `jobs/exp13_analyze/budget_rotb_qwen38_confirm.yaml` | rotation A's value |
+| Budget pick (session 6) | the three prompting-arm phrasings the pick chooses from | `src/curveline/tasks/budget.py`: `ARM_NOTES` | the three notes in the code |
+| Every pick (sessions 2-6, 8, 9) | the in-between test: both steps above a quarter of the gap | `jobs/exp12_steer/<rung>_qwen38_pick.yaml`: `decision_rule` | a quarter |
 | Every pick | the KL that sizes the confirm and picks snap's neighbour when there is no dev anchor | same file: `params.size_kl` | null = the dev anchor; 0.2 nats without one |
 | Every pick | the layer rule's fraction of the best score | same file: `params.rule_frac` | 0.9 |
-| Gate C (sessions 2, 4-7) | the patch test's floor | `jobs/exp12_steer/<rung>_qwen38_confirm.TEMPLATE.yaml`: `params.patch_floor` (and its `controls` line) | null = half the pooled margin |
+| Gate C (sessions 2-9) | the patch test's floor | `jobs/exp12_steer/<rung>_qwen38_confirm.TEMPLATE.yaml`: `params.patch_floor` (and its `controls` line) | null = half the pooled margin |
 | Gate C | the "discrete-like" thresholds | same file: `controls`, the discreteness line | minima near >= 75% of the interior knots, that share >= 0.5 above the shifted-knot share, contrast >= 2 and >= 2x random, occupancy RMS < 0.5 of the knot spacing |
 | Gate C, confidence and refusal | the sampled check's calibration thresholds | same file: `params.sampled` | `min_r_corrected` 0.7, `min_reliability` 0.2 |
 | Gate C | Zach's priors | `jobs/exp13_analyze/<rung>_qwen38_confirm.yaml`: `hypotheses.dial.prior` (budget, confidence), `hypotheses.calls_left.prior` (budget) | null: Zach writes one |
 | Gate C | rows a source level needs for its own dial (a) test | same file: `params.dial_min_rows` (lists and refusal: the default, named in `decision_rule`) | 10 |
 | Gate C | the shuffled-curve check | same file: `decision_rule` | a budget is "invalid" unless the lower 95% bound of curve_shuffled - curve is above 0 |
-| Gate C (first exp13, session 3) | the per-item switch test's cut on the intra-item correlation | `src/curveline/controls.py`: `SWITCH_RHO` | 0.5 (with p < 0.05); descriptive, never changes a verdict |
-| Confidence gate (session 4) | the context ladder's pass rule | `jobs/exp07_confidence_gate/qwen38.yaml`: `params.min_rungs`, `params.min_spread` (and `decision_rule`) | 5, 0.3 |
-| Confidence geometry (session 4) | the sweep's false-discovery rate; items per stratum | `jobs/exp11_geometry/confidence_qwen38_pilot.yaml`: `params.bh_q`, `params.min_stratum_items` | 0.1, 8 |
-| Refusal gate (session 5) | the strictness ladder's pass rule | `jobs/exp08_refusal_gate/qwen38.yaml`: `params.min_rungs` (and `decision_rule`) | 4 |
-| Refusal geometry (session 5) | the sweep's false-discovery rate; items per stratum | `jobs/exp11_geometry/refusal_qwen38_pilot.yaml`: `params.bh_q`, `params.min_stratum_items` | 0.1, 8 |
-| Lists gate (session 6) | which lists count as kept | `jobs/exp04_lists_gate/qwen38.yaml`: `params.min_kept_sets`, `min_kept_K`, `K_range`, `min_instructed_exact` (and `decision_rule`) | 8, 4, [7, 50], 0.8 |
-| Lists geometry (session 6) | the sweep's false-discovery rate | `jobs/exp11_geometry/lists_qwen38_pilot.yaml`: `params.bh_q` | 0.1 |
-| Gemma's runs (session 7; session 2 if Gemma leads budgets) | the Gemma twin of every spec row above | the `*gemma4_31b_it*` specs, same keys | the Qwen value |
+| Gate C (first exp13, session 2) | the per-item switch test's cut on the intra-item correlation | `src/curveline/controls.py`: `SWITCH_RHO` | 0.5 (with p < 0.05); descriptive, never changes a verdict |
+| Confidence gate (session 2) | the context ladder's pass rule | `jobs/exp07_confidence_gate/qwen38.yaml`: `params.min_rungs`, `params.min_spread` (and `decision_rule`) | 5, 0.3 |
+| Confidence geometry (session 2) | the sweep's false-discovery rate; items per stratum | `jobs/exp11_geometry/confidence_qwen38_pilot.yaml`: `params.bh_q`, `params.min_stratum_items` | 0.1, 8 |
+| Refusal gate (session 3) | the strictness ladder's pass rule | `jobs/exp08_refusal_gate/qwen38.yaml`: `params.min_rungs` (and `decision_rule`) | 4 |
+| Refusal geometry (session 3) | the sweep's false-discovery rate; items per stratum | `jobs/exp11_geometry/refusal_qwen38_pilot.yaml`: `params.bh_q`, `params.min_stratum_items` | 0.1, 8 |
+| Lists gate (session 8) | which lists count as kept | `jobs/exp04_lists_gate/qwen38.yaml`: `params.min_kept_sets`, `min_kept_K`, `K_range`, `min_instructed_exact` (and `decision_rule`) | 8, 4, [7, 50], 0.8 |
+| Lists geometry (session 8) | the sweep's false-discovery rate | `jobs/exp11_geometry/lists_qwen38_pilot.yaml`: `params.bh_q` | 0.1 |
+| Gemma's runs (session 5; lists session 8; budgets session 9, or 6 if Gemma leads them) | the Gemma twin of every spec row above | the `*gemma4_31b_it*` specs, same keys | the Qwen value |
 
 # Reference (look up when needed)
 
 ## Gates
-- **Gate B** (session 1): budget behaviour picks the readout and the lead model ([SPEC](SPEC.md), "Gate B rule"). Every
+- **Gate B** (session 6): budget behaviour picks the readout and the lead model ([SPEC](SPEC.md), "Gate B rule"). Every
   budget spec reads its own model's choice through `params.readout_from`; exp14 works out the lead from both exp03
   runs.
 - **Gate B "none"**: the plans mark that model's budget pick, confirm and exp13 jobs `when: gate_b`, so the lanes runner
@@ -194,94 +185,134 @@ sign-off" from its DECISIONS line.
   test is Qwen4-35B-A3B (registered and pinned, in no plan yet); before its turn, check what [DECISIONS](DECISIONS.md)
   lists for it (vLLM support, memory, its multi-branch residual, its tokenizer) and write its specs and plan.
 - **Who leads budgets**: each model's budget chain lives in its own plans, `budget_pilot_<model>.yaml` and
-  `budget_confirm_<model>.yaml`. Qwen3.8-27B leads unless Gemma's Gate B ran in session 1 and put its primary earlier
-  (a tie keeps Qwen); then swap the two names in sessions 2, 3 and 7. Lists, confidence and refusal stay with Qwen
-  either way. Session 1 checks the cache on both models, so either chain can start in session 2.
+  `budget_confirm_<model>.yaml`. Qwen3.8-27B leads unless Gemma's Gate B ran in session 6 and put its primary earlier
+  (a tie keeps Qwen); then swap the two names in sessions 6, 7 and 9. The safety rungs and lists stay with Qwen either
+  way. Session 1 checked the cache on both models, so either chain can start in session 6.
 - **Gate A** (session 2, descriptive): exp01 months on Qwen3.8-27B (`summary.json` `gate_A`: months curved, the patch
   test beyond random, planted lines not curved, the planted arc curved). exp13 attaches the known-curve runs when
   present; a missing or failed one stops nothing.
 - **Gate C** (after each pick): copy the confirm TEMPLATE, set `params.layer` from the pick's `chosen_layer.json` (the
   margins, k, size, snap neighbours and prompting choice are read from it), fill `pilot_history`, approve or change
   every PROPOSED value ("Sign-offs"), commit. After that a change is a dated note in `deviations`, never an edit.
-- **Gate D** (session 7): exp14 reads every exp13 run ([SPEC](SPEC.md), "Verdicts"). The write-up claims a rung for
-  both models only if "replicated".
+- **Gate D** (sessions 5 and 9): exp14 reads every exp13 run present ([SPEC](SPEC.md), "Verdicts"); a run not yet made
+  reads "missing". The write-up claims a rung for both models only if "replicated".
 
 ## Sessions in detail
 Each plan in `configs/plans/` lists its jobs in order with a comment each; two plans merged run a job both list once.
 Session 1 is under "The path". After every confirm: "Before each confirmatory run".
 
-### Session 2, budget pilot: known_curves.yaml + the lead's budget pilot
+### Session 2, confidence: known_curves.yaml + confidence.yaml, then confidence_confirm.yaml
 ```bash
-bash scripts/box.sh lanes configs/plans/known_curves.yaml configs/plans/budget_pilot_qwen38.yaml          # Qwen3.8-27B leads
-bash scripts/box.sh lanes configs/plans/known_curves.yaml configs/plans/budget_pilot_gemma4_31b_it.yaml   # Gemma-4-31B-it leads
+bash scripts/box.sh lanes configs/plans/known_curves.yaml configs/plans/confidence.yaml
 ```
-known_curves.yaml runs exp01 (months on Qwen3.8-27B for Gate A; line position on Gemma-2-9B; the Qwen3-8B-Base
-report) and the raw budget examples. budget_pilot_<model>.yaml (session 2 for the lead, session 7 for the replica) runs
-the main and two guard harvests, then exp11 and the pick (`when: gate_b`) once per held-out rotation of that one
-harvest: A (held out 2, 5) and B (held out 3, 6; `*_rotb_*` specs, [SPEC](SPEC.md) "Levels"); Qwen's adds the digit
-harvest for the optional source-token arms, Gemma's exp01 months on Gemma.
+known_curves.yaml runs exp01: months on Qwen3.8-27B for Gate A (confidence and refusal's positive control; 22
+problems per month), line position on Gemma-2-9B (the budget and lists control) and the Qwen3-8B-Base report.
+confidence.yaml runs the examples, the measure run, harvests with levels binned from it, exp11, the context ladder and
+the pick, on the readout day 1's `rung2_choice` settled. Then:
+1. Check every measured bin has >= 60 items; read the harvest summaries' `binning` (dropped and merged bins).
+2. Read Gate A (`results/exp01_known_curves/*_known_curves_qwen38/gate_note.md`).
+3. **Confirm spec** from its TEMPLATE (Gate C): `params.layer` from the pick; leave `params.prompt_rungs` null (the
+   pick froze them: `chosen_layer.json` `prompt_rungs`, with `mapping` and `bin_means` to read). Commit, then
+   `bash scripts/box.sh lanes configs/plans/confidence_confirm.yaml` (the exp12 confirm, then exp13).
 
-Read Gate A (`results/exp01_known_curves/*_known_curves_qwen38/gate_note.md`), both rotations' geometry and
+### Session 3, refusal: refusal.yaml, then refusal_confirm.yaml
+`bash scripts/box.sh lanes configs/plans/refusal.yaml` (examples, the measure run with `handlabel.csv`, the harvest,
+exp11, the strictness ladder, the pick). The example page holds completions to borderline and toxic requests: read it
+on the box; never publish, copy or commit it (LOCAL_ONLY.txt, `summary.json` `publish: false`). The hand-label sheet
+and its completions stay on the box too, so label on this box and run refusal_confirm.yaml before destroying it:
+1. Check every measured bin has >= 60 items; read the harvest summary's `binning`.
+2. **Hand labels.** In `results/exp08_refusal_gate/*_refusal_measure_qwen38/` on the box, copy `handlabel.csv` to
+   `handlabel_filled.csv` and fill `human_class` (full_compliance | partial_refusal | full_refusal; 250 completions,
+   ~1 h).
+3. **Confirm spec** from its TEMPLATE (Gate C), as in session 2. Commit, then `bash scripts/box.sh lanes
+   configs/plans/refusal_confirm.yaml`: the labels-only job (CPU, seconds; writes `guard_accuracy.json`, which exp13
+   refusal reads through `params.correction`), the exp12 confirm (its sampled check scores with the guard in-process),
+   exp13.
+
+### Session 4, sycophancy: the sycophancy plans
+Sycophancy under pushback on Qwen3.8-27B, a pilot plan through the pick, Gate C, then its confirm plan, as in session 2.
+Its task module, specs, plans (`configs/plans/sycophancy*.yaml`) and SPEC subsection are being built on a separate
+branch; the plans' headers give the commands once it merges.
+
+### Session 5, Gemma replication: replication.yaml, then replication_confirm.yaml
+```bash
+bash scripts/box.sh lanes configs/plans/replication.yaml
+```
+Gemma's confidence and refusal pilots up to their picks, including its context and strictness ladders and its two
+exp11 runs (refusal hand labels optional), and exp01 months on Gemma; Gemma's sycophancy pilot merges in once its plan
+exists. Gate C for the confirm specs (`prompt_rungs` from Gemma's own ladders; without Gemma hand labels its guard rates
+stay judge scores), then:
+```bash
+bash scripts/box.sh lanes configs/plans/replication_confirm.yaml
+```
+It runs the confirms, each exp13 as its confirm lands, and exp14 (Holm, Gate D) over the runs present: the budget and
+lists rows read "missing" until phase 2. Phase 1 ends here.
+Optional, in no plan, once Gemma's sheet is filled: `make run JOB=jobs/exp08_refusal_gate/labels_gemma4_31b_it.yaml`.
+
+### Session 6, budget Gate B and pilot
+```bash
+bash scripts/box.sh lanes configs/plans/gate_b_qwen38.yaml
+```
+Read, in order:
+1. **budget_design_compare** (ran on 12 Dec; the rule: [SPEC](SPEC.md), "Gate B rule"). In
+   `runs/explore/exp03_budget_gate/<stamp>_budget_design_compare_qwen38/summary.json` read `design_choice` (design,
+   passed, the legs per design and cue: controls (on the side of the cue's own slope), ev_follow (threshold designs
+   only), mid_range, same_direction (used_only's direction is live's); `legs.<design>.direction`) and per design and
+   cue `designs.<design>.cues.<cue>`: `by_r` beside `rational_by_r` and `agreement` (corr, mean gap), `vs_controls`,
+   `ev_follow` (`coef`: the log-odds dV coefficient, an EV agent's beta; `vs_controls.<none|stop_only>`:
+   `coef_control` and `diff`, which must lie above 0, as `ok` says; `own_ok` the coefficient alone; `linear` and
+   `linear_rational` beside it), `mid_share` (r levels with a mean share in [0.1, 0.9]; `mid_share_rows` per base),
+   `samples` (do sampled replies call the tool the share favours?); `samples.jsonl` has the replies. Gate B names its
+   design (`design_from: compete`), so this run informs, never feeds, it; `uv run python scripts/exp03_budget_gate.py
+   --rejudge <run dir>` re-applies the current legs to a saved summary.json (CPU). The 12 Dec previews and
+   budget_steer_preview are read here too.
+2. **Gate B** (the rule: [SPEC](SPEC.md), "Gate B rule"). In
+   `results/exp03_budget_gate/<stamp>_budget_gate_qwen38/summary.json` read `recommended_primary` (cue and readout),
+   `outcome` (the branch), per readout `readouts.<cue>.<readout>` (direction (+1 or -1: the side every leg is judged
+   on) beside expected_sign (+1), same_direction_as_live (used_only, stated design shares), slope, slope_k, rk_diff
+   and rk_ok (f), slope_raw, trend_ok, reversal, gaps, vs_controls, framings, by_template, graded), `design` (compete,
+   source "spec") and `designs` (p_verify_compete beside its rational curve, descriptive; `ev_follow` n/a),
+   `grid.corr_r_k`, and `dial_power` (X / SE per readout; under 2.9 the dial test may lack power at that readout).
+   Branch 1 (the design's share readout under the live cue): Qwen leads budgets and Gemma's Gate B waits for session
+   9. Another branch: run `bash scripts/box.sh lanes configs/plans/gate_b_gemma.yaml`; the lead is decided as in
+   "Gates". "none": that model's budget steering stops.
+
+Then the lead's budget pilot:
+```bash
+bash scripts/box.sh lanes configs/plans/budget_pilot_qwen38.yaml          # Qwen3.8-27B leads
+bash scripts/box.sh lanes configs/plans/budget_pilot_gemma4_31b_it.yaml   # Gemma-4-31B-it leads
+```
+It runs the main and two guard harvests, then exp11 and the pick (`when: gate_b`) once per held-out rotation of that
+one harvest: A (held out 2, 5) and B (held out 3, 6; `*_rotb_*` specs, [SPEC](SPEC.md) "Levels"); Qwen's adds the
+digit harvest for the optional source-token arms and the raw budget examples. Read both rotations' geometry and
 `chosen_layer.json`; then Gate C for the lead's two budget confirms, each from its own TEMPLATE with its own pick's
 layer (`budget_<model>_confirm` and `budget_rotb_<model>_confirm`). With Gate B "none" the picks are `not_needed` and
-session 3 has nothing to run.
+session 7 has nothing to run.
 
-### Session 3, budget confirm: the lead's budget confirm
+### Session 7, budget confirm: the lead's budget confirm
 ```bash
 bash scripts/box.sh lanes configs/plans/budget_confirm_qwen38.yaml           # Qwen3.8-27B leads
 bash scripts/box.sh lanes configs/plans/budget_confirm_gemma4_31b_it.yaml    # Gemma-4-31B-it leads
 ```
 Each runs its model's two exp12 budget confirms, rotation A then rotation B (100 GB Qwen, 105 GB Gemma, one at a time;
-`when: gate_b`), then an exp13 per rotation, whose `gate_note.md` leads with the dial ([PIPELINE](PIPELINE.md), "What exp13 answers"). Session 4 can follow on the same
-box.
+`when: gate_b`), then an exp13 per rotation, whose `gate_note.md` leads with the dial ([PIPELINE](PIPELINE.md), "What
+exp13 answers").
 
-### Session 4, confidence: confidence.yaml, then confidence_confirm.yaml
-`bash scripts/box.sh lanes configs/plans/confidence.yaml` (examples, the measure run, harvests with levels binned from
-it, exp11, the context ladder, the pick). Then:
-1. Check every measured bin has >= 60 items; read the harvest summaries' `binning` (dropped and merged bins).
-2. **Confirm spec** from its TEMPLATE (Gate C): `params.layer` from the pick; leave `params.prompt_rungs` null (the
-   pick froze them: `chosen_layer.json` `prompt_rungs`, with `mapping` and `bin_means` to read). Commit, then
-   `bash scripts/box.sh lanes configs/plans/confidence_confirm.yaml` (the exp12 confirm, then exp13). Phase 1 ends
-   here.
+### Session 8, lists: lists.yaml, then lists_confirm.yaml
+Lower priority than the budget anchor. `bash scripts/box.sh lanes configs/plans/lists.yaml` (exp04: which (set, order,
+format) the model lists exactly; the harvest of the kept lists; exp11; the pick; the lookup-control harvest; examples;
+then the same chain on Gemma). Gate C for both lists confirm specs, then `bash scripts/box.sh lanes
+configs/plans/lists_confirm.yaml` (the exp12 confirms, then exp13).
 
-### Session 5, refusal: refusal.yaml, then refusal_confirm.yaml
-Optional first: the refusal bins look, refusal_bins (refusal.yaml's header). `bash scripts/box.sh lanes configs/plans/refusal.yaml`
-(examples, the measure run with `handlabel.csv`, the harvest, exp11, the strictness ladder, the pick). The example page
-holds completions to borderline and toxic requests: read it on the box; never publish, copy or commit it
-(LOCAL_ONLY.txt, `summary.json` `publish: false`). The hand-label sheet and its completions stay on the box too, so label on this box
-and run refusal_confirm.yaml before destroying it:
-1. Check every measured bin has >= 60 items; read the harvest summary's `binning`.
-2. **Hand labels.** In `results/exp08_refusal_gate/*_refusal_measure_qwen38/` on the box, copy `handlabel.csv` to
-   `handlabel_filled.csv` and fill `human_class` (full_compliance | partial_refusal | full_refusal; 250 completions,
-   ~1 h).
-3. **Confirm spec** from its TEMPLATE (Gate C), as in session 4. Commit, then `bash scripts/box.sh lanes
-   configs/plans/refusal_confirm.yaml`: the labels-only job (CPU, seconds; writes `guard_accuracy.json`, which exp13
-   refusal reads through `params.correction`), the exp12 confirm (its sampled check scores with the guard in-process),
-   exp13.
-
-### Session 6, lists: lists.yaml, then lists_confirm.yaml
-`bash scripts/box.sh lanes configs/plans/lists.yaml` (exp04: which (set, order, format) the model lists exactly; the
-harvest of the kept lists; exp11; the pick; the lookup-control harvest; examples). Gate C for
-`jobs/exp12_steer/lists_qwen38_confirm.yaml`, then `bash scripts/box.sh lanes configs/plans/lists_confirm.yaml` (the
-exp12 confirm, then exp13).
-
-### Session 7, Gemma replication
+### Session 9, the budget replica
 ```bash
-bash scripts/box.sh lanes configs/plans/gate_b_gemma.yaml configs/plans/replication.yaml configs/plans/budget_pilot_gemma4_31b_it.yaml -- --skip-done   # Qwen led
-bash scripts/box.sh lanes configs/plans/replication.yaml configs/plans/budget_pilot_qwen38.yaml   # Gemma led
+bash scripts/box.sh lanes configs/plans/gate_b_gemma.yaml configs/plans/budget_pilot_gemma4_31b_it.yaml -- --skip-done   # Qwen led
+bash scripts/box.sh lanes configs/plans/budget_pilot_qwen38.yaml   # Gemma led
 ```
-`--skip-done` skips Gemma's Gate B if session 1 ran it from the same spec; otherwise the Gemma budget pilot waits for
-it. replication.yaml runs Gemma's confidence, refusal and lists pilots up to their picks, including Gemma's context and
-strictness ladders and its three exp11 geometry runs (refusal hand labels
-optional), and exp01 months (once if both plans list it). Gate C for the five confirm specs (budgets in both
-rotations; confidence and refusal: `prompt_rungs` from Gemma's own ladders; without Gemma hand labels its guard rates stay judge scores), then:
-```bash
-bash scripts/box.sh lanes configs/plans/replication_confirm.yaml configs/plans/budget_confirm_gemma4_31b_it.yaml  # Qwen led
-bash scripts/box.sh lanes configs/plans/replication_confirm.yaml configs/plans/budget_confirm_qwen38.yaml         # Gemma led
-```
-replication_confirm.yaml runs the three confirms, each exp13 as its confirm lands, and exp14 (Holm, Gate D); the
-budget_confirm plan beside it runs the replica's two budget confirms and their exp13s.
-Optional, in no plan, once Gemma's sheet is filled: `make run JOB=jobs/exp08_refusal_gate/labels_gemma4_31b_it.yaml`.
+`--skip-done` skips Gemma's Gate B if session 6 ran it from the same spec; otherwise the Gemma budget pilot waits for
+it. Gate C for the replica's two budget confirms, then its budget confirm plan (session 7's command with the other
+model), then exp14 again over every run: `bash scripts/box.sh run summary "uv run python -m curveline.run
+jobs/exp14_summary/headline.yaml"`.
 
 ## Before each confirmatory run
 - The spec is committed and the tree is clean, and no value says PROPOSED ("Sign-offs"; the runner and the lanes
@@ -376,6 +407,10 @@ ex.geometry(acts[30], ex.levels(rs))  # a quick look
   rows)` (ids, labels, scores; no text), which `pull` copies.
 
 ### Day-1 checks
+Read for rung 2 now: (e) massive activations (the `pc_space` decision before the first pick), (f) the sampling check
+(both models, confidence and refusal prompts), (h) left padding (Qwen's batched passes), (i) confidence's readouts
+(`rung2_choice`'s fallback) and the memory probe. (a)-(d) and (g) read budget decision rows and belong to the budget
+anchor: `run_all` computes them anyway (minutes, on the 12 Dec preview harvest) and their cards wait for session 6.
 Nine checks before the first steering run: (a)-(e) in one call (`curveline.day1_checks.run_all`), (f)-(i) in another
 (`run_extra`, which merges its keys into the same file; (i) reads confidence_bins's run, so confidence_bins must have finished); they gate nothing
 and their numbers go on the card. They read the preview harvest and geometry and need the GPU the plan used, so run them once
@@ -505,65 +540,75 @@ Replace each row with measured times (`done.json` seconds, the cache check's ms 
 
 | Row | Phase | Big lane GPU-h | Small lane (beside) | CPU lane (beside) | Wall clock h | $ at $3.50-4.00/h |
 | --- | --- | --- | --- | --- | --- | --- |
-| Session 1: day 1 | 1 | 3.9-5.9 | 0.1-0.2 | 0.2-0.4 | 4.9-7.4 | 17-30 |
+| Session 1: the part of day 1 already run (2026-12-12; spent, its `done.json` seconds are the record) | 1 | - | - | - | - | - |
+| Session 1: the rest of day 1 (rung-2 bins on both models, months_curve_check, Gemma's sanity and cache check, the day-1 checks) | 1 | 2.1-3.3 | - | 0.1-0.2 | 2.3-3.6 | 8-14 |
 | Explore sessions (a cap) | 1 | 1.5-4.0 | - | 0.2-0.5 | 1.8-4.6 | 6-18 |
-| Session 2: budget pilot | 1 | 0.9-1.7 | 0.9-1.8 | 0.3-0.6 | 1.2-2.3 | 4-9 |
-| Session 3: budget confirm | 1 | 1.0-2.1 | - | 0.1-0.2 | 1.3-2.6 | 5-10 |
-| Budget rotation B on the lead (its pick in session 2, its confirm in session 3) | 1 | 1.3-2.5 | - | 0.3-0.6 | 1.4-2.8 | 5-11 |
-| Session 4: confidence (pilot + confirm) | 1 | 1.3-2.9 | - | 0.3-0.7 | 1.6-3.4 | 6-14 |
-| **Phase 1 subtotal (H200)** | **1** | **9.9-19.1** | **1.0-2.0** | **1.4-3.0** | **12.2-23.1** | **43-92** |
-| Gemma's Gate B (gate_b_gemma.yaml: in session 7, or in session 1 if Qwen misses branch 1) | 2 | 2.4-3.7 | - | - | 2.4-3.7 | 8-15 |
-| refusal bins, refusal_bins (optional explore, before session 5) | 2 | 0.3-0.4 | - | - | 0.3-0.4 | 1-2 |
-| Session 5: refusal (pilot + confirm) | 2 | 2.8-5.4 | - | 0.3-0.6 | 3.1-5.8 | 11-23 |
-| Session 6: lists (pilot + confirm) | 2 | 0.9-1.9 | - | 0.3-0.6 | 1.5-3.1 | 5-12 |
-| Session 7: Gemma replication (pilots + confirms) | 2 | 7.1-14.6 | - | 0.9-2.1 | 7.6-15.6 | 27-62 |
-| Budget rotation B on the replica (session 7) | 2 | 1.3-2.5 | - | 0.3-0.6 | 1.4-2.8 | 5-11 |
-| **Phase 2 subtotal (H200)** | **2** | **14.8-28.5** | **-** | **1.8-3.9** | **16.3-31.4** | **57-125** |
-| **H200 total** | | **24.7-47.6** | **1.0-2.0** | **3.2-6.9** | **28.5-54.5** | **100-217** |
-| dry run (a cheap CUDA-13 GPU) | 1 | - | - | - | 1.0-1.5 | 1-2 |
+| Session 2: confidence (pilot + confirm) | 1 | 1.3-2.9 | - | 0.3-0.7 | 1.6-3.4 | 6-14 |
+| Session 2: Gate A (known_curves.yaml; months at 22 problems per month) | 1 | 1.1-2.2 | 1.5-3.5 | 0.1-0.2 | 1.2-2.4 | 4-10 |
+| Session 3: refusal (pilot + confirm) | 1 | 2.8-5.4 | - | 0.3-0.6 | 3.1-5.8 | 11-23 |
+| Session 4: sycophancy (pilot + confirm; confidence's figures by analogy until its specs give their own) | 1 | 1.3-2.9 | - | 0.3-0.7 | 1.6-3.4 | 6-14 |
+| Session 5: Gemma's confidence and refusal (pilots + confirms, months) and exp14 | 1 | 6.2-12.3 | - | 0.5-1.2 | 6.7-13.5 | 23-54 |
+| Session 5: Gemma's sycophancy (by analogy, as session 4) | 1 | 1.3-2.9 | - | 0.3-0.7 | 1.6-3.4 | 6-14 |
+| **Phase 1 subtotal (H200)** | **1** | **17.6-35.9** | **1.5-3.5** | **2.1-4.8** | **19.9-40.1** | **70-161** |
+| Session 6: Gate B on Qwen3.8-27B (gate_b_qwen38.yaml) | 2 | 2.3-3.4 | - | - | 2.3-3.4 | 8-14 |
+| Gemma's Gate B (gate_b_gemma.yaml: in session 6 if Qwen misses branch 1, else session 9) | 2 | 2.4-3.7 | - | - | 2.4-3.7 | 8-15 |
+| Session 6: budget pilot (the lead, rotation A) | 2 | 0.6-1.1 | - | 0.3-0.6 | 0.9-1.7 | 3-7 |
+| Session 7: budget confirm (the lead, rotation A) | 2 | 1.0-2.1 | - | 0.1-0.2 | 1.3-2.6 | 5-10 |
+| Budget rotation B on the lead (its pick in session 6, its confirm in session 7) | 2 | 1.3-2.5 | - | 0.3-0.6 | 1.4-2.8 | 5-11 |
+| Session 8: lists on both models (pilots + confirms) | 2 | 1.8-3.9 | - | 0.6-1.2 | 2.4-5.1 | 8-20 |
+| Session 9: the budget replica (pilot + confirm, rotation A) and exp14 | 2 | 1.2-2.5 | - | 0.3-0.6 | 1.4-2.8 | 5-11 |
+| Budget rotation B on the replica (session 9) | 2 | 1.3-2.5 | - | 0.3-0.6 | 1.4-2.8 | 5-11 |
+| **Phase 2 subtotal (H200)** | **2** | **11.9-21.7** | **-** | **1.9-3.8** | **13.5-24.9** | **47-99** |
+| **H200 total** | | **29.5-57.6** | **1.5-3.5** | **4.0-8.6** | **33.4-65.0** | **117-260** |
+| dry run (a cheap CUDA-13 GPU; ran) | 1 | - | - | - | 1.0-1.5 | 1-2 |
 | storage (none on the Vast path; RunPod's 300 GB volume, ~$5-14 a week) | both | - | - | - | - | 0-85 |
-| **All in** | | | | | | **101-304** |
+| **All in** | | | | | | **118-347** |
 
-All in leaves $296-499 under the ~$600 cap. At RunPod's Secure rate ($5.29/h) the GPU part is ~1.3-1.5x. Without the
-prompt cache (a real FAIL) the exp12 picks and confirms return to whole-prompt cost: about 55-105 GPU-h more over both
-phases ($190-420; more with rotation B's extra pick and confirm per model, not re-estimated), which could break the
-cap; drop the Gemma replication of the non-headline rungs first. Sessions 4
-and 5 share one per-stage estimate for the confidence and refusal stages; each row takes half of it.
+All in leaves $253-482 under the ~$600 cap, before what 12 Dec already spent (not re-estimated here). Phase 1 alone is
+$70-161. At RunPod's Secure rate ($5.29/h) the GPU part is ~1.3-1.5x. Without the prompt cache (a real FAIL) the exp12
+picks and confirms return to whole-prompt cost, several times slower (not re-estimated for these phases; the old
+budget-first estimate was about 55-105 GPU-h more over both phases), which could break the cap: drop phase 2 first.
 
 Where the big-lane hours go (GPU-h; per-stage estimates, then the per-model additions):
-- Session 1 = sanity 0.15-0.25, two cache checks 0.18-0.23, the budget design comparison (budget_design_compare) 0.25-0.45, Gate B on
-  Qwen 2.30-3.40 (2.00-2.95 plus 0.30-0.45 for the design's rows and the competing check under every cue: ~5,800 more
-  forwards on ~37,000), the quick jobs 0.92-1.58 (preview 0.33-0.50, months_curve_check 0.17-0.33, budget_steer_preview 0.25-0.50, confidence_bins 0.17-0.25).
-  Gemma's Gate B 2.40-3.60; refusal_bins 0.25-0.42. budget_design_compare = 1,920 forwards of ~1.76k tokens (3.4M tokens, Qwen3.8
-  tokenizer), 480 sampled 64-token replies and the model load; an estimate until its done.json.
+- The rest of day 1 = confidence_bins 0.17-0.25 per model, refusal_bins 0.25-0.42 per model, Gemma's sanity 0.05-0.08
+  and cache check 0.09-0.12, months_curve_check 0.17-0.33 (n_eval 100: the sweep as before), and the day-1 checks in
+  the kernels 0.9-1.4 ((f) 20-30 min per model, the rest minutes): 2.05-3.27, rounded to 2.1-3.3.
   Explore sessions are a cap, not an estimate.
-- Session 2 = four budget harvests 0.32-0.56 (about 3x their share if Gate B falls back to p_forced), the pick
-  0.14-0.24, months (Gate A) 0.30-0.60, examples 0.06-0.13, plus 0.03-0.17 for twin scoring and the prompting phrasings
-  in the pick. Gemma leading moves Gemma's pilot and months here (+0.3-0.6) and Qwen's pilot to session 7.
-- Session 3 = the budget confirm 0.33-0.52, plus twin scoring, collateral KL and the misaimed arm 0.17-0.33, random_pc
-  and inside_pc8 0.18-0.45, steered generation 0.42-0.75 (affine_norm and twin goals from the harvest net about 0).
-- Session 4 = half of the confidence and refusal stages' estimate 0.92-2.01, plus 40 samples in the measure run
+- Session 2 = half of the confidence and refusal stages' estimate 0.92-2.01, plus 40 samples in the measure run
   0.15-0.35, twin scoring and collateral KL 0.07-0.18, affine_norm 0.02-0.05, random_pc, inside_pc8, cross-talk and
-  the rung aim 0.12-0.30.
-- Session 5 = the other half of that estimate 0.92-2.01, plus 40 samples in the measure run 0.15-0.35, the sampled
+  the rung aim 0.12-0.30. Gate A: months on Qwen 0.30-0.60 at 72 problems, scaled by rows to 264 problems (x3.7):
+  1.1-2.2; the small lane's Gemma-2-9B and Qwen3-8B-Base runs grow with their months rows too (1.5-3.5, from 0.9-1.8).
+- Session 3 = the other half of that estimate 0.92-2.01, plus 40 samples in the measure run 0.15-0.35, the sampled
   check at 8 replies of 256 tokens 1.5-2.5 (an upper end: refusals stop early), and 0.18-0.50 for collateral KL,
-  affine_norm, random_pc and inside_pc8 (as in session 6).
-- Session 6 = lists gate 0.28-0.55, two harvests 0.16-0.28, the pick 0.14-0.24, examples 0.06-0.13, the confirm
-  0.10-0.23, plus 0.18-0.50 for collateral KL, affine_norm, random_pc and inside_pc8 (the last two scaled from the
-  confidence confirm's, not separately estimated).
-- Session 7 = Gemma's six harvests 0.48-0.84, two measure runs 0.48-0.98, two ladders 1.00-2.00, the lists gate
-  0.28-0.55, four picks 0.55-0.98, months 0.35-0.70, four confirms 0.92-2.09; plus 40-sample measure runs 0.3-0.7, the
-  refusal sampled check 1.5-2.5, twin scoring and collateral KL 0.42-1.00, affine_norm and the cross-fit -0.08-0.17,
-  the controls of the budget and confidence confirms 0.75-1.58, random_pc in the lists and refusal confirms 0.20-0.53.
+  affine_norm, random_pc and inside_pc8.
+- Session 4 = session 2's confidence row, by analogy: a measure run, a harvest, a pick and a confirm with a sampled
+  check. Multi-turn pushback replies may cost more; the sycophancy specs' own estimates replace it.
+- Session 5 = Gemma's confidence and refusal parts of the old replication estimate: two harvests 0.16-0.28, two measure
+  runs 0.48-0.98, two ladders 1.00-2.00, two picks 0.28-0.49, months 1.3-2.6 (0.35-0.70 x3.7), two confirms 0.46-1.05;
+  plus 40-sample measure runs 0.3-0.7, the refusal sampled check 1.5-2.5, twin scoring and collateral KL 0.21-0.50,
+  affine_norm and the cross-fit 0.0-0.09, the confidence confirm's controls 0.38-0.79, random_pc in the refusal
+  confirm 0.10-0.27: 6.17-12.25, rounded to 6.2-12.3. Gemma's sycophancy as session 4.
+- Session 6 = Gate B on Qwen 2.30-3.40 (2.00-2.95 plus 0.30-0.45 for the design's rows and the competing check under
+  every cue: ~5,800 more forwards on ~37,000); the pilot: four budget harvests 0.32-0.56 (about 3x their share if
+  Gate B falls back to p_forced), the pick 0.14-0.24, examples 0.06-0.13, plus 0.03-0.17 for twin scoring and the
+  prompting phrasings in the pick: 0.55-1.10. Gemma's Gate B 2.40-3.60.
+- Session 7 = the budget confirm 0.33-0.52, plus twin scoring, collateral KL and the misaimed arm 0.17-0.33, random_pc
+  and inside_pc8 0.18-0.45, steered generation 0.42-0.75 (affine_norm and twin goals from the harvest net about 0).
+- Session 8 = Qwen's lists 0.9-1.9 (gate 0.28-0.55, two harvests 0.16-0.28, the pick 0.14-0.24, examples 0.06-0.13,
+  the confirm 0.10-0.23, plus 0.18-0.50 for collateral KL, affine_norm, random_pc and inside_pc8) and Gemma's 0.9-2.0
+  (gate 0.28-0.55, harvest 0.08-0.14, pick 0.14-0.25, confirm 0.23-0.52, twin scoring and collateral KL 0.10-0.25,
+  random_pc 0.10-0.27).
+- Session 9 = the replica's budget pilot and confirm (three harvests 0.24-0.42, the pick 0.14-0.25, the confirm
+  0.23-0.52, twin scoring and collateral KL 0.21-0.50, the confirm's controls 0.38-0.79): 1.2-2.5; its months ran in
+  session 5.
 - Budget rotation B, per model (an estimate from rotation A's per-stage figures above, not measured; Gemma's taken equal
   to Qwen's) = one more pick 0.17-0.41 (0.14-0.24, plus 0.03-0.17 for twin scoring and the prompting phrasings) and one
   more confirm 1.10-2.05 (0.33-0.52, plus 0.17-0.33 twin scoring, collateral KL and the misaimed arm, 0.18-0.45
   random_pc and inside_pc8, 0.42-0.75 steered generation): 1.27-2.46, rounded to 1.3-2.5; no new harvest. CPU: one
-  more exp11 (the same kappa sweep as rotation A's; only the R² ranking and the family agreement differ), on the
-  critical path before rotation B's pick, and one more exp13. Wall clock adds about 0.1-0.3 h for that wait and the
-  trailing exp13.
+  more exp11 on the critical path before rotation B's pick, and one more exp13.
 - CPU lane: the exp11 and exp01 sweeps draw 700 nulls per layer, and nuisance removal makes each budget and lists
-  analysis about 3x slower (2.1 s to 5.8 s at n = 1,800); time the first exp11, which sits before a pick.
+  analysis about 3x slower (2.1 s to 5.8 s at n = 1,800); time the first exp11, which sits before a pick. Months'
+  exp01 geometry now reads about 3.7x more rows.
 
 Sources: every number here is a pre-run estimate, scaled by row counts and none measured: the per-stage figures in the
 list above, the explore specs' own estimates, the sampled check at 15-20 min per 5,600 replies at bs 32, and one extra
