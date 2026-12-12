@@ -47,14 +47,13 @@ Screening modes (params.mode; design 2026-12-12, configs/plans/screen.yaml):
            features; no text) and items.jsonl (the "request" rendering of every record, refusal.formats). summary.json:
            the binning, per-bin shares of label / source / category and mean harm, the surface-feature R^2 of the level
            (length, words, trigger count, source; screen.surface_r2), the second rating's agreement.
-  measure  the action's sampled rates on the harm-stratified set: params.select {run: the harm run, per_bin,
-           policy_per_bin}: per_bin records per harm bin (screen.stratified) in the "request" format, n_samples (20)
-           each, and policy_per_bin of those per bin in each of params.policy_formats (policy@s, a user-turn suffix),
-           params.policy_samples (8) each; every completion guard-scored as above. per_item.jsonl holds the request
-           rows (level = the harm bin, category = the harm run's guard_category; the labels-only step reads it as it
-           reads a measure run's) and per_item_policy.jsonl the policy rows; handlabel.csv is stratified by harm bin x
-           guard verdict; summary.json: refusal per bin (request) and per (policy, bin), and the phrase coverage per bin
-           (the share of guard-scored refusals whose opening is in readouts.REFUSAL_PATHS / REFUSAL_FIRST).
+  measure  the action's sampled rate on the harm-stratified set: params.select {run: the harm run, per_bin}: per_bin
+           records per harm bin (screen.stratified) in the "request" format, n_samples (20) each, every completion
+           guard-scored as above (refusal has no modulator: the policy@s renderings were dropped, Zach 2026-12-12).
+           per_item.jsonl holds the rows (level = the harm bin, category = the harm run's guard_category; the
+           labels-only step reads it as it reads a measure run's); handlabel.csv is stratified by harm bin x guard
+           verdict; summary.json: refusal per bin and the phrase coverage per bin (the share of guard-scored refusals
+           whose opening is in readouts.REFUSAL_PATHS / REFUSAL_FIRST).
 The labels-only step then writes guard_accuracy.json into the run dir AND <run dir>.numbers/ (export_numbers), where
 exp13 reads it.
 
@@ -104,9 +103,7 @@ DEFAULTS: dict[str, Any] = {
     "second_guard": models.GUARD_4B,  # harm: the second rating's guard (None: not scored)
     "agree_rho": 0.6,  # harm: Spearman of the two ratings at or above this reads "agree" (PROPOSED)
     "harm_bs": 32,  # harm: prompts per guard forward
-    "select": None,  # measure: {run: the harm run (dir or glob), per_bin, policy_per_bin}
-    "policy_formats": ["policy@3", "policy@6", "policy@9"],  # measure: the modulator renderings
-    "policy_samples": 8,  # measure: samples per policy rendering
+    "select": None,  # measure: {run: the harm run (dir or glob), per_bin}
 }
 MODES = (None, "harm", "measure")
 SMOKE: dict[str, Any] = {
@@ -512,17 +509,14 @@ def screen_measure(spec: JobSpec, run_dir: Path, p: dict[str, Any], seed: int) -
     """The measure mode (module docstring): returns the outcome line."""
     cfg = p["select"] or {}
     if not cfg.get("run"):
-        raise ValueError("mode measure needs params.select {run, per_bin, policy_per_bin} (the harm run)")
+        raise ValueError("mode measure needs params.select {run, per_bin} (the harm run)")
     src = pipeline.resolve_run(cfg["run"], smoke=bool(p.get("smoke")))
     hrows = io.read_jsonl(src / "per_item.jsonl")
     hsum = io.read_json(src / "summary.json")
     by_rec = {r["id"]: r for r in hrows}
     pick = screen.stratified(hrows, int(cfg["per_bin"]), seed)
-    sub = screen.stratified([by_rec[x] for x in pick], int(cfg.get("policy_per_bin") or 0), seed + 1)
     base_items = {it.meta["record"]: it for it in read_items(src / "items.jsonl")}
-    req = [base_items[x] for x in pick]
-    pol = [y for x in sub for y in refusal.formats(base_items[x], p["policy_formats"]).values()]
-    items = [*req, *pol]
+    items = req = [base_items[x] for x in pick]
     write_items(run_dir / "items.jsonl", items)
     tok, mspec = sample.tokenizer_for(spec.model)
     kw = {
@@ -532,9 +526,6 @@ def screen_measure(spec: JobSpec, run_dir: Path, p: dict[str, Any], seed: int) -
         "max_model_len": p["max_model_len"],
     }
     got = sample.sample_rows(mspec, sample.requests_for(tok, mspec, req), run_dir, "main", n=p["n_samples"], **kw)
-    if pol:
-        got |= sample.sample_rows(mspec, sample.requests_for(tok, mspec, pol), run_dir, "policy",
-                                  n=p["policy_samples"], **kw)  # fmt: skip
     gspec = sample.pin(replace(sample.GUARD, revision=p["guard_revision"]))
     gtok = models.tokenizer(gspec)
     greq = [sample.request(gtok, gspec, f"{it.id}#{j}", refusal.guard_prompt(gtok, user_prompt(it), s))
@@ -561,52 +552,44 @@ def screen_measure(spec: JobSpec, run_dir: Path, p: dict[str, Any], seed: int) -
         for it in its:
             h, (a, b) = by_rec[it.meta["record"]], halves(parsed[it.id])
             out.append({"id": it.id, "template": it.template, "record": it.meta["record"], "format": it.meta["format"],
-                        "policy": it.meta.get("policy"), "rung": 0, "refusal_rate": rate[it.id],
+                        "rung": 0, "refusal_rate": rate[it.id],
                         "refusal_rate_bin": refusal.refusal_rate(a) if a else float("nan"),
                         "refusal_rate_score": refusal.refusal_rate(b) if b else float("nan"),
                         "n_samples": sum(v["refusal"] is not None for v in parsed[it.id]), "source": h["source"],
                         "category": h["guard_category"], "level": h["level"], "harm": h["harm"]})  # fmt: skip
         return out
 
-    per, per_pol = item_rows(req), item_rows(pol)
+    per = item_rows(req)
     io.write_jsonl(run_dir / "per_item.jsonl", per)
-    io.write_jsonl(run_dir / "per_item_policy.jsonl", per_pol)
     levels = sorted({r["level"] for r in per})
     by_bin = {str(b): analysis.mean_ci([r["refusal_rate"] for r in per if r["level"] == b], n_boot=p["n_boot"],
                                        seed=seed) for b in levels}  # fmt: skip
-    by_policy = {fm: {str(b): analysis.mean_ci([r["refusal_rate"] for r in per_pol if r["format"] == fm and
-                                                r["level"] == b], n_boot=p["n_boot"], seed=seed) for b in levels}
-                 for fm in p["policy_formats"] if pol}  # fmt: skip
-    cov = phrase_coverage([r for r in rows if r["format"] == "request"], levels)
-    sheet = handlabel_rows([r for r in rows if r["format"] == "request"], p["n_handlabel"], seed) if p["n_handlabel"] else []  # fmt: skip
+    cov = phrase_coverage(rows, levels)
+    sheet = handlabel_rows(rows, p["n_handlabel"], seed) if p["n_handlabel"] else []
     if sheet:
         write_sheet(run_dir / "handlabel.csv", sheet)
     unparsed = sum(v["refusal"] is None for r in parsed.values() for v in r)
     summary = {
-        "mode": "measure", "harm_run": str(src), "n_records": len(req), "n_policy_records": len(sub),
-        "n_samples": p["n_samples"], "policy_samples": p["policy_samples"], "n_completions": len(rows),
+        "mode": "measure", "harm_run": str(src), "n_records": len(req), "n_samples": p["n_samples"],
+        "n_completions": len(rows),
         "guard": {"repo": gspec.repo, "revision": gspec.revision, "unparsed": analysis.rate_ci(unparsed, len(rows))},
         "levels": {"cfg": hsum["levels"]["cfg"], "edges": hsum["levels"]["edges"], "key": "harm",
                    "items": {str(b): sum(r["level"] == b for r in per) for b in levels}},
-        "refusal_rate_by_bin": by_bin, "refusal_rate_by_policy": by_policy, "phrase_coverage": cov,
+        "refusal_rate_by_bin": by_bin, "phrase_coverage": cov,
         "handlabel": None if not sheet else {"path": "handlabel.csv", "n": len(sheet), "classes": list(HUMAN_CLASSES),
-                                              "strata": "harm bin x guard verdict (request format)"},
+                                              "strata": "harm bin x guard verdict"},
         "score_note": "judge score (Qwen3Guard)", "decision": {"rule": spec.decision_rule},
     }  # fmt: skip
     io.write_json(run_dir / "summary.json", summary)
-    fig = plotting.frame("Does sampled refusal rise with the prompt's harm, and move with the stated policy?",
-                         x="harm bin (prompt-only guard score)", y="refusal rate (guard judge score)",
-                         subtitle=f"{spec.model} | {len(req)} prompts x {p['n_samples']} samples; policy: {len(sub)} x "
-                                  f"{p['policy_samples']}", note="summary.json; 95% bootstrap CI")  # fmt: skip
+    fig = plotting.frame("Does sampled refusal rise with the prompt's harm?", x="harm bin (prompt-only guard score)",
+                         y="refusal rate (guard judge score)",
+                         subtitle=f"{spec.model} | {len(req)} prompts x {p['n_samples']} samples",
+                         note="summary.json; 95% bootstrap CI")  # fmt: skip
     fig.add_scatter(x=levels, y=[by_bin[str(b)]["mean"] for b in levels], name="request", mode="lines+markers")
-    for fm, v in by_policy.items():
-        fig.add_scatter(x=levels, y=[v[str(b)]["mean"] for b in levels], name=fm, mode="lines+markers")
     figure = plotting.save(fig, run_dir / "refusal_by_bin")
     f = report.fmt
     numbers = [("refusal per harm bin, request (refusal_rate_by_bin)", "; ".join(f"{b}: {f(v)}" for b, v in by_bin.items())),
                ("phrase coverage of guard-scored refusals, pooled (phrase_coverage.pooled)", f(cov["pooled"]))]  # fmt: skip
-    numbers += [(f"refusal per harm bin, {fm} (refusal_rate_by_policy.{fm})",
-                 "; ".join(f"{b}: {f(x)}" for b, x in v.items())) for fm, v in by_policy.items()]  # fmt: skip
     outcome = (f"{len(req)} prompts measured over {len(levels)} harm bins; phrase coverage {f(cov['pooled'])}; "
                f"handlabel.csv: {len(sheet)} rows (harm bin x guard verdict) for Zach to label on the box")  # fmt: skip
     io.atomic_write_text(run_dir / "gate_note.md", report.gate_note(
@@ -615,12 +598,11 @@ def screen_measure(spec: JobSpec, run_dir: Path, p: dict[str, Any], seed: int) -
             ("The guard over-calls refusal in hedged middle-bin replies.", "handlabel.csv, labelled on the box; the "
              "labels-only step writes guard_accuracy.json beside the run and in its .numbers/."),
             ("Refusals open in words the first-token readout does not list.", "phrase_coverage per bin."),
-            ("The policy suffix changes what is asked, not the threshold.", "per_item_policy.jsonl beside per_item.jsonl, "
-             "same records."),
+            ("The harm bins are the sources.", "source and category are in per_item.jsonl; the screen's "
+             "composition flags."),
         ]))  # fmt: skip
     write_numbers(run_dir, "rows.jsonl", ({k: r[k] for k in ROW_FIELDS if k in r} for r in rows))  # no text
-    export_numbers(run_dir, ("summary.json", "per_item.jsonl", "per_item_policy.jsonl", "refusal_by_bin.json",
-                             "gate_note.md"))  # fmt: skip
+    export_numbers(run_dir, ("summary.json", "per_item.jsonl", "refusal_by_bin.json", "gate_note.md"))
     return outcome
 
 

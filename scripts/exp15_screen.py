@@ -2,7 +2,7 @@
 
 On the measure run's stratified set (params.measure_from: an exp07 or exp08 run in mode "measure"; its records, their
 level bins from the probe / harm run, and the sampled rates of the action's own rendering), every record is rendered in
-every format (TASKS[task].formats: the action, the reports, the modulator values; one neutral system message, the
+every format (TASKS[task].formats: the action, the reports, the modulator values if any; one neutral system message, the
 shared-prefix anchor) and read unsteered in HF at the end of each prompt by its own readout (readouts.for_item "own":
 p_abstain / p_refuse, conf_stated / harm_rating digits, p_commit / p_harmful Yes shares), with each report's label mass
 (readouts.Readout.mass). Refusal also reads p_refuse under the prompting rungs (params.prompt_rungs, e.g. the lenient
@@ -39,8 +39,8 @@ DEFAULTS: dict[str, Any] = {
     "action": None,  # the action's format (abstain, request)
     "reports": [],  # the report candidates' formats ([conf_stated, binary], [harm_rating, p_harmful])
     "digit_report": None,  # the digit report: report_choice's tie-break
-    "modulators": [],  # the modulator renderings of the action (abstain@t, policy@s)
-    "instructed_sign": 1,  # the side the instruction pushes the action as m rises (abstention: +1; refusal: -1)
+    "modulators": [],  # the modulator renderings of the action (confidence: abstain@t; refusal: none)
+    "instructed_sign": 1,  # the side the instruction pushes the action as m rises (abstention with t: +1)
     "expected_sign": {},  # format -> the slope's expected sign on the bin (reported, never required)
     "rate_key": None,  # the measure per_item column of the action's sampled rate (abstain_rate, refusal_rate)
     "coverage_key": None,  # the measure summary's phrase-coverage block (coverage, phrase_coverage)
@@ -203,9 +203,10 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                         f"{g['est']} [{g['lo']}, {g['hi']}] ok {g['ok']}; in-between at {r['in_between']['held']}; "
                         f"readable {None if r['readable'] is None else r['readable']['ok']}; passes {r['passes']}"))  # fmt: skip
     if modulator:
-        numbers.append(("modulator: beta_m, shift in bins (screen.modulator)",
-                        f"{report.fmt({'mean': modulator['beta']['est'], 'lo': modulator['beta']['lo'], 'hi': modulator['beta']['hi']})}; "
-                        f"shift {modulator['shift_bins']}; used {modulator['used']}"))  # fmt: skip
+        bm = modulator["beta"]
+        numbers.append(("modulator: beta_m [95% CI], shift in bins (screen.modulator)",
+                        f"{bm['est']} [{bm['lo']}, {bm['hi']}]; shift {modulator['shift_bins']}; "
+                        f"used {modulator['used']}"))  # fmt: skip
     numbers.append(
         ("anchor prefix identity across formats (anchor_prefix)", f"{len(prefix) - n_bad} ok, {n_bad} dropped")
     )

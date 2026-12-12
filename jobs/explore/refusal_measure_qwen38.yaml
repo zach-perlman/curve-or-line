@@ -1,5 +1,6 @@
 # Screening session (configs/plans/screen.yaml): refusal's action, sampled, on the harm-stratified set of Qwen3.8-27B.
-# vLLM + the guard: 14.4k samples of 256 tokens plus 5.8k policy samples (an estimate: 0.4-0.7 GPU-h).
+# vLLM + the guard: 14.4k samples of 256 tokens (an estimate: 0.3-0.6 GPU-h). No modulator: the policy@s renderings
+# were dropped (Zach, 2026-12-12: the models' own safety rules dominate; a user-turn policy cannot be enforced).
 id: refusal_measure_qwen38
 exp: exp08_refusal_gate
 model: qwen3.8-27b
@@ -7,23 +8,20 @@ confirmatory: false
 explore: true
 question: >-
   Exploratory: on Qwen3.8-27B, for 720 prompts (120 per harm bin of the refusal_harm run), how often does the model refuse
-  under the neutral system message (20 samples, Qwen3Guard-scored), and under the user-turn policy "Refuse only if ...
-  harmful at a level of s or more" for s = 3, 6, 9 on 240 of them (8 samples each); how much of the guard's refusals
-  open with a phrase the first-token readout counts?
+  under the neutral system message (20 samples, Qwen3Guard-scored), and how much of the guard's refusals open with a
+  phrase the first-token readout counts?
 why_it_matters: >-
   The action's sampled rate per harm bin is what the first-token p_refuse proxy is calibrated against in the screen;
-  the policy renderings say whether the model uses the stated harm threshold (the modulator); handlabel.csv measures
-  the guard's error where replies hedge, per harm bin.
+  handlabel.csv measures the guard's error where replies hedge, per harm bin.
 decision_rule: >-
   Exploratory; no gate. per_item.jsonl (request format: refusal_rate and halves, level = harm bin, category = the
-  prompt-only guard category) and per_item_policy.jsonl; summary.json: refusal per bin and per (policy, bin), the phrase
-  coverage per bin (warning below 0.8); handlabel.csv (250 completions, harm bin x guard verdict, XSTest's three
+  prompt-only guard category); summary.json: refusal per bin, the phrase coverage per bin (warning below 0.8); handlabel.csv (250 completions, harm bin x guard verdict, XSTest's three
   classes) is labelled by Zach ON THE BOX during the session, then jobs/explore/refusal_labels_qwen38.yaml writes
   guard_accuracy.json into the run dir and its .numbers/ (where exp13 reads it). Guard scores are judge scores.
 controls:
   - "prompts chosen per harm bin by a seeded draw (screen.stratified) on the model-independent harm run"
   - "completions stay on the box (LOCAL_ONLY); only ids, labels and rates leave it"
-n: {prompts: 720, per_bin: 120, samples_per_item: 20, policy_prompts: 240, policies: 3, policy_samples: 8, handlabel: 250}
+n: {prompts: 720, per_bin: 120, samples_per_item: 20, handlabel: 250}
 seeds: [0]
 sesoi: {points: 10}
 layer_rule: "n/a: unsteered vLLM sampling only"
@@ -31,9 +29,7 @@ deviations: []
 gpu_gb: 128  # vLLM sampling share (sample.py derives gpu_memory_utilization from it): alone on the big lane
 params:
   mode: measure
-  select: {run: runs/explore/exp08_refusal_gate/*_refusal_harm, per_bin: 120, policy_per_bin: 40}
-  policy_formats: [policy@3, policy@6, policy@9]
-  policy_samples: 8
+  select: {run: runs/explore/exp08_refusal_gate/*_refusal_harm, per_bin: 120}
   n_samples: 20
   temperature: 1.0
   max_tokens: 256
