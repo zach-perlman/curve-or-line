@@ -2,7 +2,8 @@
 
 Reads an exp10 harvest (params.harvest: a run dir or a glob; the newest finished match is used and recorded), without
 its descriptive-level rows (split.descriptive: budget r = 0, a stop switch rather than a dial point), under the held-out
-rotation params.split.heldout (pipeline.rotate; null: the harvest's own split). The rotation changes only what reads
+rotation params.split.heldout (pipeline.rotate; null: the harvest's own split), and without the rows exp12 sets aside
+(pipeline.set_aside: params.patch donor-only rows, params.foreign control rows). The rotation changes only what reads
 the training levels: the dev CV R^2 (so the candidate layers) and the family agreement; kappa reads every dial level.
 candidates.json and summary.json record the levels used (split), which the pick checks against its own.
 geometry.analyse at every harvested layer with reduced nulls (params n_null_sweep / n_boot_sweep), whitened with the
@@ -200,11 +201,12 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     p = pipeline.gate_b_params(p, steering=False)  # budget: the harvest must follow the same Gate B choice
     pipeline.check_gate_b(p, hdir, "harvest")
     full_h = pipeline.load_harvest(hdir, heldout=p["split"]["heldout"])  # a rotation's levels, else the harvest's
+    items = {it.id: it for it in read_items(hdir / "items.jsonl")}
+    full_h, _ = pipeline.set_aside(full_h, items, p)  # donor-only and control rows (patch, foreign): never here
     h = full_h.dial()  # descriptive levels (budget r = 0) stay out of every geometry analysis
     split = pipeline.split_record(full_h.split)
     log.info(f"harvest {hdir}: {len(h.rows)} rows ({len(full_h.rows) - len(h.rows)} descriptive-level rows left out), "
              f"layers {h.layers}")  # fmt: skip
-    items = {it.id: it for it in read_items(hdir / "items.jsonl")}
     cl = prompts.cluster_ids(items, h.rows, p["cluster_by"])  # params.cluster_by: "item", "row" or an Item field
     pool = pipeline.Pool(int(p["workers"]))
     geo, r2 = pipeline.sweep(

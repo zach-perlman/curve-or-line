@@ -22,7 +22,7 @@ Conventions
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import torch
@@ -38,6 +38,7 @@ __all__ = [
     "forward_row_bytes",
     "generate_row_bytes",
     "kv_bytes",
+    "patch_bytes",
     "suffix_member_bytes",
     "text_config",
 ]
@@ -199,3 +200,22 @@ def chunks(n: int, size: Callable[[int], int], run: Callable[[int, int], None]) 
             torch.cuda.empty_cache()
             continue
         start += m
+
+
+def patch_bytes(cfg: Any, tokens: Sequence[int], dtype_bytes: int = 2) -> dict[str, Any]:
+    """Host memory of a patch arm's donor reads (pipeline.patch_arm, passes.suffix_reads), from the config alone:
+    `tokens` = per view, the donors' positions from the anchor to the end summed over donors. Every view's donors stay
+    in host memory in the model dtype while the confirm's steer_eval runs ("stored"); each view is read through an fp32
+    copy alive until it is split per donor ("peak": stored + the largest view's fp32 copy). On the GPU a patch adds only
+    one donor's fp32 copy per edited member at a time (m x hidden x 4 bytes, far below the suffix's own activations,
+    ACT_PER_HIDDEN per token and hidden unit, which cache.member_bytes already counts). The pick's locality gate holds
+    one view at a time."""
+    hidden = int(text_config(cfg).hidden_size)
+    stored = float(sum(tokens)) * hidden * dtype_bytes
+    return {
+        "stored": stored,
+        "peak": stored + float(max(tokens, default=0)) * hidden * 4,
+        "tokens_per_view": [int(t) for t in tokens],
+        "hidden": hidden,
+        "dtype_bytes": int(dtype_bytes),
+    }
