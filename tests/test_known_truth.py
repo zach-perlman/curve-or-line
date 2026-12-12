@@ -5,8 +5,9 @@ scale_to_snr, shape_centroids), twinned bases at levels 1..8, and a readout that
 the KL of an edit is a proxy, KL_SCALE * ||h' - h||^2. Everything downstream is the repo's code: analysis.fit_arms
 (slope direction, cross-fitted knots, base fixed effects), steer.arm_fn / span_fn, pipeline.misaimed_level,
 analysis.margin / in_between / headline / analyse_arms (strict, checks) / dial / patch_sufficiency, and
-passes.patching with its model passes replaced by the readout function. Train 1, 3, 4, 6, 7; held out 2, 5; the
-fit leaves the evaluated bases out. Worlds: "line" (the code is a line), "arc270" (a 270-degree arc: near its ends
+passes.patching with its model passes replaced by the readout function. Train 1, 3, 4, 6, 7; held out 2, 5 (rotation
+A); the line and arc worlds also run through budgets' rotation B (train 1, 2, 4, 5, 7; held out 3, 6:
+check_rotation_b); the fit leaves the evaluated bases out. Worlds: "line" (the code is a line), "arc270" (a 270-degree arc: near its ends
 the code runs across u), "indep" (behaviour reads a direction off the level code, so it does not follow the level),
 "nocode" (no level code in the activations; behaviour follows the label by another route).
 
@@ -38,6 +39,7 @@ import numpy as np
 import pytest
 
 from curveline import analysis, geometry, passes, pipeline, readouts, steer
+from curveline.tasks.base import rotate_levels
 
 
 def _validation() -> ModuleType:
@@ -52,7 +54,8 @@ def _validation() -> ModuleType:
 
 VG = _validation()
 LEVELS = np.arange(1.0, 9.0)
-TRAIN, HELD = [1.0, 3.0, 4.0, 6.0, 7.0], [2.0, 5.0]
+TRAIN_A, HELD_A = [1.0, 3.0, 4.0, 6.0, 7.0], [2.0, 5.0]  # rotation A; rotation B (held out 3, 6): ROTATION_B
+ROTATION_B = [3.0, 6.0]
 LAMS = [0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
 KL_SCALE, SIG_R, JITTER, SNR = 0.01, 0.05, 0.05, 16.0  # KL proxy; readout noise; per-row jitter off the twin
 SMALL: dict[str, Any] = {"d": 128, "bases": 100, "eval_bases": 30, "n_boot": 400}
@@ -109,11 +112,13 @@ def world(kind: str, seed: int, d: int, bases: int) -> dict[str, Any]:
 
 
 def run(kind: str, seed: int, monkeypatch: pytest.MonkeyPatch, *, d: int, bases: int, eval_bases: int,
-        n_boot: int, metric: str = "twin") -> dict[str, Any]:  # fmt: skip
+        n_boot: int, metric: str = "twin", rotation: list[float] | None = None) -> dict[str, Any]:  # fmt: skip
     """One world through the pick's freezes (dev rows), a confirm-like steer (fit without the evaluated bases) and
     exp13's analysis at the anchor budget (the prompting arm's KL) under the headline `metric` ("twin": budgets and
-    lists; "bias": confidence and refusal, the patch test scored alike); returns the primary pair, the dial, the patch
+    lists; "bias": confidence and refusal, the patch test scored alike), with the levels of the held-out `rotation`
+    (tasks.base.rotate_levels, as params.split.heldout; None: rotation A); returns the primary pair, the dial, the patch
     test and the checks."""
+    TRAIN, HELD = rotate_levels(TRAIN_A, HELD_A, rotation)
     W = world(kind, seed, d, bases)
     X, beh, rng = W["X"], W["beh"], W["rng"]
     L = len(LEVELS)
@@ -207,7 +212,7 @@ def run(kind: str, seed: int, monkeypatch: pytest.MonkeyPatch, *, d: int, bases:
     return {"pooled": entry["comparisons"]["affine_vs_curve"], "per_level": entry["per_level"],
             "sensitivity": entry["sensitivity"], "dial": dial, "explanation": expl["reading"],
             "matched_reading": expl["matched_reading"], "patch": patch, "in_between": ib, "held": held,
-            "dial_kw": dkw}  # fmt: skip
+            "dial_kw": dkw, "held_levels": HELD}  # fmt: skip
 
 
 def check(kind: str, out: dict[str, Any]) -> None:
@@ -250,7 +255,7 @@ def check_dial(out: dict[str, Any]) -> None:
     held, kw = out["held"], out["dial_kw"]
     full = out["dial"]["hits_target"]  # dial_split's (a): lambda 1
     assert full["answer"] == analysis.HITS and full["strength"].startswith("lambda 1")
-    for h in HELD:
+    for h in out["held_levels"]:
         sub = analysis.subset(held, [h])
         c = int(np.flatnonzero((sub["arm"] == "affine") & (sub["lam"] == 1.0))[0])
         m = analysis.arms_at(sub, 0.16 * analysis._kl_axis(sub, c, "task"), "task")
@@ -276,6 +281,49 @@ def test_known_truth_worlds_read_what_they_are(kind, monkeypatch):
 def test_known_truth_worlds_over_20_seeds(kind, monkeypatch):
     for seed in range(20):
         check(kind, run(kind, seed, monkeypatch, **FULL))
+
+
+def check_rotation_b(kind: str, out: dict[str, Any], *, strict6: bool = True) -> None:
+    """The line and arc worlds through rotation B's split (held out 3, 6; train 1, 2, 4, 5, 7), the levels budgets'
+    second rotation tests. Rotation B is rotation A mirrored on 1..7 (x -> 8 - x), so 6 plays the part of A's 2 and 3
+    of A's 5. line: "line enough" pooled and at 3, the dial's (a) hitting both 3 and 6 (check, check_dial); at 6 "line
+    enough" or "metric blind". arc270: the dial's (a) misses at both 3 and 6, "curve better" pooled and at 3 with the
+    patch test passing, explained by curvature; at 6 (like A's 2) the per-level line-vs-curve verdict is mostly
+    "undetermined". Measured over 20 seeds at FULL size (CPU, 12 Dec 2026): line, level 6 "metric blind" on 2 of 20
+    (A's level 2: 1 of 20); arc270, level 6 "undetermined" 17, "both miss the target" 2 and "line enough" 1 of 20 (A's
+    level 2: 17, 2 and "curve better" 1). The dial (a) and the pooled verdict were right on all 20 seeds in both
+    rotations. `strict6` (one seed) also asks that 6 holds no line verdict in the arc world."""
+    assert out["held_levels"] == ROTATION_B
+    per = {h: v["affine_vs_curve"]["verdict"] for h, v in out["per_level"].items()}
+    hit = out["dial"]["hits_target"]
+    assert set(per) == set(hit["per_level"]) == {"3", "6"}
+    if kind == "line":
+        check(kind, out)
+        check_dial(out)
+        assert per["3"] == "line enough" and per["6"] in ("line enough", analysis.BLIND)
+        assert {r["answer"] for r in hit["per_level"].values()} == {analysis.HITS}
+    else:
+        assert out["pooled"]["verdict"] == "curve better" and out["patch"]["beyond_random"]
+        assert {r["answer"] for r in hit["per_level"].values()} == {analysis.MISSES}
+        assert per["3"] == "curve better" and out["explanation"].startswith("curvature")
+        assert per["6"] != analysis.BLIND and (not strict6 or per["6"] not in analysis.LINE)
+
+
+@pytest.mark.parametrize("kind", ["line", "arc270"])
+def test_known_truth_worlds_read_what_they_are_under_rotation_b(kind, monkeypatch):
+    check_rotation_b(kind, run(kind, 0, monkeypatch, rotation=ROTATION_B, **SMALL))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("kind", ["line", "arc270"])
+def test_known_truth_worlds_under_rotation_b_over_20_seeds(kind, monkeypatch):
+    """check_rotation_b on 20 seeds; in the arc world a line verdict at 6 may occur, at most once in 20 (measured)."""
+    line_at_6 = 0
+    for seed in range(20):
+        out = run(kind, seed, monkeypatch, rotation=ROTATION_B, **FULL)
+        check_rotation_b(kind, out, strict6=False)
+        line_at_6 += kind == "arc270" and out["per_level"]["6"]["affine_vs_curve"]["verdict"] in analysis.LINE
+    assert line_at_6 <= 1
 
 
 BIAS_WORLDS = ("line", "arc270", "nocode")  # indep reads "no in-between target" before any metric
