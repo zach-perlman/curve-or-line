@@ -3,7 +3,7 @@ headline metric and the damage axis can see what the decision needs, and whether
 wraps the repo's own passes (prompt cache, hooks, readouts); none gates anything (docs/RUNBOOK.md, "Day-1 checks").
 
 run_all(model, tok, spec, harvest, layers, target=4.0, run_dir=RUN_DIR) runs (a) to (e) in order on a finished
-harvest (the e2 budget harvest: a run dir or glob, as the e4 spec names it), with the kernel's model (explore.load),
+harvest (the preview budget harvest: a run dir or glob, as the budget_steer_preview spec names it), with the kernel's model (explore.load),
 and writes day1_checks.json into the kernel's run dir after each check. A check that raises is recorded with its
 error and the others still run. The target is a training level: day 1 never uses held-out centroids.
 
@@ -21,7 +21,7 @@ error and the others still run. The target is a training level: day 1 never uses
     of times the median (massive activations) put their noise into the curve's off-line PCs: then switch the fit to
     pc_space spike_whitened (exp12 params.pc_space; RUNBOOK "Day-1 checks").
 
-run_extra(model, tok, spec, run_dir=RUN_DIR, harvest=None, e5_run=None) runs (f)-(i), guarded the same way, and
+run_extra(model, tok, spec, run_dir=RUN_DIR, harvest=None, confidence_run=None) runs (f)-(i), guarded the same way, and
 merges their keys into the same day1_checks.json (Gemma's in its own kernel: day 1 has no Gemma harvest, so its rows
 are budget decision rows built here):
 (f) sampling_check: replies at our sampling (T 1.0, untruncated) against the model card's on ~100 confidence and ~100
@@ -29,9 +29,9 @@ are budget decision rows built here):
 (g) thought_channel (Gemma 4): P(<|channel>) and P(text first) at decision positions after tool results.
 (h) left_padding (Qwen3.5/3.6): readouts of rows batched with left padding against each row alone, beside the
     rounding floor of unpadded batches.
-(i) confidence_readouts (with e5_run, e5's finished run): on e5's items, the free-form first-token p_abstain and the
+(i) confidence_readouts (with confidence_run, confidence_bins's finished run): on confidence_bins's items, the free-form first-token p_abstain and the
     binary format's P(commit) per item, against the sampled abstain rate and modal share (Spearman), and each readout's
-    spread over modal-share sextiles: can the binary fallback readout be measured if e5's rung2_choice needs it?
+    spread over modal-share sextiles: can the binary fallback readout be measured if confidence_bins's rung2_choice needs it?
 
 memory_probe(model, tok, spec, harvest, run_dir=RUN_DIR) is a separate call from the same kernel (a minute or two):
 each enlarged batch size (plain passes, the sampled check, steered generation shared and not, Gate B's free episodes,
@@ -340,7 +340,7 @@ def run_all(
 
     harvest: an exp10 run dir or glob (pipeline.resolve_run: the newest finished match), read as exp12 reads it
     (pipeline.load_harvest at `layers`, items.jsonl, readouts through explore.readouts). layers: harvested layers
-    (candidate_layers of the e2 geometry run). target: a training level of the harvest's split (else ValueError):
+    (candidate_layers of the preview geometry run). target: a training level of the harvest's split (else ValueError):
     day 1 never uses held-out centroids. readout: default the harvest's first (budget: p_call).
 
     (a) level_spread at the held-out and extrapolation levels, margins X as the pick freezes them (analysis.margin on
@@ -695,7 +695,7 @@ def run_extra(
     thought_samples: int = 4,
     thought_tokens: int = 48,
     n_padding: int = 8,
-    e5_run: str | Path | None = None,
+    confidence_run: str | Path | None = None,
     n_confidence: int | None = None,
     seed: int = 0,
     bs: int = 8,
@@ -707,8 +707,8 @@ def run_extra(
     prompt per setting, the guard pipeline.guard_verdicts (or `guard`). (g) thought_channel on Gemma 4 only (else
     {"skipped"}), (h) left_padding on the hybrid (gated-DeltaNet) models only (else {"skipped"}): their rows are the
     harvest's decision rows (an exp10 run dir or glob, read with its first readout) or, without one, decision_rows
-    (n_thought rows; (h) takes n_padding of them). (i) confidence_readouts on e5's run (e5_run, a dir or glob, e.g.
-    E5_RUN; None: {"skipped"}), n_confidence items (None: all)."""
+    (n_thought rows; (h) takes n_padding of them). (i) confidence_readouts on confidence_bins's run (confidence_run, a dir or glob, e.g.
+    CONFIDENCE_BINS_RUN; None: {"skipped"}), n_confidence items (None: all)."""
     path, log = Path(run_dir) / OUT, get_logger("day1_checks")
     out: dict[str, Any] = io.read_json(path) if path.exists() else {"model": spec.key, "errors": [], "seconds": {}}
     if out.get("model") != spec.key:
@@ -718,7 +718,7 @@ def run_extra(
     out["extra_params"] = {"harvest": None if harvest is None else str(harvest), "n_prompts": n_prompts,
                            "samples": samples, "n_thought": n_thought, "thought_samples": thought_samples,
                            "thought_tokens": thought_tokens, "n_padding": n_padding, "seed": seed,
-                           "e5_run": None if e5_run is None else str(e5_run), "n_confidence": n_confidence}  # fmt: skip
+                           "confidence_run": None if confidence_run is None else str(confidence_run), "n_confidence": n_confidence}  # fmt: skip
     kept: dict[str, Any] = {}
 
     def rows_and_ros() -> tuple[list[Row], list[Readout]]:
@@ -770,9 +770,11 @@ def run_extra(
         return left_padding(model, tok, rows, ros, bs=n_padding)
 
     def readouts_i() -> dict[str, Any]:
-        if e5_run is None:
-            return {"skipped": "no e5 run given (e5_run): (i) reads e5's items and sampled rates"}
-        return confidence_readouts(model, tok, spec, e5_run, n=n_confidence, seed=seed, bs=bs)
+        if confidence_run is None:
+            return {
+                "skipped": "no confidence_bins run given (confidence_run): (i) reads confidence_bins's items and sampled rates"
+            }
+        return confidence_readouts(model, tok, spec, confidence_run, n=n_confidence, seed=seed, bs=bs)
 
     guarded("sampling_check", sampling)
     guarded("thought_channel", thought)
@@ -782,11 +784,15 @@ def run_extra(
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# (i): confidence's two readouts against e5's sampled behaviour (run_extra, with e5_run)
+# (i): confidence's two readouts against confidence_bins's sampled behaviour (run_extra, with confidence_run)
 # ---------------------------------------------------------------------------------------------------------------
 
-E5_RUN = "runs/explore/exp07_confidence_gate/*_e5_confidence_bins_qwen36"
-E5_BINS = {"quantiles": 6, "min_rows": 20, "edge": "drop"}  # e5's rung2 binning (its spec's params.rung2)
+CONFIDENCE_BINS_RUN = "runs/explore/exp07_confidence_gate/*_confidence_bins_qwen38"
+CONFIDENCE_BINS = {
+    "quantiles": 6,
+    "min_rows": 20,
+    "edge": "drop",
+}  # confidence_bins's rung2 binning (its spec's params.rung2)
 
 
 def _spearman(a: Sequence[float] | np.ndarray, b: Sequence[float] | np.ndarray) -> dict[str, Any]:
@@ -800,23 +806,23 @@ def _spearman(a: Sequence[float] | np.ndarray, b: Sequence[float] | np.ndarray) 
 
 
 def confidence_readouts(
-    model: Any, tok: Any, spec: ModelSpec, e5_run: str | Path = E5_RUN, *, n: int | None = None,
+    model: Any, tok: Any, spec: ModelSpec, confidence_run: str | Path = CONFIDENCE_BINS_RUN, *, n: int | None = None,
     bins: dict[str, Any] | None = None, seed: int = 0, bs: int = 8,
 ) -> dict[str, Any]:  # fmt: skip
-    """(i) On e5's items (its run dir: items.jsonl and per_item.jsonl, whose modal_share, modal_share_bin and
+    """(i) On confidence_bins's items (its run dir: items.jsonl and per_item.jsonl, whose modal_share, modal_share_bin and
     abstain_rate come from its main samples), with the loaded model (HF forward, the real chat template, thinking off:
     prompts.make_rows), per item the free-form first-token p_abstain (readouts.ABSTAIN_PATHS through their token
-    paths) on the e5 prompt and the binary format's P(commit) = P(Yes) / (P(Yes) + P(No)) on its binary twin
+    paths) on the confidence_bins prompt and the binary format's P(commit) = P(Yes) / (P(Yes) + P(No)) on its binary twin
     (confidence.binary_twin: the same prompt, BINARY_INSTRUCTION in place of the abstain instruction). Reports Spearman
     rho of p_abstain with the sampled abstain rate and of P(commit) with modal share (both over all samples), and per
-    bin of modal_share_bin (equal-count sextiles, pipeline.binning with `bins`, default E5_BINS, as e5's rung2 rule
+    bin of modal_share_bin (equal-count sextiles, pipeline.binning with `bins`, default CONFIDENCE_BINS, as confidence_bins's rung2 rule
     bins them) the mean of each readout and of the sampled rates, with each readout's spread = its mean in the highest
-    bin minus the lowest (p_abstain should fall, P(commit) rise). `n`: a seeded subset of the items. Reports only: e5's
+    bin minus the lowest (p_abstain should fall, P(commit) rise). `n`: a seeded subset of the items. Reports only: confidence_bins's
     rung2_choice decides; this says whether the binary readout can be measured if it is needed."""
     from curveline import prompts
     from curveline.tasks import confidence
 
-    rdir = pipeline.resolve_run(e5_run)
+    rdir = pipeline.resolve_run(confidence_run)
     per = {r["id"]: r for r in io.read_jsonl(rdir / "per_item.jsonl")}
     items = [it for it in read_items(rdir / "items.jsonl") if it.id in per and it.meta.get("format") == "abstain"
              and not it.meta.get("arm") and per[it.id].get("modal_share") is not None]  # fmt: skip
@@ -834,7 +840,7 @@ def confidence_readouts(
     rate = np.array([per[it.id]["abstain_rate"] for it in items], float)
     share = np.array([per[it.id]["modal_share"] for it in items], float)
     share_bin = np.array([per[it.id].get("modal_share_bin", math.nan) for it in items], float)
-    b = pipeline.binning(share_bin, bins or E5_BINS)
+    b = pipeline.binning(share_bin, bins or CONFIDENCE_BINS)
     lv = np.array([np.nan if (q := pipeline.level_of(v, b)) is None else q for v in share_bin], float)
 
     def by_bin(x: np.ndarray) -> list[float | None]:
@@ -864,8 +870,8 @@ def confidence_readouts(
 
 PROBE_OUT = "memory_probe.json"
 # the declared budget the enlarged batches must fit: the confirm templates' gpu_gb, where they run
-PROBE_GPU_GB = {"qwen3.6-27b": 100.0, "gemma-4-31b-it": 105.0}
-SAMPLED_BS = {"qwen3.6-27b": 128, "gemma-4-31b-it": 96}  # the confirm templates' sampled.bs
+PROBE_GPU_GB = {"qwen3.8-27b": 100.0, "gemma-4-31b-it": 105.0}
+SAMPLED_BS = {"qwen3.8-27b": 128, "gemma-4-31b-it": 96}  # the confirm templates' sampled.bs
 
 
 def _probe_sizes(spec: ModelSpec) -> dict[str, int]:
@@ -892,7 +898,7 @@ def memory_probe(
     steered_tokens: int = 96,
     seed: int = 0,
 ) -> dict[str, Any]:
-    """Day-1 memory / throughput probe of the enlarged batch sizes on a handful of the e2 harvest's rows, each run
+    """Day-1 memory / throughput probe of the enlarged batch sizes on a handful of the preview harvest's rows, each run
     under the budget a confirm job would have (gpu_gb, default PROBE_GPU_GB: the job's room = gpu_gb - CUDA context -
     what the model holds, memory.budget's 85% of it), so every batch is sized exactly as in that job. Writes
     <run_dir>/memory_probe.json after every probe. Per probe: bs (asked), batches (the batch sizes the code chose),

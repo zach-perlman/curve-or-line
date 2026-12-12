@@ -276,7 +276,7 @@ def test_kcut_bases_render_the_digit_free_forms_at_every_cut_and_the_set_form_on
     assert any(it.meta["cue_form"] == "set" and not it.meta.get("twinned") for it in plain)
 
 
-@pytest.mark.parametrize("model", ["qwen36", "gemma4_31b_it"])
+@pytest.mark.parametrize("model", ["qwen38", "gemma4_31b_it"])
 @pytest.mark.parametrize("gate", ["p_call", "p_forced"])
 def test_budget_guards_are_twinned_on_the_main_harvests_transcripts(model, gate, tmp_path):
     """The digit-free and no-budget guards are the main harvest's own build (task_params, seed; their cue and the

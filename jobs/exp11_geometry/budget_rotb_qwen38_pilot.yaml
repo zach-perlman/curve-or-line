@@ -1,0 +1,79 @@
+id: geometry_budget_rotb_qwen38_pilot
+exp: exp11_geometry
+model: qwen3.8-27b
+confirmatory: false
+gpu_gb: 0
+question: >-
+  At which layers of Qwen3.8-27B is calls left r = N - k (1..8, under the cue and readout Gate B recommends; r = 0 is descriptive only and left out of the geometry) readable when its candidate layers are ranked on rotation B's training levels (1, 2, 4, 5, 7; held out 3 and 6), and is its level code a line or curved there, against the line-null, the linear-score null?
+why_it_matters: >-
+  Rotation B's pick chooses its layer among these candidates, ranked without its own held-out levels 3 and 6 (rotation A's exp11 ranks on 1, 3, 4, 6, 7, which include them). The candidate layers feed the pick's layer rule (exp12), and a curved code is the precondition for the curve arm to beat the one-direction arm at held-out levels; a decodable but straight code predicts "line enough".
+hypotheses:
+  readable:
+    prediction: the level is linearly decodable at some layer (dev CV R^2 of the level value).
+    numbers: {max_dev_cv_r2: ">= 0.5"}
+    prior: 0.6
+  mostly_line:
+    prediction: at the candidate layers the verdict is "line" or "unresolved" rather than "curved".
+    numbers: {candidate_layers_curved: "<= 2 of 6"}
+    prior: 0.5
+decision_rule: >-
+  Rotation B (a second pre-registered held-out rotation of the same harvest, approved by Zach on 2026-12-11): held out 3 and 6, training 1, 2, 4, 5, 7, extrapolation 8 and r = 0 descriptive as in rotation A; the masks are re-derived from the main harvest run (params.split.heldout, pipeline.rotate), its dev / test bases unchanged. Only the dev CV R^2 (so the candidate layers) and the family agreement read the training levels; kappa reads every dial level 1..8, as in rotation A's run. Candidate layers = the 6 layers with the highest dev-split CV R^2 (dev items, rotation B's training levels 1, 2, 4, 5, 7). At each candidate,
+  with 1000 null draws: "curved" iff geometry.analyse's verdict is "curved" (kappa beats the line-null and the
+  linear-score null at alpha 0.05);
+  "line" iff its verdict is "line", else "unresolved" / "no structure". The full sweep (700 draws) is exploratory;
+  Benjamini-Hochberg at FDR 0.1 over its layers names the exploratory discoveries (sweep_bh). A curve the
+  no-budget turn count also shows (turn_counter.flag) is reported as a possible turn counter, not as calls left.
+  Family agreement (descriptive, pre-stated; summary.json and candidates.json family_agreement,
+  pipeline.family_agreement): at each candidate layer, u_N and u_k are the slope directions of the N-family (budget
+  rewritten at fixed calls made) and the k-family (transcript cut at a fixed budget) alone, base fixed effects, on
+  rotation B's training-level rows of dev and test bases. Reported: the raw cosine and the noise-corrected cosine (the mean
+  directions' dot product over the product of their norms with each norm's noise, estimated from the spread of the
+  per-base directions, removed), each with a 95% percentile interval from 1000 resamples of bases within each
+  family, and each family's signal share. Reading: the corrected cosine's lower bound >= 0.5 -> "calls-left
+  direction"; otherwise -> "stated number and calls made coded separately", and then the budget rung's write-up
+  says the direction may track the stated number (likewise when the harvest has no k-cut twins: Gate B's check
+  readouts). Threshold 0.5: with a shared part and family-specific parts of equal size, the cosine is the shared
+  part's share of each direction's squared norm, so the bound asks for a majority-shared direction. Corrected, not
+  raw: noise shrinks the raw cosine of one shared direction toward 0 in thousands of dimensions (a CPU simulation
+  in DECISIONS.md), so a raw rule would read "separately" whatever the model does. The pick reports it at its
+  chosen layer (chosen_layer.json family_agreement).
+controls:
+  - "line-null and linear-score null for kappa, 1000 draws at the candidates; spike whitener on neutral prompts only"
+  - "kappa without each end level (line + hinge rival)"
+  - "number-token control: the digit-free forms (word, set) analysed at these layers (twinned like this harvest, on this harvest's chain transcripts)"
+  - "turn counter: the no-budget harvest at these layers (this harvest's k-cut transcripts with no budget, at the pseudo-level r = N - k); flag if the same curve appears"
+  - "organisation test additive f(N) + g(k) vs one-hot(N - k)"
+  - "nuisance removed inside the analysis (geometry.analyse nuisance = len_approx: a spline fitted jointly with the level means, its estimation error carried into the noise). len_approx is nearly, not exactly, constant within a base and independent of r: within an N-family base it moves by at most 1 approximate token (a two-digit budget N' >= 10 adds a digit: 75 of the 100 N-family bases at seed 0), within a k-family base by up to about a sentence of background notes (each cut padded to the base's length target in whole sentences; len_approx counts each call's JSON and a calibrated overhead, budget.prompt_length, yet the real token length keeps a model-specific within-base trend, on CPU about 15 tokens per level at most on average over bases (single bases up to about 20): exp10 summary twins.families.k.len_tokens_slope). Calls made k is not a nuisance: inside a k-cut base k = N - r moves with the level, so a spline in k would leave r only its variation at fixed k, the stated number's"
+n:
+  n_null_sweep: 700  # >= 700 null draws, so the sweep's 95th percentile is stable
+  n_null: 1000
+  candidates: 6
+seeds: [0]
+sesoi: {half_gap: 0.5}
+kl_budgets: [0.05, 0.2]
+layer_rule: >-
+  among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
+  affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported
+pilot_history: []
+deviations:
+  - date: 2026-12-12
+    note: "before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision): this pair's Qwen spec is renamed from jobs/exp11_geometry/budget_rotb_qwen36_pilot.yaml, and every name of the primary's runs here reads qwen38 / Qwen3.8-27B; nothing else changes"
+params:
+  harvest: results/exp10_harvest/*_harvest_budget_qwen38_pilot  # rotation A's harvest: no new harvest
+  split: {heldout: [3, 6]}  # rotation B: held out 3, 6; training 1, 2, 4, 5, 7 (pipeline.rotate of the harvest)
+  cluster_by: meta.base
+  whiten: true
+  workers: 12
+  n_null_sweep: 700
+  n_boot_sweep: 200
+  n_null: 1000
+  n_boot_geometry: 1000
+  n_candidates: 6
+  bh_q: 0.1  # PROPOSED: FDR of the exploratory sweep
+  organisation: {"additive": ["N", "k"]}
+  nuisance: ["len_approx"]  # not calls made k: k = N - r moves with the level inside a k-cut base
+  number_control: "results/exp10_harvest/*_harvest_budget_digitfree_qwen38_pilot"
+  turn_counter: "results/exp10_harvest/*_harvest_budget_nobudget_qwen38_pilot"
+  readout_from: "results/exp03_budget_gate/*_budget_gate_qwen38"  # Gate B: the harvest must have been made under the same choice (checked; runs on 'none')
+  smoke_params:
+    split: {heldout: [3]}  # the smoke harvest has r 0..5 (train 1, 3, 4; held out 2): rotation B's 3 only

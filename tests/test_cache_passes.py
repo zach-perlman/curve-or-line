@@ -316,7 +316,7 @@ def test_budget_source_arm_matches_whole_prompts(tmp_path, monkeypatch):
     }  # too few items per level for the noise rule, which raises outside smoke runs
     from dataclasses import replace
 
-    ctx = pipeline.Ctx(model, None, replace(MODELS["qwen3.6-27b"], revision="t"), {it.id: it for it in items}, p, 0)
+    ctx = pipeline.Ctx(model, None, replace(MODELS["qwen3.8-27b"], revision="t"), {it.id: it for it in items}, p, 0)
     ev = [i for i in range(len(rows)) if split["test"][i] and split["train"][i]]
     eval_rows = [rows[i] for i in ev]
     src = pipeline.source_arms(ctx, h, 0, eval_rows, split["train"])

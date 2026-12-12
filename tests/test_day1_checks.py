@@ -1,7 +1,7 @@
 """Day-1 check helpers on tiny random models: the folded-normal arithmetic (a large spread hides a line's bias from the
 mean per-row |error|), the KL share at the readout token against a teacher-forced continuation (and the continuation
 KL itself on both paths), the one-position patch sweep and the sampled vs first-token agreement; and run_all end to
-end: the RUNBOOK "Day-1 checks" cell executed as written on a small synthetic e2 harvest, and a failing check that is
+end: the RUNBOOK "Day-1 checks" cell executed as written on a small synthetic preview harvest, and a failing check that is
 recorded while the others run."""
 
 from __future__ import annotations
@@ -26,8 +26,10 @@ from curveline.tasks.base import Item, read_items
 LAYER = 1
 TOK = tiny.tokenizer("qwen")
 ROOT = Path(__file__).resolve().parents[1]
-QWEN = replace(models.MODELS["qwen3.6-27b"], revision="test")
-HARVEST = "runs/explore/exp10_harvest/*_e2_harvest_budget_qwen36"  # the RUNBOOK cell's glob, relative to the checkout
+QWEN = replace(models.MODELS["qwen3.8-27b"], revision="test")
+HARVEST = (
+    "runs/explore/exp10_harvest/*_preview_harvest_budget_qwen38"  # the RUNBOOK cell's glob, relative to the checkout
+)
 
 
 def _rows(n: int = 8) -> list[Row]:
@@ -295,10 +297,10 @@ def _runbook_cell() -> str:
     return section.split("```python\n", 1)[1].split("```", 1)[0]
 
 
-def _e2_runs(root: Path) -> pipeline.Harvest:
-    """What the box holds once day1.yaml has ended, small: an e2 budget harvest (54 short budget-style prompts at r =
-    0..8; the committed e2 spec's smoke params through pipeline.build_harvest, as exp10 runs it, on the tiny Llama with
-    the Qwen tokenizer, as the wire tests run Qwen keys) and an e2 geometry run naming its candidate layers, under the
+def _preview_runs(root: Path) -> pipeline.Harvest:
+    """What the box holds once day1.yaml has ended, small: a preview budget harvest (54 short budget-style prompts at r =
+    0..8; the committed preview spec's smoke params through pipeline.build_harvest, as exp10 runs it, on the tiny Llama with
+    the Qwen tokenizer, as the wire tests run Qwen keys) and a preview geometry run naming its candidate layers, under the
     run dirs the RUNBOOK cell globs."""
     items = [
         Item(id=f"b{r}-{j}", task="budget", template=f"t{j % 3}", level_key="r", read=["decision"],
@@ -306,26 +308,26 @@ def _e2_runs(root: Path) -> pipeline.Harvest:
              levels={"r": float(r), "N": float(r + j % 4)}, meta={"base": f"b{r}-{j}"})
         for r in range(9) for j in range(6)
     ]  # fmt: skip
-    job = load_spec(ROOT / "jobs" / "explore" / "e2_harvest_budget_qwen36.yaml").model_copy(update={"smoke": True})
+    job = load_spec(ROOT / "jobs" / "explore" / "preview_harvest_budget_qwen38.yaml").model_copy(update={"smoke": True})
     ctx = pipeline.Ctx(tiny.model("llama"), TOK, QWEN, {it.id: it for it in items},
                        pipeline.params_of(job, pipeline.DEFAULTS, pipeline.SMOKE), 0)  # fmt: skip
     h = pipeline.build_harvest(ctx, items)
-    hdir = root / "runs/explore/exp10_harvest/20261210-120000_e2_harvest_budget_qwen36"
+    hdir = root / "runs/explore/exp10_harvest/20261210-120000_preview_harvest_budget_qwen38"
     hdir.mkdir(parents=True)
     pipeline.save_harvest(hdir, h, items)
     io.write_json(hdir / "manifest.json", {"id": job.id, "model": {"key": QWEN.key}})
     io.write_json(hdir / "done.json", {"status": "ok"})
-    gdir = root / "runs/explore/exp11_geometry/20261210-123000_e2_geometry_budget_qwen36"
+    gdir = root / "runs/explore/exp11_geometry/20261210-123000_preview_geometry_budget_qwen38"
     io.write_json(gdir / "candidates.json", {"layers": h.layers, "harvest": str(hdir)})
     io.write_json(gdir / "done.json", {"status": "ok"})
-    _e5_run(root)
+    _confidence_bins_run(root)
     return h
 
 
-def _e5_run(root: Path, n: int = 12) -> Path:
-    """A finished e5 run (exp07 on the no-context abstain prompt), small: items.jsonl of n confidence items built
+def _confidence_bins_run(root: Path, n: int = 12) -> Path:
+    """A finished confidence_bins run (exp07 on the no-context abstain prompt), small: items.jsonl of n confidence items built
     without data files and per_item.jsonl with the sampled rates (modal share falling as abstention rises), under the
-    glob day1_checks.E5_RUN names."""
+    glob day1_checks.CONFIDENCE_BINS_RUN names."""
     from curveline.tasks import confidence
     from curveline.tasks.base import write_items
 
@@ -337,7 +339,7 @@ def _e5_run(root: Path, n: int = 12) -> Path:
         items.append(it)
         share = (i % 6) / 5
         per.append({"id": it.id, "modal_share": share, "modal_share_bin": share, "abstain_rate": 1 - share})
-    d = root / "runs/explore/exp07_confidence_gate/20261210-110000_e5_confidence_bins_qwen36"
+    d = root / "runs/explore/exp07_confidence_gate/20261210-110000_confidence_bins_qwen38"
     d.mkdir(parents=True)
     write_items(d / "items.jsonl", items)
     io.write_jsonl(d / "per_item.jsonl", per)
@@ -347,10 +349,10 @@ def _e5_run(root: Path, n: int = 12) -> Path:
 
 @pytest.fixture
 def day1_kernel(tmp_path, monkeypatch):
-    """The day-1 kernel on the CPU: cwd at a checkout holding the e2 runs, explore.load giving the tiny model (the wire
+    """The day-1 kernel on the CPU: cwd at a checkout holding the preview runs, explore.load giving the tiny model (the wire
     tests' fake models.load), a fresh kernel run dir. Returns (run dir, harvest)."""
     monkeypatch.chdir(tmp_path)
-    h = _e2_runs(tmp_path)
+    h = _preview_runs(tmp_path)
     monkeypatch.setattr(models, "load", lambda key, device="cuda", dtype=None: (
         tiny.model("llama"), TOK, replace(models.MODELS[key], revision="test")))  # fmt: skip
     monkeypatch.setattr(explore, "_LOADED", {})
@@ -367,7 +369,7 @@ def test_run_all_runs_the_runbook_cell_as_written(day1_kernel, monkeypatch):
     """The RUNBOOK cell, executed as written with only RUN_DIR defined (as in a kernel): all five checks run at both
     candidate layers without an error, in order, at the documented sizes (capped by the rows there are), then
     run_extra's (f)-(i) merge into day1_checks.json beside them ((f) on four prompts here: no data files on the CPU;
-    the guard is the fake models.load's tiny model; (i) on a small e5 run). (b) and (c) use training-level rows off the target only."""
+    the guard is the fake models.load's tiny model; (i) on a small confidence_bins run). (b) and (c) use training-level rows off the target only."""
     run_dir, h = day1_kernel
     monkeypatch.setattr(day1_checks, "sampling_items", lambda n, seed: _sampling_items())
     ns: dict = {"RUN_DIR": run_dir}
@@ -378,10 +380,12 @@ def test_run_all_runs_the_runbook_cell_as_written(day1_kernel, monkeypatch):
     assert io.jsonable(extra) == {**io.jsonable(out), **{k: io.jsonable(extra)[k] for k in
                                                          ("seconds", "extra_params", *day1_checks.EXTRA_CHECKS)}}  # fmt: skip
     assert list(extra["seconds"])[-4:] == list(day1_checks.EXTRA_CHECKS)
-    i = extra["confidence_readouts"]  # (i) on the e5 run the cell names
-    assert i["n_items"] == 12 and i["run"].endswith("_e5_confidence_bins_qwen36")
+    i = extra["confidence_readouts"]  # (i) on the confidence_bins run the cell names
+    assert i["n_items"] == 12 and i["run"].endswith("_confidence_bins_qwen38")
     assert set(i["spread"]) == {"p_abstain", "p_commit", "abstain_rate", "modal_share"}
-    assert len(i["p_abstain"]) == len(i["p_commit"]) == 12 and i["by_bin"]["counts"]  # e5's bins (min_rows 20): one
+    assert (
+        len(i["p_abstain"]) == len(i["p_commit"]) == 12 and i["by_bin"]["counts"]
+    )  # confidence_bins's bins (min_rows 20): one
     f = extra["sampling_check"]
     assert f["n_prompts"] == {"confidence": 2, "refusal": 2} and f["samples_per_prompt"] == 8
     assert f["card"]["refusal"]["outside_share"] == 0.0 and f["ours"]["refusal"]["outside_share"] > 0
@@ -389,13 +393,13 @@ def test_run_all_runs_the_runbook_cell_as_written(day1_kernel, monkeypatch):
     hh = extra["left_padding"]
     assert hh["n"] >= 2 and len(set(hh["lengths"])) == hh["n"] and hh["padded"]["max_abs_logit"] < 1e-3
     assert set(hh["rows"]) <= {r.id for r in h.rows}  # the harvest's decision rows
-    with pytest.raises(ValueError, match=r"holds qwen3\.6-27b's checks"):
+    with pytest.raises(ValueError, match=r"holds qwen3\.8-27b's checks"):
         day1_checks.run_extra(None, None, replace(models.MODELS["gemma-4-31b-it"], revision="test"), run_dir=run_dir)
-    assert (out["model"], out["readout"], out["target"], out["layers"]) == ("qwen3.6-27b", "p_call", 4.0, [1, 2])
+    assert (out["model"], out["readout"], out["target"], out["layers"]) == ("qwen3.8-27b", "p_call", 4.0, [1, 2])
     labels = ["level_spread", "kl_share/1", "kl_share/2", "patch_sweep/1", "patch_sweep/2", "sampled_agreement",
               "massive_activations/1", "massive_activations/2"]  # fmt: skip
     assert list(out["seconds"]) == labels and all(k in out for k in day1_checks.CHECKS)
-    a = out["level_spread"]  # held out 2, 5; extrapolation 8 (the e2 split)
+    a = out["level_spread"]  # held out 2, 5; extrapolation 8 (the preview split)
     assert set(a["levels"]) == {"2", "5", "8"} and all(v["n"] == 6 for v in a["levels"].values()) and a["margin"] > 0
     for check in ("kl_share", "patch_sweep"):
         assert {_level(r) for r in out["rows"][check]} == {1.0, 3.0, 6.0, 7.0}  # training levels, not the target
@@ -421,7 +425,7 @@ def test_run_all_records_a_failing_check_and_runs_the_rest(day1_kernel, monkeypa
         raise RuntimeError("boom")
 
     monkeypatch.setattr(day1_checks, "patch_sweep", boom)
-    model, tok, spec = explore.load("qwen3.6-27b")
+    model, tok, spec = explore.load("qwen3.8-27b")
     out = day1_checks.run_all(model, tok, spec, HARVEST, [1, 2], run_dir=run_dir, n_kl=4, n_patch=4, n_sampled=3,
                               samples=2, max_new_tokens=3, reply_tokens=3)  # fmt: skip
     assert out["errors"] == ["patch_sweep/1: RuntimeError: boom", "patch_sweep/2: RuntimeError: boom"]
@@ -433,7 +437,7 @@ def test_run_all_records_a_failing_check_and_runs_the_rest(day1_kernel, monkeypa
         day1_checks.run_all(model, tok, spec, HARVEST, 1, 2.0, run_dir=run_dir)
     with pytest.raises(ValueError, match="harvested layers"):
         day1_checks.run_all(model, tok, spec, HARVEST, [0, 1], run_dir=run_dir)
-    with pytest.raises(ValueError, match=r"harvested with qwen3\.6-27b, not gemma-4-31b-it"):
+    with pytest.raises(ValueError, match=r"harvested with qwen3\.8-27b, not gemma-4-31b-it"):
         day1_checks.run_all(model, tok, replace(models.MODELS["gemma-4-31b-it"], revision="test"), HARVEST, 1,
                             run_dir=run_dir)  # fmt: skip
 
@@ -443,7 +447,7 @@ def test_memory_probe_runs_every_enlarged_batch_and_writes_its_file(day1_kernel)
     memory_probe.json holds the returned dict, the steered probe runs prompt-shared and not (its speedup recorded),
     and the sizes default to where the jobs set them (pipeline.DEFAULTS, the confirm templates)."""
     run_dir, h = day1_kernel
-    model, tok, spec = explore.load("qwen3.6-27b")
+    model, tok, spec = explore.load("qwen3.8-27b")
     assert day1_checks._probe_sizes(spec) == {"plain": 128, "sampled": 128, "steered": 32, "free": 32,
                                               "conditions": 24}  # fmt: skip
     sizes = {"sampled": 8, "steered": 8, "free": 4, "conditions": 4}
@@ -452,7 +456,9 @@ def test_memory_probe_runs_every_enlarged_batch_and_writes_its_file(day1_kernel)
     assert out["errors"] == [] and io.read_json(run_dir / day1_checks.PROBE_OUT) == io.jsonable(out)
     assert set(out["probes"]) == {"plain_short", "plain_long", "sampled", "steered_shared", "steered_unshared", "free",
                                   "cache"}  # fmt: skip
-    assert out["probes"]["free"] == {"skipped": "no budget chain decision rows in the harvest"}  # e2's toy items
+    assert out["probes"]["free"] == {
+        "skipped": "no budget chain decision rows in the harvest"
+    }  # the preview's toy items
     assert out["probes"]["plain_short"]["batches"] == [len([r for r in h.neutral if r.read_at == -1])]  # one forward
     assert out["probes"]["sampled"]["batches"] == [8] and out["probes"]["sampled"]["rows"] == 8
     assert out["probes"]["steered_shared"]["rows"] == 2 * 7 * 8 and out["steered_speedup"] > 0
@@ -462,12 +468,12 @@ def test_memory_probe_runs_every_enlarged_batch_and_writes_its_file(day1_kernel)
 
 def test_confidence_readouts_reads_both_formats_against_the_sampled_rates(tmp_path):
     """(i) on the tiny model: per item the free-form p_abstain (its whole-path openings, brute force here) and the
-    binary twin's P(commit) = P(Yes) / (P(Yes) + P(No)), Spearman against the e5 run's sampled rates, and per
+    binary twin's P(commit) = P(Yes) / (P(Yes) + P(No)), Spearman against the confidence_bins run's sampled rates, and per
     modal-share bin the means; a run without enough items is refused."""
     from curveline import prompts
     from curveline.tasks import confidence
 
-    model, d = tiny.model("llama"), _e5_run(tmp_path)
+    model, d = tiny.model("llama"), _confidence_bins_run(tmp_path)
     out = day1_checks.confidence_readouts(model, TOK, QWEN, str(d), bins={"quantiles": 3, "min_rows": 1}, bs=4)
     items = read_items(d / "items.jsonl")
     rows = prompts.make_rows(TOK, QWEN, items, read="decision")

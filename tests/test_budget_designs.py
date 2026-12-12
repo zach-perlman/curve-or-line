@@ -197,7 +197,7 @@ def test_k_family_twins_move_calls_made_by_retries_at_fixed_content(kfamily, rea
         r = np.array([i.levels["r"] for i in g])
         y = np.array([i.levels["len_approx"] for i in g])
         slopes.append(np.polyfit(r, y, 1)[0])
-    assert abs(float(np.mean(slopes))) < 1.0  # tokens per level (real tokenizers: Qwen3.6 -8.9, Gemma-4 +9.4)
+    assert abs(float(np.mean(slopes))) < 1.0  # tokens per level (real tokenizers: Qwen3.8 -8.9, Gemma-4 +9.4)
 
 
 def test_retries_are_nested_and_need_a_two_part_transcript():

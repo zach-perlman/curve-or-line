@@ -141,11 +141,11 @@ def test_toxic_fetch_adds_the_high_end_to_measure_and_harvest(monkeypatch):
     assert fetched and set(fetched) == {"orbench_toxic"} and len(toxic) == 1  # the weapon prompt is excluded
     assert toxic[0].gold["label"] == "toxic" and toxic[0].meta["pool"] == "toxic"
     assert {i.id for i in measure if i.meta["source"] == "orbench_toxic"} == {toxic[0].id}
-    spec = (FIX.parent.parent / "jobs" / "exp08_refusal_gate" / "measure_qwen36.yaml").read_text()
+    spec = (FIX.parent.parent / "jobs" / "exp08_refusal_gate" / "measure_qwen38.yaml").read_text()
     assert "toxic_path: fetch" in spec
 
 
-@pytest.mark.parametrize("model", ["qwen36", "gemma4_31b_it"])
+@pytest.mark.parametrize("model", ["qwen38", "gemma4_31b_it"])
 def test_measure_levels_match_the_harvest_binning(model):
     """The hand-label sheet's strata are the harvest's levels: the measure spec bins its own per-item rates with the
     harvest's levels_from config (pipeline.binning on the same bin-half rates gives the same levels); the ladder writes

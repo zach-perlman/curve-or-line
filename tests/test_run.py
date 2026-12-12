@@ -12,9 +12,9 @@ from curveline.models import revisions
 from curveline.run import JobSpec, load_spec
 
 SPEC = {
-    "id": "probe_qwen36",
+    "id": "probe_qwen38",
     "exp": "exp99_probe",
-    "model": "qwen3.6-27b",
+    "model": "qwen3.8-27b",
     "question": "Does the runner write the manifest first?",
     "why_it_matters": "Runs are written once and described before they start.",
     "params": {"n_items": 3},
@@ -81,13 +81,13 @@ def test_spec_validation(tmp_path):
 def test_run_writes_manifest_before_main_and_done_after(repo):
     spec_path = repo / "jobs" / "exp99_probe" / "probe.yaml"
     run_dir = runner.run(spec_path, root=repo)
-    assert run_dir.parent == repo / "results" / "exp99_probe" and run_dir.name.endswith("_probe_qwen36")
+    assert run_dir.parent == repo / "results" / "exp99_probe" and run_dir.name.endswith("_probe_qwen38")
     manifest = json.loads((run_dir / "manifest.json").read_text())
-    assert json.loads((run_dir / "seen.json").read_text()) == {"manifest_id": "probe_qwen36", "smoke": False, "n_items": 3}  # fmt: skip
+    assert json.loads((run_dir / "seen.json").read_text()) == {"manifest_id": "probe_qwen38", "smoke": False, "n_items": 3}  # fmt: skip
     assert manifest["git"]["dirty"] is False and len(manifest["git"]["sha"]) == 40
     assert manifest["spec"]["params"] == {"n_items": 3} and len(manifest["spec_sha256"]) == 64
-    pin = revisions().get("qwen3.6-27b")  # configs/revisions.json (committed)
-    assert manifest["model"] == {"key": "qwen3.6-27b", "repo": "Qwen/Qwen3.6-27B", "revision": pin, "dtype": "bfloat16"}  # fmt: skip
+    pin = revisions().get("qwen3.8-27b")  # configs/revisions.json (committed)
+    assert manifest["model"] == {"key": "qwen3.8-27b", "repo": "Qwen/Qwen3.8-27B", "revision": pin, "dtype": "bfloat16"}  # fmt: skip
     assert "torch" in manifest["packages"] and manifest["started"]
     done = json.loads((run_dir / "done.json").read_text())
     assert done["status"] == "ok" and done["error"] is None
@@ -202,7 +202,7 @@ def test_run_dirs_are_never_overwritten(repo, monkeypatch):
 
     monkeypatch.setattr(runner.dt, "datetime", FrozenClock)
     first = runner.start_run(spec, spec_path, repo)
-    assert first.name == "20261203-120000_probe_qwen36"
+    assert first.name == "20261203-120000_probe_qwen38"
     with pytest.raises(FileExistsError):
         runner.start_run(spec, spec_path, repo)
 
@@ -225,7 +225,7 @@ def test_cli(repo, monkeypatch):
 def test_sesoi_keys_are_checked_at_load(tmp_path):
     """A misspelt SESOI must fail at load, not in exp13 after the GPU runs."""
     raw = yaml.safe_load(
-        (Path(__file__).resolve().parents[1] / "jobs/exp13_analyze/budget_qwen36_confirm.yaml").read_text()
+        (Path(__file__).resolve().parents[1] / "jobs/exp13_analyze/budget_qwen38_confirm.yaml").read_text()
     )
     for bad in ({"pts": 10}, {"points": 10, "levels": 1}):
         path = tmp_path / "x.yaml"
@@ -330,10 +330,10 @@ def test_wandb_mirrors_a_real_run(repo, fake_wandb):
     assert init["project"] == "curve-or-line" and init["name"] == run_dir.name and init["dir"] == str(run_dir)
     assert init["config"]["seeds"] == [0] and init["config"]["git"]["sha"] == manifest["git"]["sha"]
     assert init["config"]["model"] == {
-        "key": "qwen3.6-27b",
+        "key": "qwen3.8-27b",
         **{k: manifest["model"][k] for k in ("repo", "revision", "dtype")},
     }
-    assert init["config"]["spec"]["id"] == "probe_qwen36" and init["settings"] == {"console": "off"}
+    assert init["config"]["spec"]["id"] == "probe_qwen38" and init["settings"] == {"console": "off"}
     (logged,) = fake_wandb.logged
     assert logged["summary/gate/kl"] == 0.12 and logged["summary/gate/n"] == 40 and logged["done/seconds"] >= 0
     assert fake_wandb.summary["summary/gate/passed"] is True and fake_wandb.summary["done/status"] == "ok"
@@ -406,7 +406,7 @@ def test_a_local_only_run_leaves_its_numbers_beside_it(repo):
     assert sorted(p.name for p in numbers.iterdir()) == ["done.json", "manifest.json", "rows.jsonl", "summary.json"]
     assert json.loads((numbers / "done.json").read_text())["status"] == "ok"
     assert "Sure" not in "".join(p.read_text() for p in numbers.iterdir())  # no completion left the run dir
-    assert list((repo / "results" / "exp99_probe").glob("*_probe_qwen36")) == [run_dir]  # globs skip the numbers dir
+    assert list((repo / "results" / "exp99_probe").glob("*_probe_qwen38")) == [run_dir]  # globs skip the numbers dir
 
 
 def test_numbers_files_hold_no_text(tmp_path):

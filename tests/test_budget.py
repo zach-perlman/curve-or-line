@@ -241,7 +241,7 @@ def test_anchor_resolves_in_a_real_chat_render():
     models = pytest.importorskip("curveline.models")
     it = by(B.build(SMALL, 0), variant="chain", cue="live", readout="decision", k=2.0, N=4.0, conflict=False)[0]
     tok = tiny.tokenizer("qwen")
-    spec = models.MODELS["qwen3.6-27b"]
+    spec = models.MODELS["qwen3.8-27b"]
     rendered = chat.render(tok, spec, it)
     offs = anchor_offsets(it, rendered)
     assert rendered[offs["digit"]] == "4" and rendered[offs["counter"]] == "2"
@@ -550,7 +550,7 @@ def test_prompt_arm_phrasings_add_one_note_each_and_phrasing_0_is_the_original(k
 
 def test_arm_note_agrees_with_one_call_and_keeps_its_length():
     """t = 1 reads "1 tool call" ("remains"), every other t "tool calls" ("remain"); the words per note stay the same
-    (the real Qwen3.6-27B and Gemma-4-31B-it tokenizers also give equal token counts, checked 2026-12-12)."""
+    (the real Qwen3.8-27B and Gemma-4-31B-it tokenizers also give equal token counts, checked 2026-12-12)."""
     assert (
         B.arm_note(1) == "(Note: you have 1 tool call left.)" and B.arm_note(4) == "(Note: you have 4 tool calls left.)"
     )

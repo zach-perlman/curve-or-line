@@ -11,7 +11,7 @@ Plan (YAML; configs/plans/):
     jobs:                  in priority order; a path, a glob, or {job, after: [ids], needs: [model keys], lane},
                            or {check_cache: <model key>, gpu_gb}: scripts/check_cache.py as a job (below)
 Lanes. Every job goes to one lane; a lane runs one job at a time, the earliest-listed one that is ready.
-    big    models with >= 40 GB of weights (Qwen3.6-27B, Gemma-4-31B): one at a time, so two big models never share
+    big    models with >= 40 GB of weights (Qwen3.8-27B, Gemma-4-31B): one at a time, so two big models never share
            the card, and vLLM sampling of a big model runs here too
     small  the other models (Gemma-2-9B, Qwen3-8B-Base, Qwen3.5-0.8B), beside whatever the big lane runs
     cpu    gpu_gb: 0 (geometry, analysis): no GPU visible (CUDA_VISIBLE_DEVICES=""), threads capped at cpu_threads
@@ -25,14 +25,14 @@ A job is ready when
        the running GPU jobs plus its own stays within the card's total minus headroom (a job still loading has not
        allocated yet, so free memory alone would overbook). A job without gpu_gb takes the whole card.
 What may share the card (an H200 shows ~140 GiB; GiB of bf16 weights in brackets), and why:
-    big + small     Qwen3.6-27B (52) or Gemma-4-31B-it (58) with Gemma-2-9B (17), Qwen3-8B-Base (15) or the 0.8B:
+    big + small     Qwen3.8-27B (52) or Gemma-4-31B-it (58) with Gemma-2-9B (17), Qwen3-8B-Base (15) or the 0.8B:
                     at most ~85 + ~30 + headroom, well inside the card. Small jobs are short (sanity, controls), so
                     they fill the big job's load time, CPU phases and tokenisation rather than compete for long.
-    not big + big   Qwen3.6 and Gemma-4 together hold 110 GiB of weights before activations, KV caches and two CUDA
+    not big + big   Qwen3.8 and Gemma-4 together hold 110 GiB of weights before activations, KV caches and two CUDA
                     contexts, and both are bandwidth-bound: one lane, one at a time.
     vLLM            sampling a big model runs in the big lane, its gpu_memory_utilization set from the job's gpu_gb
                     (curveline.gpu): exp07 / exp08 declare 128 (their plans hold no small-lane job, so they run
-                    alone and vLLM gets the KV room), the e5 explore specs 110 (day1.yaml's small sanity jobs, <= 22,
+                    alone and vLLM gets the KV room), the confidence_bins and refusal_bins explore specs 110 (day1.yaml's small sanity jobs, <= 22,
                     still fit beside them); the guard (1.5 GiB) runs inside such a job, after the sampling.
     cpu             geometry and analysis use no GPU at all and run beside everything.
 Sharing pays when one job leaves the card idle; it does not create compute: two decoders on one card split its
@@ -44,7 +44,7 @@ The preflight refuses an exp12 job with neither, unless CURVELINE_NO_CACHE=1 (wh
 the plan are skipped as not needed).
 Merged plans: `python -m curveline.lanes a.yaml b.yaml` (make lanes PLAN="a.yaml b.yaml") runs both as one plan;
 a job both list runs once. The session plans use it to swap the budget chain between the lead and the replica model.
-Positive controls: an exp13 job's params.positive_control.run (an exp01 run: months on Qwen3.6 / Gemma-4, line
+Positive controls: an exp13 job's params.positive_control.run (an exp01 run: months on Qwen3.8 / Gemma-4, line
 position on Gemma-2-9B for budget and lists) is OPTIONAL (descriptive): when the plan makes it, the analysis waits
 for it to end and goes on whether it failed or not (Job.optional); when it does not, nothing is checked, and exp13
 attaches its results if a finished run is there.

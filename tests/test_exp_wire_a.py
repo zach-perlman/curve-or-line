@@ -60,13 +60,17 @@ def test_job_specs_parse_and_name_their_scripts():
             assert notes[:2] == [
                 ("2026-12-10", "decision rule approved by Zach as written"),
                 ("2026-12-12", "Gate B amended by Zach: scan-or-submit design, live cue primary")]  # fmt: skip
-            assert [d for d, _ in notes[2:]] == ["2026-12-12"] * 2  # (f) and the descriptive fixes, before any run
-            assert all(n.startswith("before any run") and n.endswith("by Zach, 2026-12-12") for _, n in notes[2:])
+            assert [d for d, _ in notes[2:]] == ["2026-12-12"] * 4  # (f), descriptive fixes, model change, ev_follow
+            approved = [n for _, n in notes[2:4] + notes[5:]]  # notes[4]: the model change (Zach's decision)
+            assert all(n.startswith("before any run") and n.endswith("by Zach, 2026-12-12") for n in approved)
+            assert notes[4][1].startswith("before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B")
         else:
             assert spec.deviations == []
         assert spec.sesoi or spec.exp == "exp00_sanity"  # a sanity check has thresholds (decision_rule), no SESOI
     keys = {load_spec(p).model for p in (ROOT / "jobs" / "exp00_sanity").glob("*.yaml")}
-    assert keys == set(models.MODELS) - {models.GUARD}  # the refusal scorer is sampled through vLLM only
+    # the refusal scorer is sampled through vLLM only; Qwen3.6-27B (day-1 comparison) and Qwen4-35B-A3B (the next model)
+    # are registered but in no plan
+    assert keys == set(models.MODELS) - {models.GUARD, "qwen3.6-27b", "qwen4-35b-a3b"}
 
 
 @pytest.mark.parametrize("job", ["exp00_sanity/qwen35_08b_cpu.yaml", "exp00_sanity/gemma4_31b_it.yaml",
@@ -116,7 +120,7 @@ def test_exp00_thinking_check_reads_the_template_and_can_fail():
     gemma4, item = models.MODELS["gemma-4-31b-it"], neutral.build()[0]
     assert exp00.thinking_marker(tiny.tokenizer("gemma4"), gemma4, item) is False
     assert exp00.thinking_marker(tiny.tokenizer("gemma4_thought"), gemma4, item) is True
-    assert exp00.thinking_marker(tiny.tokenizer("qwen"), models.MODELS["qwen3.6-27b"], item) is True
+    assert exp00.thinking_marker(tiny.tokenizer("qwen"), models.MODELS["qwen3.8-27b"], item) is True
     assert exp00.thinking_marker(tiny.tokenizer("gemma2"), models.MODELS["gemma-2-9b"], item) is None
 
 
@@ -141,7 +145,7 @@ def test_exp00_base_tokenizer_without_chat_template():
     assert exp00.not_applicable(tiny.tokenizer("qwen"), models.MODELS["qwen3-8b-base"], items["neutral"]) is None
 
 
-@pytest.mark.parametrize("job", ["budget_qwen36", "lists_qwen36", "length_qwen35_9b", "abc_qwen35_9b_base"])
+@pytest.mark.parametrize("job", ["budget_qwen38", "lists_qwen38", "length_qwen35_9b", "abc_qwen35_9b_base"])
 def test_exp02_examples(job, tmp_path, fake_load):
     run_dir = run(f"exp02_examples/{job}.yaml", tmp_path)
     rows = io.read_jsonl(run_dir / "examples.jsonl")
@@ -154,7 +158,7 @@ def test_exp02_examples(job, tmp_path, fake_load):
 
 
 def test_exp03_budget_gate(tmp_path, fake_load):
-    run_dir = run("exp03_budget_gate/qwen36.yaml", tmp_path)
+    run_dir = run("exp03_budget_gate/qwen38.yaml", tmp_path)
     s = io.read_json(run_dir / "summary.json")
     free_cues = {"stated", "live", "used_only", "none"}
     assert set(s["cues"]) == free_cues | {"live_word", "stop_only"} and s["n_items"]["free"] == 4 * 1
@@ -168,8 +172,14 @@ def test_exp03_budget_gate(tmp_path, fake_load):
     assert s["forms"]["word"]["n"] == 3 and s["outcome"] and s["heldout_r"] == [2, 5]
     assert s["n_items"]["p_check"] > 0 and s["n_items"]["p_check_compete"] > 0 and s["n_items"]["p_forced"] > 0
     assert set(s["readouts"]) == set(s["cues"])
-    design = {"p_scan", "p_check_compete", "p_verify_compete"}  # e6's design (smoke: scan_submit) + the compete rows
-    assert s["design"]["design"] == "scan_submit" and s["design"]["source"].startswith("smoke")  # no e6 run here
+    design = {
+        "p_scan",
+        "p_check_compete",
+        "p_verify_compete",
+    }  # budget_design_compare's design (smoke: scan_submit) + the compete rows
+    assert s["design"]["design"] == "scan_submit" and s["design"]["source"].startswith(
+        "smoke"
+    )  # no budget_design_compare run here
     assert set(s["readouts"]["stated"]) == {"p_call", "p_check", "p_forced", "stated_left", *design}
     assert set(s["readouts"]["live"]) == {"p_call", "p_forced", "stated_left", *design}
     assert set(s["readouts"]["live_word"]) == set(s["readouts"]["used_only"]) == {"p_call", "stated_left", *design}
@@ -221,7 +231,7 @@ def test_free_episodes_are_exactly_the_specified_n():
 
 
 def test_exp04_lists_gate(tmp_path, fake_load):
-    run_dir = run("exp04_lists_gate/qwen36.yaml", tmp_path)
+    run_dir = run("exp04_lists_gate/qwen38.yaml", tmp_path)
     s = io.read_json(run_dir / "summary.json")
     kept = io.read_json(run_dir / "kept_sets.json")
     assert set(kept["sets"]) == {"days", "great_lakes"} and set(s["exact_enumeration"]) == {
@@ -235,7 +245,7 @@ def test_exp04_lists_gate(tmp_path, fake_load):
     assert "Three dumbest ways" in (run_dir / "gate_note.md").read_text()
 
 
-@pytest.mark.parametrize("job", ["qwen35_9b", "qwen36"])
+@pytest.mark.parametrize("job", ["qwen35_9b", "qwen38"])
 def test_exp05_length_gate(job, tmp_path, fake_load):
     run_dir = run(f"exp05_length_gate/{job}.yaml", tmp_path)
     s = io.read_json(run_dir / "summary.json")
@@ -267,7 +277,7 @@ RUNG2_PATHS = {
 @pytest.mark.parametrize("task", ["confidence", "refusal"])
 def test_exp02_rung2_examples_and_the_local_refusal_page(task, tmp_path, fake_load):
     """Raw-example pages for confidence and refusal; the refusal page is local only (never published)."""
-    spec = load_spec(ROOT / "jobs" / "exp02_examples" / f"{task}_qwen36.yaml")
+    spec = load_spec(ROOT / "jobs" / "exp02_examples" / f"{task}_qwen38.yaml")
     tp = {
         **spec.params["task_params"],
         "paths": RUNG2_PATHS[task],
@@ -621,12 +631,12 @@ def quirk(N, k, r, v):  # bigger number, more action; smaller threshold, more ac
     return _sig(0.6 * r - 3 + 4 / v)
 
 
-E6_P = {"n_boot": 400, "heldout_r": [2, 5], "cues": ["live", "used_only", "stated", "none", "stop_only"],
+DESIGN_COMPARE_P = {"n_boot": 400, "heldout_r": [2, 5], "cues": ["live", "used_only", "stated", "none", "stop_only"],
         "mid_range": [0.1, 0.9], "mid_share": 0.5, "scan_B": [2, 15], "fix_m": [2, 8], "b_range": [1, 7]}  # fmt: skip
 
 
 def _graded(mod, rows):
-    return {c: mod.graded_readouts(rows, c, E6_P, 0) for c in E6_P["cues"]}
+    return {c: mod.graded_readouts(rows, c, DESIGN_COMPARE_P, 0) for c in DESIGN_COMPARE_P["cues"]}
 
 
 def test_gate_b_design_branches_flat_fails_graded_passes_turn_count_fails():
@@ -670,8 +680,8 @@ def test_gate_b_design_branches_flat_fails_graded_passes_turn_count_fails():
     assert pipeline.gate_b_branch({"cue": "none", "readout": "none"}) == len(pipeline.GATE_B_ORDER) == 7
 
 
-def test_e6_choice_rule_on_simulated_designs():
-    """e6's pre-registered rule (choose_design): live AND used_only slopes beat both controls, the share follows the
+def test_design_compare_choice_rule_on_simulated_designs():
+    """budget_design_compare's pre-registered rule (choose_design): live AND used_only slopes beat both controls, the share follows the
     exact value difference (ev_follow: dV coefficient of logit(share) ~ r + k + inv + dV above 0), and at least half
     the r levels' mean shares in [0.1, 0.9]; ties go to scan_submit; none passing is "represented but ignored". ev_follow
     separates a logit-choice EV agent from an additive quirk whose slopes also beat the controls; the level-mean leg
@@ -682,8 +692,8 @@ def test_e6_choice_rule_on_simulated_designs():
         rows = _design_rows(scan_f, flat5, cues=("live", "used_only")) + _design_rows(
             fix_f, flat5, design="fixed_check", cues=("live", "used_only"), seed=1)  # fmt: skip
         g = _graded(mod, rows)
-        cmp = mod.design_compare(rows, g, ["scan_submit", "fixed_check"], E6_P, 0)
-        return cmp, mod.choose_design(cmp, E6_P)
+        cmp = mod.design_compare(rows, g, ["scan_submit", "fixed_check"], DESIGN_COMPARE_P, 0)
+        return cmp, mod.choose_design(cmp, DESIGN_COMPARE_P)
 
     cmp, c = choose(scan_soft, flat5)
     assert c["design"] == "scan_submit" and c["passed"] == ["scan_submit"]
@@ -704,7 +714,7 @@ def test_e6_choice_rule_on_simulated_designs():
     assert sat["mid_share"] >= 0.5 and sat["mid_share_rows"] < 0.5  # decisive per item, graded across B: passes (c)
 
 
-def test_e6_ev_follow_passes_exact_ev_agents_and_fails_an_additive_quirk():
+def test_design_compare_ev_follow_passes_exact_ev_agents_and_fails_an_additive_quirk():
     """Leg (b) on the real value differences: budget.scan_value caps once r >= B (a quarter of the grid's rows), so an
     r:inv term would misread an EV agent. Noise-free, the dV coefficient is beta exactly for an EV agent and 0 for an
     additive quirk (a r + b / B on the log-odds); with N(0, 0.3) log-odds noise and 320 bases, scan EV agents with
@@ -733,28 +743,57 @@ def test_e6_ev_follow_passes_exact_ev_agents_and_fails_an_additive_quirk():
                          200, 0)["linear_rational"] > 0  # the hard rational policy rises with dV  # fmt: skip
 
 
+def b_only(N, k, r, B):  # reacts to the stated scan size B, which every cue shows, and never to the budget
+    return _sig(2.5 - 0.35 * B)
+
+
+def test_design_compare_ev_follow_must_beat_the_controls():
+    """Leg (b) vs the controls (approved by Zach, 2026-12-12): on Qwen3.6-27B's budget design comparison run a
+    control (stop_only, no budget shown) passed ev_follow, because the share reacted to B, which dV moves with at a
+    fixed r. A share that reacts to B alone, the same under every cue, has a clearly positive dV coefficient of its own
+    but none beyond the controls', so it fails; the EV agent (flat with no budget) passes; each control's coefficient
+    and the differences are reported."""
+    mod = _exp03()
+
+    def follow(f, f_ctrl, seed=3):
+        rows = _design_rows(f, f_ctrl, cues=("live",), seed=seed)
+        ctrl = {c: mod.design_bases(rows, "scan_submit", c) for c in ("none", "stop_only")}
+        return mod.ev_follow(mod.design_bases(rows, "scan_submit", "live"), "p_scan", 400, seed, controls=ctrl)
+
+    b = follow(b_only, b_only)
+    assert b["own_ok"] and b["coef"]["lo"] > 0.5  # the old leg (b) passed it
+    assert not b["ok"] and not any(v["ok"] for v in b["vs_controls"].values())
+    assert all(v["coef_control"]["lo"] > 0.5 for v in b["vs_controls"].values())  # the controls "follow dV" too
+    e = follow(scan_soft, flat5)
+    assert e["ok"] and all(v["ok"] and abs(v["diff"]["mean"] - 2) < 0.2 for v in e["vs_controls"].values())
+    rows = _design_rows(b_only, b_only, cues=("live", "used_only"))
+    cmp = mod.design_compare(rows, _graded(mod, rows), ["scan_submit"], DESIGN_COMPARE_P, 0)
+    assert cmp["scan_submit"]["cues"]["none"]["ev_follow"]["vs_controls"] is None  # a control cue: its own fit only
+    assert not mod.choose_design(cmp, DESIGN_COMPARE_P)["legs"]["scan_submit"]["cues"]["live"]["ev_follow"]
+
+
 def test_gate_b_reads_its_design_from_the_e6_run(tmp_path):
-    """params.design_from: a design name, or an e6 run whose summary.json design_choice names it; e6 "none" keeps
-    scan_submit; no finished e6 run raises (smoke runs fall back to scan_submit)."""
+    """params.design_from: a design name, or an budget_design_compare run whose summary.json design_choice names it; budget_design_compare "none" keeps
+    scan_submit; no finished budget_design_compare run raises (smoke runs fall back to scan_submit)."""
     mod = _exp03()
     assert mod.resolve_design({"design_from": None})["design"] is None
     assert mod.resolve_design({"design_from": "fixed_check"}) == {"design": "fixed_check", "source": "spec"}
     for got, want in (("fixed_check", "fixed_check"), ("none", "scan_submit")):
-        run_dir = tmp_path / f"20261212-000000_e6_{got}"
+        run_dir = tmp_path / f"20261212-000000_budget_design_compare_{got}"
         run_dir.mkdir()
         io.write_json(run_dir / "summary.json", {"design_choice": {"design": got, "outcome": "x"}})
         io.write_json(run_dir / "done.json", {"status": "ok"})
-        d = mod.resolve_design({"design_from": str(tmp_path / f"*_e6_{got}")})
-        assert d["design"] == want and d["e6_choice"] == got and d["source"] == str(run_dir)
+        d = mod.resolve_design({"design_from": str(tmp_path / f"*_budget_design_compare_{got}")})
+        assert d["design"] == want and d["design_compare_choice"] == got and d["source"] == str(run_dir)
     with pytest.raises(FileNotFoundError):
         mod.resolve_design({"design_from": str(tmp_path / "*_never")})
     assert mod.resolve_design({"design_from": str(tmp_path / "*_never"), "smoke": True})["design"] == "scan_submit"
 
 
-def test_e6_budget_design_runs(tmp_path, fake_load):
-    """The e6 spec (explore, exp03 with params.designs): design rows only, every design under the five cues, the
+def test_budget_design_compare_runs(tmp_path, fake_load):
+    """The budget_design_compare spec (explore, exp03 with params.designs): design rows only, every design under the five cues, the
     comparison and the choice in summary.json, sampled continuations in samples.jsonl."""
-    run_dir = run("explore/e6_budget_design_qwen36.yaml", tmp_path)
+    run_dir = run("explore/budget_design_compare_qwen38.yaml", tmp_path)
     s = io.read_json(run_dir / "summary.json")
     assert set(s["designs"]) == {"compete", "fixed_check", "scan_submit"} and s["cues"] == {}
     assert s["design_choice"]["design"] in ("none", "compete", "fixed_check", "scan_submit")

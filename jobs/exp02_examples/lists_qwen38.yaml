@@ -1,0 +1,46 @@
+# exp02 raw examples, list-end task, primary model.
+id: examples_lists_qwen38
+exp: exp02_examples
+model: qwen3.8-27b
+confirmatory: false
+question: >-
+  What do forced-cut list prompts, their greedy continuations and the P(end) / items-left readouts look like on
+  Qwen3.8-27B, before any gate number exists?
+why_it_matters: >-
+  The list-end readout assumes the next token after a cut chooses between the separator and the end of the turn.
+  Raw examples show whether the prefill renders as the assistant's own text, whether continuations follow the asked
+  order and format, and whether "how many are left?" is answered with a bare number.
+hypotheses:
+  rendering:
+    prediction: every prefill renders inside the assistant turn, ending on the item text, with the empty think block before it
+    numbers: {clean_renders: 20, of: 20}
+    prior: 0.85
+  continuations:
+    prediction: greedy continuations list exactly the remaining members in the asked order and format for most cuts
+    numbers: {exact_continuations_min: 15, of: 20}
+    prior: 0.6
+  readouts:
+    prediction: P(end) is above 0.5 at items_left = 0 and below 0.1 at items_left >= 2
+    numbers: {p_end_at_0_min: 0.5, p_end_far_max: 0.1}
+    prior: 0.6
+decision_rule: >-
+  No inferential decision is made from an examples page. Mechanical: a rendering defect (prefill outside the
+  assistant turn, visible thinking, a read highlight not on the last item token) or answers to the items-left
+  question that are not numbers in most stated_left examples block exp04 until fixed and regenerated; otherwise
+  Zach signs the page off in the gate doc.
+controls:
+  - the 20 items are a fixed-seed random draw (numpy seed = seeds[0]) from the full forced-cut pool (all sets, orders, formats, cuts and readouts), chosen before any result
+  - greedy decoding only
+n: {examples: 20}
+seeds: [0]
+sesoi: {points: 10}  # project SESOI, listed for completeness: no inferential decision is made from an examples page
+kl_budgets: []
+layer_rule: "n/a: behaviour only (no steering)"
+pilot_history: []
+deviations: []
+gpu_gb: 70  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
+params:
+  task: lists
+  n_examples: 20
+  task_params: {}  # lists.build defaults: every closed set and pool, orders, bullets and commas, every cut, both readouts
+  device: cuda

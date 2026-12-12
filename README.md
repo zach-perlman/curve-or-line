@@ -4,7 +4,7 @@ Can one direction in a model's residual stream set a graded, safety-relevant qua
 left, confidence, refusal firmness) to a chosen **held-out, in-between** level? Where it can't, is the quantity
 curved (and does steering along the curve fix it), or is it a switch rather than a dial?
 
-Solo project by Zach Perlman on Qwen3.6-27B, replicated on Gemma-4-31B-it. Status: code written and tested on CPU
+Solo project by Zach Perlman on Qwen3.8-27B, replicated on Gemma-4-31B-it. Status: code written and tested on CPU
 (tiny random models); nothing has run on a real model yet.
 
 ## What each answer would mean
@@ -44,9 +44,9 @@ By task, read in order (times rough):
 | (c) Run day 1 | 1. RUNBOOK "Where things run" and "The path"; 2. RUNBOOK "Sign-offs"; 3. the headers of `infra/set-gpu` and `scripts/box.sh`; 4. `configs/plans/day1.yaml` and `gate_b_gemma.yaml`; 5. RUNBOOK "Day-1 checks" | 40 min, then the box time in RUNBOOK's cost table |
 | (d) How a verdict is reached, down to the code | 1. PIPELINE "What exp13 answers"; 2. SPEC "Verdicts"; 3. `src/curveline/analysis.py`: `dial_split`, `dial_hits`, `gate_verdict`, `combine_axes`, `explanation`, `sensitivity`, `precheck`, `oracle_closes`, `in_between`, `margin`; 4. `src/curveline/stats.py`: `decide`, `tost`, `cluster_bootstrap`; 5. `scripts/exp13_analyze.py`; 6. `tests/test_known_truth.py` (worlds whose answer is known) | 2 h |
 | (e) Verify a result yourself | 1. [VERIFIED](VERIFIED.md) "How to read" and "How to add a card"; 2. [verification/README.md](verification/README.md); 3. the run's job spec: `decision_rule`, `deviations`; 4. the run dir: `manifest.json`, `summary.json`, `gate_note.md`, `examples.html`; 5. [AGENTS](AGENTS.md) "Report format" and "Evidence norms" | 1 h per card |
-| (f) Change or add an arm or a rung | 1. PIPELINE "The arms"; 2. SPEC "Arms" and "tasks/base.py"; 3. `src/curveline/steer.py` (`ARMS`, `arm_fn`) and `pipeline.extra_arms`; 4. one spec chain, e.g. `jobs/exp12_steer/budget_qwen36_pick.yaml`, and `tests/test_spec_twins.py`; 5. AGENTS "Experiments"; 6. `tests/test_known_truth.py` (add a world), then one line in DECISIONS | 1.5 h |
+| (f) Change or add an arm or a rung | 1. PIPELINE "The arms"; 2. SPEC "Arms" and "tasks/base.py"; 3. `src/curveline/steer.py` (`ARMS`, `arm_fn`) and `pipeline.extra_arms`; 4. one spec chain, e.g. `jobs/exp12_steer/budget_qwen38_pick.yaml`, and `tests/test_spec_twins.py`; 5. AGENTS "Experiments"; 6. `tests/test_known_truth.py` (add a world), then one line in DECISIONS | 1.5 h |
 
-You can skip the Gemma-4-31B-it job specs: `tests/test_spec_twins.py` checks each mirrors its Qwen3.6-27B twin apart
+You can skip the Gemma-4-31B-it job specs: `tests/test_spec_twins.py` checks each mirrors its Qwen3.8-27B twin apart
 from a listed set of keys (GPU memory, the sampled check's batch `sampled.bs`, the model's wording, Gemma's layer
 count, ...).
 

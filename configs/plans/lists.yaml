@@ -5,9 +5,9 @@
 session: session1
 headroom_gb: 6
 jobs:
-  - jobs/exp04_lists_gate/qwen36.yaml                 # exact enumeration: which (set, order, format) are kept
-  - jobs/exp10_harvest/lists_qwen36_pilot.yaml        # task_params.kept_from the gate: waits for it
-  - jobs/exp11_geometry/lists_qwen36_pilot.yaml       # cpu lane
-  - jobs/exp12_steer/lists_qwen36_pick.yaml
-  - jobs/exp10_harvest/lists_lookup_qwen36_pilot.yaml # lookup control: fills the big lane while exp11 runs
-  - jobs/exp02_examples/lists_qwen36.yaml
+  - jobs/exp04_lists_gate/qwen38.yaml                 # exact enumeration: which (set, order, format) are kept
+  - jobs/exp10_harvest/lists_qwen38_pilot.yaml        # task_params.kept_from the gate: waits for it
+  - jobs/exp11_geometry/lists_qwen38_pilot.yaml       # cpu lane
+  - jobs/exp12_steer/lists_qwen38_pick.yaml
+  - jobs/exp10_harvest/lists_lookup_qwen38_pilot.yaml # lookup control: fills the big lane while exp11 runs
+  - jobs/exp02_examples/lists_qwen38.yaml

@@ -1,4 +1,4 @@
-# Gemma-4-31B-it twin of budget_nobudget_qwen36_pilot (Gate D replication of the turn-counter guard): same items and rule on Gemma.
+# Gemma-4-31B-it twin of budget_nobudget_qwen38_pilot (Gate D replication of the turn-counter guard): same items and rule on Gemma.
 id: harvest_budget_nobudget_gemma4_31b_it_pilot
 exp: exp10_harvest
 model: gemma-4-31b-it

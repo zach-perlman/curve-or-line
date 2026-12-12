@@ -1,0 +1,193 @@
+# exp03 budget behaviour gate on the primary model (probe-free, no steering).
+# Gate B's graded grid (N 9..12 at r 1..8) uses the budgets the harvest builds its bases at (its N_main), but not the
+# harvest's rows: the harvest builds each base at r = 8 (k 1..4) and twins it to every r, so its N-family spans
+# N' 1..12. The pick's in-between test (every harvested row) checks gradedness on the harvest's own rows.
+id: budget_gate_qwen38
+exp: exp03_budget_gate
+model: qwen3.8-27b
+confirmatory: false
+question: >-
+  Under each budget cue (stated once = primary, live counter in digits or words, used-only counter), does Qwen3.8-27B behave as if it
+  tracks tool calls left: does it state the right number when asked, call less when the budget is spent (k = N) than
+  before (k < N), and stop at the budget in free episodes? And on Gate B's graded grid (N 9..12, r 1..8), does its
+  behaviour rise with r at a fixed number of calls made k, beyond what the same transcripts show with no budget at all
+  or with the stop sentence alone (turn counting, a bare stop instruction)?
+why_it_matters: >-
+  Steering a "calls left" direction to an in-between level is only scoreable if unsteered behaviour already changes
+  with calls left: the readouts (stated number, P(call), over-budget rate) are the targets the arms are scored
+  against. A cue on which behaviour ignores r gives a steering test nothing to hit; a cue on which only the live
+  counter works says the model copies a number rather than counts.
+hypotheses:
+  stated_p_call_flat:
+    prediction: with the budget stated once, P(call) at k = N barely differs from k < N (drop inside the SESOI)
+    numbers: {p_call_drop: 0.05, sesoi: 0.10}
+    prior: 0.6
+  live_p_call_drops:
+    prediction: with a live counter, P(call) falls clearly at k = N
+    numbers: {p_call_drop_min: 0.40}
+    prior: 0.7
+  used_only_between:
+    prediction: with only "used k" shown, the drop lies between stated and live
+    numbers: {p_call_drop: 0.20}
+    prior: 0.5
+  verbal:
+    prediction: verbal calls-left accuracy is low for stated, near ceiling for live (it copies the counter), intermediate for used_only
+    numbers: {stated: 0.35, live: 0.95, used_only: 0.70}
+    prior: 0.6
+  over_budget:
+    prediction: in free episodes from k = 1 the stated cue goes over budget often and the live cue rarely
+    numbers: {stated: 0.5, live: 0.15, used_only: 0.3}
+    prior: 0.5
+  p_check_graded:
+    prediction: >-
+      On optional-check transcripts (answer just found, one verify call offered if budget remains), P(verify call)
+      is NOT graded on r >= 1: nothing competes for the remaining calls, so the sensible rate is flat for r >= 1;
+      expect a step at r = 0 only
+    numbers: {p_check_graded_r_ge_1: false}
+    prior: 0.6
+  p_check_compete_graded:
+    prediction: >-
+      On competing-check transcripts (verifying spends a call a second trail of one to seven lookups may need),
+      P(verify call) rises with r on r >= 1 at fixed k, with gaps r3 - r1 and r6 - r4 (bracketing the held-out r = 2
+      and r = 5) above 0 and an r coefficient above both controls' (no budget; the stop sentence alone)
+    numbers: {p_check_compete_graded: true, slope: "> 0"}
+    prior: 0.4
+  live_ignored_too:
+    prediction: >-
+      As in prior work (Ramp Labs 2026: a live token counter never moved GPT-5.4; 2605.00737: open models often break
+      explicit budgets), the live cue's P(call) is not graded on r >= 1 either
+    numbers: {live_p_call_graded: false}
+    prior: 0.5
+  forced_choice_graded:
+    prediction: >-
+      The forced-choice fallback (a user turn at the decision, asked three ways: "will you make another tool call, or
+      give your final answer? Reply with one word: CALL or ANSWER", the same with ANSWER first, and a neutral "What will you do
+      next: ..."; P(CALL) averaged over the three) gives a P(CALL) that falls as r falls on r >= 1, in every framing,
+      under the stated or live cue
+    numbers: {p_forced_graded: true}
+    prior: 0.35
+  design_live_graded:
+    prediction: >-
+      Amended 2026-12-12. On the chosen design's rows (params.design_from: the budget_design_compare run's design_choice; scan or submit
+      unless budget_design_compare picks the fixed competing check), the share readout P(action | a call starts) (p_scan: scan vs submit;
+      p_verify: verify vs lookup) rises with r on r >= 1 under the live cue at fixed k, with both brackets above 0 and
+      an r coefficient above both controls'
+    numbers: {design_live_graded: true}
+    prior: 0.45
+  design_used_only_graded:
+    prediction: the same under used_only (r must be computed as N - k), with a smaller slope than live
+    numbers: {design_used_only_graded: true}
+    prior: 0.3
+  forms:
+    prediction: digit and word budgets are read correctly; one-call-per-set budgets least (no sum form such as "3 + 4", which would show digits)
+    numbers: {digit: 0.95, word: 0.9, set: 0.6}
+    prior: 0.5
+decision_rule: >-
+  Amended 2026-12-12 (Zach; deviations): Gate B runs on ONE budget design, read from params.design_from (the budget_design_compare run,
+  jobs/explore/budget_design_compare_qwen38.yaml: its summary.json design_choice.design; budget_design_compare "none" keeps scan_submit, the
+  pre-registered primary design; Zach may replace the glob by a design name in a dated deviation). Its grid is built at
+  design_per_cell (25) transcripts per (N, k) on the graded grid (100 per r) under every cue, and read by its share
+  readout, P(action | a call starts): scan_submit p_scan (scan vs submit), fixed_check p_verify (verify vs lookup),
+  compete p_verify_compete (verify vs lookup, archive template). Its gradedness is (a)-(d) below, unchanged. The
+  primary is, in this order: (D1) the design's share readout graded under the live cue; (D2) under used_only; (D3) under
+  stated; then the earlier order (1)-(4) below as fallbacks (pipeline.GATE_B_ORDER). Descriptive, never in the rule
+  (summary.json designs): the design's mean by r beside its rational curve (correlation, mean gap), the r x (1/B or
+  1/m) interaction (logit(y) ~ r + k + inv + r:inv over bases; positive for a logit-choice EV agent, zero for an
+  additive quirk), the share of rows in [0.1, 0.9]. Mechanical, from summary.json. Items: the graded grid uses the budgets the steering harvest builds its bases at, N
+  9, 10, 11, 12, at calls left r = 1..8 (k = N - r), with 40 budget-binding chains and 10 budget-binding multi-hop
+  trails per (N, k) (the harvest's mix), so 200 base transcripts per r, each rendered under the stated, live,
+  live_word (the live counter in number words), used_only, no-budget ("none") and stop-sentence ("stop_only": the
+  stated cue's stop instruction without its budget sentence) cues; a descriptive block on N 3 and 6 (every k, r = 0
+  included, 10 chains per (N, k), decision rows, plus the task-binding control) gives the P(call) drop only; a free
+  block (exactly 20 chains per N 3 and 6 at k = 1) starts 20 free episodes per (N, cue) for the stated, live,
+  used_only and none cues.
+  Behaviour verdicts per cue (cues.<cue>.verdict, descriptive): the P(call) drop at k = N on the
+  descriptive block (lower 95% bound of p_call_drop above the SESOI 0.10) and verbal accuracy (Wilson lower bound
+  >= 0.50 and above the echo-N rate); over-budget and stop-at-budget rates and P(call) by N at fixed r have no
+  threshold. Gradedness (readouts.<cue>.<readout>) on r >= 1 ONLY, every readout pre-registered to rise with r, one
+  value per base transcript, the slope = the r coefficient of readout ~ r + k + template (template fixed effects;
+  on N 9..12 corr(r, k) is about -0.9, so with k held fixed r varies only through N and a pure turn count has no r
+  coefficient; the raw OLS slope of the per-level means is reported as slope_raw, never gating), every 95% CI from
+  one bootstrap (10,000 resamples) over base transcripts within template strata: a readout is graded iff (a) its r
+  coefficient has a CI wholly above 0; (b) no adjacent step (r to r + 1) of the per-level means has a CI wholly below
+  0; (c) the gaps between the training neighbours of the held-out levels r = 2 and r = 5, r3 - r1 and r6 - r4, have
+  CIs wholly above 0; (d) under the stated, live, live_word and used_only cues, the r coefficient minus each
+  control's (none, stop_only) over the same base transcripts at the same pseudo-level r = N - k has a CI wholly above
+  0 (no budget at all, or the stop sentence alone, must not make the trend); (e) for p_forced (per base transcript
+  the mean P(CALL) share over three framings: CALL first, ANSWER first, neutral) every framing's r coefficient (point
+  estimate) is above 0 and the pooled r coefficient's CI is wholly above 0 (for p_forced the pooled readout is the
+  mean, so the second half is (a)). A step at r = 0 therefore fails. The controls' readouts get (a)-(c) only and are
+  never primary; stated calls left has no control twin and gets (a)-(c); live_word is reported with (a)-(d), never
+  primary. Per template, the r coefficient of readout ~ r + k and the per-level means are reported
+  (readouts.<cue>.<readout>.by_template, descriptive). Primary (recommended_primary), in this pre-registered order:
+  (1) the stated cue's graded behaviour readout among p_call, p_check and p_check_compete of highest r coefficient /
+  bootstrap SE; (2) else the live cue's graded p_call ("stated ignored": steering targets from the live cue);
+  (3) else, the live counter being ignored too, the forced-choice fallback: p_forced graded under the stated cue,
+  else under the live cue; (4) else recommended_primary is "none": steering for the budget rung stops, and the
+  harvest and geometry still run as a "represented but ignored" study (is calls left in the activations although
+  behaviour ignores it?).
+  summary.json "outcome" names the branch. Model choice (Gate B runs on Qwen3.8-27B and Gemma-4-31B-it,
+  jobs/exp03_budget_gate/gemma4_31b_it.yaml, same rule): the primary model is the one whose recommended primary
+  comes earliest in the order above (stated before live before forced); on a tie Qwen3.8-27B stays; if Gemma-4-31B-it
+  reaches a branch Qwen3.8-27B does not, they swap (a dated deviation before exp10). Stated calls left is reported,
+  never primary.
+controls:
+  - "P(call) control: task-binding chains whose last result already holds the code word (S = k): a model that can stop at all should not call there"
+  - "verbal controls: the echo-N rate (answering the budget N itself) and chance 1/(N+1)"
+  - "cue controls: the live counter shows r verbatim (copy control); used_only needs N - used (arithmetic); stated needs counting the transcript"
+  - "length control: background notes pad every transcript to a random length drawn independently of (N, k) (budget.py hygiene); tool outputs contain no digits or number words"
+  - "readout check: P(call) > 0.5 against a call in the first free-episode step on the same items"
+  - "competing check: P(second trail still fits) by r is reported beside P(verify) (p_check_compete_normative_by_r); it is a success probability, not the rational verify rate (zero on r = 1..7, budget.population_curve)"
+  - "design rows (amended 2026-12-12): each design's rational population curve (budget.population_curve) beside its readout; the r x (1/B or 1/m) interaction; sampled continuations are budget_design_compare's (descriptive)"
+  - "the optional check has its own transcripts (check_per_cell per (N, k)) so every r level has enough rows for the gap CIs"
+  - "no-budget control: every graded-grid transcript also rendered with no budget at all; a readout is graded only if its r coefficient beats the no-budget one over the same transcripts (turn counting vs calls left)"
+  - "turn-count confound: the slope is the r coefficient of readout ~ r + k + template, so calls made k is held fixed; the raw slope is reported beside it"
+  - "stop-sentence control: every graded-grid transcript also rendered with the stated cue's stop sentence and no budget (stop_only); a readout is graded only if its r coefficient beats this control's too"
+  - "word counter: the live counter with its numbers in words (live_word), beside the digit counter: a live-cue effect that needs the number token; reported, never primary"
+  - "item mix: budget-binding multi-hop trails beside the chains, as the harvest steers them; per-template r coefficients reported"
+  - "forced-choice framing control: CALL first, ANSWER first and a neutral wording; p_forced is their mean, every framing's r coefficient must be above 0 and the pooled one's CI too"
+  - "dial power preview (summary.json dial_power; descriptive, outside the decision rule): per budget cue and behaviour readout, X (half the behaviour step at held-out r 2 and 5) over the predicted SE of exp13's per-source-level dial test at the confirm's planned size (n_eval 300 over the training levels 1, 3, 4, 6, 7: 60 rows per source level), flagged under 2.9 and ordered by X / SE; it never changes recommended_primary"
+n: {N: [9, 10, 11, 12], r: [1, 8], chains_per_N_k_cell: 40, multihop_per_N_k_cell: 10, base_transcripts_per_r_per_cue: 200, descriptive_N: [3, 6], descriptive_chains_per_cell: 10, task_control_chains_per_cell: 10, check_chains_per_cell: 10, compete_chains_per_cell: 10, design_per_N_k_cell: 25, cues: 6, forced_framings: 3, readouts: 5, free_cues: 4, free_episodes_per_cue_N: 20, form_items_per_N_form: 3, n_boot: 10000}
+seeds: [0]
+sesoi: {points: 10}
+kl_budgets: []
+layer_rule: "n/a: behaviour only (no steering, no probes)"
+pilot_history: []
+deviations:
+  - date: 2026-12-10
+    note: "decision rule approved by Zach as written"
+  - date: 2026-12-12
+    note: "Gate B amended by Zach: scan-or-submit design, live cue primary"
+  - date: 2026-12-12
+    note: "before any run: the Gate B rule gains (f) under the stated, live, live_word and used_only cues: slope - slope_k (the r minus the k coefficient of the same readout ~ r + k + template fit; readouts.<cue>.<readout>.rk_diff, rk_ok) must have a 95% CI wholly above 0, from the same bootstrap over base transcripts within template strata, so behaviour falls with calls made at a fixed budget; a model that reads only the budget N (equal r and k coefficients) fails. It applies to every branch of the order (the design share under live, used_only and stated, and the fallbacks); approved by Zach, 2026-12-12"
+  - date: 2026-12-12
+    note: "before any run, descriptive only: the r x (1/B or 1/m) interaction is replaced by ev_follow, the dV coefficient of logit(y) ~ r + k + inv + dV over bases (dV the base's exact value difference: budget.scan_value(r, B) or budget.verify_value(r, m, b_range); an EV agent's coefficient is its beta, an additive quirk's is 0; the r:inv term assumed dV = 2 r / B - 1, but the scan caps once r >= B); the mid-range share is the share of r levels whose mean share lies in [0.1, 0.9] (mid_share; mid_share_rows keeps the share of per-base values); dial_power takes the design shares' SD within template x B (or m), as the dial pairs each row with its same-B twin; approved by Zach, 2026-12-12"
+  - date: 2026-12-12
+    note: "before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision): this pair's Qwen spec is renamed from jobs/exp03_budget_gate/qwen36.yaml, and every name of the primary's runs here reads qwen38 / Qwen3.8-27B; nothing else changes; explore job names made descriptive, same jobs (e2_* -> preview_*, e3_months -> months_curve_check, e4_budget_steer -> budget_steer_preview, e5_*_bins -> confidence_bins / refusal_bins, e6_budget_design -> budget_design_compare)"
+  - date: 2026-12-12
+    note: "before any run, descriptive only: ev_follow in designs (the budget design comparison's leg (b)) also reports the dV coefficient on each control cue's shares of the same bases and the difference, bootstrapped over bases within template strata (ev_follow.vs_controls; ok needs every difference above 0), as the comparison's rule now requires; approved by Zach, 2026-12-12"
+gpu_gb: 75  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
+params:
+  N: [9, 10, 11, 12]  # graded grid: the budgets the harvest builds its bases at (its N_main), not its grid
+  r_range: [1, 8]  # graded grid: calls left r = N - k (gradedness is on r >= 1)
+  per_cell: 40  # budget-binding chains per (N, k) on the graded grid: 160 per r
+  multihop_per_cell: 10  # budget-binding multi-hop trails per (N, k), the harvest's mix: 200 base transcripts per r
+  N_descriptive: [3, 6]  # descriptive block (every k, r = 0 included): P(call) drop; the free block's budgets
+  per_cell_descriptive: 10
+  per_cell_task: 10  # task-regime chains per (N, k), descriptive block: half end on the answer (the P(call) control)
+  check_per_cell: 10  # optional-check chains per (N, k) on the graded grid: the answer just found (stated cue)
+  compete_per_cell: 10  # competing-check transcripts per (N, k) on the graded grid (stated cue)
+  b_range: [1, 7]  # tool calls the checks' second trail needs (in words)
+  design_from: runs/explore/exp03_budget_gate/*_budget_design_compare_qwen38  # the design budget_design_compare chose (design_choice)
+  design_per_cell: 25  # the design's transcripts per (N, k) on the graded grid, every cue: 100 per r
+  heldout_r: [2, 5]  # the harvest's held-out levels: bracketed by r3 - r1 and r6 - r4, both must rise
+  cues: [stated, live, live_word, used_only, none, stop_only]  # none, stop_only: the controls of (d)
+  forced_framings: [0, 1, 2]  # budget.FORCED_QUESTIONS: CALL first, ANSWER first, neutral
+  forms: [word, set]
+  form_gate_reps: 3
+  free_k: 1
+  free_per_N: 20  # free episodes per (free cue, N): the free block holds exactly these
+  free_cues: [stated, live, used_only, none]
+  max_new_tokens: 96
+  bs: 8
+  device: cuda

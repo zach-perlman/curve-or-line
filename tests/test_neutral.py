@@ -26,7 +26,7 @@ def test_neutral_prompts():
 
 
 @pytest.mark.parametrize(
-    ("family", "kind", "key"), [("qwen3_5", "qwen", "qwen3.6-27b"), ("gemma4", "gemma4", "gemma-4-31b-it")]
+    ("family", "kind", "key"), [("qwen3_5", "qwen", "qwen3.8-27b"), ("gemma4", "gemma4", "gemma-4-31b-it")]
 )
 def test_neutral_reference_reads_every_position_from_one_forward_per_prompt(family, kind, key):
     """The neutral reference (16 read positions per prompt) runs one forward per prompt: its reads and logits are the

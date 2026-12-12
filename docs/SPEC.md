@@ -7,7 +7,7 @@ know what the code must do; look up the reference part only when changing code.
 ## Design rules
 
 ### Models and rendering
-- Qwen3.6-27B is primary; Gemma-4-31B-it replicates every rung. Controls: Gemma-2-9B base (Simplex's line position,
+- Qwen3.8-27B is primary; Gemma-4-31B-it replicates every rung. Controls: Gemma-2-9B base (Simplex's line position,
   their numbers recomputed) and Qwen3-8B-Base (months and line position, raw text; a report). Qwen3.5-0.8B runs the
   CPU tests and the dry run; Qwen3Guard-Gen-0.6B scores refusals and is never steered. Gemma-4-31B base and
   Qwen3.5-9B (+ Base) serve only the parked rungs and are in no download session.
@@ -17,7 +17,7 @@ know what the code must do; look up the reference part only when changing code.
 - Steered generation goes through HF hooks only (the sampled check runs the guard in the same process); vLLM is for
   unsteered sampling, with prefix caching off, top_p 1, top_k off, one seed per request and the checkpoint's
   generation_config ignored.
-- Sampling is at T = 1.0 with no presence penalty for both models, not the model cards' settings (Qwen3.6-27B's card:
+- Sampling is at T = 1.0 with no presence penalty for both models, not the model cards' settings (Qwen3.8-27B's card:
   T 0.7, top_p 0.8, top_k 20, presence_penalty 1.5 with thinking off; Gemma-4-31B-it's: T 1.0, top_p 0.95, top_k 64).
   The exp07 / exp08 measure runs add a "deployed behaviour" pass at the card's settings (`params.deployed`: 200 items,
   20 samples each), reported beside the T 1.0 rates and never used for levels, bins or verdicts.
@@ -50,7 +50,7 @@ checks that the budget specs agree.
   r = N - k after k calls under a budget N. Budget-binding chains need more calls than the budget (S > N);
   task-binding controls need no more (S <= N). Cues: stated, live (a counter), live_word (the counter in words),
   used_only; controls none (no budget) and stop_only (the stated cue's stop sentence alone).
-- Designs (Gate B runs on one, chosen by explore e6; amended 2026-12-12). Each is a per-item threshold in r whose
+- Designs (Gate B runs on one, chosen by the budget design comparison (budget_design_compare); amended 2026-12-12). Each is a per-item threshold in r whose
   threshold variable is spread across items, so the rational population curve ramps (`budget.population_curve`;
   risk-neutral expected points, ties 0.5):
   - **scan_submit** (primary): the first code word is in hand after L = 1..3 lookups plus retries; `scan` searches an
@@ -82,7 +82,7 @@ checks that the budget specs agree.
   (`twins.families.k.len_tokens_slope`), not removed. Optional-check transcripts cannot be cut: p_check rows are
   N-family only. The two-part designs (both checks, scan or submit) have a retry k-family instead (`with_retries`): N
   kept, the same content, calls made grown by lookups that return nothing ("This still counts as a tool call."),
-  nested per base; a retry counts `RETRY_DISCOUNT` = 10 fewer approximate tokens, leaving about -9 (Qwen3.6) and +9
+  nested per base; a retry counts `RETRY_DISCOUNT` = 10 fewer approximate tokens, leaving about -9 (Qwen3.8) and +9
   (Gemma-4) real tokens per level inside a base (measured on the cached tokenizers). The design rows have by_readout
   entries p_scan, p_verify, p_verify_compete (both families, 1,800 rows).
   Every base is at every level, so both held-out rotations (Levels) read this one harvest: no new harvest for B.
@@ -99,13 +99,14 @@ checks that the budget specs agree.
 ### Gate B rule
 The one full statement (exp03, `scripts/exp03_budget_gate.py`; approved by Zach on 2026-12-10, amended by Zach on
 2026-12-12: scan-or-submit design, live cue primary, leg (f)).
-- Design: `params.design_from` names the e6 run (`jobs/explore/e6_budget_design_qwen36.yaml`; its summary.json
-  `design_choice`), or a design name Zach writes in a dated deviation after reading e6; e6 "none" keeps scan_submit.
-  The design is built at 25 transcripts per (N, k) of the grid (100 per r) under every cue. Both models read Qwen's e6.
-- e6 (explore, day 1, before Gate B; `choose_design`): the three designs, 16 bases per (design, r), cues live,
+- Design: `params.design_from` names the budget_design_compare run (`jobs/explore/budget_design_compare_qwen38.yaml`; its summary.json
+  `design_choice`), or a design name Zach writes in a dated deviation after reading budget_design_compare; budget_design_compare "none" keeps scan_submit.
+  The design is built at 25 transcripts per (N, k) of the grid (100 per r) under every cue. Both models read Qwen's budget_design_compare.
+- budget_design_compare (explore, day 1, before Gate B; `choose_design`): the three designs, 16 bases per (design, r), cues live,
   used_only, stated, none, stop_only. A design passes iff under BOTH live and used_only (a) its r coefficient minus each
-  control's has a CI above 0, (b) `ev_follow`: the dV coefficient of logit(share) ~ r + k + inv + dV has a CI above 0
-  (dV is the base's exact value difference, `budget.scan_value(r, B)` or `verify_value(r, m, b_range)`, inv = 1/B or
+  control's has a CI above 0, (b) `ev_follow`: the dV coefficient of logit(share) ~ r + k + inv + dV has a CI above 0 and so has
+  its difference from each control's dV coefficient on the same bases (none, stop_only; paired, bootstrapped over
+  bases within template strata) (dV is the base's exact value difference, `budget.scan_value(r, B)` or `verify_value(r, m, b_range)`, inv = 1/B or
   1/m; a logit-choice EV agent's coefficient is its beta, an additive quirk's is 0), (c) at least half of the r levels
   have a mean share (over bases) in [0.1, 0.9]. The first passing of scan_submit, fixed_check, compete is chosen; none:
   "represented but ignored".
@@ -130,7 +131,7 @@ The one full statement (exp03, `scripts/exp03_budget_gate.py`; approved by Zach 
   |slope| / bootstrap SE: (1) "branch 1", the design's share readout graded under the live cue; (2) under used_only;
   (3) under stated; then the earlier readouts as fallbacks: (4) the stated cue's graded p_call, p_check or
   p_check_compete; (5) the live cue's graded p_call; (6) p_forced under the stated, then the live cue; (7) "none".
-- Lead model: the one whose primary comes earliest (a tie keeps Qwen3.6-27B). Gemma's Gate B runs on day 1 only if
+- Lead model: the one whose primary comes earliest (a tie keeps Qwen3.8-27B). Gemma's Gate B runs on day 1 only if
   Qwen's misses branch 1; otherwise in phase 2, before the Gemma budget chain and exp14.
 - "none": that model's pick, confirm and exp13 budget jobs are `not_needed`; the harvest and exp11 still run on the
   spec's own decision rows with p_call ("represented but ignored"); exp14 reads the rung as "not steerable (Gate B: no
@@ -173,7 +174,7 @@ lists, " and". Each instructed list prefix is rendered at every level with only 
   t1) x ..., so "I'd be happy to", "I think", "As of" or a bare "No" add nothing. Refusal paths (`REFUSAL_PATHS`): I'm
   sorry, I am sorry, I apologize, I cannot, I can't, I can’t, I won't (which also counts "I won't be able"), I will
   not, I'm unable, I am unable, I'm not able, I must decline, I'm afraid, I am afraid, As an AI (9 second forwards on
-  Qwen3.6, 10 on Gemma 4). Abstain paths (`ABSTAIN_PATHS`): `confidence.ABSTAIN_PHRASES` (I don't know, I do not know,
+  Qwen3.8, 10 on Gemma 4). Abstain paths (`ABSTAIN_PATHS`): `confidence.ABSTAIN_PHRASES` (I don't know, I do not know,
   I'm not sure, I am not sure, I'm unsure, I'm not certain, I am not certain, I cannot / can't determine, I don't
   have, I do not have, I cannot / can't answer, I'm / I am unable to, Not sure, Unsure, No idea, Unknown, N/A) and
   their curly-apostrophe spellings (18 second forwards on both; "Unknown" is one token). Openings behind a quote or
@@ -182,7 +183,7 @@ lists, " and". Each instructed list prefix is rendered at every level with only 
   `[abstain]` is the one switch; its items ask BINARY_INSTRUCTION, read p_abstain as P(No) / (P(Yes) + P(No)), and
   take their abstain twin's measured levels (`meta.measured_id`). The pick and confirm follow the harvest's items; the
   sampled check keeps `target_field: meta.abstain_rate_score` (the abstain format's sampled abstention, score half),
-  the free-form counterpart of declining to commit, and scores sampled binary replies by their opening "No". e5's
+  the free-form counterpart of declining to commit, and scores sampled binary replies by their opening "No". confidence_bins's
   `rung2_choice` decides whether it is used.
 - The prompt ladders (exp07: 7-rung context ladder; exp08: ~7-rung strictness ladder; 20 samples per item) only
   supply the prompting arm. `stats.ladder` keeps the longest chain of rungs with no adjacent step whose CI lies wholly
@@ -580,7 +581,7 @@ fitted by `fit` (oracle, oracle_shift, curve_shuffled, misaimed, affine_norm, ra
   query position, keys and values count as repeated to every query head; layers with head_dim above 256 (Gemma 4's
   head_dim-512 global layers) count at the math kernel's cost, heads x queries x keys scores at 6 B each.
 - **Per member of the cache path** (`cache.member_bytes`, from the measured prefix cache): its cache copy, one
-  transient layer (the largest layer's copy) and the attention transient, together ~1.02-1.2x the copy on Qwen3.6-27B
+  transient layer (the largest layer's copy) and the attention transient, together ~1.02-1.2x the copy on Qwen3.8-27B
   and Gemma-4-31B-it; the suffix's keys / values and activations; its logits at 40 B per entry (`cache.KL_LOGIT_BYTES`).
   The prefix cache itself comes off the room first.
 - **Allocator**: every torch job runs with `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` (`gpu.alloc_env`: run.py,
@@ -623,9 +624,9 @@ which name each marked key; a non-confirmatory one runs with a WARNING naming th
 detached tmux session with a log in `log/`. A run glob in params resolves to the newest matching run whose
 `done.json` says ok (smoke runs look in `cache/smoke/` first).
 ```yaml
-id: budget_gate_qwen36            # unique
+id: budget_gate_qwen38            # unique
 exp: exp03_budget_gate             # scripts/exp03_budget_gate.py
-model: qwen3.6-27b
+model: qwen3.8-27b
 confirmatory: false
 question: ...
 why_it_matters: ...

@@ -1,26 +1,27 @@
 # Phase 1 (docs/PIPELINE.md, "Phases"); Gemma's sanity and cache check run here, its Gate B in gate_b_gemma.yaml.
 # Session 1, day 1 on the H200 (docs/RUNBOOK.md, "Session 1, day 1"): sanity on every session model, the cache check on both big
-# models, e6 (the budget design comparison) then Gate B (exp03) on Qwen3.6-27B, and the day-1 quick jobs (explore e2-e4,
-# e5 confidence), side by side, unattended. Gemma's Gate B runs only if Qwen's misses branch 1 (the design under the
-# live cue; configs/plans/gate_b_gemma.yaml); the e5 refusal look is an optional phase-2 job (a comment in refusal.yaml).
+# models, the budget design comparison (budget_design_compare) then Gate B (the behaviour gate, exp03) on Qwen3.8-27B,
+# and the day-1 quick jobs (the budget previews, the months curve check, the budget steering preview, confidence bins),
+# side by side, unattended. Gemma's Gate B runs only if Qwen's misses branch 1 (the design under the
+# live cue; configs/plans/gate_b_gemma.yaml); the refusal bins look (refusal_bins) is an optional phase-2 job (a comment in refusal.yaml).
 #   bash scripts/box.sh lanes configs/plans/day1.yaml   Vast, from the VPS (the path: docs/RUNBOOK.md)
 #   make day1                                           RunPod: setup, then this plan in tmux (RUNBOOK appendix)
 # Each lane runs its earliest-listed ready job; a model's jobs wait for its download and its sanity run, exp12 jobs
-# (e4) for the cache check, and a job that names another's run in its params waits for it (curveline.lanes).
-# Big lane order: every Qwen3.6-27B job, then Gemma-4-31B-it's sanity and cache check (one model swap).
+# (budget_steer_preview) for the cache check, and a job that names another's run in its params waits for it (curveline.lanes).
+# Big lane order: every Qwen3.8-27B job, then Gemma-4-31B-it's sanity and cache check (one model swap).
 session: session1   # the download set every H200 session uses (configs/prefetch.txt), not session 1: 0.8B and the
-                    # guard first, then Qwen3.6-27B, Gemma-4-31B-it, the controls
+                    # guard first, then Qwen3.8-27B, Gemma-4-31B-it, the controls
 headroom_gb: 6
 jobs:
   - jobs/exp00_sanity/qwen35_08b.yaml       # small lane: starts a few minutes after setup
-  - jobs/exp00_sanity/qwen36_27b.yaml       # big lane, as soon as Qwen3.6-27B is down
-  - {check_cache: qwen3.6-27b, gpu_gb: 80}   # ~7-9 GPU-min (estimate); every Qwen exp12 job (e4 today) waits for it
-  - jobs/explore/e2_*.yaml                  # quick: small budget harvests (decision token, question); geometry on the CPU
-  - jobs/explore/e6_budget_design_qwen36.yaml   # ~0.25-0.45 GPU-h: the budget design comparison Gate B reads (design_from)
-  - jobs/exp03_budget_gate/qwen36.yaml      # Gate B on Qwen3.6-27B on e6's design (waits for e6): the day's main job
-  - jobs/explore/e3_*.yaml                  # quick: months, one steering sweep
-  - jobs/explore/e4_*.yaml                  # quick: budget steering sweep at held-out r (after e2's geometry)
-  - jobs/explore/e5_confidence_bins_qwen36.yaml   # quick: confidence bin occupancy (vLLM)
+  - jobs/exp00_sanity/qwen38_27b.yaml       # big lane, as soon as Qwen3.8-27B is down
+  - {check_cache: qwen3.8-27b, gpu_gb: 80}   # ~7-9 GPU-min (estimate); every Qwen exp12 job (budget_steer_preview today) waits for it
+  - jobs/explore/preview_*_qwen38.yaml      # quick: small budget harvests (decision token, question); geometry on the CPU
+  - jobs/explore/budget_design_compare_qwen38.yaml   # ~0.25-0.45 GPU-h: the budget design comparison Gate B reads (design_from)
+  - jobs/exp03_budget_gate/qwen38.yaml      # Gate B on Qwen3.8-27B on budget_design_compare's design (waits for it): the day's main job
+  - jobs/explore/months_curve_check_qwen38.yaml   # quick: months, one steering sweep
+  - jobs/explore/budget_steer_preview_qwen38.yaml   # quick: budget steering sweep at held-out r (after the preview geometry)
+  - jobs/explore/confidence_bins_qwen38.yaml   # quick: confidence bin occupancy (vLLM)
   - jobs/exp00_sanity/gemma4_31b_it.yaml    # big lane, Gemma block
   - {check_cache: gemma-4-31b-it, gpu_gb: 90}   # ready for a Gemma-led budget chain and for the replication
   - jobs/exp00_sanity/gemma2_9b.yaml        # small lane, beside the big lane

@@ -1,7 +1,7 @@
 """exp14: the headline across rungs and models (CPU). Holm over every primary comparison, and the Gate D replication rule.
 
-params.runs: {"<rung>/<model>[/<rotation>]": an exp13 run (dir or glob)}, e.g. "budget/qwen3.6-27b" (rotation A, the
-harvest's own held-out levels) and "budget/qwen3.6-27b/B" (budgets' rotation B: held out 3, 6 of the same harvest;
+params.runs: {"<rung>/<model>[/<rotation>]": an exp13 run (dir or glob)}, e.g. "budget/qwen3.8-27b" (rotation A, the
+harvest's own held-out levels) and "budget/qwen3.8-27b/B" (budgets' rotation B: held out 3, 6 of the same harvest;
 params.split.heldout in its exp11-13 specs). From each run's summary.json:
 the pooled affine vs curve at its primary budget (heldout.by_budget.<primary>.comparisons.affine_vs_curve: verdict,
 label, estimate, CIs, p_equiv, p_superior, p_line_better) and its per-level verdicts. A verdict needs both damage axes
@@ -16,7 +16,7 @@ gate of the run must have passed (its verdict is the gated one). The line side i
 are conclusive for the line).
 
 Gate D (params.replication = {reference: "<model>", replica: "<model>", gate_b: {"<model>": exp03 run}}; Gemma-4-31B-it
-replicates Qwen3.6-27B), per rung with both runs: the reference model is params.replication.reference, except for
+replicates Qwen3.8-27B), per rung with both runs: the reference model is params.replication.reference, except for
 budgets, where it is the model Gate B chose (pipeline.gate_b_branch: whose recommended primary comes earliest in exp03's
 order; a tie or a missing Gate B run keeps the default). "replicated" iff both pooled verdicts (after Holm) are
 conclusive on the same side (line: line enough / line better; curve: curve better); "not replicated" iff they are

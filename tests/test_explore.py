@@ -201,7 +201,7 @@ def test_card_fields_and_output_normalisation():
 # Cell helpers
 # ---------------------------------------------------------------------------------------------------------------
 
-QWEN = replace(MODELS["qwen3.6-27b"], revision="t")
+QWEN = replace(MODELS["qwen3.8-27b"], revision="t")
 BUDGET = {"N_main": [3, 4], "N_long": [], "per_cell": 1, "per_cell_task": 0, "multihop_per_cell": 0,
           "cues": ["stated"], "readouts": ["decision"], "paraphrase_reps": 0, "form_reps": 0, "conflict_frac": 0.0,
           "pad": False}  # fmt: skip
@@ -213,10 +213,10 @@ def test_load_once_per_kernel_and_free(monkeypatch: pytest.MonkeyPatch):
     calls = []
     monkeypatch.setattr(models, "load", lambda key, device, dtype: calls.append(key) or (object(), key, None))
     monkeypatch.setattr(explore, "_LOADED", {})
-    a = explore.load("qwen3.6-27b", device="cpu")
-    assert explore.load("qwen3.6-27b", device="cpu") is a and calls == ["qwen3.6-27b"]
+    a = explore.load("qwen3.8-27b", device="cpu")
+    assert explore.load("qwen3.8-27b", device="cpu") is a and calls == ["qwen3.8-27b"]
     explore.load("gemma-4-31b-it", device="cpu")  # another key frees the first: one model at a time
-    assert calls == ["qwen3.6-27b", "gemma-4-31b-it"] and list(explore._LOADED) == ["gemma-4-31b-it"]
+    assert calls == ["qwen3.8-27b", "gemma-4-31b-it"] and list(explore._LOADED) == ["gemma-4-31b-it"]
     explore.free()
     assert explore._LOADED == {}
 

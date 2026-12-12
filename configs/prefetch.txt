@@ -7,7 +7,7 @@
 # dryrun is the cheap CUDA-13 rehearsal (make dryrun).
 qwen3.5-0.8b          1.7    1.7  dryrun session1
 qwen3guard-gen-0.6b   1.5    1.5  session1   # refusal scorer (vLLM only, inside exp08-style jobs)
-qwen3.6-27b          55.6   55.6  session1   # primary
+qwen3.8-27b          55.6   55.6  session1   # primary
 gemma-4-31b-it       62.5   62.5  session1   # replication; the vision tower loads with it
 gemma-2-9b           37.0   18.5  session1   # stored in F32 on the Hub, loaded in bf16
 qwen3-8b-base        16.4   16.4  session1   # line-position control (replaces the chat Qwen3-8B)
@@ -15,3 +15,7 @@ qwen3-8b-base        16.4   16.4  session1   # line-position control (replaces t
 qwen3.5-9b           19.3   19.3  parked
 qwen3.5-9b-base      19.3   19.3  parked
 gemma-4-31b          62.5   62.5  parked
+# Qwen3.6-27B, the earlier primary: day-1 comparison only, in no session (its day-1 runs exist).
+qwen3.6-27b          55.6   55.6
+# The next model if Qwen3.8-27B fails Gate B (big lane; ~114 GB of weights on the 141 GB card): in no plan yet.
+qwen4-35b-a3b       113.6  113.6  next

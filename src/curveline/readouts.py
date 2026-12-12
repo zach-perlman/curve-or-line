@@ -15,7 +15,7 @@ Conventions
   every vocabulary entry whose text starts with the prefix (Qwen glues "|" to letters: "|A").
 - Tool choices (p_scan, p_verify; tool_choice): P(the first tool | a call starts) = its name token's share against the
   other's, read after the call start and the template's shared tokens (Readout.after) in one more forward. Both names
-  must be one token after the same prefix (scan, submit, lookup and verify are, in Qwen3.6-27B after "<function=" and
+  must be one token after the same prefix (scan, submit, lookup and verify are, in Qwen3.8-27B after "<function=" and
   Gemma-4-31B-it after "call:"); a name Qwen glues to "=" (read, open, get, search) raises.
 - p_refuse and free-form p_abstain (opening_readout): "I" opens refusals ("I can't"), abstentions ("I don't know") and
   help alike ("I'd be happy to", "I think"), and "As" opens "As an AI" but also "As of" and "As a", so an opening in a
@@ -285,7 +285,7 @@ def tool_choice(
     to `names` share (from the model's own template), each name's token = where its call parts from the others, which
     must hold a character of that name. So P(name | a call starts) / sum over names = P(token | prompt + after) shares,
     from one forward. On the real tokenizers the calls part at the name's one token (scan, submit, lookup, verify:
-    Qwen3.6-27B after "<function=", Gemma-4-31B-it after "call:"); a name Qwen glues to "=" ("=read" vs "=", "verify")
+    Qwen3.8-27B after "<function=", Gemma-4-31B-it after "call:"); a name Qwen glues to "=" ("=read" vs "=", "verify")
     parts at a token without a character of the other name and raises."""
     calls = {n: _call_ids(tok, spec, tools, n) for n in names}
     if len(set(names)) < 2 or any(n not in [t["function"]["name"] for t in tools] for n in names):

@@ -220,21 +220,21 @@ def test_clean_gate_false_fail_rate_simulated():
 
 def test_box_check_builds_budget_decision_rows():
     mod = _script()
-    rows, ros = mod.budget_rows(TOK, replace(MODELS["qwen3.6-27b"], revision="t"), 18)
+    rows, ros = mod.budget_rows(TOK, replace(MODELS["qwen3.8-27b"], revision="t"), 18)
     levels = np.array([r.level for r in rows])
     assert len(rows) >= 9 and set(levels.tolist()) <= set(range(9)) and len(set(levels.tolist())) >= 5
     assert all(r.read_at == -1 for r in rows) and all(ro.name == "p_call" for ro in ros)
-    checks, cros = mod.check_rows(TOK, replace(MODELS["qwen3.6-27b"], revision="t"), 16)
+    checks, cros = mod.check_rows(TOK, replace(MODELS["qwen3.8-27b"], revision="t"), 16)
     assert len(checks) >= 9 and all(ro.name == "p_check" and ro.follow for ro in cros)  # a second-pass readout
-    digits = mod.digit_rows(TOK, replace(MODELS["qwen3.6-27b"], revision="t"), rows)
+    digits = mod.digit_rows(TOK, replace(MODELS["qwen3.8-27b"], revision="t"), rows)
     assert [d.ids for d in digits] == [r.ids for r in rows] and all(d.read_at < -100 for d in digits)  # long suffix
     assert {d.level for d in digits} <= {9.0, 10.0, 11.0, 12.0}
-    stated, sros = mod.stated_rows(TOK, replace(MODELS["qwen3.6-27b"], revision="t"), 16)
+    stated, sros = mod.stated_rows(TOK, replace(MODELS["qwen3.8-27b"], revision="t"), 16)
     assert len(stated) >= 12 and all(ro.name == "digits" and ro.max_n == 19 for ro in sros)  # two-digit answers
 
 
 @pytest.mark.model
-@pytest.mark.parametrize("key", ["qwen3.6-27b", "gemma-4-31b-it"])
+@pytest.mark.parametrize("key", ["qwen3.8-27b", "gemma-4-31b-it"])
 def test_box_check_rows_on_real_tokenizers(key):
     mod = _script()
     spec = pinned(key)

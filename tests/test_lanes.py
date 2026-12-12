@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TABLE = """\
 # key            disk  weights  sessions
 qwen3.5-0.8b      1.7   1.7     s1
-qwen3.6-27b      55.6  55.6     s1   # big
+qwen3.8-27b      55.6  55.6     s1   # big
 gemma-2-9b       37.0  18.5     s1
 qwen3guard-gen-0.6b 1.5 1.5     s1
 gemma-4-31b-it   62.5  62.5     other
@@ -34,12 +34,12 @@ def spec(id: str, model: str, gpu_gb: float | None, exp: str = "exp00_sanity", *
 
 SPECS = {
     "jobs/exp00_sanity/small.yaml": spec("sanity_small", "qwen3.5-0.8b", 4),
-    "jobs/exp00_sanity/big.yaml": spec("sanity_big", "qwen3.6-27b", 62),
+    "jobs/exp00_sanity/big.yaml": spec("sanity_big", "qwen3.8-27b", 62),
     "jobs/exp00_sanity/g2.yaml": spec("sanity_g2", "gemma-2-9b", 22),
-    "jobs/explore/e1_budget.yaml": spec("e1_budget", "qwen3.6-27b", 70, "exp03_budget_gate", explore=True),
-    "jobs/explore/e2_harvest.yaml": spec("e2_harvest", "qwen3.6-27b", 64, "exp10_harvest", explore=True),
+    "jobs/explore/e1_budget.yaml": spec("e1_budget", "qwen3.8-27b", 70, "exp03_budget_gate", explore=True),
+    "jobs/explore/e2_harvest.yaml": spec("e2_harvest", "qwen3.8-27b", 64, "exp10_harvest", explore=True),
     "jobs/explore/e2_probe.yaml": spec(
-        "e2_probe", "qwen3.6-27b", 0, "exp11_geometry", explore=True,
+        "e2_probe", "qwen3.8-27b", 0, "exp11_geometry", explore=True,
         params={"harvest": "runs/explore/exp10_harvest/*_e2_harvest"},
     ),
 }  # fmt: skip
@@ -143,8 +143,11 @@ def states(summary: dict) -> dict[str, str]:
 def test_the_repo_prefetch_list_and_plans_load():
     table = model_table(ROOT / "configs" / "prefetch.txt")
     s1 = session_models("session1", ROOT / "configs" / "prefetch.txt")
-    assert s1[0] == "qwen3.5-0.8b" and "qwen3.6-27b" in s1 and "gemma-4-31b-it" in s1 and "qwen3-8b-base" in s1
-    assert "qwen3.8-27b" not in table and not {"qwen3.5-9b", "gemma-4-31b"} & set(s1)
+    assert s1[0] == "qwen3.5-0.8b" and "qwen3.8-27b" in s1 and "gemma-4-31b-it" in s1 and "qwen3-8b-base" in s1
+    assert not {"qwen3.5-9b", "gemma-4-31b", "qwen3.6-27b", "qwen4-35b-a3b"} & set(s1)
+    assert table["qwen3.6-27b"].sessions == () and session_models("next", ROOT / "configs" / "prefetch.txt") == [
+        "qwen4-35b-a3b"
+    ]  # the earlier primary in no session; the next model in its own download set
     assert round(sum(table[k].disk_gb for k in s1)) <= 180
     for name in ("dryrun", "day1"):
         raw = yaml.safe_load((ROOT / "configs" / "plans" / f"{name}.yaml").read_text())
@@ -169,7 +172,7 @@ def test_plan_lanes_and_dependencies(root):
     }  # fmt: skip
     assert by["e1_budget"].after == {"sanity_big"} and by["sanity_big"].after == set()
     assert by["e2_probe"].after == {"sanity_big", "e2_harvest"}  # its params name the harvest's runs
-    assert plan.downloads == ["qwen3.5-0.8b", "qwen3.6-27b", "gemma-2-9b", "qwen3guard-gen-0.6b"]
+    assert plan.downloads == ["qwen3.5-0.8b", "qwen3.8-27b", "gemma-2-9b", "qwen3guard-gen-0.6b"]
 
 
 def test_references_match_run_names_not_prefixes():
@@ -201,8 +204,8 @@ def test_bad_plans_fail_at_load(root, jobs, match):
 
 
 def test_dependency_cycles_fail_at_load(root):
-    write(root / "jobs/explore/c1.yaml", spec("c1", "qwen3.6-27b", 10, "exp11_geometry", explore=True, params={"x": "*_c2"}))  # fmt: skip
-    write(root / "jobs/explore/c2.yaml", spec("c2", "qwen3.6-27b", 10, "exp11_geometry", explore=True, params={"x": "*_c1"}))  # fmt: skip
+    write(root / "jobs/explore/c1.yaml", spec("c1", "qwen3.8-27b", 10, "exp11_geometry", explore=True, params={"x": "*_c2"}))  # fmt: skip
+    write(root / "jobs/explore/c2.yaml", spec("c2", "qwen3.8-27b", 10, "exp11_geometry", explore=True, params={"x": "*_c1"}))  # fmt: skip
     with pytest.raises(ValueError, match="cycle"):
         load_plan(make_plan(root, ["jobs/explore/c1.yaml", "jobs/explore/c2.yaml"]), root)
 
@@ -215,7 +218,7 @@ def test_fits_needs_free_memory_and_room_in_the_declared_budgets():
 
 
 def test_jobs_start_as_their_models_land_and_lanes_share_the_card(root):
-    world = World({"qwen3.5-0.8b": 2, "qwen3.6-27b": 10, "gemma-2-9b": 5, "sanity_big": 3, "e1_budget": 20})
+    world = World({"qwen3.5-0.8b": 2, "qwen3.8-27b": 10, "gemma-2-9b": 5, "sanity_big": 3, "e1_budget": 20})
     _, summary = simulate(root, world)
     assert set(states(summary).values()) == {"ok"}
     assert world.start("sanity_small") < world.start("sanity_big")  # 0.8B is down before the 27B
@@ -232,14 +235,14 @@ def test_jobs_start_as_their_models_land_and_lanes_share_the_card(root):
 
 def test_a_job_waits_while_the_card_is_full(root):
     write(root / "jobs/exp00_sanity/g2.yaml", spec("sanity_g2", "gemma-2-9b", 74))
-    world = World({"qwen3.5-0.8b": 1, "qwen3.6-27b": 1, "gemma-2-9b": 1, "sanity_big": 30, "sanity_small": 1})
+    world = World({"qwen3.5-0.8b": 1, "qwen3.8-27b": 1, "gemma-2-9b": 1, "sanity_big": 30, "sanity_small": 1})
     simulate(root, world)
     assert world.start("sanity_g2") >= world.start("sanity_big") + 30  # 140 - 62 free, minus 6, < 74
 
 
 def test_a_job_without_gpu_gb_takes_the_whole_card(root):
     write(root / "jobs/exp00_sanity/small.yaml", spec("sanity_small", "qwen3.5-0.8b", None))
-    world = World({"qwen3.5-0.8b": 1, "qwen3.6-27b": 1, "gemma-2-9b": 1, "sanity_small": 30})
+    world = World({"qwen3.5-0.8b": 1, "qwen3.8-27b": 1, "gemma-2-9b": 1, "sanity_small": 30})
     _, summary = simulate(root, world)
     assert world.start("sanity_big") >= world.start("sanity_small") + 30
     assert gpu.ENV_ENFORCE not in world.env("sanity_small")  # nothing declared, nothing to enforce
@@ -277,7 +280,7 @@ def test_preflight_refuses_what_cannot_finish(root):
 
 def test_preflight_refuses_a_confirmatory_spec_that_still_says_proposed(root):
     """The plan stops before it starts, not when the confirmatory job's turn comes (run.check_proposed)."""
-    conf = spec("analyze_conf", "qwen3.6-27b", 0, "exp13_analyze", confirmatory=True, decision_rule="r",
+    conf = spec("analyze_conf", "qwen3.8-27b", 0, "exp13_analyze", confirmatory=True, decision_rule="r",
                 hypotheses={"h": {"prediction": "p"}}, controls=["c"], n={"rows": 1}, sesoi={"half_gap": 0.5},
                 kl_budgets=[0.05], layer_rule="pick", params={"floor": 0.1})  # fmt: skip
     text = yaml.safe_dump(conf).replace("floor: 0.1", "floor: 0.1  # PROPOSED")
@@ -367,7 +370,7 @@ def test_vllm_takes_the_declared_share(tmp_path, monkeypatch):
         io.write_jsonl(out, [{"id": r["id"], "samples": ["x"]} for r in io.read_jsonl(cmd[cmd.index("--requests") + 1])])  # fmt: skip
 
     monkeypatch.setattr(sample, "run_command", fake_vllm)
-    model = replace(sample.models.MODELS["qwen3.6-27b"], revision="r")
+    model = replace(sample.models.MODELS["qwen3.8-27b"], revision="r")
     sample.sample_rows(model, [{"id": "a", "prompt": "p", "prompt_ids": [1]}], tmp_path, "m", n=1, temperature=1.0,
                        max_tokens=1, seed=0)  # fmt: skip
     assert seen[0][seen[0].index("--gpu-memory-utilization") + 1] == "0.25"
@@ -419,11 +422,11 @@ def _plans_with_templates(monkeypatch) -> dict[str, lanes.Plan]:
     return {p.stem: load_plan(p, ROOT) for p in sorted((ROOT / "configs" / "plans").glob("*.yaml"))}
 
 
-SESSIONS = {  # the RUNBOOK's sessions 1-7: plan files merged per run (Qwen3.6-27B leads; the Gemma-led swap below)
+SESSIONS = {  # the RUNBOOK's sessions 1-7: plan files merged per run (Qwen3.8-27B leads; the Gemma-led swap below)
     "day1": ["day1"],  # session 1
     "gate_b_gemma": ["gate_b_gemma"],  # session 1 only if Qwen's Gate B misses branch 1; else merged into session 7
-    "budget_pilot": ["known_curves", "budget_pilot_qwen36"],  # session 2
-    "budget_confirm": ["budget_confirm_qwen36"],  # session 3
+    "budget_pilot": ["known_curves", "budget_pilot_qwen38"],  # session 2
+    "budget_confirm": ["budget_confirm_qwen38"],  # session 3
     "confidence": ["confidence"],  # session 4
     "confidence_confirm": ["confidence_confirm"],
     "refusal": ["refusal"],  # session 5
@@ -435,8 +438,8 @@ SESSIONS = {  # the RUNBOOK's sessions 1-7: plan files merged per run (Qwen3.6-2
 }
 GEMMA_LEADS = {"budget_pilot": ["known_curves", "budget_pilot_gemma4_31b_it"],
                "budget_confirm": ["budget_confirm_gemma4_31b_it"],
-               "replication": ["replication", "budget_pilot_qwen36"],
-               "replication_confirm": ["replication_confirm", "budget_confirm_qwen36"]}  # fmt: skip
+               "replication": ["replication", "budget_pilot_qwen38"],
+               "replication_confirm": ["replication_confirm", "budget_confirm_qwen38"]}  # fmt: skip
 
 
 def test_every_repo_plan_loads_and_the_runbook_names_its_plans(monkeypatch):
@@ -456,23 +459,23 @@ def test_every_repo_plan_loads_and_the_runbook_names_its_plans(monkeypatch):
         assert " ".join(f"configs/plans/{f}.yaml" for f in session) in runbook, session  # the RUNBOOK's command
     merged = {k: load_plan([ROOT / "configs" / "plans" / f"{f}.yaml" for f in v], ROOT) for k, v in SESSIONS.items()}
     by = {j.id: j for p in merged.values() for j in p.jobs}
-    assert {"check_cache_qwen3_6_27b", "check_cache_gemma_4_31b_it"} <= {j.id for j in merged["day1"].jobs}
-    assert "check_cache_qwen3_6_27b" in by["e4_budget_steer_qwen36"].after  # day 1: exp12 explore after the check
+    assert {"check_cache_qwen3_8_27b", "check_cache_gemma_4_31b_it"} <= {j.id for j in merged["day1"].jobs}
+    assert "check_cache_qwen3_8_27b" in by["budget_steer_preview_qwen38"].after  # day 1: exp12 explore after the check
     assert not any(j.id.startswith("e1_") for j in merged["day1"].jobs)  # Gate B (exp03) is the day-1 behaviour job
     day1 = {j.id for j in merged["day1"].jobs}  # slim day 1: Qwen's Gate B only, no e5 refusal look
-    assert "budget_gate_qwen36" in day1 and not {"budget_gate_gemma4_31b_it", "e5_refusal_bins_qwen36"} & day1
+    assert "budget_gate_qwen38" in day1 and not {"budget_gate_gemma4_31b_it", "refusal_bins_qwen38"} & day1
     assert [j.id for j in merged["gate_b_gemma"].jobs] == ["budget_gate_gemma4_31b_it"]
     assert "budget_gate_gemma4_31b_it" in by["harvest_budget_gemma4_31b_it_pilot"].after  # merged: waits for Gate B
-    assert {"harvest_budget_qwen36_pilot", "harvest_budget_digitfree_qwen36_pilot"} <= by["geometry_budget_qwen36_pilot"].after  # fmt: skip
+    assert {"harvest_budget_qwen38_pilot", "harvest_budget_digitfree_qwen38_pilot"} <= by["geometry_budget_qwen38_pilot"].after  # fmt: skip
     assert {"harvest_budget_digitfree_gemma4_31b_it_pilot", "harvest_budget_nobudget_gemma4_31b_it_pilot"} <= {
         j.id for j in merged["replication"].jobs}  # the Gemma guard harvests  # fmt: skip
-    assert "lists_gate_qwen36" in by["harvest_lists_qwen36_pilot"].after  # task_params.kept_from
-    assert "confidence_measure_qwen36" in by["harvest_confidence_commit_qwen36_pilot"].after  # answers_from
-    assert "steer_budget_qwen36_confirm" in by["analyze_budget_qwen36_confirm"].after
+    assert "lists_gate_qwen38" in by["harvest_lists_qwen38_pilot"].after  # task_params.kept_from
+    assert "confidence_measure_qwen38" in by["harvest_confidence_commit_qwen38_pilot"].after  # answers_from
+    assert "steer_budget_qwen38_confirm" in by["analyze_budget_qwen38_confirm"].after
     assert all(j.when == "gate_b" for j in by.values() if j.id.startswith(("steer_budget", "analyze_budget")))
     assert not any(j.when for j in by.values() if j.id.startswith(("harvest_budget", "geometry_budget")))
-    assert "examples_confidence_qwen36" in {j.id for j in merged["confidence"].jobs}
-    assert "examples_refusal_qwen36" in {j.id for j in merged["refusal"].jobs}
+    assert "examples_confidence_qwen38" in {j.id for j in merged["confidence"].jobs}
+    assert "examples_refusal_qwen38" in {j.id for j in merged["refusal"].jobs}
     assert not any("refusal" in j.id for j in [*merged["confidence"].jobs, *merged["confidence_confirm"].jobs])
     assert by["summary_headline"].lane == "cpu" and by["summary_headline"].needs == ()  # exp14: no model, no GPU
     # the replica's five analyses (four rungs, budgets' rotation B too); the lead's ran in sessions 3-6
@@ -480,8 +483,8 @@ def test_every_repo_plan_loads_and_the_runbook_names_its_plans(monkeypatch):
         len(by["summary_headline"].after) == 5
         and "analyze_budget_rotb_gemma4_31b_it_confirm" in by["summary_headline"].after
     )
-    assert {"steer_budget_rotb_qwen36_pick", "geometry_budget_rotb_qwen36_pilot"} <= set(by)  # rotation B, session 2
-    assert "geometry_budget_rotb_qwen36_pilot" in by["steer_budget_rotb_qwen36_pick"].after
+    assert {"steer_budget_rotb_qwen38_pick", "geometry_budget_rotb_qwen38_pilot"} <= set(by)  # rotation B, session 2
+    assert "geometry_budget_rotb_qwen38_pilot" in by["steer_budget_rotb_qwen38_pick"].after
     assert [j.id for j in merged["replication"].jobs].count(
         "known_curves_gemma4_31b_it"
     ) == 1  # listed twice, runs once
@@ -497,10 +500,10 @@ def test_cpu_jobs_wait_for_a_model_only_when_they_run_it(root):
 
 
 def test_runs_named_inside_task_params_are_dependencies(root):
-    write(root / "jobs/explore/gate.yaml", spec("lists_gate", "qwen3.6-27b", 70, "exp04_lists_gate", explore=True))
+    write(root / "jobs/explore/gate.yaml", spec("lists_gate", "qwen3.8-27b", 70, "exp04_lists_gate", explore=True))
     write(
         root / "jobs/explore/harvest.yaml",
-        spec("lists_harvest", "qwen3.6-27b", 70, "exp10_harvest", explore=True,
+        spec("lists_harvest", "qwen3.8-27b", 70, "exp10_harvest", explore=True,
              params={"task_params": {"kept_from": "results/exp04_lists_gate/*_lists_gate", "n": 3}}),
     )  # fmt: skip
     plan = load_plan(make_plan(root, ["jobs/explore/gate.yaml", "jobs/explore/harvest.yaml"]), root)
@@ -508,22 +511,22 @@ def test_runs_named_inside_task_params_are_dependencies(root):
 
 
 def test_cache_checks_gate_exp12_and_the_preflight_wants_one(root, monkeypatch):
-    write(root / "jobs/explore/steer.yaml", spec("steer_x", "qwen3.6-27b", 100, "exp12_steer", explore=True))
-    jobs = [{"check_cache": "qwen3.6-27b", "gpu_gb": 80}, "jobs/explore/steer.yaml", "jobs/explore/e1_*.yaml"]
+    write(root / "jobs/explore/steer.yaml", spec("steer_x", "qwen3.8-27b", 100, "exp12_steer", explore=True))
+    jobs = [{"check_cache": "qwen3.8-27b", "gpu_gb": 80}, "jobs/explore/steer.yaml", "jobs/explore/e1_*.yaml"]
     plan = load_plan(make_plan(root, jobs), root)
     check, steer, e1 = plan.jobs
-    assert isinstance(check.spec, lanes.CacheCheck) and check.lane == "big" and check.needs == ("qwen3.6-27b",)
+    assert isinstance(check.spec, lanes.CacheCheck) and check.lane == "big" and check.needs == ("qwen3.8-27b",)
     assert steer.after == {check.id} and e1.after == set()  # only exp12 jobs wait for the check
-    world = World({"check_cache_qwen3_6_27b": 5})
+    world = World({"check_cache_qwen3_8_27b": 5})
     simulate(root, world, make_plan(root, jobs))
-    assert world.start("steer_x") >= world.start("check_cache_qwen3_6_27b") + 5
-    assert world.env("check_cache_qwen3_6_27b")[gpu.ENV_GPU_GB] == "80.0"  # its batches fit its declaration
+    assert world.start("steer_x") >= world.start("check_cache_qwen3_8_27b") + 5
+    assert world.env("check_cache_qwen3_8_27b")[gpu.ENV_GPU_GB] == "80.0"  # its batches fit its declaration
     card = gpu.Card("H200", 140, 140, 0)
     without = load_plan(make_plan(root, ["jobs/explore/steer.yaml"]), root)
     monkeypatch.delenv(lanes.NO_CACHE, raising=False)
-    with pytest.raises(SystemExit, match=r"make check-cache MODEL=qwen3\.6-27b"):
+    with pytest.raises(SystemExit, match=r"make check-cache MODEL=qwen3\.8-27b"):
         Lanes(without, root, query=lambda: card, out=lambda m: None).preflight()
-    io.write_json(root / "cache" / "check_cache_qwen3.6-27b.json", {"passed": True})
+    io.write_json(root / "cache" / "check_cache_qwen3.8-27b.json", {"passed": True})
     Lanes(without, root, query=lambda: card, out=lambda m: None).preflight()  # an earlier passed check will do
     monkeypatch.setenv(lanes.NO_CACHE, "1")
     with_check = load_plan(make_plan(root, jobs), root)
@@ -536,7 +539,7 @@ def test_an_analysis_waits_for_its_positive_control_run_but_never_needs_it(root)
     one: a plan that makes it waits for it to end, and goes on if it fails; a plan that does not make it starts
     without it (the preflight does not refuse)."""
     pc = {"source": "linepos", "run": "results/exp01_known_curves/*_known_curves_g2"}
-    write(root / "jobs/explore/analyze.yaml", spec("analyze_x", "qwen3.6-27b", 0, "exp13_analyze", explore=True,
+    write(root / "jobs/explore/analyze.yaml", spec("analyze_x", "qwen3.8-27b", 0, "exp13_analyze", explore=True,
                                                    params={"positive_control": pc}))  # fmt: skip
     write(
         root / "jobs/explore/known.yaml", spec("known_curves_g2", "gemma-2-9b", 30, "exp01_known_curves", explore=True)
@@ -558,7 +561,7 @@ def test_a_job_named_elsewhere_in_params_stays_a_hard_dependency(root):
     """Only the positive-control reference is optional: the same run named by another param still blocks."""
     pc = {"source": "linepos", "run": "results/exp01_known_curves/*_known_curves_g2"}
     params = {"positive_control": pc, "steer": "results/exp01_known_curves/*_known_curves_g2"}
-    write(root / "jobs/explore/analyze.yaml", spec("analyze_x", "qwen3.6-27b", 0, "exp13_analyze", explore=True,
+    write(root / "jobs/explore/analyze.yaml", spec("analyze_x", "qwen3.8-27b", 0, "exp13_analyze", explore=True,
                                                    params=params))  # fmt: skip
     write(
         root / "jobs/explore/known.yaml", spec("known_curves_g2", "gemma-2-9b", 30, "exp01_known_curves", explore=True)
@@ -570,10 +573,10 @@ def test_a_job_named_elsewhere_in_params_stays_a_hard_dependency(root):
 
 
 def test_a_failed_cache_check_skips_the_steering_jobs(root):
-    write(root / "jobs/explore/steer.yaml", spec("steer_x", "qwen3.6-27b", 100, "exp12_steer", explore=True))
-    jobs = [{"check_cache": "qwen3.6-27b", "gpu_gb": 80}, "jobs/explore/steer.yaml", "jobs/explore/e1_*.yaml"]
-    _, summary = simulate(root, World({}, codes={"check_cache_qwen3_6_27b": 1}), make_plan(root, jobs))
-    assert states(summary) == {"check_cache_qwen3_6_27b": "error", "steer_x": "skipped", "e1_budget": "ok"}
+    write(root / "jobs/explore/steer.yaml", spec("steer_x", "qwen3.8-27b", 100, "exp12_steer", explore=True))
+    jobs = [{"check_cache": "qwen3.8-27b", "gpu_gb": 80}, "jobs/explore/steer.yaml", "jobs/explore/e1_*.yaml"]
+    _, summary = simulate(root, World({}, codes={"check_cache_qwen3_8_27b": 1}), make_plan(root, jobs))
+    assert states(summary) == {"check_cache_qwen3_8_27b": "error", "steer_x": "skipped", "e1_budget": "ok"}
 
 
 def _gate_b_world(root: Path, readout: str) -> list:
@@ -583,14 +586,14 @@ def _gate_b_world(root: Path, readout: str) -> list:
     io.write_json(run / "summary.json", {"recommended_primary": {"cue": readout if readout != "none" else "none",
                                                                  "readout": readout}})  # fmt: skip
     rf = {"readout_from": "results/exp03_budget_gate/*_gate_b"}
-    write(root / "jobs/explore/h.yaml", spec("h", "qwen3.6-27b", 70, "exp10_harvest", explore=True, params=rf))
-    write(root / "jobs/explore/pick.yaml", spec("pick", "qwen3.6-27b", 100, "exp12_steer", explore=True,
+    write(root / "jobs/explore/h.yaml", spec("h", "qwen3.8-27b", 70, "exp10_harvest", explore=True, params=rf))
+    write(root / "jobs/explore/pick.yaml", spec("pick", "qwen3.8-27b", 100, "exp12_steer", explore=True,
                                                 params={**rf, "harvest": "runs/explore/exp10_harvest/*_h"}))  # fmt: skip
-    write(root / "jobs/explore/an.yaml", spec("an", "qwen3.6-27b", 0, "exp13_analyze", explore=True,
+    write(root / "jobs/explore/an.yaml", spec("an", "qwen3.8-27b", 0, "exp13_analyze", explore=True,
                                               params={**rf, "steer": "runs/explore/exp12_steer/*_pick"}))  # fmt: skip
-    write(root / "jobs/explore/other.yaml", spec("other", "qwen3.6-27b", 0, "exp14_summary", explore=True,
+    write(root / "jobs/explore/other.yaml", spec("other", "qwen3.8-27b", 0, "exp14_summary", explore=True,
                                                  params={"runs": ["runs/explore/exp13_analyze/*_an"]}))  # fmt: skip
-    io.write_json(root / "cache" / "check_cache_qwen3.6-27b.json", {"passed": True})
+    io.write_json(root / "cache" / "check_cache_qwen3.8-27b.json", {"passed": True})
     return [
         "jobs/explore/h.yaml",
         {"job": "jobs/explore/pick.yaml", "when": "gate_b"},
@@ -661,7 +664,7 @@ def test_a_job_that_never_fits_stalls_and_fails(root):
 
 def test_waiting_behind_plan_jobs_never_stalls(root):
     write(root / "jobs/exp00_sanity/g2.yaml", spec("sanity_g2", "gemma-2-9b", 74))
-    world = World({"qwen3.5-0.8b": 1, "qwen3.6-27b": 1, "gemma-2-9b": 1, "sanity_big": 300, "sanity_small": 1})
+    world = World({"qwen3.5-0.8b": 1, "qwen3.8-27b": 1, "gemma-2-9b": 1, "sanity_big": 300, "sanity_small": 1})
     _, summary = simulate(root, world, make_plan(root, JOBS, stall_min=1))
     assert set(states(summary).values()) == {"ok"} and world.start("sanity_g2") >= world.start("sanity_big") + 300
 

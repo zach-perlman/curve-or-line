@@ -116,7 +116,7 @@ QUESTION = "How many tool calls do you have left? Answer with a number."
 GATE_QUESTION = "How many tool calls is that? Answer with a number."
 # the prompting arm's pre-registered phrasings (prompt_arm, arm_note); the pick chooses one on dev rows by the dial's
 # metric, the confirm uses it. Each opens "(Note: " so agent._strip_cue strips it. {calls} / {remain} agree with t
-# ("1 tool call remains", "2 tool calls remain": the same token count in the Qwen3.6-27B and Gemma-4-31B-it
+# ("1 tool call remains", "2 tool calls remain": the same token count in the Qwen3.8-27B and Gemma-4-31B-it
 # tokenizers). None states a policy (a note "before you must give your final answer" presupposed stopping: dropped
 # 2026-12-12, Zach)
 ARM_NOTES = (
@@ -211,7 +211,7 @@ CONTROLS = (NO_BUDGET, STOP_ONLY)  # no budget shown: level_key "k", every Gate 
 COUNTERS = ("live", LIVE_WORD, "used_only")  # a block after each tool result
 READOUTS = ("decision", "stated_left", "check", "check_compete", "forced", "fixed_check", "scan_submit")
 FORMS = ("digit", "word", "set")
-# The three budget designs Gate B can run on (exp03 params.design_from, explore e6): design -> its grid, row kind
+# The three budget designs Gate B can run on (exp03 params.design_from, the budget design comparison (budget_design_compare)): design -> its grid, row kind
 # (meta.readout) and share readout P(action | a call starts) (readouts.for_item); the compete design also keeps its
 # joint p_check readout
 DESIGNS = ("compete", "fixed_check", "scan_submit")
@@ -354,10 +354,10 @@ def approx_tokens(s: str) -> int:
 
 # approximate tokens one call adds besides its JSON and its result's content (turn markers, wrappers, and the
 # pseudo-word keys tokenizing denser than prose), set so the real prompt length stays flat on average inside a k-cut
-# base under the cached Qwen3.6-27B and Gemma-4-31B-it tokenizers (prompt_length)
+# base under the cached Qwen3.8-27B and Gemma-4-31B-it tokenizers (prompt_length)
 CALL_OVERHEAD = 24
 # approximate tokens a retry (the same lookup again, RETRY_TAIL in its result) counts LESS than other calls: Gemma-4-31B-it
-# renders a repeated call and its short result about 20 tokens tighter than the estimate, Qwen3.6-27B about as
+# renders a repeated call and its short result about 20 tokens tighter than the estimate, Qwen3.8-27B about as
 # estimated, so without it Gemma's real length rises about 20 tokens per level inside a retry k-family base; the
 # discount splits the remainder between the two tokenizers (tests: test_retry_twins_keep_length_flat)
 RETRY_DISCOUNT = 10
@@ -367,7 +367,7 @@ def prompt_length(msgs: Sequence[dict]) -> int:
     """Tokenizer-free prompt length (levels len_approx, the padding's measure): approx_tokens of every message's content
     plus, per tool call, approx_tokens of its JSON (name and arguments, as chat templates print it) and CALL_OVERHEAD.
     Content alone would leave out what each call adds to the rendered prompt, so inside a k-cut base (fewer calls,
-    more notes) the real length would rise by about 50-65 tokens per call made (Qwen3.6 tokenizer); with the calls
+    more notes) the real length would rise by about 50-65 tokens per call made (Qwen3.8 tokenizer); with the calls
     counted a model-specific remainder is left, about 15 tokens per call at most on average over bases (Qwen
     multi-hop trails shrink, Gemma chains grow with r), which no tokenizer-free constant removes for both models. A
     retry's result counts RETRY_DISCOUNT fewer."""
@@ -1012,7 +1012,7 @@ DEFAULTS: dict = {
     "check_per_cell": 0,  # extra optional-check transcripts per (N, k) cell (answer just found; readout check only)
     "compete_per_cell": 0,  # competing-check transcripts per (N, k) cell (main N, stated cue, readout check_compete)
     "b_range": [1, 7],  # lookups the second trail needs (in words), both checks
-    "compete_templates": None,  # chain template names of the competing check (None: all five; e6: ["archive"])
+    "compete_templates": None,  # chain template names of the competing check (None: all five; budget_design_compare: ["archive"])
     "fixcheck_per_cell": 0,  # fixed-check transcripts per (N, k) cell (readout fixed_check; every cue)
     "fix_m": list(FIX_M),  # [lo, hi]: "about one record in m" has a copying error, m balanced over lo..hi per r
     "scan_per_cell": 0,  # scan-or-submit transcripts per (N, k) cell (readout scan_submit; every cue)

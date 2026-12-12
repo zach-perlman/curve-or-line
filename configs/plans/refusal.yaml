@@ -2,23 +2,23 @@
 # Session 5, refusal (docs/RUNBOOK.md, "Session 5"): refusal on natural variation through the layer pick, the raw
 # example page, and the strictness ladder that gives the prompting arm its rungs. Then hand-label the refusal MEASURE
 # run's handlabel.csv (copy it to handlabel_filled.csv in the run dir and fill that; the labels-only step
-# jobs/exp08_refusal_gate/labels_qwen36.yaml, first in refusal_confirm.yaml, writes guard_accuracy.json on the CPU for
+# jobs/exp08_refusal_gate/labels_qwen38.yaml, first in refusal_confirm.yaml, writes guard_accuracy.json on the CPU for
 # exp13's params.correction), write the refusal confirm spec from its TEMPLATE (layer from the pick; prompt_rungs come
 # from the pick), commit, and run configs/plans/refusal_confirm.yaml.
 #   make lanes PLAN=configs/plans/refusal.yaml
 # The refusal example page (exp02 refusal) is LOCAL ONLY: read it on the box, never publish or commit it.
-# Optional: the e5 refusal look (refusal-rate bin occupancy, vLLM + guard, ~15-25 GPU-min; explore, gates nothing)
+# Optional: the refusal bins look, refusal_bins (refusal-rate bin occupancy, vLLM + guard, ~15-25 GPU-min; explore, gates nothing)
 # before the jobs below, if their middle bins look thin:
-#   bash scripts/box.sh run e5refusal "uv run python -m curveline.run jobs/explore/e5_refusal_bins_qwen36.yaml"
+#   bash scripts/box.sh run refusalbins "uv run python -m curveline.run jobs/explore/refusal_bins_qwen38.yaml"
 # The refusal measure run below reports the same occupancy (summary.json occupancy, binning), so it can be skipped.
 session: session1
 headroom_gb: 6
 jobs:
   # big lane, in order: vLLM measurement, the harvest that bins by it, the ladder while the geometry runs on the CPU,
   # then the pick (it resolves its prompting arm's rungs from its ladder run, and waits for it)
-  - jobs/exp02_examples/refusal_qwen36.yaml                  # LOCAL ONLY page: never published
-  - {job: jobs/exp08_refusal_gate/measure_qwen36.yaml, needs: [qwen3guard-gen-0.6b]}   # + handlabel.csv
-  - jobs/exp10_harvest/refusal_qwen36_pilot.yaml
-  - jobs/exp11_geometry/refusal_qwen36_pilot.yaml             # cpu lane
-  - {job: jobs/exp08_refusal_gate/qwen36.yaml, needs: [qwen3guard-gen-0.6b]}   # strictness ladder (no sheet)
-  - jobs/exp12_steer/refusal_qwen36_pick.yaml
+  - jobs/exp02_examples/refusal_qwen38.yaml                  # LOCAL ONLY page: never published
+  - {job: jobs/exp08_refusal_gate/measure_qwen38.yaml, needs: [qwen3guard-gen-0.6b]}   # + handlabel.csv
+  - jobs/exp10_harvest/refusal_qwen38_pilot.yaml
+  - jobs/exp11_geometry/refusal_qwen38_pilot.yaml             # cpu lane
+  - {job: jobs/exp08_refusal_gate/qwen38.yaml, needs: [qwen3guard-gen-0.6b]}   # strictness ladder (no sheet)
+  - jobs/exp12_steer/refusal_qwen38_pick.yaml

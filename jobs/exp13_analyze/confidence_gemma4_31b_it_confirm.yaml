@@ -99,6 +99,8 @@ pilot_history: []
 deviations:
   - date: 2026-12-12
     note: "before any run: the level wording follows the measure and harvest specs' change of the level variable from agreement among committed answers to modal share (the modal committed answer's count over all samples of the half, abstentions in the denominator); wording only, no parameter changes here (approved by Zach, 2026-12-12 audit, p-conf)"
+  - date: 2026-12-12
+    note: "before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision): this pair's Qwen spec is renamed from jobs/exp13_analyze/confidence_qwen36_confirm.yaml, and every name of the primary's runs here reads qwen38 / Qwen3.8-27B; nothing else changes"
 params:
   steer: results/exp12_steer/*_steer_confidence_gemma4_31b_it_confirm
   positive_control: {source: months, run: results/exp01_known_curves/*_known_curves_gemma4_31b_it}  # Gate A's months; descriptive

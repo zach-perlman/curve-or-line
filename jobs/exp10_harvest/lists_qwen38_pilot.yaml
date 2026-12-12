@@ -1,0 +1,71 @@
+# Lists harvest, primary conditions: any-order exhaustion and instructed "List K X", balanced levels.
+id: harvest_lists_qwen38_pilot
+exp: exp10_harvest
+model: qwen3.8-27b
+confirmatory: false
+question: >-
+  Right after item e of a list the model is writing (prefilled; any-order closed sets it enumerates exactly, and
+  instructed "List K X" lists from open pools), what do Qwen3.8-27B's activations at that boundary look like for items
+  left = K - e = 0..6, at every layer, and how does unsteered P(end) depend on items left?
+why_it_matters: >-
+  Lists are the second countdown: a boundary the model must reach on its own. In canonical or alphabetical order the
+  last item's identity tells items left (a lookup), so only any-order and instructed lists test a count. Levels are
+  balanced (only lists with K > 6, each cut once at every items-left 0..6), so every level has the same sets and set
+  sizes; otherwise only big sets reach high levels and K is confounded with items left.
+hypotheses:
+  left_decodable:
+    prediction: items left is linearly decodable at the boundary in some layer (exp11 reads this harvest)
+    numbers: {max_dev_cv_r2: ">= 0.5"}
+    prior: 0.6
+  p_end_step:
+    prediction: unsteered P(end) is high at items left 0 and low and flat at 1..6 (a step, no in-between target)
+    numbers: {p_end_left0_min: 0.5, p_end_left1to6_max: 0.1}
+    prior: 0.6
+decision_rule: >-
+  Usable iff exp04 passed, every level 0..6 has >= 150 rows (summary.json per_level.<left>.rows) and the leakage check
+  passed; otherwise widen the pools or reps in a new spec. p_end_step is read off per_level.<left>.readout_p_end.
+controls:
+  - "balance: only lists with K > 6 (sets: 7, 8, 9, 10, 12 and 50 items; instructed K 7..12); exhaustion lists cut once at every items-left level 0..6"
+  - "twins: each instructed list is cut once, at items left 6 (e = K - 6 = 1..6 items so far: task_params.instructed_cut), and that prefix is rendered at EVERY items-left level 0..6 with only the length rewritten, K' = e + left (tasks/twins.harvest_twins), so the list's content and e are constant within a base and the steering fit removes per-base means (exp12 fit_fe); exhaustion lists have no twin (K is a fact) and stay un-twinned, their items so far e regressed out of the fit (fit_nuisance). Held-out (1, 4) and extrapolation (6) rows come from the same bases"
+  - only the (set, order, format) conditions exp04 kept (task_params.kept_from); the lookup-control harvest (canonical and alphabetical orders) is jobs/exp10_harvest/lists_lookup_qwen38_pilot.yaml
+  - p_end counts ".", "\n\n" and end of turn as ending and, in comma lists, " and" as near-end (readouts.list_end_readout)
+  - the top level (6) set aside as extrapolation, then 1 and 4 held out of all fitting
+  - neutral prompts as the whitener reference and the ACE "off" class
+n:
+  rows_per_level: about 250 (about 60 exhaustion, 192 instructed)
+  levels: 7
+seeds: [0]
+sesoi: {half_gap: 0.5}
+kl_budgets: [0.05, 0.2]
+layer_rule: decided by exp12 pick (not run for lists yet)
+pilot_history: []
+deviations: []
+gpu_gb: 70  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
+params:
+  task: lists
+  task_params:
+    kinds: [exhaustion, instructed]
+    orders: [any]
+    formats: [bullets, commas]
+    n_any: 3
+    instructed_K: [7, 8, 9, 10, 11, 12]
+    instructed_reps: 1
+    instructed_cut: 6  # one cut per instructed list (e = K - 6), twinned to every level (twin_levels)
+    readouts: [decision]
+    max_left: 6
+    kept_from: results/exp04_lists_gate/*_lists_gate_qwen38
+  where: {meta.role: primary, meta.readout: decision}
+  read: decision
+  twin_levels: [0, 1, 2, 3, 4, 5, 6]  # every instructed prefix at every items-left level
+  level_key: items_left
+  level_range: [0, 6]
+  layers: all
+  readouts: [p_end]
+  split: {every: 3, offset: 1, extrap: max, dev_frac: 0.3, dev_by: meta.base}  # one list's cuts and formats on one side
+  cluster: template  # the closed set or open pool
+  strata: meta.kind
+  neutral_positions: 16
+  bs: 8
+  smoke_params:
+    task_params: {sets: [days, planets], instructed_pools: [fruits], instructed_K: [7, 8], n_any: 1, formats: [bullets], kept_from: null}
+    per_level: null  # whole twins, not 6 rows per level

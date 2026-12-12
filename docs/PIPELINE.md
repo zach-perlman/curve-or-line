@@ -41,7 +41,7 @@ Each is checked against the code it names.
   word ("one record in m" may be wrong) at the cost of a call a second trail may need, reply counted only if both are
   right; **compete**: the same check as built (a verbatim word, no all-or-nothing scoring). The **rational curve** is
   the expected-value policy averaged over the items' B or m (`budget.population_curve`); the **threshold variable** is
-  B or m. Gate B runs on one design, chosen by explore **e6**.
+  B or m. Gate B runs on one design, chosen by explore **budget_design_compare**.
 - **Retry**: a lookup that returns nothing and still costs a call; budget k-family twins of the two-part designs add
   retries instead of cutting the transcript (`budget.with_retries`).
 - **Arm**: one way of editing the activation, or not (table below). **Lambda**: how far an arm moves it (0 none,
@@ -114,7 +114,7 @@ Each is checked against the code it names.
 ```
 1 sanity          exp00  GPU  each model loads, edits and renders right           (fail: skip that model)
      v
-  design compare  e6     GPU  explore exp03: which budget design tracks calls left (Gate B reads it)
+  design compare  exp03  GPU  explore budget_design_compare: which budget design tracks calls left (Gate B reads it)
      v
 2 behaviour gate  exp03  GPU  Gate B: which readout and which lead model           ("none": no budget steering)
      v                        (other rungs: lists exp04, confidence exp07, refusal exp08)
@@ -140,7 +140,7 @@ RUNBOOK's cost table); for budgets stages 4-7 run once per rotation (A and B) on
 2. **Behaviour gate** (Gate B, `exp03_budget_gate`): does unsteered behaviour move with calls left? Agent transcripts
    at N 9..12, r 1..8 under six cues -> `summary.json` `recommended_primary` (cue and readout), each readout's slope
    and gaps, and `dial_power` (is the dial test likely to have power at that readout?). It runs on the budget design
-   explore e6 chose just before it on day 1 (`params.design_from`); the design's share readout under the live cue is
+   the budget design comparison (budget_design_compare) chose just before it on day 1 (`params.design_from`); the design's share readout under the live cue is
    tried first, then used_only, then stated, then the older readouts.
 
    **Why a design, and why scan or submit.** Per item, an expected-value agent's policy is always a threshold in r, so
@@ -150,11 +150,12 @@ RUNBOOK's cost table); for budgets stages 4-7 run once per rotation (A and B) on
    r = 1..7). Scan or submit is an atomic, irreversible gamble: a scan of one to B calls that closes the session if it
    runs out. Scan iff r > B / 2, with B spread over two..fifteen, so the population curve ramps almost linearly over
    r = 1..8 (0.04 .. 1.0) with every held-out level inside, and the share must follow each item's exact value
-   difference (scan_value(r, B)), which a "bigger number, more action" quirk cannot mimic (`ev_follow`). The choice
+   difference (scan_value(r, B)), which a "bigger number, more action" quirk cannot mimic, beyond what it does with no budget shown
+   (`ev_follow`). The choice
    feeds every later budget stage (`params.readout_from`). Other rungs fill this slot: lists exp04 (which lists the
    model writes out exactly), confidence exp07 and refusal exp08 (a measure run that bins items by sampled behaviour,
    and a prompt ladder for the prompting arm; exp08 also writes the hand-label sheet). Before confidence's harvest,
-   e5's `rung2_choice` says whether the free-form p_abstain stays its readout, or the binary format
+   confidence_bins's `rung2_choice` says whether the free-form p_abstain stays its readout, or the binary format
    (`task_params.formats: [binary]`) or refusal takes rung 2.
 3. **Harvest** (`exp10_harvest`): every base rendered at every level of its twin family -> `acts_L*.npz`,
    `items.jsonl`, `readouts.npz`, the splits. Budgets add two guard harvests: digit-free (the budget in words) and
@@ -224,7 +225,7 @@ Not arms, but in every confirm: the patch test (gates "curve better"), discreten
 (leave-one-level-out, descriptive) and the sampled check.
 
 ## Phases
-- **Phase 1: budgets and confidence on Qwen3.6-27B**: the dry run, then sessions 1-4 (day 1, budget pilot, budget
+- **Phase 1: budgets and confidence on Qwen3.8-27B**: the dry run, then sessions 1-4 (day 1, budget pilot, budget
   confirm, confidence).
 - **Phase 2: the rest**: sessions 5-7 (refusal, lists, Gemma replication), ending with exp14 and Gate D. Length and
   ABC stay parked.
@@ -234,7 +235,7 @@ Not arms, but in every confirm: the patch test (gates "curve better"), discreten
 ## Risks
 | Risk | Response |
 | --- | --- |
-| Stated budgets are ignored (prior work says likely) | Gate B reads a design whose rational policy is graded (e6), live counter first, then used_only and stated, then the older readouts and a forced choice in three framings. If all fail: "none"; the harvest and geometry still run ("represented but ignored") and confidence leads |
+| Stated budgets are ignored (prior work says likely) | Gate B reads a design whose rational policy is graded (budget_design_compare), live counter first, then used_only and stated, then the older readouts and a forced choice in three framings. If all fail: "none"; the harvest and geometry still run ("represented but ignored") and confidence leads |
 | The direction codes the stated number, not calls left | Two twin families, family agreement (exp11) and the k-cut sibling dial |
 | Abstention or refusal is a switch, not a dial | "No in-between target" and "switch-like" are reportable results; discreteness and the per-item switch test show it |
 | The metric cannot see a miss | Known-bad arms (snap, misaimed) must fail; worlds whose answer is known run in the tests |

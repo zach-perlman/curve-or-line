@@ -43,7 +43,7 @@ test-model:         ## tests that download real tokenizers/models (run on the bo
 
 check: lint typecheck test
 
-# make run JOB=jobs/exp03_budget_gate/qwen36.yaml
+# make run JOB=jobs/exp03_budget_gate/qwen38.yaml
 run:                ## one job in a detached tmux session, log in log/
 	@test -n "$(JOB)" || { echo "usage: make run JOB=jobs/<exp>/<id>.yaml"; exit 2; }
 	bash scripts/run.sh $(JOB)
@@ -52,7 +52,7 @@ smoke:              ## quick foreground run: no git checks, spec.smoke=True, out
 	@test -n "$(JOB)" || { echo "usage: make smoke JOB=jobs/<exp>/<id>.yaml"; exit 2; }
 	uv run python -m curveline.run $(JOB) --smoke
 
-prefetch:           ## download and pin: make prefetch MODEL=qwen3.6-27b, or a whole session: make prefetch SESSION=session1
+prefetch:           ## download and pin: make prefetch MODEL=qwen3.8-27b, or a whole session: make prefetch SESSION=session1
 	@test -n "$(MODEL)$(SESSION)" || { echo "usage: make prefetch MODEL=<key> | SESSION=<name> (configs/prefetch.txt)"; exit 2; }
 	uv run python scripts/prefetch.py $(MODEL) $(if $(SESSION),--session $(SESSION))
 
@@ -64,7 +64,7 @@ vllm-smoke:         ## one request through the vLLM venv with exp07/exp08's exac
 	CURVELINE_GPU_GB=8 uv run python -m curveline.sample smoke qwen3.5-0.8b
 
 check-cache:        ## box check of the prompt cache on MODEL (~7-9 GPU-min, estimate); must PASS before any exp12 job on it
-	@test -n "$(MODEL)" || { echo "usage: make check-cache MODEL=qwen3.6-27b"; exit 2; }
+	@test -n "$(MODEL)" || { echo "usage: make check-cache MODEL=qwen3.8-27b"; exit 2; }
 	uv run python scripts/check_cache.py --model $(MODEL) \
 	  || { echo "!! FAIL: run exp12 jobs with CURVELINE_NO_CACHE=1 (whole-prompt passes, several times slower: docs/RUNBOOK.md)"; exit 1; }
 

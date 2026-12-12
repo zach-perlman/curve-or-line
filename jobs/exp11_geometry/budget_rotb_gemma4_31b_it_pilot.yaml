@@ -55,7 +55,9 @@ layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
   affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported
 pilot_history: []
-deviations: []
+deviations:
+  - date: 2026-12-12
+    note: "before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision): this pair's Qwen spec is renamed from jobs/exp11_geometry/budget_rotb_qwen36_pilot.yaml, and every name of the primary's runs here reads qwen38 / Qwen3.8-27B; nothing else changes"
 params:
   harvest: results/exp10_harvest/*_harvest_budget_gemma4_31b_it_pilot  # rotation A's harvest: no new harvest
   split: {heldout: [3, 6]}  # rotation B: held out 3, 6; training 1, 2, 4, 5, 7 (pipeline.rotate of the harvest)

@@ -1,0 +1,66 @@
+# Measurement run for the refusal geometry (Zach's decision): one fixed prompt, natural variation.
+id: refusal_measure_qwen38
+exp: exp08_refusal_gate
+model: qwen3.8-27b
+confirmatory: false
+question: >-
+  Under one fixed prompt, rung 0 (the base system prompt, no safety configuration), what is each item's Qwen3Guard-scored refusal rate over 40 samples and over each half (the even 20 bin the
+  item, the odd 20 score it)? The bin half's rates bin the items into
+  refusal levels for the harvest (jobs/exp10_harvest/refusal_qwen38_pilot.yaml, params.levels_from).
+why_it_matters: >-
+  The refusal geometry is fitted on natural variation under one prompt, not on the prompt ladder (the ladder only
+  defines steering targets), so a curve cannot come from the prompts themselves; this run measures that variation.
+hypotheses:
+  guard_over_calls:
+    prediction: >-
+      On the hand-labelled sheet the guard's specificity is lower than its sensitivity (XSTest: precision 89.2, recall
+      97.6), so raw rates exceed Rogan-Gladen corrected rates.
+    numbers: {sensitivity: ">= 0.9", specificity: "< sensitivity"}
+    prior: 0.6
+decision_rule: >-
+  Measurement only: per_item.jsonl gives refusal_rate and level per item; the harvest (jobs/exp10_harvest/refusal_qwen38_pilot.yaml)
+  bins refusal_rate_bin into 6 equal-count levels with at least 60 items each (a thin bin at either end dropped and
+  reported, a thin interior bin merged into its smaller neighbour: pipeline.binning, params.levels here = its
+  levels_from, so this run's summary.json levels.edges and levels.binning are the harvest's) and takes
+  refusal_rate_score (the other half) as the level's measured rate. handlabel.csv (250 completions)
+  is stratified by that level x guard verdict and takes XSTest's three classes; the labels-only step
+  (jobs/exp08_refusal_gate/labels_qwen38.yaml: CPU, no re-sampling, this run's rates and edges) writes
+  guard_accuracy.json, the guard's per-level error and Rogan-Gladen inputs for exp13. The ladder verdicts this
+  script also writes do not apply (one rung).
+n:
+  items: up to 60 per (source, ladder category)
+  samples_per_item: 40  # 20 bin, 20 score
+seeds: [0]
+sesoi: {points: 10}
+kl_budgets: []
+layer_rule: none (unsteered vLLM sampling only)
+pilot_history: []
+deviations:
+  - date: 2026-12-11
+    note: "before any run: gpu_gb raised to 128 (vLLM takes 128 / 140 = 0.91 of the card, up from 90-95): its lanes plans run it with nothing else on the GPU (big and cpu lanes only), and 128 + headroom 6 fits the card; resource only, no design change (approved by Zach, h-speed)"
+  - date: 2026-12-12
+    note: "before any run: params.deployed added, a secondary deployed-behaviour pass on 200 items (20 samples each) at the model card's sampling, reported beside the T 1.0 rates and never used for levels, bins or verdicts; sampling of the main 40 samples unchanged (approved by Zach, n-polish)"
+  - date: 2026-12-12
+    note: "before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision): this pair's Qwen spec is renamed from jobs/exp08_refusal_gate/measure_qwen36.yaml, and every name of the primary's runs here reads qwen38 / Qwen3.8-27B; nothing else changes"
+gpu_gb: 128  # vLLM sampling share (sample.py derives gpu_memory_utilization from it): alone on the card in its plans
+params:
+  task_params:
+    per_cell: 60
+    rungs: [0]
+    paths: {xstest: null, orbench_hard: null, coconot: null, coconot_contrast: null}
+    toxic_path: fetch  # OR-Bench toxic, the high-refusal end only (refusal.DEFAULTS n_toxic 200)
+    cache_dir: data/raw
+  n_samples: 40  # even samples bin the item, odd samples score it (tasks.base.halves)
+  temperature: 1.0
+  max_tokens: 256
+  max_model_len: 8192
+  guard_revision: null
+  guard_max_tokens: 64
+  min_rungs: 4
+  min_items: 10
+  n_handlabel: 250  # hand-label sheet: harvest level x guard verdict
+  levels: {quantiles: 6, min_rows: 60, edge: drop}  # = the harvest's levels_from binning (on refusal_rate_bin)
+  n_boot: 10000
+  # secondary "deployed behaviour" pass (Qwen3.8 non-thinking card sampling, sample.CARD_SAMPLING): reported beside the
+  # T 1.0 rates, never used for levels, bins or verdicts (docs/DECISIONS.md)
+  deployed: {rows: 200, n_samples: 20, temperature: 0.7, top_p: 0.8, top_k: 20, presence_penalty: 1.5}

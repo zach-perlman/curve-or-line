@@ -9,11 +9,11 @@ headroom_gb: 6
 jobs:
   # big lane, in order: vLLM measurement, the harvests that bin by it, the ladder while the geometry runs on the CPU,
   # then the pick (it resolves its prompting arm's rungs from its ladder run, and waits for it)
-  - jobs/exp02_examples/confidence_qwen36.yaml               # raw confidence examples first
-  - jobs/exp07_confidence_gate/measure_qwen36.yaml
-  - jobs/exp10_harvest/confidence_qwen36_pilot.yaml           # levels from the measurement: waits for it
-  - jobs/exp10_harvest/confidence_commit_qwen36_pilot.yaml    # answers_from the measurement
-  - jobs/exp11_geometry/confidence_qwen36_pilot.yaml          # cpu lane
-  - jobs/exp11_geometry/confidence_commit_qwen36_pilot.yaml   # cpu lane
-  - jobs/exp07_confidence_gate/qwen36.yaml                    # context ladder: the pick's prompt_rungs
-  - jobs/exp12_steer/confidence_qwen36_pick.yaml
+  - jobs/exp02_examples/confidence_qwen38.yaml               # raw confidence examples first
+  - jobs/exp07_confidence_gate/measure_qwen38.yaml
+  - jobs/exp10_harvest/confidence_qwen38_pilot.yaml           # levels from the measurement: waits for it
+  - jobs/exp10_harvest/confidence_commit_qwen38_pilot.yaml    # answers_from the measurement
+  - jobs/exp11_geometry/confidence_qwen38_pilot.yaml          # cpu lane
+  - jobs/exp11_geometry/confidence_commit_qwen38_pilot.yaml   # cpu lane
+  - jobs/exp07_confidence_gate/qwen38.yaml                    # context ladder: the pick's prompt_rungs
+  - jobs/exp12_steer/confidence_qwen38_pick.yaml

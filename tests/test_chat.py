@@ -7,7 +7,7 @@ from curveline import chat, generate
 from curveline.models import MODELS, pinned, tokenizer
 from curveline.tasks.base import Item
 
-QWEN, GEMMA4, GEMMA2 = MODELS["qwen3.6-27b"], MODELS["gemma-4-31b-it"], MODELS["gemma-2-9b"]
+QWEN, GEMMA4, GEMMA2 = MODELS["qwen3.8-27b"], MODELS["gemma-4-31b-it"], MODELS["gemma-2-9b"]
 TOOLS = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}]
 CALL = {"type": "function", "function": {"name": "lookup", "arguments": {"key": "a"}}}
 
@@ -161,7 +161,7 @@ def test_locate_counts_a_prepended_bos():
 
 
 @pytest.mark.model
-@pytest.mark.parametrize("key", ["qwen3.6-27b", "gemma-4-31b-it", "qwen3.5-0.8b"])
+@pytest.mark.parametrize("key", ["qwen3.8-27b", "gemma-4-31b-it", "qwen3.5-0.8b"])
 def test_real_chat_templates(key):
     spec = pinned(key)
     tok = tokenizer(spec)
@@ -199,7 +199,7 @@ def test_real_base_tokenizers(key):
 
 
 @pytest.mark.model
-@pytest.mark.parametrize("key", ["qwen3.6-27b", "gemma-4-31b-it"])
+@pytest.mark.parametrize("key", ["qwen3.8-27b", "gemma-4-31b-it"])
 def test_real_templates_name_the_verify_call(key):
     """p_check reads verify's first own name token after the template's own call prefix (readouts.py)."""
     from curveline import readouts

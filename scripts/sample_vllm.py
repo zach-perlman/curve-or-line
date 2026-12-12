@@ -1,6 +1,6 @@
 """Unsteered sampling with vLLM: JSONL requests in, JSONL samples out. Runs in .venv-vllm (vllm + stdlib only).
 
-    .venv-vllm/bin/python scripts/sample_vllm.py --model Qwen/Qwen3.6-27B --revision <sha> --requests in.jsonl \
+    .venv-vllm/bin/python scripts/sample_vllm.py --model Qwen/Qwen3.8-27B --revision <sha> --requests in.jsonl \
         --out out.jsonl --n 20 --temperature 1.0 --max-tokens 64 --seed 0
 
 Called by curveline.sample.run_vllm. Requests carry token ids rendered and encoded in the main env, so vLLM applies no

@@ -1,4 +1,4 @@
-# Gemma-4-31B-it confidence ladder (Gate D replication): the Qwen3.6-27B spec on Gemma, with Gemma's own gpu_gb. Its
+# Gemma-4-31B-it confidence ladder (Gate D replication): the Qwen3.8-27B spec on Gemma, with Gemma's own gpu_gb. Its
 # kept rungs are the Gemma confidence pick's prompt_rungs candidates (the prompting arm on Gemma's own ladder).
 id: confidence_gate_gemma4_31b_it
 exp: exp07_confidence_gate
@@ -62,6 +62,8 @@ pilot_history: []
 deviations:
   - date: 2026-12-11
     note: "before any run: gpu_gb raised to 128 (vLLM takes 128 / 140 = 0.91 of the card, up from 90-95): its lanes plans run it with nothing else on the GPU (big and cpu lanes only), and 128 + headroom 6 fits the card; resource only, no design change (approved by Zach, h-speed)"
+  - date: 2026-12-12
+    note: "before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision): this pair's Qwen spec is renamed from jobs/exp07_confidence_gate/qwen36.yaml, and every name of the primary's runs here reads qwen38 / Qwen3.8-27B; nothing else changes"
 gpu_gb: 128  # vLLM sampling share (sample.py derives gpu_memory_utilization from it): alone on the card in its plans
 params:
   task_params:

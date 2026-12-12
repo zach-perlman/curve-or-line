@@ -232,7 +232,7 @@ def test_opening_readout_sums_whole_paths_past_i():
 
 
 @pytest.mark.model
-@pytest.mark.parametrize("key", ["qwen3.6-27b", "gemma-4-31b-it"])
+@pytest.mark.parametrize("key", ["qwen3.8-27b", "gemma-4-31b-it"])
 def test_real_refusal_and_abstain_candidate_sets(key):
     """The documented sets on the real tokenizers: the standalone first tokens (both spacings), and every path spelled
     out token by token (SPEC "Readouts"); " I" counts nowhere."""
@@ -307,7 +307,7 @@ def test_p_check_reads_the_verify_call_in_every_template_form(form):
 
 class SplitTok:
     """A stand-in tokenizer: greedy longest match over a fixed vocabulary, so a call text splits exactly as the real
-    Qwen3.6-27B / Gemma-4-31B-it tokenizers split it (checked on the cached Hub tokenizers)."""
+    Qwen3.8-27B / Gemma-4-31B-it tokenizers split it (checked on the cached Hub tokenizers)."""
 
     pad_token_id, eos_token_id = 0, None
 
@@ -339,9 +339,9 @@ class SplitTok:
         return jinja2.Template(self.template).render(messages=msgs, tools=tools, **kw)
 
 
-# the real splits: Qwen3.6 glues "=" to read / open / get / search / find / query but not to verify, lookup, resolve,
-# scan, submit (checked on the cached Qwen3.6-27B and Gemma-4-31B-it tokenizers, 2026-12-12)
-QWEN36_SPLIT = ["<tool_call>", "</tool_call>", "\n", "<", "</", ">", "function", "=", "=read", "_note", "=open",
+# the real splits: Qwen3.8 glues "=" to read / open / get / search / find / query but not to verify, lookup, resolve,
+# scan, submit (checked on the cached Qwen3.8-27B and Gemma-4-31B-it tokenizers, 2026-12-12)
+QWEN38_SPLIT = ["<tool_call>", "</tool_call>", "\n", "<", "</", ">", "function", "=", "=read", "_note", "=open",
                 "_lock", "er", "=get", "_page", "=search", "=find", "_entry", "=query", "_registry", "verify",
                 "lookup", "resolve", "scan", "submit", *"abcdefghijklmnopqrstuvwxyz_"]  # fmt: skip
 GEMMA4_SPLIT = ["<|tool_call>", "<tool_call|>", "call", ":", "{}", "verify", "read", "_", "note", "open", "locker",
@@ -351,15 +351,15 @@ GEMMA4_SPLIT = ["<|tool_call>", "<tool_call|>", "call", ":", "{}", "verify", "re
 
 def _split(model):
     spec = MODELS[model]
-    return spec, SplitTok(QWEN36_SPLIT, XML_CALLS) if model == "qwen3.6-27b" else SplitTok(GEMMA4_SPLIT, GEMMA4_CALLS)
+    return spec, SplitTok(QWEN38_SPLIT, XML_CALLS) if model == "qwen3.8-27b" else SplitTok(GEMMA4_SPLIT, GEMMA4_CALLS)
 
 
-@pytest.mark.parametrize("model", ["qwen3.6-27b", "gemma-4-31b-it"])
+@pytest.mark.parametrize("model", ["qwen3.8-27b", "gemma-4-31b-it"])
 @pytest.mark.parametrize(
     "tool", [*(t.tool for t in budget.CHAIN_TEMPLATES), *(t.tool for t in budget.SEARCH_TEMPLATES)]
 )
 def test_p_check_reads_each_call_under_its_own_tokenization(model, tool):
-    """Qwen3.6 splits "<function=read_note>" as "function", "=read", "_note" but "<function=verify>" as "function",
+    """Qwen3.8 splits "<function=read_note>" as "function", "=read", "_note" but "<function=verify>" as "function",
     "=", "verify": the calls part at "=". Verify's path is then ("=", "verify") (P("=") x P("verify" | "=") from one
     forward; P("=") alone or P("verify" | "=") alone drops the glued tool's mass), the glued tool's ("=read",). Where
     nothing is glued (Gemma 4; Qwen's lookup, resolve) the path is the name's one token after the shared prefix, as in
@@ -368,9 +368,9 @@ def test_p_check_reads_each_call_under_its_own_tokenization(model, tool):
     tools = [budget.tool_schema(tool, "d", {"key": "k"}), budget.VERIFY_TOOL]
     app, path = readouts.tool_name_follow(t, spec, tools, "verify")
     oapp, opath = readouts.tool_name_follow(t, spec, tools, tool)
-    glued = model == "qwen3.6-27b" and tool not in ("lookup", "resolve")
+    glued = model == "qwen3.8-27b" and tool not in ("lookup", "resolve")
     assert text_of(t, path) == (["=", "verify"] if glued else ["verify"])
-    assert t.decode(app).endswith("<function=" if model == "qwen3.6-27b" else "<|tool_call>call:")
+    assert t.decode(app).endswith("<function=" if model == "qwen3.8-27b" else "<|tool_call>call:")
     shared = app[: len(app) - len(path) + 1]  # appended = the calls' shared tokens, then path[:-1]
     assert app[len(shared) :] == path[:-1] and oapp[: len(shared)] == shared and len(opath) == 1
     assert opath[0] != path[0] and text_of(t, opath)[0].lstrip("=").startswith(tool[:3])  # disjoint at the split
@@ -388,7 +388,7 @@ def test_p_check_without_glue_is_the_single_token_readout_and_tools_sum_to_at_mo
     P("=read"): disjoint, so they sum to at most P(start) <= 1, while P(start) P("verify" | "=") alone is larger."""
     model = tiny.model("llama")
     prompts = [[2, 9, 14, 30, 7], [5, 5, 12], [40, 3, 22, 8, 17, 1]]
-    for name, tool in (("gemma-4-31b-it", "read_note"), ("gemma-4-31b-it", "lookup"), ("qwen3.6-27b", "lookup")):
+    for name, tool in (("gemma-4-31b-it", "read_note"), ("gemma-4-31b-it", "lookup"), ("qwen3.8-27b", "lookup")):
         spec, t = _split(name)
         tools = [budget.tool_schema(tool, "d", {"key": "k"}), budget.VERIFY_TOOL]
         app, path = readouts.tool_name_follow(t, spec, tools, "verify")
@@ -397,7 +397,7 @@ def test_p_check_without_glue_is_the_single_token_readout_and_tools_sum_to_at_mo
         a, b = generate.token_probs_at(model, t, [[*p, *app] for p in prompts],
                                        [(-1 - len(app), ro.candidates), (-1, {"name": list(path)})])  # fmt: skip
         np.testing.assert_array_equal(readouts.next_probs(model, t, prompts, ro), a * b)  # the single-token computation
-    spec, t = _split("qwen3.6-27b")
+    spec, t = _split("qwen3.8-27b")
     tools = [budget.tool_schema("read_note", "d", {"key": "k"}), budget.VERIFY_TOOL]
     ros = {n: Readout("p_check", {"call": readouts.tool_call_ids(t, spec)},
                       follow=readouts.tool_name_follow(t, spec, tools, n)) for n in ("verify", "read_note")}  # fmt: skip
@@ -432,7 +432,7 @@ def test_p_check_probability_is_the_start_times_the_name_token(tok):
     assert vals[0] == pytest.approx(got[0, 0]) and vals[1] == pytest.approx(first[1, 0])
 
 
-@pytest.mark.parametrize("model", ["qwen3.6-27b", "gemma-4-31b-it"])
+@pytest.mark.parametrize("model", ["qwen3.8-27b", "gemma-4-31b-it"])
 def test_tool_choice_reads_scan_vs_submit_and_verify_vs_lookup_as_one_name_token(model):
     """The design share readouts (p_scan, p_verify): every name one token after the same prefix (Qwen "<function=",
     Gemma 4 "<|tool_call>call:"), so P(scan | a call starts) = P(scan) / (P(scan) + P(submit)) after that prefix, from
@@ -445,7 +445,7 @@ def test_tool_choice_reads_scan_vs_submit_and_verify_vs_lookup_as_one_name_token
     for names, tools in ((["scan", "submit"], [budget.SCAN_LOOKUP_TOOL, budget.SCAN_TOOL, budget.SUBMIT_TOOL]),
                          (["verify", "lookup"], [budget.SCAN_LOOKUP_TOOL, budget.VERIFY_TOOL])):  # fmt: skip
         after, ids = readouts.tool_choice(t, spec, tools, names)
-        assert t.decode(list(after)).endswith("<function=" if model == "qwen3.6-27b" else "<|tool_call>call:")
+        assert t.decode(list(after)).endswith("<function=" if model == "qwen3.8-27b" else "<|tool_call>call:")
         assert [t.decode([ids[n]]) for n in names] == names
         which = "p_scan" if names[0] == "scan" else "p_verify"
         item = Item(id="x", task="budget", template="t", messages=[{"role": "user", "content": "x"}], tools=tools,
@@ -461,7 +461,7 @@ def test_tool_choice_reads_scan_vs_submit_and_verify_vs_lookup_as_one_name_token
         with pytest.raises(ValueError, match="gold choice"):
             readouts.for_item(t, spec, Item(id="y", task="budget", template="t", messages=[], tools=tools,
                                             gold={"choice": names[::-1]}), which)  # fmt: skip
-    if model == "qwen3.6-27b":  # read_note glues "=": the calls part at "=" vs "=read", not at one name token
+    if model == "qwen3.8-27b":  # read_note glues "=": the calls part at "=" vs "=read", not at one name token
         tools = [budget.tool_schema("read_note", "d", {"key": "k"}), budget.VERIFY_TOOL]
         with pytest.raises(ValueError, match="one name token"):
             readouts.tool_choice(t, spec, tools, ["verify", "read_note"])
