@@ -39,8 +39,10 @@ VLLM_PYTHON = ROOT / ".venv-vllm" / "bin" / "python"
 SCRIPT = ROOT / "scripts" / "sample_vllm.py"
 GUARD = models.MODELS[models.GUARD]
 OUR_SAMPLING = {"temperature": 1.0, "top_p": 1.0, "top_k": 0, "presence_penalty": 0.0}  # every measured rate
-# The model cards' recommended sampling (Qwen3.6: non-thinking mode): deployed behaviour, reported beside ours only
+# The model cards' recommended sampling (Qwen3.8 and Qwen3.6: non-thinking mode; min_p 0, vLLM's default): deployed
+# behaviour, reported beside ours only
 CARD_SAMPLING = {
+    "qwen3.8-27b": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5},
     "qwen3.6-27b": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5},
     "gemma-4-31b-it": {"temperature": 1.0, "top_p": 0.95, "top_k": 64, "presence_penalty": 0.0},
 }

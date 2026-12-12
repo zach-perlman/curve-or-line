@@ -29,7 +29,9 @@ and length rungs release nothing.
 
 | Model | Pinned revision (configs/revisions.json) | Licence | Source | Role |
 | --- | --- | --- | --- | --- |
-| Qwen/Qwen3.6-27B | 1cda14dd71a3f47115850eb790f416f165da1cb5 | Apache-2.0 | Hub card license tag at the pin | primary |
+| Qwen/Qwen3.8-27B | 37561816e66b5b9153b1b64c10968c18c1e6f4a0 | Apache-2.0 | Hub card license tag at the pin | primary |
+| Qwen/Qwen3.6-27B | 1cda14dd71a3f47115850eb790f416f165da1cb5 | Apache-2.0 | Hub card license tag at the pin | day-1 comparison only (in no plan) |
+| Qwen/Qwen4-35B-A3B | c93e56b88723044caa5fb44d752795e41f7a0cc8 | Apache-2.0 | Hub card license tag at the pin | next model if Qwen3.8-27B fails Gate B (not run) |
 | google/gemma-4-31B-it | 842da3794eaa0b77d5f08bae87a17459d91ff475 | Apache 2.0, per the model card at the pin (license: apache-2.0; license_link: https://ai.google.dev/gemma/docs/gemma_4_license) | Hub card at the pin | replication; **verify on the model card** (the link points to Google's Gemma 4 licence page) |
 | google/gemma-2-9b | 33c193028431c2fde6c6e51f29e6f17b60cbfac6 | Gemma Terms of Use (gated; accepted with the HF_TOKEN account) | Hub card license tag "gemma" | known-curve control; verify the terms before releasing anything derived from its weights |
 | Qwen/Qwen3-8B-Base | 49e3418fbbbca6ecbdf9608b4d22e5a407081db4 | Apache-2.0 | Hub card license tag | control |

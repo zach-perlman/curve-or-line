@@ -9,7 +9,9 @@ from curveline import models
 from curveline.models import MODELS, blocks, d_model, describe, n_layers, pinned
 
 REPOS = {
-    "qwen3.6-27b": "Qwen/Qwen3.6-27B",
+    "qwen3.8-27b": "Qwen/Qwen3.8-27B",
+    "qwen3.6-27b": "Qwen/Qwen3.6-27B",  # the earlier primary: day-1 comparison only
+    "qwen4-35b-a3b": "Qwen/Qwen4-35B-A3B",  # the next model if Qwen3.8-27B fails Gate B: registered, never run
     "gemma-4-31b-it": "google/gemma-4-31B-it",
     "gemma-4-31b": "google/gemma-4-31B",
     "qwen3.5-9b": "Qwen/Qwen3.5-9B",
@@ -59,10 +61,10 @@ def test_gemma2_loads_with_eager_attention_and_the_others_unchanged():
 
 def test_pinned_reads_revisions(tmp_path, monkeypatch):
     path = tmp_path / "revisions.json"
-    assert pinned("qwen3.6-27b", path).revision is None
-    path.write_text(json.dumps({"qwen3.6-27b": "abc123"}))
-    assert pinned("qwen3.6-27b", path).revision == "abc123"
-    assert MODELS["qwen3.6-27b"].revision is None  # the registry itself is untouched
+    assert pinned("qwen3.8-27b", path).revision is None
+    path.write_text(json.dumps({"qwen3.8-27b": "abc123"}))
+    assert pinned("qwen3.8-27b", path).revision == "abc123"
+    assert MODELS["qwen3.8-27b"].revision is None  # the registry itself is untouched
     with pytest.raises(ValueError, match="unknown model"):
         pinned("gpt-2")
     monkeypatch.setattr(models, "REVISIONS", tmp_path / "none.json")

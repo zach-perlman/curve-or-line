@@ -4,7 +4,7 @@ Conventions
 - Layer l is the output of decoder block l, 0-based (hooks.py); blocks(model) finds the blocks whatever the wrapper
   (causal LM, multimodal LM with a language_model inside).
 - Revisions are pinned by scripts/prefetch.py into configs/revisions.json; load() refuses a model that is not pinned.
-- Qwen3.5/3.6 checkpoints are multimodal; AutoModelForCausalLM loads their text model only (all we need). Gemma 4
+- Qwen3.5/3.6/3.8 checkpoints are multimodal; AutoModelForCausalLM loads their text model only (all we need). Gemma 4
   loads through its multimodal class, whose decoder sits at model.language_model.
 - Every model load passes use_kernels=False (LOAD_KWARGS): transformers >= 5.25 defaults to True and swaps in Hub
   kernels fetched at load time, code no pin covers, which could change the numbers between boxes. Every
@@ -56,7 +56,7 @@ class ModelSpec:
     empty_thought: str = ""  # Gemma 4 it: the empty thought block, kept in the prompt with thinking off
     bos: bool = True  # the model wants exactly one BOS first
     system_role: bool = True  # Gemma 2 has none: system text goes into the first user turn
-    hybrid: bool = False  # Qwen3.5/3.6 gated-DeltaNet (linear-attention) layers
+    hybrid: bool = False  # Qwen3.5/3.6/3.8/4 gated-DeltaNet (linear-attention) layers
     attn_implementation: str | None = None  # passed to from_pretrained when set (Gemma 2: "eager", for its softcap)
 
 
@@ -65,8 +65,21 @@ GEMMA4_EMPTY_THOUGHT = "<|channel>thought\n<channel|>"
 MODELS: dict[str, ModelSpec] = {
     s.key: s
     for s in (
-        # Primary.
+        # Primary (same architecture and tokenizer vocabulary as Qwen3.6-27B; its chat template differs, see
+        # docs/DECISIONS.md).
+        ModelSpec(key="qwen3.8-27b", repo="Qwen/Qwen3.8-27B", revision=None, family="qwen3_5", base=False,
+                  chat_kwargs={"enable_thinking": False}, bos=False, hybrid=True),
+        # The earlier primary: kept registered for its day-1 runs (a comparison only, in no plan).
         ModelSpec(key="qwen3.6-27b", repo="Qwen/Qwen3.6-27B", revision=None, family="qwen3_5", base=False,
+                  chat_kwargs={"enable_thinking": False}, bos=False, hybrid=True),
+        # Next model if Qwen3.8-27B fails Gate B; registered and pinned only, in no plan, never run, and not supported
+        # as is. Card: 35B total / 3B active MoE (8 routed + 1 shared of 256 experts), 40 layers, d_model 2048, layout
+        # 10 x (3 x gated DeltaNet + 1 x Qwen Sparse Attention), a 20B n-gram embedding and 2B MTP. AutoModelForCausalLM
+        # maps qwen4_moe to its text model (transformers 5.26). Blockers before its turn (docs/DECISIONS.md): a gated
+        # residual of 4 branches (the single-direction hooks may not apply), a custom-code tiktoken tokenizer
+        # (trust_remote_code; tokenizer() and this family's tool-call format unchecked), no
+        # Qwen4MoeForConditionalGeneration in the pinned vLLM 0.34, memory (113.6 GB of weights) unchecked.
+        ModelSpec(key="qwen4-35b-a3b", repo="Qwen/Qwen4-35B-A3B", revision=None, family="qwen3_5", base=False,
                   chat_kwargs={"enable_thinking": False}, bos=False, hybrid=True),
         # Replication: Gemma 4 31B, instruction-tuned and base.
         ModelSpec(key="gemma-4-31b-it", repo="google/gemma-4-31B-it", revision=None, family="gemma4", base=False,
