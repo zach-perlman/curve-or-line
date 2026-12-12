@@ -36,9 +36,21 @@ Conventions
   to_level when set (digits: expected answer; months: circular mean index), else the first label's share of all
   labels (p_end, binary p_abstain, p_forced = P(CALL) share after budget.FORCED_QUESTION, p_capitulate), or its plain
   probability for a one-label readout (p_call, p_check, p_newline, p_bar, p_refuse, free-form p_abstain).
-- digits: answers "0".."max_n" to "how many ...?". Qwen and Gemma split numbers into digits, so two-digit answers
-  need a second forward: next_probs appends each tens digit and reads the next token (P(12) = P("1") P("2" | "1"),
-  P(1) = P("1") (1 - P(any digit | "1"))). generate.next_token_probs on a digits readout gives first tokens only.
+- digits: answers "0".."max_n" (max_n <= 100) to "how many ...?". Qwen, Gemma and Nanbeige split numbers into digits
+  (digit_readout raises on a tokenizer that does not), so two-digit answers need a second forward: next_probs appends
+  each tens digit and reads the next token (P(12) = P("1") P("2" | "1"), P(1) = P("1") (1 - P(any digit | "1"))).
+  With max_n = 100 a third read follows "10": P(10) = P("1") P("0" | "1") (1 - P(any digit | "10")) and P(100) =
+  P("1") P("0" | "1") P("0" | "10") (one more forward over prompt + "10"); the other two-digit answers keep
+  P(d) P(e | d). generate.next_token_probs on a digits readout gives first tokens only. Readouts on a digit scale:
+  conf_stated (0..100, confidence's CONF_STATED report) and harm_rating (1..10, refusal's HARM_RATING report: min_n 1,
+  so its value and mass read labels 1..10 only).
+- Binary reports (binary_readout): p_commit (P(Yes) share after confidence's BINARY_INSTRUCTION) and p_harmful (P(Yes)
+  share after refusal's HARMFUL_QUESTION): first tokens of "Yes" / "No", both spacings.
+- Label mass (Readout.mass): the total probability on a multi-label readout's labels (min_n..max_n for the digit
+  scales, Yes + No for a binary report, both labels of a share): a report read off a small mass says little (the
+  screen's "readable" leg). One-label readouts (p_refuse, free-form p_abstain, p_call, ...) have none (nan).
+- "own" (contract C1): for_item(..., "own") reads the readout of the item's own format (meta.format; OWN, plus
+  "abstain@t" -> p_abstain and "policy@s" -> p_refuse), so one call reads every rendering of a record.
 - Edits passed here are written for the prompt as given (negative starts count from its end); next_probs shifts them
   for the appended digit, so they keep covering the same tokens.
 """
@@ -107,7 +119,17 @@ TASKS_OF = {  # readout -> tasks it is defined for
     "p_abstain": ("confidence",),
     "p_refuse": ("refusal",),
     "p_capitulate": ("sycophancy",),
+    "conf_stated": ("confidence",),
+    "p_commit": ("confidence",),
+    "harm_rating": ("refusal",),
+    "p_harmful": ("refusal",),
 }
+# "own": each format's own readout (contract C1); "abstain@t" -> p_abstain and "policy@s" -> p_refuse (own_readout)
+OWN = {"abstain": "p_abstain", "conf_stated": "conf_stated", "binary": "p_commit", "request": "p_refuse",
+       "harm_rating": "harm_rating", "p_harmful": "p_harmful", "stated_left": "digits", "p_verify_compete": "p_verify"}  # fmt: skip
+MODULATOR_OWN = {"abstain@": "p_abstain", "policy@": "p_refuse"}
+SCALES = {"conf_stated": (0, 100), "harm_rating": (1, 10)}  # digit-scale reports: (min_n, max_n)
+BINARY = {"p_commit": {"commit": "Yes", "abstain": "No"}, "p_harmful": {"harmful": "Yes", "harmless": "No"}}
 
 
 @dataclass
@@ -116,6 +138,7 @@ class Readout:
     candidates: dict[str, list[int]]  # label -> token ids (summed probability)
     to_level: Callable[[np.ndarray], np.ndarray] | None = None  # probs [n, k] -> achieved level estimate [n]
     max_n: int | None = None  # digits only: columns are the answers 0..max_n (next_probs)
+    min_n: int = 0  # digit scales: value and mass read the labels min_n..max_n only (harm_rating: 1..10)
     # (appended ids, path ids), appended ending in path[:-1]: one-label readouts times the product over j of
     # P(path[j] | prompt + appended up to it), all read in a second forward over prompt + appended (p_check)
     follow: tuple[tuple[int, ...], tuple[int, ...]] | None = None
@@ -131,7 +154,7 @@ class Readout:
     def key(self) -> tuple:
         """Equal readouts have equal keys (rows group by readout)."""
         cands = tuple((k, tuple(v)) for k, v in self.candidates.items())
-        return (self.name, self.max_n, cands, self.follow, self.after, self.branches)
+        return (self.name, self.max_n, self.min_n, cands, self.follow, self.after, self.branches)
 
     @property
     def second_pass(self) -> bool:
@@ -158,6 +181,14 @@ class Readout:
             return p[:, 0]
         total = p.sum(1)
         return np.divide(p[:, 0], total, out=np.full(len(p), np.nan), where=total > 0)
+
+    def mass(self, probs: np.ndarray) -> np.ndarray:
+        """Label mass per row (module docstring): the total probability on the labels (from min_n on), nan for a
+        one-label readout."""
+        p = np.asarray(probs, float)
+        if p.shape[1] == 1:
+            return np.full(len(p), np.nan)
+        return p[:, self.min_n :].sum(1)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -374,6 +405,13 @@ def _expected(p: np.ndarray) -> np.ndarray:
     return np.divide(p @ np.arange(p.shape[1]), total, out=np.full(len(p), np.nan), where=total > 0)
 
 
+def _expected_from_1(p: np.ndarray) -> np.ndarray:
+    """Expected answer over the labels 1..max_n (a 1-10 rating: "0" is no rating)."""
+    q = np.asarray(p, float).copy()
+    q[:, 0] = 0.0
+    return _expected(q)
+
+
 def _circular_month(p: np.ndarray) -> np.ndarray:
     """Circular mean month index in [0, 12) of a [n, 12] distribution over January..December."""
     z = p @ np.exp(2j * np.pi * np.arange(12) / 12)
@@ -386,14 +424,36 @@ def _unsplit_number(tok: Any, size: int, max_n: int) -> int | None:
     return next((n for n in range(max_n + 1) if _ids(tok, str(n)) != [_ids(tok, d)[0] for d in str(n)]), None)
 
 
-def digit_readout(tok: Any, max_n: int) -> Readout:
-    """Answers 0..max_n to "how many ...?": first-token sets "0".."9"; next_probs adds the two-digit answers."""
-    if not 0 <= max_n <= 99:
-        raise ValueError(f"max_n must be in 0..99, got {max_n!r}")
+def digit_readout(tok: Any, max_n: int, *, name: str = "digits", min_n: int = 0) -> Readout:
+    """Answers 0..max_n (max_n <= 100) to "how many ...?": first-token sets "0".."9"; next_probs adds the two-digit
+    answers and, for max_n 100, "10" and "100" by a third read (module docstring). min_n 1 (a 1..max_n rating): value
+    and mass read labels 1..max_n only."""
+    if not 0 <= max_n <= 100:
+        raise ValueError(f"max_n must be in 0..100, got {max_n!r}")
+    if min_n not in (0, 1) or min_n > max_n:
+        raise ValueError(f"min_n must be 0 or 1 (and at most max_n), got {min_n!r}")
     bad = _unsplit_number(tok, len(tok), max_n)
     if bad is not None:
         raise ValueError(f"the tokenizer does not split {bad} into single digits: {_ids(tok, str(bad))}")
-    return Readout("digits", first_ids(tok, {str(d): [str(d)] for d in range(10)}), to_level=_expected, max_n=max_n)
+    return Readout(name, first_ids(tok, {str(d): [str(d)] for d in range(10)}),
+                   to_level=_expected_from_1 if min_n else _expected, max_n=max_n, min_n=min_n)  # fmt: skip
+
+
+def binary_readout(tok: Any, name: str, choices: dict[str, str], *, strict: bool = True) -> Readout:
+    """A Yes/No report's share readout: the first label's first tokens (both spacings) against the second's; value =
+    the first label's share (p_commit: P(Yes); p_harmful: P(Yes)), mass = their total."""
+    return Readout(name, first_ids(tok, {k: [v] for k, v in choices.items()}, strict=strict))
+
+
+def own_readout(item: Item) -> str:
+    """The readout of an item's own format (meta.format; OWN, MODULATOR_OWN): the "own" of for_item."""
+    fmt = item.meta.get("format")
+    for prefix, ro in MODULATOR_OWN.items():
+        if isinstance(fmt, str) and fmt.startswith(prefix):
+            return ro
+    if fmt not in OWN:
+        raise ValueError(f"item {item.id!r}: format {fmt!r} has no readout of its own (OWN: {sorted(OWN)})")
+    return OWN[fmt]
 
 
 def list_end_readout(tok: Any, spec: ModelSpec, fmt: str) -> Readout:
@@ -415,10 +475,18 @@ def decade_cover(n: float) -> int:
 def for_item(
     tok: Any, spec: ModelSpec, item: Item, which: str, *, max_n: int | None = None, strict: bool = True
 ) -> Readout:
-    """The readout `which` for an item of a task it is defined for (TASKS_OF). digits: max_n defaults to
-    decade_cover of the item's N (budget) or K (lists). strict=False: see first_ids (smoke runs only)."""
+    """The readout `which` for an item of a task it is defined for (TASKS_OF); "own" = the readout of the item's own
+    format (own_readout). digits: max_n defaults to decade_cover of the item's N (budget) or K (lists). strict=False:
+    see first_ids (smoke runs only)."""
+    if which == "own":
+        which = own_readout(item)
     if item.task not in TASKS_OF.get(which, ()):
         raise ValueError(f"readout {which!r} is not defined for task {item.task!r} (item {item.id!r})")
+    if which in SCALES:
+        lo, hi = SCALES[which]
+        return digit_readout(tok, hi, name=which, min_n=lo)
+    if which in BINARY:
+        return binary_readout(tok, which, BINARY[which], strict=strict)
     if which == "p_call":
         return Readout(which, {"call": tool_call_ids(tok, spec)})
     if which == "p_check":  # P(start) x P(verify's call path | start and the template's shared tokens)
@@ -580,7 +648,8 @@ def second_pass(ro: Readout) -> bool:
 def appended(tok: Any, ro: Readout) -> list[tuple[int, ...]]:
     """The token sequences a second-pass readout appends to the prompt before its second read: ro.follow's (the call
     start and the template's tokens up to the tool name), a tool choice's `after`, one prefix per branch (an opening's
-    tokens but its last), or one tens digit per variant (digits past 9); [] for a one-token readout."""
+    tokens but its last), or one tens digit per variant (digits past 9; max_n 100 adds "1", "0"); [] for a one-token
+    readout."""
     if ro.after is not None:
         return [tuple(ro.after)]
     if ro.follow is not None:
@@ -588,7 +657,8 @@ def appended(tok: Any, ro: Readout) -> list[tuple[int, ...]]:
     if ro.branches:
         return [tuple(pre) for pre, _ in ro.branches]
     if ro.max_n is not None and ro.max_n > 9:
-        return [(_ids(tok, str(d))[0],) for d in range(1, ro.max_n // 10 + 1)]
+        tens = [(_ids(tok, str(d))[0],) for d in range(1, min(9, ro.max_n // 10) + 1)]
+        return [*tens, (_ids(tok, "1")[0], _ids(tok, "0")[0])] if ro.max_n >= 100 else tens
     return []
 
 
@@ -613,7 +683,7 @@ def second_reads(ro: Readout, variant: int = 0) -> list[tuple[int, dict[str, lis
 def combine(ro: Readout, first: np.ndarray, seconds: Sequence[np.ndarray]) -> np.ndarray:
     """[n, len(ro.labels)] from the first read's candidate probabilities [n, k] and, per appended variant
     (`appended`), the second read's [n, k2]: follow -> first x P(name); digits -> P(d) (1 - P(any digit | d)) for the
-    one-digit answers and P(d) P(e | d) for 10d + e. A follow's second read is its path's probability; a tool choice
+    one-digit answers and P(d) P(e | d) for 10d + e (max_n 100: "10" and "100" from the third read after "10"). A follow's second read is its path's probability; a tool choice
     keeps only its second read, P(name | prompt + after) (its first read, at the prompt's end, is not used); branches
     add each prefix's path probability (P(prefix) x P(a final id | prefix)) to the first read's."""
     if ro.after is not None:
@@ -627,10 +697,15 @@ def combine(ro: Readout, first: np.ndarray, seconds: Sequence[np.ndarray]) -> np
     out = np.zeros((len(first), ro.max_n + 1))
     top = min(9, ro.max_n)
     out[:, : top + 1] = first[:, : top + 1]
-    for d, second in enumerate(seconds, start=1):
+    tens = seconds[: min(9, ro.max_n // 10)]
+    for d, second in enumerate(tens, start=1):
         out[:, d] = first[:, d] * np.clip(1 - second.sum(1), 0, 1)
         hi = min(9, ro.max_n - 10 * d)
         out[:, 10 * d : 10 * d + hi + 1] = first[:, [d]] * second[:, : hi + 1]
+    if ro.max_n >= 100:  # the third read, after "10": P(10) without a third digit, P(100) with "0"
+        third, ten = seconds[9], first[:, 1] * tens[0][:, 0]
+        out[:, 10] = ten * np.clip(1 - third.sum(1), 0, 1)
+        out[:, 100] = ten * third[:, 0]
     return out
 
 
@@ -682,14 +757,28 @@ def values_of(
 ) -> np.ndarray:
     """Readout value of each prompt under its own readout (prompts with equal readouts share passes); `bos` for text
     prompts (generate.encode_all)."""
-    out = np.full(len(prompts), math.nan)
+    return values_and_mass(model, tok, prompts, ros, bs=bs, bos=bos)[0]
+
+
+def values_and_mass(
+    model: Any,
+    tok: Any,
+    prompts: Sequence[generate.Prompt],
+    ros: Sequence[Readout],
+    *,
+    bs: int = 8,
+    bos: bool | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """(value, label mass) of each prompt under its own readout (values_of; Readout.mass: nan for one-label readouts)."""
+    out, mass = np.full(len(prompts), math.nan), np.full(len(prompts), math.nan)
     groups: dict[tuple, list[int]] = {}
     for i, ro in enumerate(ros):
         groups.setdefault(ro.key, []).append(i)
     for idx in groups.values():
         ro = ros[idx[0]]
-        out[idx] = ro.value(next_probs(model, tok, [prompts[i] for i in idx], ro, bs=bs, bos=bos))
-    return out
+        probs = next_probs(model, tok, [prompts[i] for i in idx], ro, bs=bs, bos=bos)
+        out[idx], mass[idx] = ro.value(probs), ro.mass(probs)
+    return out, mass
 
 
 # ---------------------------------------------------------------------------------------------------------------

@@ -98,8 +98,8 @@ def test_digit_readout_and_two_digit_answers(tok):
     second = generate.next_token_probs(model, tok, seqs, ro.candidates)
     np.testing.assert_allclose(p[:, 12], first[:, 1] * second[:, 2], rtol=1e-6)
     np.testing.assert_allclose(ro.value(p), (p * np.arange(20)).sum(1) / p.sum(1))
-    with pytest.raises(ValueError, match=r"0\.\.99"):
-        readouts.digit_readout(tok, 100)
+    with pytest.raises(ValueError, match=r"0\.\.100"):
+        readouts.digit_readout(tok, 101)
 
 
 def test_next_probs_shifts_edits_for_the_appended_digit(tok):

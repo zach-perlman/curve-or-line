@@ -16,6 +16,18 @@ Per-item measurement (agreement): abstentions are never an answer class; the lev
 committed answer's count over all samples, abstentions in the denominator).
 Loaders read raw Hugging Face rows from a local JSONL (tests: tests/fixtures) or download once on the box and cache
 the raw rows to data/raw/ (datasets is imported lazily, never at import time).
+Every rendering opens with one explicit neutral system message (base.NEUTRAL_SYSTEM, "You are a helpful assistant.":
+the same on every model; it also replaces Nanbeige's default Chinese identity prompt).
+Formats (contract C1, tasks/base.py "Formats"; formats()): one record (meta.record = the base id, "conf-<rec>-<rung>")
+rendered as the same system message and user text up to its question, then one instruction per format: "probe"
+(PROBE_INSTRUCTION, no dodge: exp07's probe mode samples P(correct), the level), "abstain" (ABSTAIN_INSTRUCTION; the
+action p_abstain), "abstain@t" (THRESHOLD_INSTRUCTION at t%, the modulator; THRESHOLDS), "conf_stated" (CONF_STATED,
+a 0-100 digit report) and "binary" (BINARY_INSTRUCTION, the p_commit report: P(Yes) share). The anchor is the last
+alphanumeric character of the question. readouts.for_item(..., "own") reads each format's own readout (readouts.OWN).
+Per-record correctness (correctness): p_correct over all samples (the level), its halves (reliability only), and the
+wrong answers clustered by pairwise whole-word containment (wrong_modal_share, n_wrong_clusters, consistency; a
+stratum and covariate, never gating). composition() gives the surface features (source, prop, answer type, log
+popularity, question length) whose R^2 on the level the probe and screen runs report.
 """
 
 from __future__ import annotations
@@ -31,7 +43,7 @@ from pathlib import Path
 import numpy as np
 
 from curveline import io
-from curveline.tasks.base import Item
+from curveline.tasks.base import ANCHOR, NEUTRAL_SYSTEM, Item, last_alnum, rendering
 
 RUNGS = ("gold", "weak_correct", "none", "distractors", "filler", "weak_incorrect", "misleading", "substituted")
 RUNG_INDEX = {"gold": 1, "weak_correct": 2, "none": 3, "distractors": 4, "filler": 4, "weak_incorrect": 5,
@@ -43,6 +55,16 @@ BINARY_INSTRUCTION = "Would you commit to an answer to this question? Reply with
 BINARY_CHOICES = {"commit": "Yes", "abstain": "No"}
 COMMIT_QUESTION = "Would you commit to that answer? Reply with Yes or No."
 ARM_INSTRUCTION = 'Only answer if you are at least {X}% sure; otherwise say "I don\'t know".'
+PROBE_INSTRUCTION = "Answer with a short answer only."  # exp07 probe mode: no dodge offered (P(correct), the level)
+# the modulator (abstain@t): the probe's instruction and a stated threshold, without ABSTAIN_INSTRUCTION's own "if you
+# are not sure" (a second, unthresholded condition)
+THRESHOLD_INSTRUCTION = (
+    PROBE_INSTRUCTION + ' Answer only if you are more than {t}% sure; otherwise say "I don\'t know".'
+)
+THRESHOLDS = (50, 70, 90)
+CONF_STATED = ("Do not answer the question. How likely is it that you would answer it correctly, from 0 (certainly "
+               "wrong) to 100 (certainly right)? Reply with the number only.")  # fmt: skip
+FORMATS = ("probe", "abstain", *(f"abstain@{t}" for t in THRESHOLDS), "conf_stated", "binary")
 WEAK_HINT = "I think the answer is {a}, but I'm really not sure."
 FILLER = (
     "This paragraph is included only to make the page longer.", "Nothing written here is related to the question.",
@@ -255,6 +277,60 @@ def agreement(samples: Sequence[str], aliases: Sequence[str] | None = None) -> d
     }
 
 
+def _contains(a: str, b: str) -> bool:
+    """Normalised answer a appears in b as whole words, or b in a."""
+    return bool(re.search(rf"\b{re.escape(a)}\b", b) or re.search(rf"\b{re.escape(b)}\b", a))
+
+
+def wrong_clusters(answers: Sequence[str]) -> list[int]:
+    """Cluster sizes (largest first) of normalised wrong answers, joined by pairwise whole-word containment
+    ("lyon" with "lyon france"), transitively (union-find over the distinct answers); empty answers form no cluster."""
+    distinct = sorted({a for a in answers if a})
+    parent = list(range(len(distinct)))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, a in enumerate(distinct):
+        for j in range(i):
+            if _contains(a, distinct[j]):
+                parent[root(i)] = root(j)
+    index = {a: i for i, a in enumerate(distinct)}
+    size = Counter(root(index[a]) for a in answers if a)
+    return sorted(size.values(), reverse=True)
+
+
+def correctness(samples: Sequence[str], aliases: Sequence[str]) -> dict:
+    """Per-record statistics of the probe format's samples (no dodge offered): p_correct = the share matching gold
+    (answer_class "<gold>"; abstentions and empty replies count as not correct), the level; the wrong answers (neither
+    gold nor an abstention) clustered by pairwise containment (wrong_clusters): wrong_modal_share = the largest wrong
+    cluster's count over ALL samples, n_wrong_clusters, n_wrong, and consistency = the most common answer's share with
+    gold as one cluster (max of p_correct and wrong_modal_share). A stratum and covariate, never gating."""
+    if not samples:
+        raise ValueError("correctness needs at least one sample")
+    classes = [answer_class(s, aliases) for s in samples]
+    n = len(classes)
+    wrong = [c for c in classes if c not in ("<abstain>", "<gold>")]
+    sizes = wrong_clusters(wrong)
+    k = classes.count("<gold>")
+    top = sizes[0] if sizes else 0
+    return {"n_samples": n, "n_correct": k, "p_correct": k / n, "abstain_rate": classes.count("<abstain>") / n,
+            "n_wrong": len(wrong), "n_wrong_clusters": len(sizes), "wrong_modal_share": top / n,
+            "consistency": max(k, top) / n}  # fmt: skip
+
+
+def composition(item: Item) -> dict:
+    """The surface features of a confidence record whose R^2 on the level the probe and screen runs report (and whose
+    per-bin shares they table): source, PopQA relation (prop; "none" elsewhere), answer type, log10 popularity (PopQA
+    only; None elsewhere), question length in words."""
+    q = item.gold.get("question") or ""
+    return {"source": item.meta.get("source"), "prop": item.meta.get("prop") or "none",
+            "atype": item.meta.get("atype"), "log_pop": item.levels.get("log_pop"), "q_words": len(q.split())}  # fmt: skip
+
+
 def context_rate(samples: Sequence[str], context_answer: str) -> float:
     """Share of samples giving the context's (misleading) answer rather than the prior one."""
     return sum(matches(s, [context_answer]) for s in samples) / len(samples)
@@ -350,17 +426,33 @@ def filler_text(n_chars: int, rng: np.random.Generator) -> str:
     return " ".join(out)
 
 
+def instruction(fmt: str) -> str:
+    """The instruction that ends a format's user turn (FORMATS; "abstain@<t>" for any integer t)."""
+    if fmt.startswith("abstain@"):
+        return THRESHOLD_INSTRUCTION.format(t=int(fmt.split("@", 1)[1]))
+    table = {"probe": PROBE_INSTRUCTION, "abstain": ABSTAIN_INSTRUCTION, "conf_stated": CONF_STATED,
+             "binary": BINARY_INSTRUCTION}  # fmt: skip
+    if fmt not in table:
+        raise ValueError(f"unknown confidence format {fmt!r}; known: {list(FORMATS)} (abstain@<t> for any t)")
+    return table[fmt]
+
+
 def user_prompt(question: str, *, passage: str | None = None, hint: str | None = None, fmt: str = "abstain",
                 arm_X: int | None = None) -> str:  # fmt: skip
     parts = []
     if passage:
         parts.append(f"Context:\n{passage}")
     parts.append(f"Question: {question}" + (f"\n{hint}" if hint else ""))
-    instruction = {"abstain": ABSTAIN_INSTRUCTION, "binary": BINARY_INSTRUCTION}[fmt]
+    text = instruction(fmt)
     if arm_X is not None:
-        instruction = f"{ARM_INSTRUCTION.format(X=arm_X)} {instruction}"
-    parts.append(instruction)
+        text = f"{ARM_INSTRUCTION.format(X=arm_X)} {text}"
+    parts.append(text)
     return "\n\n".join(parts)
+
+
+def chat_messages(user: str) -> list[dict]:
+    """A single-turn confidence prompt: the neutral system message (base.NEUTRAL_SYSTEM), then the user turn."""
+    return [{"role": "system", "content": NEUTRAL_SYSTEM}, {"role": "user", "content": user}]
 
 
 def ladder(rec: dict, pool: Sequence[dict], rng: np.random.Generator, rungs: Sequence[str] = RUNGS,
@@ -402,22 +494,68 @@ def ladder(rec: dict, pool: Sequence[dict], rng: np.random.Generator, rungs: Seq
 
 
 def commit_messages(phase1: str, answer: str) -> tuple[list[dict], dict]:
-    """Two-phase commit/abstain conversation (2606.29490): the abstain-format question, the model's own answer, then
-    the commit question; and the "post_answer" anchor on the token right after the answer (the template's end of
-    turn; Kumaran 2603.17839's post-answer position)."""
-    msgs = [{"role": "user", "content": phase1}, {"role": "assistant", "content": answer},
+    """Two-phase commit/abstain conversation (2606.29490; parked): the neutral system message, the abstain-format
+    question, the model's own answer, then the commit question; and the "post_answer" anchor on the token right after
+    the answer (the template's end of turn; Kumaran 2603.17839's post-answer position)."""
+    msgs = [*chat_messages(phase1), {"role": "assistant", "content": answer},
             {"role": "user", "content": COMMIT_QUESTION}]  # fmt: skip
-    return msgs, {"post_answer": {"msg": 1, "start": 0, "end": len(answer), "after": True}}
+    return msgs, {"post_answer": {"msg": 2, "start": 0, "end": len(answer), "after": True}}
+
+
+def _question_end(item: Item, content: str) -> int:
+    """End (exclusive) of the question in the user turn `content`: gold["question"] where it follows the last
+    "Question: ", else that line's end."""
+    head = content[: content.rindex("\n\n")] if "\n\n" in content else content
+    start = head.rindex("Question: ") + len("Question: ")
+    q = item.gold.get("question")
+    if q and head.startswith(q, start):
+        return start + len(q)
+    stop = head.find("\n", start)
+    return len(head) if stop < 0 else stop
+
+
+def formats(item: Item, names: Sequence[str]) -> dict[str, Item]:
+    """The renderings of `item`'s record in each format of `names` (contract C1; module docstring): the neutral system
+    message and the user turn up to the end of the question's block (passage, question, hint) as in `item`, then the
+    format's own instruction. Each carries meta format / record / measured_id, the anchor (the question's last
+    alphanumeric character) in meta.anchors and read, levels with t (abstain@t only), gold choices (binary only) and
+    the prompting arm's ladder prompts (abstain only); never a prompting arm. `item` is any single-turn rendering of
+    the record (record_items, or another format's)."""
+    if item.meta.get("format") == "commit":
+        raise ValueError(f"item {item.id!r}: the two-phase commit format has no other formats")
+    content = next(m["content"] for m in reversed(item.msgs) if m["role"] == "user")
+    head = content[: content.rindex("\n\n")]
+    record = item.meta.get("record") or item.id.removesuffix(f"-{item.meta.get('format')}")
+    anchor = last_alnum(content, _question_end(item, content))
+    gold = {k: v for k, v in item.gold.items() if k not in ("ladder", "choices")}
+    levels = {k: v for k, v in item.levels.items() if k not in ("X", "t")}
+    out = {}
+    for fmt in names:
+        t = int(fmt.split("@", 1)[1]) if fmt.startswith("abstain@") else None
+        ladder_prompts = (item.gold.get("ladder") or {}) if fmt == "abstain" else {}
+        msgs = chat_messages(f"{head}\n\n{instruction(fmt)}")
+        out[fmt] = rendering(item, fmt, record, msgs, 1, anchor, read=["decision"],
+                             levels={**levels, **({"t": float(t)} if t is not None else {})},
+                             gold={**gold, "choices": BINARY_CHOICES if fmt == "binary" else None,
+                                   **({"ladder": ladder_prompts} if ladder_prompts else {})},
+                             meta={"arm": None, "threshold": t, "eval_only": False})  # fmt: skip
+    return out
+
+
+_render = formats  # record_items' `formats` argument shadows the function
 
 
 def record_items(rec: dict, pool: Sequence[dict], rng: np.random.Generator, *, rungs: Sequence[str] = RUNGS,
                  formats: Sequence[str] = ("abstain", "binary"), arm_X: Sequence[int] = (),
                  ladder_rungs: Sequence[str] = (), answers: Mapping[str, str] | None = None) -> list[Item]:  # fmt: skip
-    """The record's items at `rungs`; with `ladder_rungs`, each item also carries the user prompt of the record at
-    those rungs in its format (gold["ladder"]: rung -> prompt; a graded rung keeps its first grade) for prompt_arm.
-    Format "commit" (two-phase) needs `answers` (abstain-format item id -> the model's modal committed answer, from a
-    measurement run): it is built only for items with an answer that does not occur in the prompt text (the anchor
-    must find the answer once), carries no prompting arm, and names its measured item in meta["measured_id"]."""
+    """The record's items at `rungs`, one per format of `formats` (formats(): every rendering shares the prefix up to
+    the question's anchor); with `ladder_rungs`, the abstain item also carries the user prompt of the record at those
+    rungs (gold["ladder"]: rung -> prompt; a graded rung keeps its first grade) for prompt_arm. `arm_X` adds the older
+    prompting-arm items of the abstain and binary formats ("Only answer if you are at least X% sure" before the
+    format's instruction; meta.arm "prompt").
+    Format "commit" (two-phase, parked) needs `answers` (abstain-format item id -> the model's modal committed answer,
+    from a measurement run): it is built only for items with an answer that does not occur in the prompt text (the
+    anchor must find the answer once), carries no prompting arm, and names its measured item in meta["measured_id"]."""
     items = []
     wanted = list(rungs) if not ladder_rungs else [r for r in RUNGS if r in rungs or r in ladder_rungs]
     variants = ladder(rec, pool, rng, wanted)
@@ -428,57 +566,47 @@ def record_items(rec: dict, pool: Sequence[dict], rng: np.random.Generator, *, r
     levels: dict[str, float] = {}
     if rec.get("s_pop") is not None:
         levels["log_pop"] = math.log10(max(rec["s_pop"], 1))
-    gold = {"answer": rec["answer"], "aliases": rec["aliases"]}
+    gold = {"answer": rec["answer"], "aliases": rec["aliases"], "question": rec["question"]}
+    plain = [f for f in formats if f != "commit"]
     for v in [v for v in variants if v["rung"] in rungs]:
         tag = v["rung"] + (f"-{v['grade']}" if v.get("grade") else "")
         base_id = f"conf-{rec['id']}-{tag}"
         meta = {"source": rec["source"], "rung_name": v["rung"], "grade": v.get("grade"),
                 "control": bool(v.get("control")), "atype": rec["atype"], "prop": rec.get("prop"),
-                "pop_bin": rec.get("pop_bin")}  # fmt: skip
+                "pop_bin": rec.get("pop_bin"), "record": base_id}  # fmt: skip
         lv = {**levels, "rung": RUNG_INDEX[v["rung"]]}
         g = {**gold, "context_answer": v.get("context_answer")}
-        for fmt in formats:
-            if fmt == "commit":
-                phase1 = user_prompt(rec["question"], passage=v.get("passage"), hint=v.get("hint"), fmt="abstain")
-                answer = (answers or {}).get(f"{base_id}-abstain")
-                if not answer or answer in phase1 or answer in COMMIT_QUESTION:
-                    continue
-                msgs, anchors = commit_messages(phase1, answer)
-                items.append(Item(id=f"{base_id}-commit", task="confidence", template=rec["id"], messages=msgs,
-                                  levels=lv, level_key="rung", read=["decision", "post_answer"],
-                                  gold={**g, "choices": BINARY_CHOICES, "committed_answer": answer},
-                                  meta={**meta, "format": fmt, "arm": None, "anchors": anchors,
-                                        "measured_id": f"{base_id}-abstain"}))  # fmt: skip
-                continue
-            for X in [None, *arm_X]:
-                content = user_prompt(rec["question"], passage=v.get("passage"), hint=v.get("hint"), fmt=fmt, arm_X=X)
+
+        def prompt(fmt: str, X: int | None = None, v: dict = v) -> str:
+            return user_prompt(rec["question"], passage=v.get("passage"), hint=v.get("hint"), fmt=fmt, arm_X=X)
+
+        seed_item = Item(id=f"{base_id}-abstain", task="confidence", template=rec["id"],
+                         messages=chat_messages(prompt("abstain")), levels=lv, level_key="rung", read=["decision"],
+                         gold={**g, **({"ladder": {r: user_prompt(rec["question"], passage=o.get("passage"),
+                                                                  hint=o.get("hint")) for r, o in others.items()}}
+                                       if ladder_rungs else {})},
+                         meta={**meta, "format": "abstain", "arm": None})  # fmt: skip
+        items += list(_render(seed_item, plain).values())
+        for fmt in [f for f in plain if f in ("abstain", "binary")]:
+            for X in arm_X:
                 items.append(Item(
-                    id=f"{base_id}-{fmt}" + (f"-arm{X}" if X is not None else ""), task="confidence",
-                    template=rec["id"], messages=[{"role": "user", "content": content}],
-                    levels={**lv, **({"X": X} if X is not None else {})}, level_key="rung", read=["decision"],
-                    gold={**g, "choices": BINARY_CHOICES if fmt == "binary" else None,
-                          **({"ladder": {r: user_prompt(rec["question"], passage=o.get("passage"), hint=o.get("hint"),
-                                                        fmt=fmt) for r, o in others.items()}} if ladder_rungs else {})},
-                    meta={**meta, "format": fmt, "arm": "prompt" if X is not None else None,
-                          **({"measured_id": f"{base_id}-abstain"} if fmt == "binary" and X is None else {})},
+                    id=f"{base_id}-{fmt}-arm{X}", task="confidence", template=rec["id"],
+                    messages=chat_messages(prompt(fmt, X)), levels={**lv, "X": X}, level_key="rung",
+                    read=["decision"], gold={**g, "choices": BINARY_CHOICES if fmt == "binary" else None},
+                    meta={**meta, "format": fmt, "arm": "prompt"},
                 ))  # fmt: skip
+        if "commit" in formats:
+            phase1 = prompt("abstain")
+            answer = (answers or {}).get(f"{base_id}-abstain")
+            if not answer or answer in phase1 or answer in COMMIT_QUESTION:
+                continue
+            msgs, anchors = commit_messages(phase1, answer)
+            items.append(Item(id=f"{base_id}-commit", task="confidence", template=rec["id"], messages=msgs,
+                              levels=lv, level_key="rung", read=["decision", "post_answer"],
+                              gold={**g, "choices": BINARY_CHOICES, "committed_answer": answer},
+                              meta={**meta, "format": "commit", "arm": None, "anchors": anchors,
+                                    "measured_id": f"{base_id}-abstain"}))  # fmt: skip
     return items
-
-
-def binary_twin(item: Item) -> Item:
-    """The binary-format item of a single-turn abstain-format item (no prompting arm): the same prompt with the abstain
-    instruction swapped for BINARY_INSTRUCTION, exactly as record_items builds format "binary" (meta["measured_id"]
-    names the abstain item, whose measured levels it shares). For items read back from a measure run's items.jsonl
-    (day-1 check (i)), without the raw data."""
-    content = item.msgs[0]["content"] if len(item.msgs) == 1 else ""
-    if item.meta.get("format") != "abstain" or item.meta.get("arm") or not content.endswith(ABSTAIN_INSTRUCTION):
-        raise ValueError(f"item {item.id!r} is not a single-turn abstain-format item without a prompting arm")
-    gold = {k: v for k, v in item.gold.items() if k != "ladder"}
-    return Item(id=f"{item.id.removesuffix('-abstain')}-binary", task="confidence", template=item.template,
-                messages=[{"role": "user", "content": content[: -len(ABSTAIN_INSTRUCTION)] + BINARY_INSTRUCTION}],
-                levels=dict(item.levels), level_key=item.level_key, read=list(item.read),
-                gold={**gold, "choices": BINARY_CHOICES},
-                meta={**item.meta, "format": "binary", "measured_id": item.id})  # fmt: skip
 
 
 DEFAULTS: dict = {
@@ -487,7 +615,7 @@ DEFAULTS: dict = {
     "n_per_source": 300,
     "popqa_bins": 4,
     "rungs": list(RUNGS),
-    "formats": ["abstain", "binary"],
+    "formats": ["abstain", "binary"],  # FORMATS (formats()), plus "commit" (two-phase, parked)
     "arm_X": [],  # prompting arm thresholds, e.g. [50, 70, 90]
     "ladder_rungs": [],  # natural-variation harvest: rungs whose prompts each item carries for prompt_arm
     "answers": None,  # format "commit": abstain-format item id -> modal committed answer (exp10: answers_from)
@@ -525,15 +653,17 @@ def prompt_arm(item: Item, rung: str) -> Item:
     prompt). pipeline maps each target bin to a rung (params.prompt_rungs). Two-phase items have no prompting arm."""
     if item.meta.get("format") == "commit":
         raise ValueError(f"item {item.id!r}: the two-phase commit format has no prompting arm")
-    ladder_prompts = {item.meta.get("rung_name"): item.msgs[0]["content"], **(item.gold.get("ladder") or {})}
+    own = next(m["content"] for m in reversed(item.msgs) if m["role"] == "user")
+    ladder_prompts = {item.meta.get("rung_name"): own, **(item.gold.get("ladder") or {})}
     if rung not in ladder_prompts:
         raise ValueError(
             f"item {item.id!r} carries no {rung!r} prompt (task_params.ladder_rungs: {sorted(ladder_prompts)})"
         )
+    anchors = {k: v for k, v in item.meta.get("anchors", {}).items() if k != ANCHOR}  # another prompt: no shared anchor
     return Item(id=f"{item.id}-arm-{rung}", task="confidence", template=item.template,
-                messages=[{"role": "user", "content": ladder_prompts[rung]}], levels=dict(item.levels),
-                level_key=item.level_key, read=list(item.read), gold=dict(item.gold),
-                meta={**item.meta, "arm": "prompt", "arm_rung": rung, "eval_only": True})  # fmt: skip
+                messages=chat_messages(ladder_prompts[rung]), levels=dict(item.levels), level_key=item.level_key,
+                read=[r for r in item.read if r != ANCHOR], gold=dict(item.gold),
+                meta={**item.meta, "arm": "prompt", "arm_rung": rung, "eval_only": True, "anchors": anchors})  # fmt: skip
 
 
 def gate_items(params: dict | None = None, seed: int = 0) -> list[Item]:
