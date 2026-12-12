@@ -61,7 +61,9 @@ n: {designs: 3, cues: 5, r: [1, 8], N: [9, 10, 11, 12], bases_per_N_k_cell: 4, b
 seeds: [0]
 sesoi: {points: 10}
 layer_rule: "n/a: behaviour only (no steering, no probes)"
-deviations: []
+deviations:
+  - date: 2026-12-12
+    note: "before any run: legs (b) and (c) of the choice rule are corrected. (b) is the dV coefficient of logit(y) ~ r + k + inv + dV over base transcripts (dV the base's exact value difference, budget.scan_value(r, B) or budget.verify_value(r, m, b_range); y clipped as above), with a 95% CI wholly above 0: the r:inv term assumed dV = 2 r / B - 1, but the scan caps once r >= B, so an exact logit-choice EV agent had r:inv -0.15 to -0.61 (beta 1..4) and scan_submit could not pass. (c) is at least half of the r levels with a mean share (over bases) in [0.1, 0.9]: the share of rows failed decisive agents and favoured the narrower fixed check. The rule text above is read with these two legs (summary.json design_choice legs: controls, ev_follow, mid_range); approved by Zach, 2026-12-12"
 gpu_gb: 75  # peak GPU memory, GiB (bf16 weights + batched prompts); Gate B's guess, until done.json gpu_peak_gb measures it
 params:
   N: [9, 10, 11, 12]

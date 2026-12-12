@@ -98,15 +98,16 @@ checks that the budget specs agree.
 
 ### Gate B rule
 The one full statement (exp03, `scripts/exp03_budget_gate.py`; approved by Zach on 2026-12-10, amended by Zach on
-2026-12-12: scan-or-submit design, live cue primary).
+2026-12-12: scan-or-submit design, live cue primary, leg (f)).
 - Design: `params.design_from` names the e6 run (`jobs/explore/e6_budget_design_qwen36.yaml`; its summary.json
   `design_choice`), or a design name Zach writes in a dated deviation after reading e6; e6 "none" keeps scan_submit.
   The design is built at 25 transcripts per (N, k) of the grid (100 per r) under every cue. Both models read Qwen's e6.
 - e6 (explore, day 1, before Gate B; `choose_design`): the three designs, 16 bases per (design, r), cues live,
   used_only, stated, none, stop_only. A design passes iff under BOTH live and used_only (a) its r coefficient minus each
-  control's has a CI above 0, (b) the r x (1/B or 1/m) interaction of logit(share) ~ r + k + inv + r:inv has a CI above
-  0 (a logit-choice EV agent's log-odds are linear in r / B or r / m; an additive quirk has no such term), (c) at
-  least half its rows lie in [0.1, 0.9]. The first passing of scan_submit, fixed_check, compete is chosen; none:
+  control's has a CI above 0, (b) `ev_follow`: the dV coefficient of logit(share) ~ r + k + inv + dV has a CI above 0
+  (dV is the base's exact value difference, `budget.scan_value(r, B)` or `verify_value(r, m, b_range)`, inv = 1/B or
+  1/m; a logit-choice EV agent's coefficient is its beta, an additive quirk's is 0), (c) at least half of the r levels
+  have a mean share (over bases) in [0.1, 0.9]. The first passing of scan_submit, fixed_check, compete is chosen; none:
   "represented but ignored".
 - Grid: N 9..12 at r = 1..8 (k = N - r), 40 budget-binding chains plus 10 budget-binding multi-hop trails per (N, k):
   200 base transcripts per r per cue. Decision rows under stated, live, live_word, used_only and the two controls
@@ -121,7 +122,9 @@ The one full statement (exp03, `scripts/exp03_budget_gate.py`; approved by Zach 
 - A readout is graded iff (a) the r coefficient's CI is above 0; (b) no adjacent step of the per-level means has a CI
   wholly below 0; (c) the gaps around the held-out levels, r3 - r1 and r6 - r4, have CIs above 0; (d) for stated,
   live, live_word and used_only: the r coefficient minus each control's (none, stop_only) on the same bases has a CI
-  above 0; (e) p_forced only: every framing's r coefficient above 0 (point estimate) and the pooled CI above 0. The
+  above 0; (e) p_forced only: every framing's r coefficient above 0 (point estimate) and the pooled CI above 0; (f) for
+  the same cues as (d): the r coefficient minus the k coefficient of the same fit (`rk_diff`) has a CI above 0, so
+  behaviour falls with calls made at a fixed budget (a model that reads only N has equal r and k coefficients). The
   controls and stated_left get (a)-(c) only and are never primary; live_word is reported, never primary.
 - Order (`pipeline.GATE_B_ORDER`, `gate_b_branch`), the primary within each step being the graded readout of highest
   |slope| / bootstrap SE: (1) "branch 1", the design's share readout graded under the live cue; (2) under used_only;
@@ -135,9 +138,10 @@ The one full statement (exp03, `scripts/exp03_budget_gate.py`; approved by Zach 
 - Also reported, never gating: P(call) by N at each r, corr(r, k), per-template slopes, and `dial_power`: per cue and
   readout, X (the margin at r 2 and 5, `analysis.margin`) over the predicted SE of the dial's per-source test at the
   confirm's planned size (300 rows over five training levels: 60 per source level; SE = sqrt(2) x the within-template
-  SD of the per-base readout / sqrt(60), a steered row and its twin taken as independent), flagged under 2.9; and per
-  design and cue (`designs`): the mean by r beside the rational curve on the same bases (correlation, mean gap), the
-  interaction of (b) above, the share of rows in [0.1, 0.9].
+  SD of the per-base readout / sqrt(60), for the design shares within template x B (or m), the twins sharing B; a
+  steered row and its twin taken as independent), flagged under 2.9; and per design and cue (`designs`): the mean by r
+  beside the rational curve on the same bases (correlation, mean gap), `ev_follow` ((b) above), the share of r levels
+  with a mean in [0.1, 0.9] (`mid_share`).
 
 ### Lists
 Closed sets the model enumerates exactly (exp04 keeps them: `kept_sets.json`); instructed and any-order lists primary,

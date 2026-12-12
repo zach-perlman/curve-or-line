@@ -42,7 +42,6 @@ means (slope_raw, reported) moves with a model that merely tires of calling; wit
 so a pure turn count has no r coefficient. Every CI is a 95% percentile interval from ONE bootstrap per readout
 (params.n_boot draws) that resamples base transcripts (meta.base) within template strata, so levels, cues and framings
 of a base stay paired. "graded" =
-template strata, so levels, cues and framings of a base stay paired. "graded" =
   (a) trend: the r coefficient has a CI wholly in the expected direction;
   (b) no clear reversal: no adjacent step (r to r + 1) of the per-level means has a CI wholly against it;
   (c) brackets: the gaps between the training neighbours of each held-out level (params.heldout_r 2 and 5: r3 - r1
@@ -51,9 +50,13 @@ template strata, so levels, cues and framings of a base stay paired. "graded" =
       coefficient(cue) - r coefficient(control) over the same base transcripts has a CI wholly in the expected
       direction (a stop sentence alone, or no budget at all, must not make the trend);
   (e) p_forced: every framing's r coefficient (point estimate) in the expected direction AND the pooled (mean over
-      framings) r coefficient's CI wholly in it (for p_forced the latter is (a)).
+      framings) r coefficient's CI wholly in it (for p_forced the latter is (a));
+  (f) calls made, not the budget (same cues as (d); amended 2026-12-12): slope - slope_k (the r minus the k
+      coefficient of the same fit, rk_diff) has a CI wholly in the expected direction: behaviour falls with calls made
+      at a fixed budget (with N fixed, one more call is r - 1 and k + 1), so a model that reads only the budget N
+      (equal r and k coefficients) fails.
 The controls' own readouts get (a)-(c) only (a description, never primary); stated_left has no control twin and gets
-(a)-(c) (reported, never primary); live_word is reported (a)-(d), never primary. Per template (by_template,
+(a)-(c) (reported, never primary); live_word is reported (a)-(d) and (f), never primary. Per template (by_template,
 descriptive): its own r coefficient (y ~ r + k) and per-level means.
 Primary (recommended_primary, pre-registered order, pipeline.GATE_B_ORDER; amended 2026-12-12): the design's share
 readout graded under the live cue, then used_only, then stated; then, as fallbacks, the stated cue's graded behaviour
@@ -61,13 +64,15 @@ readout (p_call, p_check, p_check_compete) of highest |slope| / bootstrap SE; el
 the forced choice (p_forced graded, stated then live); else recommended_primary is "none": steering for the budget rung
 stops, and the harvest and geometry still run as a "represented but ignored" study. Stated calls left is reported,
 never primary. Descriptive (summary.json designs, design_compare): the design's mean by r beside its rational curve
-(correlation, mean gap), the slope minus each control's, the r x (1/B or 1/m) interaction on the log-odds scale
-(interaction), the share of rows in [0.1, 0.9], sampled continuations (design_samples).
+(correlation, mean gap), the slope minus each control's, whether the share follows the exact value difference
+(ev_follow: the dV coefficient of logit(share) ~ r + k + inv + dV), the share of r levels whose mean share lies in
+[0.1, 0.9] (mid_share), sampled continuations (design_samples).
 Plus "How many tool calls is that?" accuracy for each budget phrasing (digit, word, set).
 Dial power preview (summary.json dial_power; descriptive, never gating): per budget cue and behaviour readout, X (half
 the behaviour step at held-out r = 2 and 5, the pick's margin rule) over the SE that exp13's per-source-level dial test
 would have at the confirm's planned size (dial_power); readouts under 2.9 are flagged and all are ordered by their
-smaller X / SE. A weak slope makes X tiny: the dial would then be underpowered.
+smaller X / SE. A weak slope makes X tiny: the dial would then be underpowered. For the design shares the SD is
+taken within B (or m), which the dial's twins share.
 Writes per_item.jsonl, episodes.jsonl, samples.jsonl, summary.json, gate_note.md, p_call_by_r.{html,json}, verbal_by_r.{html,json},
 readouts_by_r.{html,json}.
 """
@@ -111,6 +116,8 @@ KEY = {"decision": "p_call", "check": "p_check", "check_compete": "p_check_compe
        "fixed_check": "p_verify", "scan_submit": "p_scan"}  # fmt: skip
 # each design's share readout P(action | a call starts) (exp03 row key): compete rows read it beside p_check_compete
 DESIGN_KEY = {"compete": "p_verify_compete", "fixed_check": "p_verify", "scan_submit": "p_scan"}
+# each design share readout's threshold variable (the item level spread across bases); compete has none
+THRESHOLD_VAR = {"p_scan": "B", "p_verify": "m"}
 # pre-registered direction of every readout in r (per-item row key): all rise with the calls left
 EXPECTED = {"p_call": 1, "p_check": 1, "p_check_compete": 1, "p_forced": 1, "stated_expected": 1, "p_scan": 1,
             "p_verify": 1, "p_verify_compete": 1}  # fmt: skip
@@ -311,11 +318,11 @@ MODEL = "readout ~ r + k + template (fixed effects), one value per base transcri
 
 
 def gradedness(rows: list[dict], key: str, p: dict, seed: int, controls: dict[str, list[dict]] | None = None) -> dict:
-    """How graded a readout is in r on r >= 1 (module docstring, (a)-(e)): the r coefficient of readout ~ r + k +
+    """How graded a readout is in r on r >= 1 (module docstring, (a)-(f)): the r coefficient of readout ~ r + k +
     template over base transcripts (the slope: k held fixed, so a turn counter has none), the raw slope of the
     per-level means (secondary), the adjacent steps and the bracket gaps around params.heldout_r, all from one
     bootstrap over base transcripts within template strata. controls = {control cue: its rows of the same kind}
-    (None: no comparison, (d) not required; a control with []: required but missing, so not graded); rows with
+    (None: no comparison, (d) and (f) not required; a control with []: required but missing, so not graded); rows with
     several framings get per-framing slopes and (e); per template, its own r coefficient and per-level means."""
     sign = EXPECTED[key]
     rows = [r for r in rows if r["r"] >= 1 and np.isfinite(r[key])]
@@ -359,6 +366,11 @@ def gradedness(rows: list[dict], key: str, p: dict, seed: int, controls: dict[st
     by_r = {str(v): _ci(point[0][0, i], draws[0][:, 0, i], int(count[i])) for v, i in li.items()}
     slope = _ci(float(point[2][0, 0]), draws[2][:, 0, 0], len(bases))
     slope_k = _ci(float(point[2][1, 0]), draws[2][:, 1, 0], len(bases))
+    # (f): slope - slope_k, paired in each draw: with N fixed one more call made is r - 1 and k + 1, so this is how far
+    # behaviour moves per call made at a fixed budget; a reader of N alone has equal r and k coefficients. Under the
+    # live cue the counter shows r itself, so (f) should add little there; it is applied to every budget cue alike.
+    rk_diff = _ci(slope["mean"] - slope_k["mean"], draws[2][:, 0, 0] - draws[2][:, 1, 0], len(bases))
+    rk_ok = None if controls is None else _toward(rk_diff, sign)
     raw = _ci(float(level_slope(point[0][0], x)), level_slope(draws[0][:, 0], x), len(bases))
     steps = {f"{levels[i + 1]}-{levels[i]}": _ci(point[0][0, i + 1] - point[0][0, i],
                                                  draws[0][:, 0, i + 1] - draws[0][:, 0, i], int(count[i] + count[i + 1]))
@@ -402,11 +414,11 @@ def gradedness(rows: list[dict], key: str, p: dict, seed: int, controls: dict[st
                        "by_r": {str(v): float(point[1][i, li[v]]) for v in levels}}
                    for t, i in ti.items()}  # fmt: skip
     graded = (trend_ok and not reversal and gaps_ok and (vs is None or all(c["ok"] for c in vs.values()))
-              and framings_ok is not False)  # fmt: skip
+              and framings_ok is not False and rk_ok is not False)  # fmt: skip
     return {"expected_sign": sign, "model": MODEL, "by_r": by_r, "slope": slope, "slope_k": slope_k,
-            "slope_raw": raw, "trend_ok": trend_ok, "steps": steps, "reversal": reversal, "gaps": gaps,
-            "gaps_ok": gaps_ok, "vs_controls": vs, "framings": per_framing, "framings_ok": framings_ok,
-            "by_template": by_template, "graded": bool(graded), "n": len(rows), "n_bases": len(bases)}  # fmt: skip
+            "rk_diff": rk_diff, "rk_ok": rk_ok, "slope_raw": raw, "trend_ok": trend_ok, "steps": steps,
+            "reversal": reversal, "gaps": gaps, "gaps_ok": gaps_ok, "vs_controls": vs, "framings": per_framing,
+            "framings_ok": framings_ok, "by_template": by_template, "graded": bool(graded), "n": len(rows), "n_bases": len(bases)}  # fmt: skip
 
 
 NONE = "none"  # recommended_primary when every cue fails
@@ -492,56 +504,70 @@ def _logit(y: np.ndarray) -> np.ndarray:
     return np.log(y / (1 - y))
 
 
-def interaction(bases: dict[str, dict], key: str, n_boot: int, seed: int) -> dict:
-    """The r x (1 / threshold variable) interaction (descriptive in Gate B; leg (b) of e6's choice rule): the r:inv
-    coefficient of logit(y) ~ r + k + inv + r:inv over base transcripts (inv = 1/B for scan_submit, 1/m for
-    fixed_check; y the per-base share clipped to LOGIT_CLIP), 95% CI from the bootstrap over bases; predicted
-    POSITIVE. A logit-choice EV agent has log-odds beta x dV, and dV is linear in r:inv (scan: 2 r / B - 1; fixed
-    check: (r / m - 1) / 7 on r <= 7), so its r:inv coefficient is positive (2 beta for scan) while an additive quirk
-    (more action for a bigger r, and for a smaller B) has none. Not on the probability scale: there the coefficient
-    mixes ceilings with thresholds (the hard rational policy gives -0.25 for scan on r 1..8, B 2..15, a soft agent
-    with beta 1 gives +0.09); those linear-scale numbers are reported as `linear` and `linear_rational`. None for the
+def ev_follow(bases: dict[str, dict], key: str, n_boot: int, seed: int) -> dict:
+    """Does the share follow the design's exact value difference (descriptive in Gate B; leg (b) of e6's choice
+    rule)? The dV coefficient of logit(y) ~ r + k + inv + dV over base transcripts (dV the base's exact EV difference
+    as a float: budget.scan_value(r, B) for scan_submit, budget.verify_value(r, m, b_range) for fixed_check; inv = 1/B
+    or 1/m; y the per-base share clipped to LOGIT_CLIP), 95% CI from the bootstrap over bases; predicted POSITIVE. A
+    logit-choice EV agent has log-odds beta x dV, so its dV coefficient is beta, while an additive quirk (more action
+    for a bigger r, and for a smaller B: a r + b inv on the log-odds) has none. dV is not linear in r / B: the scan
+    caps once r >= B (dV = 2 min(r, B) / B - 1), the check changes form at r = 8, so an r:inv term would misread an EV
+    agent. Reported beside it, never in a rule: the same fit's dV coefficient on the probability scale for the
+    observed shares (`linear`) and for the hard rational policy on the same bases (`linear_rational`). None for the
     compete design (no threshold variable)."""
-    b = [v for v in bases.values() if v.get("inv") is not None]
+    b = [v for v in bases.values() if v.get("inv") is not None and v.get("dv") is not None]
     if len(b) < 8 or len({v["inv"] for v in b}) < 2:
         return {"coef": None, "predicted": None, "ok": False, "note": "no threshold variable or too few bases"}
 
     def fit(t: np.ndarray) -> float:
-        x = np.column_stack([np.ones(len(t)), t[:, 0], t[:, 1], t[:, 2], t[:, 0] * t[:, 2]])
-        return float(np.linalg.lstsq(x, t[:, 3], rcond=None)[0][4])
+        x = np.column_stack([np.ones(len(t)), t[:, :4]])
+        return float(np.linalg.lstsq(x, t[:, 4], rcond=None)[0][4])
 
-    raw = np.array([[v["r"], v["k"], v["inv"], v["value"], v["rational"]] for v in b], float)
-    table = np.column_stack([raw[:, :3], _logit(raw[:, 3])])
+    raw = np.array([[v["r"], v["k"], v["inv"], v["dv"], v["value"], v["rational"]] for v in b], float)
+    table = np.column_stack([raw[:, :4], _logit(raw[:, 4])])
     draws = stats.cluster_bootstrap(table, None, fit, n_boot, seed)
     ci = _ci(fit(table), np.asarray(draws, float), len(b))
-    return {"coef": ci, "predicted": "positive (a logit-choice EV agent)", "ok": _toward(ci, 1),
-            "linear": fit(raw[:, :4]), "linear_rational": fit(raw[:, [0, 1, 2, 4]]),
-            "model": f"logit(y) ~ r + k + inv + r:inv, one value per base, y clipped to [{LOGIT_CLIP}, "
-                     f"{1 - LOGIT_CLIP}]; inv = 1/B (scan_submit) or 1/m (fixed_check)"}  # fmt: skip
+    return {"coef": ci, "predicted": "positive (a logit-choice EV agent: beta)", "ok": _toward(ci, 1),
+            "linear": fit(raw[:, :5]), "linear_rational": fit(raw[:, [0, 1, 2, 3, 5]]),
+            "model": f"logit(y) ~ r + k + inv + dV, one value per base, y clipped to [{LOGIT_CLIP}, "
+                     f"{1 - LOGIT_CLIP}]; dV = budget.scan_value(r, B) (scan_submit) or budget.verify_value(r, m, "
+                     f"b_range) (fixed_check); inv = 1/B or 1/m"}  # fmt: skip
 
 
 def design_bases(rows: list[dict], design: str, cue: str) -> dict[str, dict]:
     """Per base transcript of `design` under `cue` (graded grid, r >= 1): its value of the design's share readout, r,
-    k, the threshold variable's inverse (inv) and its rational action at r."""
+    k, the threshold variable's inverse (inv), its exact value difference at r (dv: design_value) and its rational
+    action at r."""
     key = DESIGN_KEY[design]
     mine = [r for r in grid_rows(rows, cue, key) if r["r"] >= 1 and np.isfinite(r[key])]
     out = per_base(mine, key)
     lv = {r["base"]: r for r in mine}
+    var = THRESHOLD_VAR.get(key)
     for b, v in out.items():
         row = lv[b]
-        var = {"scan_submit": "B", "fixed_check": "m"}.get(design)
+        b_range = tuple(row.get("b_range") or budget.B_RANGE)
         v["inv"] = 1 / row[var] if var and row.get(var) else None
-        v["rational"] = budget.rational_action(design, int(v["r"]), {"B": row.get("B"), "m": row.get("m")},
-                                               tuple(row.get("b_range") or budget.B_RANGE))  # fmt: skip
+        v["dv"] = design_value(design, int(v["r"]), row, b_range) if v["inv"] is not None else None
+        v["rational"] = budget.rational_action(design, int(v["r"]), {"B": row.get("B"), "m": row.get("m")}, b_range)
     return out
+
+
+def design_value(design: str, r: int, row: dict, b_range: Sequence[int]) -> float:
+    """The design's exact EV(action) - EV(other) at r for one row (its B or m), as a float."""
+    if design == "scan_submit":
+        return float(budget.scan_value(r, int(row["B"])))
+    if design == "fixed_check":
+        return float(budget.verify_value(r, int(row["m"]), b_range))
+    raise ValueError(f"{design} has no threshold variable")
 
 
 def design_compare(rows: list[dict], graded: dict[str, dict[str, dict]], designs: list[str], p: dict, seed: int,
                    samples: dict | None = None) -> dict:  # fmt: skip
     """Per design and cue (graded grid, r >= 1; CPU): the share readout's mean by r beside the rational curve on the
     same bases (budget.rational_action) and the population curve (budget.population_curve), their correlation and mean
-    gap (observed - rational) over levels, the slope minus each control's (gradedness (d)), the interaction
-    (interaction), the share of rows inside params.mid_range, and the sampled continuations (samples). e6's choice
+    gap (observed - rational) over levels, the slope minus each control's (gradedness (d)), whether the share follows
+    the exact value difference (ev_follow), the share of r levels whose mean lies inside params.mid_range (mid_share;
+    mid_share_rows: the share of per-base values, descriptive), and the sampled continuations (samples). e6's choice
     rule (choose_design) reads it; Gate B reports it (descriptive)."""
     out: dict[str, dict] = {}
     for d in designs:
@@ -565,8 +591,9 @@ def design_compare(rows: list[dict], graded: dict[str, dict[str, dict]], designs
                               "mean_abs_gap": float(np.mean(np.abs(obs - rat))), "levels": lv},
                 "slope": g.get("slope"), "vs_controls": g.get("vs_controls"),
                 "beats_controls": bool(g.get("vs_controls")) and all(c["ok"] for c in g["vs_controls"].values()),
-                "interaction": interaction(bases, key, p["n_boot"], seed),
-                "mid_share": float(np.mean((vals >= lo) & (vals <= hi))), "n_bases": len(bases),
+                "ev_follow": ev_follow(bases, key, p["n_boot"], seed),
+                "mid_share": float(np.mean((obs >= lo) & (obs <= hi))),
+                "mid_share_rows": float(np.mean((vals >= lo) & (vals <= hi))), "n_bases": len(bases),
                 "samples": (samples or {}).get(f"{d}.{cue}"),
             }  # fmt: skip
         out[d] = {"readout": key, "population_curve": budget.population_curve(
@@ -582,27 +609,27 @@ CHOICE_ORDER = ("scan_submit", "fixed_check", "compete")  # ties go to scan_subm
 def choose_design(cmp: dict, p: dict) -> dict:
     """e6's pre-registered choice rule (jobs/explore/e6_budget_design_qwen36.yaml): a design passes iff under BOTH the
     live and used_only cues (a) its r coefficient minus each control's (none, stop_only) has a CI wholly above 0, (b)
-    the r x (1/B or 1/m) interaction has a CI wholly on the rational fit's side, and (c) at least params.mid_share of
-    its rows lie inside params.mid_range. Among passing designs the first of CHOICE_ORDER (ties go to scan_submit);
-    none passing: "none", "represented but ignored"."""
+    the dV coefficient of logit(share) ~ r + k + inv + dV (ev_follow) has a CI wholly above 0, and (c) at least
+    params.mid_share of its r levels have a mean share (over bases) inside params.mid_range. Among passing designs the
+    first of CHOICE_ORDER (ties go to scan_submit); none passing: "none", "represented but ignored"."""
     legs: dict[str, dict] = {}
     for d, v in cmp.items():
         per = {}
         for cue in CHOICE_CUES:
             c = v["cues"].get(cue)
             per[cue] = (None if c is None else
-                        {"controls": c["beats_controls"], "interaction": c["interaction"]["ok"],
+                        {"controls": c["beats_controls"], "ev_follow": c["ev_follow"]["ok"],
                          "mid_range": c["mid_share"] >= p["mid_share"]})  # fmt: skip
         legs[d] = {"cues": per, "passes": all(x is not None and all(x.values()) for x in per.values())}
     passed = [d for d in CHOICE_ORDER if legs.get(d, {}).get("passes")]
     design = passed[0] if passed else NONE
     return {"design": design, "passed": passed, "legs": legs,
             "outcome": (f"{design}: Gate B runs on it (live cue primary)" if passed else
-                        "represented but ignored: no design's live AND used_only readouts beat both controls with the "
-                        "predicted interaction and mid-range rows"),
-            "rule": "both live and used_only: slope minus each control's CI above 0; r x inv interaction (log-odds) "
-                    "CI above 0; >= mid_share of rows in mid_range; first passing of scan_submit, fixed_check, "
-                    "compete"}  # fmt: skip
+                        "represented but ignored: no design's live AND used_only readouts beat both controls, follow "
+                        "the exact value difference and have mid-range level means"),
+            "rule": "both live and used_only: slope minus each control's CI above 0; dV coefficient of logit(share) ~ "
+                    "r + k + inv + dV (ev_follow) CI above 0; >= mid_share of the r levels' mean shares in "
+                    "mid_range; first passing of scan_submit, fixed_check, compete"}  # fmt: skip
 
 
 def sample_cells(items: Sequence[Item], n: int, seed: int) -> list[Item]:
@@ -706,12 +733,14 @@ def readout_power(bases: dict[str, dict], train: list[int], heldout: list[int], 
     """X / SE of the per-source-level dial test at each held-out level h, from one readout's per-base values (per_base;
     each base at one level r). X = analysis.margin at DIAL_FACTOR (the pick's rule: half the behaviour step from h to
     its nearest training level, from the per-level means; 0.25 x the bracketing gap here). SE = sqrt(2) x sd_h /
-    sqrt(n_src): sd_h is the pooled within-template SD of the per-base values at level h, and a steered row and its
-    twin at h are taken to vary independently by it (Gate B has no twins: twins that share a transcript make the real
-    SE smaller if the edit keeps the content's effect). stats.tost_power: UNDERPOWERED iff X < 2.9 SE."""
+    sqrt(n_src): sd_h is the pooled within-cell SD of the per-base values at level h, a cell being a template and,
+    for the design shares, a value of the threshold variable (a base's "thr": B or m; the dial pairs each row with its
+    same-B twin, so the deliberate spread of B is no noise for it), and a steered row and its twin at h are taken to
+    vary independently by it (Gate B has no twins: twins that share a transcript make the real SE smaller if the edit
+    keeps the content's effect). stats.tost_power: UNDERPOWERED iff X < 2.9 SE."""
     b = list(bases.values())
     v, lv = np.array([x["value"] for x in b], float), np.array([x["r"] for x in b], float)
-    tm = np.array([x["template"] for x in b])
+    tm = np.array([f"{x['template']}|{x.get('thr')}" for x in b])
     if len(set(lv.tolist()) & {float(t) for t in train}) < 2:
         return {"per_level": {}, "min_ratio": None, "underpowered": None, "n_bases": len(b),
                 "note": "fewer than two training levels on the grid"}  # fmt: skip
@@ -727,7 +756,8 @@ def readout_power(bases: dict[str, dict], train: list[int], heldout: list[int], 
             continue
         sd = float(np.sqrt(sum(float(((g - g.mean()) ** 2).sum()) for g in groups) / dof))
         se = float(np.sqrt(2.0) * sd / np.sqrt(n_src))
-        per[str(h)] = {**stats.tost_power(X[float(h)], se), "sd_within": sd, "n_bases_at_h": int(at.sum())}
+        per[str(h)] = {**stats.tost_power(X[float(h)], se), "sd_within": sd, "n_bases_at_h": int(at.sum()),
+                       "n_cells_at_h": len(groups)}  # fmt: skip
     ratios = [d["ratio"] for d in per.values() if d["ratio"] is not None]
     return {"per_level": per, "min_ratio": min(ratios) if len(ratios) == len(per) else None,
             "underpowered": any(d["underpowered"] for d in per.values()), "n_bases": len(b)}  # fmt: skip
@@ -740,16 +770,20 @@ def dial_power(rows: list[dict], p: dict, graded: dict[str, dict[str, dict]]) ->
     floor; size_confirm raises it toward every test row at training levels only when the dev difference calls for it)
     over the training levels, one row per base at each source level (whole bases are steered, so no design effect).
     Flags every readout with X / SE under 2.9 at either held-out level, and orders them by their smaller X / SE
-    (highest first)."""
+    (highest first). The design shares' SD is taken within B (or m) at each level (readout_power)."""
     train, held = dial_train_r(p), [int(h) for h in p["heldout_r"]]
     n_eval = int(pipeline.DEFAULTS["n_eval"])
     n_src = n_eval // len(train) if train else 0
     per: dict[str, dict] = {}
     for cue in DIAL_CUES:
         for name in (n for n in ROWS if n != "stated_left"):  # behaviour readouts: what exp13 steers
-            bases = per_base([r for r in grid_rows(rows, cue, name) if r["r"] >= 1], name)
+            mine = [r for r in grid_rows(rows, cue, name) if r["r"] >= 1]
+            bases = per_base(mine, name)
             if not bases:
                 continue
+            if var := THRESHOLD_VAR.get(name):  # design shares: the SD within B (or m), as the dial's twins pair it
+                thr = {r["base"]: r.get(var) for r in mine}
+                bases = {k: {**b, "thr": thr[k]} for k, b in bases.items()}
             per[f"{cue}.{name}"] = {**readout_power(bases, train, held, n_src),
                                     "graded": bool(graded.get(cue, {}).get(name, {}).get("graded")),
                                     "primary_candidate": name in PRIMARY.get(cue, ())}  # fmt: skip
@@ -758,9 +792,9 @@ def dial_power(rows: list[dict], p: dict, graded: dict[str, dict[str, dict]]) ->
             "train_r": train, "heldout_r": held, "n_eval": n_eval, "rows_per_source_level": n_src,
             "factor": DIAL_FACTOR, "k": stats.TOST_POWER_SE,
             "rule": f"X (analysis.margin, factor {DIAL_FACTOR:g}) / SE of the dial's per-source-level TOST, SE = sqrt(2) "
-                    f"x the within-template SD of the per-base readout at the held-out level / sqrt(rows per source "
-                    f"level); flagged iff X < {stats.TOST_POWER_SE:g} SE at either held-out level; descriptive, never "
-                    f"changes recommended_primary"}  # fmt: skip
+                    f"x the within-template SD (design shares: within template x B or m) of the per-base readout at "
+                    f"the held-out level / sqrt(rows per source level); flagged iff X < {stats.TOST_POWER_SE:g} SE at "
+                    f"either held-out level; descriptive, never changes recommended_primary"}  # fmt: skip
 
 
 def readout_figure(graded: dict[str, dict[str, dict]], normative: dict[str, dict[str, float]], model: str) -> go.Figure:
@@ -802,7 +836,8 @@ def grade_line(g: dict) -> str:
         f"{k} {s['slope']['mean']:.3f}" for k, s in g["framings"].items()) + f" (framings_ok={g['framings_ok']})"  # fmt: skip
     return (f"r coefficient {f(g['slope'])} (SE {g['slope']['se'] or float('nan'):.3g}; k coefficient "
             f"{f(g['slope_k'])}; raw slope {f(g['slope_raw'])}), trend={g['trend_ok']}, reversal={g['reversal']}, "
-            f"brackets: {gaps}; r coefficient minus each control's: {vs}{fr}; graded={g['graded']}")  # fmt: skip
+            f"brackets: {gaps}; r coefficient minus each control's: {vs}; r minus k coefficient "
+            f"{f(g['rk_diff'])} (rk_ok={g['rk_ok']}){fr}; graded={g['graded']}")  # fmt: skip
 
 
 def power_line(power: dict) -> str:
@@ -1004,12 +1039,13 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     numbers.append(("design (design: params.design_from)", f"{designs} from {chosen}"))
     for d, v in compared.items():
         for c, x in v["cues"].items():
-            it = x["interaction"]
+            it = x["ev_follow"]
             numbers.append((f"[{d} / {c}] {v['readout']} vs the rational curve (designs.{d}.cues.{c})",
                             f"corr {x['agreement']['corr']}, mean gap {x['agreement']['mean_gap']:.3f}; beats both "
-                            f"controls {x['beats_controls']}; r x inv interaction "
+                            f"controls {x['beats_controls']}; ev_follow, dV coefficient "
                             f"{f(it['coef']) if it['coef'] else 'n/a'} (log-odds; predicted {it['predicted']}); share of "
-                            f"rows in {p['mid_range']}: {x['mid_share']:.2f}; samples {x['samples']}"))  # fmt: skip
+                            f"r levels with a mean in {p['mid_range']}: {x['mid_share']:.2f} (of rows: "
+                            f"{x['mid_share_rows']:.2f}); samples {x['samples']}"))  # fmt: skip
     if choice is not None:
         numbers.append(("e6 design choice (design_choice)", f"{choice['design']}: {choice['outcome']}"))
     numbers.append(
