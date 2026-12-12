@@ -463,7 +463,7 @@ def mean_by_level(v: np.ndarray, k: np.ndarray) -> dict[str, float]:
 
 
 def fallback(canary: np.ndarray, c: np.ndarray, k: np.ndarray, base: np.ndarray, *, slope_ok: bool,
-             by_E: Mapping[float, tuple[np.ndarray, np.ndarray, np.ndarray]], held: Sequence[float] = (4.0, 10.0),
+             by_E: Mapping[Any, tuple[Any, Any, Any]], held: Sequence[float] = (4.0, 10.0),
              main_E: float = 30.0) -> dict[str, Any]:  # fmt: skip
     """Rule S2 (A only; in order, once). F1: P(canary)/mass > F1_CANARY at >= F1_LEVELS levels (mean over bases) ->
     A = action@binary, M = binary at E20 and E50. F2: else, mean c at a held-out level of rotation A outside MIXED or

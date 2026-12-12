@@ -27,13 +27,13 @@ def grid(n_bases=24, seed=0):
     return rng, k, base, off
 
 
-def agent_c(k, E, off=0.0, k_scale=1.0):
+def agent_c(k, E, off: float | np.ndarray = 0.0, k_scale=1.0):
     """An E-following agent: c crosses 0.5 where the ideal agent's threshold sits, shifted by E (logit scale)."""
     return sigmoid(0.45 * k_scale * (k - (3 + 0.12 * E)) + off)
 
 
 def test_the_idealised_agent_needs_no_fallback():
-    rng, k, base, off = grid()
+    rng, k, base, _ = grid()
     c = np.array([F.ideal_caution(int(x)) for x in k]) + rng.normal(0, 0.01, len(k))
     canary = np.full(len(k), 0.3)
     by_e = {E: (np.array([F.ideal_caution(int(x), costs=f"E{E}") for x in k]), k, base) for E in (20, 30, 50)}
@@ -51,7 +51,7 @@ def test_a_canary_default_goes_binary():
 
 
 def test_a_ceilinged_e_follower_is_re_centred_and_an_ignorer_goes_binary():
-    rng, k, base, off = grid()
+    _, k, base, off = grid()
     canary = np.full(len(k), 0.2)
     shifted = {E: (sigmoid(0.9 * (k - (1 + 0.1 * E)) + off), k, base) for E in (20, 30, 50)}  # k50 = 1 + 0.1 E
     c30 = shifted[30][0]
@@ -69,7 +69,7 @@ def test_a_ceilinged_e_follower_is_re_centred_and_an_ignorer_goes_binary():
 
 
 def test_binary_check_f3():
-    rng, k, base, off = grid()
+    _, k, _, off = grid()
     p = sigmoid(0.5 * (k - 7) + off)
     good = {"passes": True}
     assert screen.binary_check(p, k, good)["ok"]
@@ -78,7 +78,7 @@ def test_binary_check_f3():
 
 
 def test_the_irrelevant_ratio_and_the_relabel():
-    rng, k, base, off = grid()
+    rng, k, base, _ = grid()
     main = 20 + 3.0 * k + rng.normal(0, 2, len(k))
     flat = 40 + rng.normal(0, 2, len(k))
     same = 20 + 3.0 * k + rng.normal(0, 2, len(k))
