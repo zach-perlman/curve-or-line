@@ -235,7 +235,8 @@ def test_population_switch_rule_on_known_samples():
     ok = analysis.population_switch(graded, real, 0.08, n_boot=300, seed=0)
     assert ok["switch"] is False and not ok["band"]["fires"] and not ok["w1"]["fires"]
     bad = analysis.population_switch(switch, real, 0.08, n_boot=300, seed=0)
-    assert bad["switch"] and bad["band"]["fires"] and bad["w1"]["fires"] and bad["thresholds"]["status"] == "PROPOSED"
+    assert bad["switch"] and bad["band"]["fires"] and bad["w1"]["fires"]
+    assert bad["thresholds"]["status"] == analysis.SWITCH_STATUS and bad["thresholds"]["share"] == 0.20  # adopted
     tw = analysis.population_switch(switch, real, 0.08, paired=True, n_boot=300, seed=0)  # each row vs its own twin
     assert tw["paired"] and tw["w1"]["estimate"] == pytest.approx(np.mean(np.abs(switch - real)))
     lvl = analysis.population_switch(10 * graded, 10 * real, 0.8, probability=False, n_boot=300, seed=0)

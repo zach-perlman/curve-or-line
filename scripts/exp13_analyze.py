@@ -92,7 +92,7 @@ value@k, value0@k, mass@k, twin@k, heldout_real@k), every readout is read at the
 (analysis.readout_view, held_views: its own behaviour table, table.json by_readout) and analysis.coherent decides per
 held-out level: R, A and every kept modulator value (with an in-between target there) must hit within their own
 margins (margin.by_readout), miss intervals Bonferroni over every gating cell, and no population switch (thresholds
-PROPOSED) -> "sets L (coherent)", else the split it reads ("two quantities: ...", "rate match without the policy
+calibrated in the CPU worlds) -> "sets L (coherent)", else the split it reads ("two quantities: ...", "rate match without the policy
 (profile miss)", "population switch"), "no dial" or "undetermined: <view>"; pooled over the levels; p_coherent (the
 largest TOST p over the gating cells) for exp14's Holm. At lambda 1 and at the primary budget on every axis
 (dial.coherent, its matched reading beside it); (b) line vs prompting stays on A, (c) line vs oracle per view. The gate

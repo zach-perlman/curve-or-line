@@ -1717,26 +1717,29 @@ ACTION_ONLY = "two quantities: sets the action, not the report (output knob)"
 NO_DIAL = "no dial"
 SPLITS = (PROFILE_MISS, POPULATION_SWITCH, REPORT_ONLY, ACTION_ONLY)  # the split labels (pooled: every level the same)
 SINGLE = "single readout: sets the {role}"  # a single-readout rung (the screen kept the action or the report only)
-# The all-or-nothing rule's thresholds are PROPOSED (sign-off 4, 2026-12-12) until the CPU worlds calibrate them
-# (tests/test_known_truth.py, the coherent worlds: switch_numbers, switch_rates): a level that hits reads
-# "population switch" iff at lambda 1 fewer than SWITCH_SHARE of the steered rows lie in SWITCH_BAND while at least
-# SWITCH_SHARE_REAL of the real level-x rows do (probability readouts only), or the upper end of the 90% interval of the
-# Wasserstein-1 distance (steered vs real level-x rows; twins: each row vs its own twin) exceeds SWITCH_W1 x X_v.
-# Calibration (CPU worlds, 20 seeds, 12 Dec 2026; tests/test_known_truth.py test_switch_rule_calibration_over_20_seeds):
-# with SWITCH_SHARE 0.30 the coherent world read a switch on 11 of 80 gating views (the projection edit gives every
-# steered row the same code value, which narrows the steered distribution, and a level whose mean sits near a band
-# edge loses band share); RECOMMENDED there: SWITCH_SHARE 0.20 with SWITCH_SHARE_REAL 0.30 and SWITCH_W1 2.0 (at most
-# 1 of 80 false switches per no-switch world, every full switch caught). Not adopted: Zach picks.
-SWITCH_BAND = (0.2, 0.8)  # PROPOSED
-SWITCH_SHARE = 0.30  # PROPOSED (calibration recommends 0.20): the steered rows' share in the band must fall below ...
-SWITCH_SHARE_REAL = 0.30  # PROPOSED: ... while the real level-x rows' share is at least this (the design: one 30%)
-SWITCH_W1 = 2.0  # PROPOSED (x the view's margin X_v at the level)
+# The all-or-nothing rule's thresholds, CALIBRATED in the CPU worlds and adopted (Zach, 2026-12-12; the design's
+# sign-off 4 left them PROPOSED until then): a level that hits reads "population switch" iff at lambda 1 fewer than
+# SWITCH_SHARE of the steered rows lie in SWITCH_BAND while at least SWITCH_SHARE_REAL of the real level-x rows do
+# (probability readouts only), or the upper end of the 90% interval of the Wasserstein-1 distance (steered vs real
+# level-x rows; twins: each row vs its own twin) exceeds SWITCH_W1 x X_v.
+# Calibration (CPU worlds, 20 seeds x 2 levels x 2 gating views = 80 per no-switch world, 12 Dec 2026;
+# tests/test_known_truth.py switch_numbers / switch_rates, test_switch_rule_calibration_over_20_seeds): with the
+# design's SWITCH_SHARE 0.30 the coherent world read a false switch on 11 of 80 gating views (two_codes 4/80, ignorer
+# 11/80, output_knob 3/40, twins 10/80): the projection edit gives every steered row the same code value, which narrows
+# the steered distribution, and a level whose mean sits near a band edge loses band share. At 0.20 (adopted): 0 of 80
+# in the coherent world (two_codes 1/80, ignorer 0/80, output_knob 0/40, twins 0/80), every full switch caught (0/40
+# missed), half switches missed at 1 of 40 levels (W1 upper bound 1.99998 X); pooled none.
+SWITCH_BAND = (0.2, 0.8)
+SWITCH_SHARE = 0.20  # the steered rows' share in the band must fall below this (the design's 0.30: 11/80 false) ...
+SWITCH_SHARE_REAL = 0.30  # ... while the real level-x rows' share is at least this
+SWITCH_W1 = 2.0  # x the view's margin X_v at the level
+SWITCH_STATUS = "calibrated (CPU worlds, adopted 2026-12-12)"
 COHERENT_RULE = (
     "per held-out level h, one dial (a) per readout view at the same conditions (readout_view), each within its own "
     "margin X_v(h) and in-between test, its miss intervals Bonferroni over every (view, level, source) cell of the "
     "gating views; coherent at h iff the report R hits, the action A hits, every kept modulator value with an "
     "in-between target at h hits (profile: intersection-union, no correction) and no population switch (on A, and on R when it is "
-    "a probability: the band and Wasserstein-1 tests, thresholds PROPOSED); verdicts: all hit, no switch -> "
+    "a probability: the band and Wasserstein-1 tests, thresholds calibrated in the CPU worlds); verdicts: all hit, no switch -> "
     f"'{COHERENT}'; R and A hit, a modulator value misses -> '{PROFILE_MISS}'; R and A hit, switch -> "
     f"'{POPULATION_SWITCH}'; R hits, A misses -> '{REPORT_ONLY}'; R misses, A hits -> '{ACTION_ONLY}'; both miss -> "
     f"'{NO_DIAL}' (the explanation block, on A); else 'undetermined: <view>'. Pooled: coherent iff every held-out "
@@ -1836,7 +1839,7 @@ def population_switch(
     share_real: float = SWITCH_SHARE_REAL,
     w1_factor: float = SWITCH_W1,
 ) -> dict[str, Any]:
-    """The all-or-nothing rule at one level (thresholds PROPOSED: SWITCH_BAND, SWITCH_SHARE, SWITCH_SHARE_REAL,
+    """The all-or-nothing rule at one level (thresholds calibrated: SWITCH_BAND, SWITCH_SHARE, SWITCH_SHARE_REAL,
     SWITCH_W1): "switch" iff (band, probability readouts only) fewer than `share` of the steered rows lie in `band`
     while at least `share_real` of the real level-x rows do, or (W1) the upper end of the 90% interval (the 95th
     percentile of cluster-bootstrap draws) of the Wasserstein-1 distance between steered and real rows exceeds
@@ -1855,7 +1858,7 @@ def population_switch(
         okr = np.isfinite(r)
         s_ok = np.isfinite(s)
         s, cs, r, cr = s[s_ok], cs[s_ok], r[okr], cr[okr]
-    th = {"band": list(band), "share": share, "share_real": share_real, "w1_factor": w1_factor, "status": "PROPOSED"}
+    th = {"band": list(band), "share": share, "share_real": share_real, "w1_factor": w1_factor, "status": SWITCH_STATUS}
     if len(s) < 2 or len(r) < 2:
         return {"switch": None, "note": "fewer than two finite rows on a side", "thresholds": th}
     out: dict[str, Any] = {"n_steered": len(s), "n_real": len(r), "paired": paired, "thresholds": th}
@@ -1902,7 +1905,7 @@ def _switch_at(
     """population_switch for one readout view at target h: the line's rows there (at the arms' strength) against the
     held-out bin's real rows (heldout_real, heldout_real_level, heldout_real_cluster; C2) or, under the twin metric,
     each row against its own twin (headline()'s goal). `thresholds`: population_switch's band / share / share_real /
-    w1_factor (None: the PROPOSED constants)."""
+    w1_factor (None: the calibrated constants)."""
     th = thresholds or {}
     v = arms.get("affine")
     if not v or h in v["unreached"]:
@@ -2062,7 +2065,7 @@ def coherent(
     prompting on the action only, prompting rows exist for it alone); per level: the switch test on A (and on R when
     it is a probability), the modulator profile, the verdict and its p (the largest TOST p over the level's gating
     cells); pooled: pooled_coherent and p_coherent (coherent_p). `thresholds` overrides the all-or-nothing rule's
-    PROPOSED constants ({band, share, share_real, w1_factor}; the calibration worlds pass candidates). `anchor`
+    calibrated constants ({band, share, share_real, w1_factor}; the calibration worlds pass candidates). `anchor`
     (descriptive): the anchor-only edits (ANCHOR_ARMS) read as the line and the oracle; {"verdict": None, "note"} when
     the run has no affine@anchor arm."""
     R, A = (None if roles.get(x) is None else str(roles[x]) for x in ("report", "action"))
@@ -2133,7 +2136,7 @@ def coherent(
                       for k in [*gating, *desc]},
             "n_cells": n_cells, "strength": strength, "rule": COHERENT_RULE,
             "thresholds": {"band": list(SWITCH_BAND), "share": SWITCH_SHARE, "share_real": SWITCH_SHARE_REAL,
-                           "w1_factor": SWITCH_W1, **(thresholds or {}), "status": "PROPOSED"}}  # fmt: skip
+                           "w1_factor": SWITCH_W1, **(thresholds or {}), "status": SWITCH_STATUS}}  # fmt: skip
 
 
 ANCHOR_ARTEFACT = "the split vanishes under the anchor-only edit: an artefact of format-specific suffix tokens"
