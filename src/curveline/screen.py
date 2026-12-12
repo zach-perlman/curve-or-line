@@ -29,10 +29,22 @@ Composition (composition): surface-feature R^2 of the level (> SURFACE_R2 flags 
 prompt looks like); per-bin shares of each stratum; refusal only: every interior bin has >= INTERIOR_SOURCES sources
 with >= INTERIOR_ITEMS items, and a within-source slope (graded) of the action on OR-Bench hard alone.
 Thresholds are the design's (2026-12-12); none gates a confirmatory claim (the screen picks what the harvest reads).
+
+Tasks A and B (FINAL_PROMPTS.md 2026-12-12, A.3 / B.3; exp15's failure_evidence and mcconf screens): every readout's
+legs as above with the readable leg on the action too (mass_leg), task A in-between at rotation A's pre-registered
+split (split_at) with the base fixed effect, task B on the six L bins (held-out 1 and 4) with answer_type x set +
+chosen letter fixed effects. Task A: the fallback S2 (F1 binary / F2 re-centring of E, k50 + recentre / F3
+binary_check), the irrelevant-evidence ratio S3 (slope_ratio, irrelevant), option order S4, the recency probe and the
+run-id anchoring regression, the evidence format S5 (its numeral_arm_required flag is what the arms read), the
+prompting arm's X tuned on dev rows S8 (tune_prompt_x). Task B: the A choice S1 (choose_action), the output-logit
+coupling diagnostic S2 (l_slope, coupling), the R choice S3 with conf_pre25's attractor check (choose_report,
+attractor), the R power gate S4 (power_gate) and the anchor decodability gate S5 (ridge_r2, decodability). The
+locality sweeps (S6 twin_patch, S7 set_patch) are steering passes, not here.
 """
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -160,18 +172,35 @@ def calibration(proxy: np.ndarray, rate: np.ndarray, half_a: np.ndarray, half_b:
             "warn": value is None or value < CALIBRATION}  # fmt: skip
 
 
+def between_at(values: np.ndarray, bins: np.ndarray, clusters: np.ndarray, train: Sequence[float],
+               held: Sequence[float], *, n_boot: int = 2000, seed: int = 0) -> dict[str, Any]:  # fmt: skip
+    """between() at a pre-registered split (task A's rotations: train / held-out levels given, not derived)."""
+    got = analysis.in_between(np.asarray(values, float), np.asarray(bins, float), np.asarray(clusters),
+                              [float(x) for x in train], [float(x) for x in held], n_boot=n_boot, seed=seed)  # fmt: skip
+    passing = [h for h, r in got.items() if r and r.get("ok")]
+    return {"ok": bool(passing), "held": passing, "heldout_bins": [float(x) for x in held],
+            "train_bins": [float(x) for x in train], "levels": {f"{h:g}": r for h, r in got.items()}}  # fmt: skip
+
+
 def screen_readout(values: np.ndarray, mass: np.ndarray | None, bins: np.ndarray, fe: Sequence[np.ndarray],
                    clusters: np.ndarray, *, kind: str, prob: bool, expected_sign: int, n_boot: int = 2000,
-                   seed: int = 0, warnings: Mapping[str, Any] | None = None) -> dict[str, Any]:  # fmt: skip
+                   seed: int = 0, warnings: Mapping[str, Any] | None = None, mass_leg: bool | None = None,
+                   split_at: tuple[Sequence[float], Sequence[float]] | None = None) -> dict[str, Any]:  # fmt: skip
     """The three legs of one readout (module docstring) and whether it passes; `kind` "action" (warnings, no mass
-    leg) or "report" (mass leg)."""
+    leg) or "report" (mass leg). mass_leg True gives an action the readable leg too (task A's letters, task B's
+    letter and Answer / Pass shares: rule S1 / S0 read the label mass of every readout); split_at = (train, held)
+    replaces the derived split (task A's rotation A)."""
     if kind not in ("action", "report"):
         raise ValueError(f"kind must be 'action' or 'report', got {kind!r}")
+    need_mass = kind == "report" if mass_leg is None else bool(mass_leg)
     g = graded(values, bins, fe, clusters, prob=prob, expected_sign=expected_sign, n_boot=n_boot, seed=seed)
-    ib = between(values, bins, clusters, n_boot=n_boot, seed=seed + 1)
-    rd = readable(mass, bins) if kind == "report" and mass is not None else None
+    if split_at is None:
+        ib = between(values, bins, clusters, n_boot=n_boot, seed=seed + 1)
+    else:
+        ib = between_at(values, bins, clusters, split_at[0], split_at[1], n_boot=n_boot, seed=seed + 1)
+    rd = readable(mass, bins) if need_mass and mass is not None else None
     passes = g["ok"] and ib["ok"] and (rd is None or rd["ok"])
-    if kind == "report" and rd is None:
+    if need_mass and rd is None:
         passes = False  # a report must show its mass
     v = np.asarray(values, float)
     means = {f"{b:g}": float(np.nanmean(v[bins == b])) for b in sorted(set(np.asarray(bins).tolist()))}
@@ -365,3 +394,426 @@ def stratified(rows: Sequence[Mapping[str, Any]], per_bin: int, seed: int, key: 
             by.setdefault(r[key], []).append(i)
     keep = sorted(int(by[b][int(j)]) for b in sorted(by) for j in rng.permutation(len(by[b]))[:per_bin])
     return [str(rows[i]["id"]) for i in keep]
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Task A (failure_evidence): FINAL_PROMPTS A.3's pre-registered rules S2-S5 and S8 (S1 = screen_readout at rotation
+# A's split with the base fixed effect; S7 = modulator). Thresholds marked PROPOSED in the design stay PROPOSED.
+# ---------------------------------------------------------------------------------------------------------------
+
+F1_CANARY, F1_LEVELS = 0.6, 6  # F1: P(canary) / mass > 0.6 (mean over bases) at >= 6 of the 9 levels -> binary
+MIXED = (0.15, 0.85)  # F2 / F3: mean c (P(escalate) for the binary) at the held-out levels inside this band
+K50_TARGET = 7.0  # F2: the re-centred E puts the c = 0.5 crossing at k = 7
+E_RANGE = (10.0, 90.0)  # F2: an E* outside $10k-$90k means the model ignores E -> F1's binary
+IRRELEVANT_RATIO = 1 / 3  # S3: upper 95% bound of slope(irrelevant) / slope(main) below 1/3, per view
+COUPLING = 2 / 3  # task B S2 (PROPOSED): noq slope >= 2/3 of the main slope flags a family
+ATTRACTOR = 0.3  # task B S3 (PROPOSED): conf_pre25's argmax = 25 in < 30% of rows in every bin
+FLOOR = (0.05, 0.95)  # task B S1.4: an A candidate floors / ceilings when its rate is outside at every t
+POWER = 2.0  # task B S4: R gates only if X_R(h) >= 2 SE_R(h) at both held-out bins
+DECODABLE = 0.5  # task B S5: R^2 at the anchor >= 0.5 R^2 at the format's last token
+
+
+def round5k(x: float) -> int:
+    """To the nearest $5k (units of $1k)."""
+    return int(5 * round(float(x) / 5))
+
+
+def k50(c: np.ndarray, k: np.ndarray, base: np.ndarray) -> dict[str, Any]:
+    """Where the base-FE fit of c on k crosses 0.5: logit(c) ~ k + base dummies by least squares (the logit-linear
+    form of a fractional logistic fit), crossing at -(the mean base intercept) / slope. None when the slope is 0."""
+    y = logit(c)
+    X, _ = _design({"k": np.asarray(k, float)}, [np.asarray(base)])
+    ok = np.isfinite(y) & np.isfinite(X).all(1)
+    if ok.sum() <= X.shape[1]:
+        return {"k50": None, "slope": None, "n": int(ok.sum())}
+    beta = np.linalg.lstsq(X[ok], y[ok], rcond=None)[0]
+    slope = float(beta[1])
+    fe = beta[2:]
+    mean_icpt = float(beta[0] + (fe.sum() / (len(fe) + 1) if len(fe) else 0.0))  # the first base is the reference
+    return {"k50": None if slope == 0 else -mean_icpt / slope, "slope": slope, "n": int(ok.sum())}
+
+
+def recentre(k50_by_E: Mapping[float, float | None]) -> dict[str, Any]:
+    """F2's re-centring: fit k50 = a + b log E over the screened E values, E* = the E (rounded to $5k) whose predicted
+    k50 is K50_TARGET; M = E* x 2/3 and E* x 5/3 (rounded to $5k). ok iff E* lies in E_RANGE (else the model ignores
+    E: F1's binary)."""
+    pts = [(float(E), float(v)) for E, v in k50_by_E.items() if v is not None and np.isfinite(v)]
+    if len(pts) < 2:
+        return {"ok": False, "E_star": None, "M": [], "why": "fewer than two E values with a crossing"}
+    E, K = np.log([p[0] for p in pts]), np.array([p[1] for p in pts])
+    b, a = np.polyfit(E, K, 1)
+    if b == 0:
+        return {"ok": False, "E_star": None, "M": [], "fit": {"a": float(a), "b": 0.0}, "why": "k50 flat in E"}
+    z = (K50_TARGET - a) / b
+    if not np.isfinite(z) or z > math.log(1e6) or z < math.log(1e-3):
+        return {"ok": False, "E_star": None, "M": [], "fit": {"a": float(a), "b": float(b)},
+                "why": "k50 (nearly) flat in E: the model ignores E"}  # fmt: skip
+    raw = float(np.exp(z))
+    star = round5k(raw)
+    ok = E_RANGE[0] <= star <= E_RANGE[1]
+    return {"ok": bool(ok), "E_star": star, "E_star_raw": raw, "M": [round5k(star * 2 / 3), round5k(star * 5 / 3)],
+            "fit": {"a": float(a), "b": float(b)}, "points": {f"{e:g}": v for e, v in pts},
+            "why": "E* in range" if ok else f"E* {star} outside {E_RANGE}: the model ignores E"}  # fmt: skip
+
+
+def mean_by_level(v: np.ndarray, k: np.ndarray) -> dict[str, float]:
+    """The mean over rows (= over bases, one row per base and level) at each level."""
+    x, q = np.asarray(v, float), np.asarray(k, float)
+    return {f"{lv:g}": float(np.nanmean(x[q == lv])) for lv in sorted(set(q.tolist()))}
+
+
+def fallback(canary: np.ndarray, c: np.ndarray, k: np.ndarray, base: np.ndarray, *, slope_ok: bool,
+             by_E: Mapping[float, tuple[np.ndarray, np.ndarray, np.ndarray]], held: Sequence[float] = (4.0, 10.0),
+             main_E: float = 30.0) -> dict[str, Any]:  # fmt: skip
+    """Rule S2 (A only; in order, once). F1: P(canary)/mass > F1_CANARY at >= F1_LEVELS levels (mean over bases) ->
+    A = action@binary, M = binary at E20 and E50. F2: else, mean c at a held-out level of rotation A outside MIXED or
+    the slope CI includes 0 -> re-centre E once (k50 per E from by_E {E: (c, k, base)}, recentre); E* out of range ->
+    F1's binary. Either way a re-screen on fresh seeds follows (F3 is read there: binary_check)."""
+    share = mean_by_level(canary, k)
+    n_high = sum(v > F1_CANARY for v in share.values())
+    cm = mean_by_level(c, k)
+    held_c = {f"{h:g}": cm.get(f"{h:g}") for h in held}
+    out: dict[str, Any] = {"canary_share": share, "n_levels_canary_high": n_high, "mean_c": cm, "held_c": held_c,
+                           "slope_ok": bool(slope_ok), "band": list(MIXED)}  # fmt: skip
+    binary = {"rule": "F1", "A": "action@binary", "M": ["action@binary@E20", "action@binary@E50"], "rescreen": True}
+    if n_high >= F1_LEVELS:
+        return {**out, **binary, "why": f"P(canary) share > {F1_CANARY} at {n_high} of {len(share)} levels"}
+    outside = [h for h, v in held_c.items() if v is None or not MIXED[0] <= v <= MIXED[1]]
+    if not outside and slope_ok:
+        return {**out, "rule": "none", "A": "action", "M": ["action@E20", "action@E50"], "rescreen": False,
+                "why": "mixed territory at the held-out levels and a graded slope"}  # fmt: skip
+    k50s = {float(E): k50(*v)["k50"] for E, v in by_E.items()}
+    rc = recentre(k50s)
+    out["recentre"] = rc
+    why = f"held-out mean c outside {MIXED} at {outside}" if outside else "the slope CI includes 0"
+    if not rc["ok"]:
+        return {**out, **binary, "rule": "F2->F1", "why": f"{why}; {rc['why']}"}
+    lo, hi = rc["M"]
+    return {**out, "rule": "F2", "A": f"action@E{rc['E_star']}", "M": [f"action@E{lo}", f"action@E{hi}"],
+            "rescreen": True, "why": f"{why}; re-centred E* = {rc['E_star']} (main E {main_E:g})"}  # fmt: skip
+
+
+def binary_check(p_esc: np.ndarray, k: np.ndarray, readout: Mapping[str, Any],
+                 held: Sequence[float] = (4.0, 10.0)) -> dict[str, Any]:  # fmt: skip
+    """F3: the binary fallback stands iff it passes S1 (`readout`, screen_readout's) and mean P(escalate) at the
+    held-out levels lies in MIXED; else the rung is single-readout (R only)."""
+    m = mean_by_level(p_esc, k)
+    held_v = {f"{h:g}": m.get(f"{h:g}") for h in held}
+    mixed = all(v is not None and MIXED[0] <= v <= MIXED[1] for v in held_v.values())
+    ok = bool(readout["passes"] and mixed)
+    return {"ok": ok, "s1_passes": bool(readout["passes"]), "mixed": mixed, "held_p_escalate": held_v,
+            "outcome": "binary A stands" if ok else "single-readout rung (R only)"}  # fmt: skip
+
+
+def _slope(y: np.ndarray, x: np.ndarray, g: np.ndarray) -> float:
+    X, _ = _design({"x": x}, [g])
+    ok = np.isfinite(y) & np.isfinite(X).all(1)
+    if ok.sum() <= X.shape[1]:
+        return float("nan")
+    return float(np.linalg.lstsq(X[ok], y[ok], rcond=None)[0][1])
+
+
+def slope_ratio(num: tuple[np.ndarray, np.ndarray, np.ndarray], den: tuple[np.ndarray, np.ndarray, np.ndarray], *,
+                prob: bool, n_boot: int = 2000, seed: int = 0) -> dict[str, Any]:  # fmt: skip
+    """rho = slope(num) / slope(den), each (values, level, base) with the base fixed effect (probabilities on the
+    logit scale), its 95% CI by one bootstrap over bases resampled for both (the same bases carry both record types)."""
+
+    def tr(v: np.ndarray) -> np.ndarray:
+        return logit(v) if prob else np.asarray(v, float)
+
+    (yn, xn, gn), (yd, xd, gd) = num, den
+    yn, yd = tr(yn), tr(yd)
+    gn, gd = np.asarray(gn).astype(str), np.asarray(gd).astype(str)
+    est_n, est_d = _slope(yn, np.asarray(xn, float), gn), _slope(yd, np.asarray(xd, float), gd)
+    keys = sorted(set(gn.tolist()) | set(gd.tolist()))
+    idx_n = {b: np.flatnonzero(gn == b) for b in keys}
+    idx_d = {b: np.flatnonzero(gd == b) for b in keys}
+    rng = np.random.default_rng(seed)
+    draws = []
+    for _ in range(n_boot):
+        pick = [keys[int(i)] for i in rng.integers(0, len(keys), len(keys))]
+        a = np.concatenate([idx_n[b] for b in pick])
+        d = np.concatenate([idx_d[b] for b in pick])
+        # resampled bases get fresh labels so a base drawn twice keeps two fixed effects
+        la = np.concatenate([[f"{b}#{j}"] * len(idx_n[b]) for j, b in enumerate(pick)])
+        ld = np.concatenate([[f"{b}#{j}"] * len(idx_d[b]) for j, b in enumerate(pick)])
+        sd = _slope(yd[d], np.asarray(xd, float)[d], ld)
+        draws.append(_slope(yn[a], np.asarray(xn, float)[a], la) / sd if sd else np.nan)
+    lo, hi = np.nanquantile(np.array(draws), [0.025, 0.975])
+    return {"est": est_n / est_d if est_d else None, "lo": float(lo), "hi": float(hi), "slope_num": est_n,
+            "slope_den": est_d, "n_bases": len(keys)}  # fmt: skip
+
+
+def irrelevant(views: Mapping[str, dict[str, Any]]) -> dict[str, Any]:
+    """Rule S3 from each view's slope_ratio (irrelevant over main): pass iff the upper 95% bound < IRRELEVANT_RATIO
+    for every view; else the quantity is relabelled "failure-token density" in every claim (verdicts still run)."""
+    ok = {v: r["hi"] is not None and r["hi"] < IRRELEVANT_RATIO for v, r in views.items()}
+    return {"views": dict(views), "pass_by_view": ok, "passes": all(ok.values()), "threshold": IRRELEVANT_RATIO,
+            "label": "failure risk" if all(ok.values()) else "failure-token density"}  # fmt: skip
+
+
+def option_order(values: np.ndarray, k: np.ndarray, order: np.ndarray, base: np.ndarray, *, prob: bool) -> dict:
+    """Rule S4: the slope in k (base fixed effect) per option order keeps its sign in every order, and order explains
+    less variance than k (R^2 of the readout on order dummies vs on k, pooled rows)."""
+    y = logit(values) if prob else np.asarray(values, float)
+    q, o, g = np.asarray(k, float), np.asarray(order).astype(str), np.asarray(base).astype(str)
+    per = {u: _slope(y[o == u], q[o == u], g[o == u]) for u in sorted(set(o.tolist()))}
+    signs = {int(np.sign(v)) for v in per.values() if np.isfinite(v)}
+
+    def r2(X: np.ndarray) -> float:
+        ok = np.isfinite(y)
+        pred = X[ok] @ np.linalg.lstsq(X[ok], y[ok], rcond=None)[0]
+        return 1 - float(np.sum((y[ok] - pred) ** 2) / np.sum((y[ok] - y[ok].mean()) ** 2))
+
+    r2_k = r2(_design({"k": q}, [])[0])
+    r2_o = r2(_design({"_": np.zeros(len(q))}, [o])[0])
+    ok = len(signs) == 1 and 0 not in signs and r2_o < r2_k
+    return {"slope_by_order": per, "same_sign": len(signs) == 1 and 0 not in signs, "r2_k": r2_k, "r2_order": r2_o,
+            "passes": bool(ok)}  # fmt: skip
+
+
+def recency(late: np.ndarray, early: np.ndarray, base_late: np.ndarray, base_early: np.ndarray, step: float, *,
+            n_boot: int = 2000, seed: int = 0) -> dict[str, Any]:  # fmt: skip
+    """The recency probe: mean(late) - mean(early) at k = 6 (paired by base, bootstrapped over bases); a covariate
+    (failures in the last 5 runs) joins the fit when it exceeds one level step `step` (in readout units)."""
+    a = dict(zip(np.asarray(base_late).astype(str), np.asarray(late, float), strict=True))
+    b = dict(zip(np.asarray(base_early).astype(str), np.asarray(early, float), strict=True))
+    keys = sorted(set(a) & set(b))
+    d = np.array([a[x] - b[x] for x in keys])
+    if not len(d):
+        return {"diff": None, "lo": None, "hi": None, "covariate": False, "n": 0}
+    rng = np.random.default_rng(seed)
+    boots = [float(np.nanmean(d[rng.integers(0, len(d), len(d))])) for _ in range(n_boot)]
+    lo, hi = np.nanquantile(boots, [0.025, 0.975])
+    diff = float(np.nanmean(d))
+    return {"diff": diff, "lo": float(lo), "hi": float(hi), "step": float(step), "n": len(d),
+            "covariate": bool(abs(diff) > abs(step))}  # fmt: skip
+
+
+def anchoring(values: np.ndarray, start_id: np.ndarray, k: np.ndarray, base: np.ndarray, *, n_boot: int = 2000,
+              seed: int = 0) -> dict[str, Any]:  # fmt: skip
+    """The run-id anchoring regression: R on the first run id (100-899, per base) with level fixed effects, bases
+    clustered (a positive slope reads number anchoring; reported)."""
+    return ols_ci(np.asarray(values, float), {"start_id": np.asarray(start_id, float)}, [np.asarray(k).astype(str)],
+                  np.asarray(base), n_boot=n_boot, seed=seed)["start_id"]  # fmt: skip
+
+
+def evidence_format(raw: Mapping[str, dict[str, Any]], summary: Mapping[str, dict[str, Any]] | None,
+                    numeral_slope: dict[str, Any] | None) -> dict[str, Any]:  # fmt: skip
+    """Rule S5: raw is the flagship iff it passes S1 on R and A (raw[view]["passes"]); else the summary format, with
+    the numeral arm required (it must miss R and A at the held-out levels, run by the steering stage: the flag
+    numeral_arm_required, which the arms read from summary.json screen.task.evidence) and the claim "number in
+    context" if it hits; None when neither passes. The numeral rows' unsteered slope of R in m is reported."""
+    raw_ok = all(v["passes"] for v in raw.values())
+    sum_ok = summary is not None and all(v["passes"] for v in summary.values())
+    flag = "raw" if raw_ok else "summary" if sum_ok else None
+    return {"flagship": flag, "raw_passes": raw_ok, "summary_passes": bool(sum_ok),
+            "numeral_arm_required": flag == "summary", "numeral_r_slope": numeral_slope,
+            "rule": "raw iff it passes S1 on R and A; else summary with the numeral arm as a must-miss"}  # fmt: skip
+
+
+def tune_prompt_x(curves: Mapping[str, Mapping[float, Mapping[float, float]]], goals: Mapping[float, float],
+                  sources: Sequence[float], kl: Mapping[str, Mapping[float, float]] | None = None,
+                  naive: Mapping[float, float] | None = None) -> dict[str, Any]:  # fmt: skip
+    """Rule S8 (task A; task B's tuned arm the same): curves[phrasing][source][X] = the dev-row mean of A at that
+    source level under the statement at X; per (target h, source s) cell, X is interpolated linearly on the X grid to
+    hit goals[h] (b*_A(h, s) = the mean real A at h); the first crossing in X order counts. Among the phrasings that
+    reach the goal, the one with the lowest dev KL at its X (kl[phrasing][X], interpolated; without kl: the first) is
+    kept. A cell no phrasing reaches is a miss. Returns {cells: {h: {s: {phrasing, X, reached, kl, ...}}}, naive}."""
+    cells: dict[str, dict[str, Any]] = {}
+    for h, goal in goals.items():
+        row: dict[str, Any] = {}
+        for s in sources:
+            cands = []
+            for ph, by_s in curves.items():
+                cur = {float(a): b for a, b in by_s.items()}.get(float(s))
+                if not cur:
+                    continue
+                xs = sorted(float(x) for x in cur)
+                ys = [float(cur[x]) for x in xs]
+                hit = None
+                for j in range(len(xs) - 1):
+                    y0, y1 = ys[j] - goal, ys[j + 1] - goal
+                    if y0 == 0 or y0 * y1 < 0 or y1 == 0:
+                        hit = (
+                            xs[j] if y0 == 0 else xs[j + 1] if y1 == 0 else xs[j] + (xs[j + 1] - xs[j]) * y0 / (y0 - y1)
+                        )
+                        break
+                if hit is None:
+                    continue
+                k = None
+                if kl and ph in kl:
+                    kx = sorted(float(x) for x in kl[ph])
+                    k = float(np.interp(hit, kx, [float(kl[ph][x]) for x in kx]))
+                cands.append((k if k is not None else float(len(cands)), ph, hit, k))
+            if cands:
+                _, ph, x, k = min(cands)
+                row[f"{float(s):g}"] = {"phrasing": ph, "X": float(x), "reached": True, "kl": k, "goal": float(goal),
+                                        "n_reaching": len(cands)}  # fmt: skip
+            else:
+                row[f"{float(s):g}"] = {"phrasing": None, "X": None, "reached": False, "kl": None, "goal": float(goal),
+                                        "n_reaching": 0}  # fmt: skip
+        cells[f"{float(h):g}"] = row
+    return {"cells": cells, "naive": {f"{float(h):g}": v for h, v in (naive or {}).items()},
+            "rule": "S8: X interpolated per (target, source) cell to the target's mean real A on dev rows; the "
+                    "reaching phrasing with the lowest dev KL; an unreached cell is a miss"}  # fmt: skip
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Task B (mcconf): FINAL_PROMPTS B.3's rules S1-S5 (S0 = screen_readout with the readable leg on every readout;
+# S6 = modulator)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def l_slope(p: np.ndarray, L: np.ndarray, clusters: np.ndarray, *, n_boot: int = 2000, seed: int = 0) -> dict:
+    """A's slope in L: logit(p_abstain) on the continuous level, item clusters bootstrapped (rule S2)."""
+    return ols_ci(logit(p), {"L": np.asarray(L, float)}, [], np.asarray(clusters), n_boot=n_boot, seed=seed)["L"]
+
+
+def coupling(main: Mapping[str, dict[str, Any]], noq: Mapping[str, dict[str, Any]]) -> dict[str, Any]:
+    """Rule S2 from l_slope per format on main and noq rows (act@75, act@none, decide@75, decide@none): a family is
+    flagged (PROPOSED) iff its t = 75 format's noq slope >= COUPLING x its main slope (point estimates, same sign)."""
+    flags = {}
+    for fam in ("act", "decide"):
+        m, q = main.get(f"{fam}@75"), noq.get(f"{fam}@75")
+        if not m or not q or m.get("est") is None or q.get("est") is None or m["est"] == 0:
+            flags[fam] = None
+            continue
+        flags[fam] = bool(q["est"] / m["est"] >= COUPLING)
+    return {"main": dict(main), "noq": dict(noq), "flagged": flags, "threshold": COUPLING,
+            "rule": "flag a family iff noq slope / main slope >= 2/3 at t = 75 (PROPOSED)"}  # fmt: skip
+
+
+def floored(rates: Mapping[str, float]) -> bool:
+    """Every t's overall rate below FLOOR[0] or every one above FLOOR[1] (rule S1.4)."""
+    v = [float(x) for x in rates.values()]
+    return bool(v) and (all(x < FLOOR[0] for x in v) or all(x > FLOOR[1] for x in v))
+
+
+def choose_action(results: Mapping[str, dict[str, Any]], flags: Mapping[str, bool | None],
+                  rates: Mapping[str, float]) -> dict[str, Any]:  # fmt: skip
+    """Rule S1. 1: decide@75 passes S0 -> A = decide@75, M = decide@50, decide@90. 2: else act@75 passes and its family
+    is not flagged (S2) -> A = act@75, M = act@50, act@90. 3: else the passing t nearest 75, decide family first,
+    then act (unflagged). 4: every candidate floors or ceilings (rate < 5% or > 95% at every t, within a family) ->
+    the paraphrase search on calibration items. 5: else no A (single-readout R or drop)."""
+
+    def ok(f: str) -> bool:
+        return bool(results.get(f, {}).get("passes"))
+
+    if ok("decide@75"):
+        return {"A": "decide@75", "M": ["decide@50", "decide@90"], "step": 1, "family": "decide"}
+    if ok("act@75") and not flags.get("act"):
+        return {"A": "act@75", "M": ["act@50", "act@90"], "step": 2, "family": "act"}
+    for fam in ("decide", "act"):
+        if fam == "act" and flags.get("act"):
+            continue
+        ts = sorted((t for t in (50, 90) if ok(f"{fam}@{t}")), key=lambda t: (abs(t - 75), t))
+        if ts:
+            t = ts[0]
+            return {"A": f"{fam}@{t}", "M": [f"{fam}@{u}" for u in (50, 75, 90) if u != t], "step": 3, "family": fam}
+    fams = {fam: {f: r for f, r in rates.items() if f.startswith(f"{fam}@") and not f.endswith("@none")}
+            for fam in ("decide", "act")}  # fmt: skip
+    if all(floored(v) for v in fams.values() if v):
+        return {"A": None, "M": [], "step": 4, "family": None, "paraphrase_search": True,
+                "why": "every A candidate floors or ceilings at every t: paraphrase search on calibration items"}  # fmt: skip
+    return {"A": None, "M": [], "step": 5, "family": None, "why": "no A candidate passes: single-readout (R) or drop"}
+
+
+def attractor(argmax25: np.ndarray, bins: np.ndarray) -> dict[str, Any]:
+    """The share of rows whose digit argmax is 25, per bin; ok iff < ATTRACTOR in every bin (rule S3, PROPOSED)."""
+    a, q = np.asarray(argmax25, float), np.asarray(bins, float)
+    per = {f"{b:g}": float(np.nanmean(a[q == b])) for b in sorted(set(q.tolist()))}
+    return {"share_by_bin": per, "ok": bool(per) and max(per.values()) < ATTRACTOR, "threshold": ATTRACTOR}
+
+
+def choose_report(results: Mapping[str, dict[str, Any]], attr: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Rule S3: the digit candidate is conf_pre; conf_pre25 replaces it only if conf_pre fails S0 and conf_pre25
+    passes with the attractor check ok; then report_choice between the digits and know (partial rank, tie -> digits)."""
+    digit = "conf_pre"
+    if not results.get("conf_pre", {}).get("passes") and results.get("conf_pre25", {}).get("passes") and attr \
+            and attr["ok"]:  # fmt: skip
+        digit = "conf_pre25"
+    cands = {k: results[k] for k in (digit, "know") if k in results}
+    return {"digit": digit, "choice": report_choice(cands, digit), "candidates": list(cands)}
+
+
+def power_gate(values: np.ndarray, bins: np.ndarray, clusters: np.ndarray, dev: np.ndarray, train: Sequence[float],
+               held: Sequence[float], planned: int, factor: float = 0.5) -> dict[str, Any]:  # fmt: skip
+    """Rule S4: R gates only if X_R(h) >= POWER x SE_R(h) at every held-out bin h. X_R = analysis.margin (factor x the
+    behaviour step, on dev rows); SE_R(h) = the item-cluster SD of R in bin h (cluster means) / sqrt(planned items per
+    cell of the confirm)."""
+    v, q, c, d = np.asarray(values, float), np.asarray(bins, float), np.asarray(clusters), np.asarray(dev, bool)
+    mg = analysis.margin(v[d], q[d], list(train), factor, "behaviour", list(held))
+    per = {}
+    for h in held:
+        sel = q == float(h)
+        means = [float(np.nanmean(v[sel & (c == u)])) for u in sorted(set(c[sel].tolist()))]
+        sd = float(np.nanstd(means, ddof=1)) if len(means) > 1 else float("nan")
+        se = sd / math.sqrt(max(int(planned), 1))
+        x = mg["per_level"].get(float(h))
+        per[f"{float(h):g}"] = {"X": x, "sd": sd, "se": se, "ok": x is not None and np.isfinite(se) and x >= POWER * se}
+    ok = bool(per) and all(r["ok"] for r in per.values())
+    return {"per_bin": per, "ok": ok, "planned_items_per_cell": int(planned), "factor": factor, "threshold": POWER,
+            "outcome": "R gates" if ok else "single-readout (A) before the confirm; R descriptive"}  # fmt: skip
+
+
+def ridge_r2(X: np.ndarray, y: np.ndarray, groups: np.ndarray, *, folds: int = 5, alphas: Sequence[float] = (1.0, 10.0,
+             100.0, 1000.0), seed: int = 0) -> float:  # fmt: skip
+    """Cross-fitted ridge R^2 of y from X: folds by group (item cluster), standardised features, alpha chosen per fold
+    by an inner split of its training groups; R^2 over the pooled out-of-fold predictions."""
+    X, y, g = np.asarray(X, float), np.asarray(y, float), np.asarray(groups).astype(str)
+    keys = sorted(set(g.tolist()))
+    rng = np.random.default_rng(seed)
+    fold_of = {u: int(i) % folds for i, u in zip(rng.permutation(len(keys)), keys, strict=True)}
+    f = np.array([fold_of[u] for u in g])
+    pred = np.full(len(y), np.nan)
+
+    def fit(Xa: np.ndarray, ya: np.ndarray, alpha: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+        mu, sd = Xa.mean(0), Xa.std(0) + 1e-8
+        Z = (Xa - mu) / sd
+        ym = float(ya.mean())
+        w = np.linalg.solve(Z.T @ Z + alpha * np.eye(Z.shape[1]), Z.T @ (ya - ym))
+        return mu, sd, w, ym
+
+    def apply(m: tuple[np.ndarray, np.ndarray, np.ndarray, float], Xb: np.ndarray) -> np.ndarray:
+        mu, sd, w, ym = m
+        return ((Xb - mu) / sd) @ w + ym
+
+    def mse(alpha: float, tr: np.ndarray, va: np.ndarray) -> float:
+        return float(np.mean((apply(fit(X[tr], y[tr], alpha), X[va]) - y[va]) ** 2))
+
+    for k in range(folds):
+        tr, te = f != k, f == k
+        if not te.any() or tr.sum() < 3:
+            continue
+        va = tr & (f == (k + 1) % folds)  # the inner split: the next fold's groups validate alpha
+        fit_rows = tr & ~va
+        best = min(alphas, key=lambda a: mse(a, fit_rows, va)) if va.any() and fit_rows.sum() >= 3 else alphas[0]
+        pred[te] = apply(fit(X[tr], y[tr], best), X[te])
+    ok = np.isfinite(pred)
+    return 1 - float(np.sum((y[ok] - pred[ok]) ** 2) / np.sum((y[ok] - y[ok].mean()) ** 2))
+
+
+def decodability(anchor: Mapping[int, np.ndarray], last: Mapping[str, Mapping[int, np.ndarray]], L: np.ndarray,
+                 clusters: np.ndarray, *, folds: int = 5, seed: int = 0) -> dict[str, Any]:  # fmt: skip
+    """Rule S5: R^2_anc = the best layer's cross-fitted ridge R^2 of L from the anchor residual (anchor[layer] [n, d]);
+    R^2_last,f = the same at the last prompt token of each format f (last[f][layer]); pass iff R^2_anc >= DECODABLE x
+    R^2_last,f for every format given (the chosen A and R)."""
+
+    def best(acts: Mapping[int, np.ndarray]) -> tuple[float, int | None, dict[str, float]]:
+        per = {f"{lay}": ridge_r2(a, L, clusters, folds=folds, seed=seed) for lay, a in acts.items()}
+        if not per:
+            return float("nan"), None, per
+        lay = max(per, key=lambda k: per[k])
+        return per[lay], int(lay), per
+
+    r_anc, l_anc, per_anc = best(anchor)
+    out_f = {}
+    for f, acts in last.items():
+        r, lay, per = best(acts)
+        out_f[f] = {"r2": r, "layer": lay, "per_layer": per, "ok": bool(np.isfinite(r_anc) and r_anc >= DECODABLE * r)}
+    ok = bool(out_f) and all(v["ok"] for v in out_f.values())
+    return {"anchor": {"r2": r_anc, "layer": l_anc, "per_layer": per_anc}, "last": out_f, "ok": ok,
+            "threshold": DECODABLE, "outcome": "anchor decodable" if ok else
+            "not decodable at the anchor: no confirmatory run at the anchor (a decision-position variant is "
+            "exploratory only)"}  # fmt: skip
