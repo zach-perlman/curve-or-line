@@ -8,6 +8,9 @@ Run before anything else on a model (one job per MODELS key). Writes:
     rendered.txt  one rendered item per task, as the model reads it
     summary.json  the headline checks with their n (known facts with a Wilson CI); thinking_off_marker checks the chat
                   template's OWN output, so it fails when Gemma 4's template does not write the empty thought
+Base models read raw text (chat.py): the hook self-tests run on prompts.neutral_items (the user text, BOS per the
+spec), the thinking-off check is n/a, and a chat item is rendered through the base tokenizer's template if it ships one
+(Qwen base) or marked n/a if it does not (Gemma-2-9B): n/a items are left out of rendered_ok's n.
 Raises after writing everything if a hook self-test fails (identity edit not bit-identical, or the injected vector
 not read back): no steering run may use the model until it passes.
 """
@@ -20,7 +23,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from curveline import analysis, chat, hooks, io, models, pipeline, readouts
+from curveline import analysis, chat, hooks, io, models, pipeline, prompts, readouts
 from curveline.run import JobSpec, get_logger
 from curveline.tasks import abc, budget, confidence, length, linepos, lists, months, neutral, refusal
 from curveline.tasks.base import Item
@@ -77,6 +80,14 @@ def thinking_marker(tok: Any, spec: models.ModelSpec, item: Item) -> bool | None
     if spec.empty_thought:
         return chat.template_thought(tok, spec, item)
     return "<think>\n\n</think>" in chat.render(tok, spec, item)
+
+
+def not_applicable(tok: Any, spec: models.ModelSpec, item: Item) -> str | None:
+    """Why `item` cannot be rendered for this model at all, or None: a chat item for a base model whose tokenizer
+    ships no chat template (Gemma-2-9B). Base models read raw text; no experiment feeds them chat items."""
+    if spec.base and item.messages is not None and not chat.has_template(tok):
+        return f"chat item, and the {spec.key} base tokenizer has no chat template (base models read raw text)"
+    return None
 
 
 def top_tokens(tok: Any, logits: torch.Tensor, k: int = 5) -> list[list]:
@@ -141,7 +152,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     log.info(f"loaded {mspec.key}@{mspec.revision}")
     desc = models.describe(model)
 
-    neutral_ids = [chat.encode(tok, mspec, chat.render(tok, mspec, it)) for it in neutral.build()[:3]]
+    # chat items for chat models, their user text as raw items for base models (prompts.neutral_items)
+    neutral_ids = [chat.encode(tok, mspec, chat.render(tok, mspec, it)) for it in prompts.neutral_items(mspec)[:3]]
     x, mask = hooks.pad_left(neutral_ids, _pad(tok))
     n = desc["n_layers"]
     self_tests = [hooks.self_test(model, x, mask, layer, seed=spec.seeds[0]) for layer in sorted({0, n // 2, n - 1})]
@@ -151,6 +163,12 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     digits = digit_tokens(tok, p["max_digit"])
     items, blocks = {}, []
     for task, item in sample_items().items():
+        na = not_applicable(tok, mspec, item)
+        if na is not None:
+            rec, rendered = {"id": item.id, "not_applicable": na, "thinking_off_marker": None}, f"<n/a: {na}>"
+            items[task] = rec
+            blocks.append(f"=== {task}: {item.id} (n/a) ===\n{rendered}\n")
+            continue
         try:
             rec, rendered = check_item(model, tok, mspec, item)
         except Exception as e:  # a template that cannot render this item (e.g. a base model's): record it
@@ -168,7 +186,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                                              "describe": desc, "self_test": self_tests, "known_facts": facts,
                                              "digits": digits, "special_tokens": special, "items": items})  # fmt: skip
     io.atomic_write_text(run_dir / "rendered.txt", "\n".join(blocks))
-    rendered_ok = sum("error" not in r for r in items.values())
+    applicable = [r for r in items.values() if "not_applicable" not in r]
+    rendered_ok = sum("error" not in r for r in applicable)
     readout_ok = sum("error" not in v for r in items.values() for v in r.get("readouts", {}).values())
     readout_n = sum(len(r.get("readouts", {})) for r in items.values())
     marker = [r["thinking_off_marker"] for r in items.values() if r.get("thinking_off_marker") is not None]
@@ -178,10 +197,13 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                       "layers": [t["layer"] for t in self_tests]},
         "known_fact_top1": analysis.rate_ci(sum(f["correct"] for f in facts), len(facts)),
         "digits_split_0_to_max": {"value": digits["splits_digits"], "n": p["max_digit"] + 1},
-        "rendered_ok": {"k": rendered_ok, "n": len(items)},
+        "rendered_ok": {"k": rendered_ok, "n": len(applicable),
+                        "not_applicable": [t for t, r in items.items() if "not_applicable" in r]},
         "readouts_ok": {"k": readout_ok, "n": readout_n},
-        "thinking_off_marker": {"k": sum(marker), "n": len(marker), "passed": sum(marker) == len(marker),
-                                "checks": "the chat template's own output (render adds Gemma 4's block if missing)"},
+        "thinking_off_marker": {"k": sum(marker), "n": len(marker),
+                                "passed": None if mspec.base else sum(marker) == len(marker),
+                                "checks": "n/a: a base model reads raw text" if mspec.base else
+                                          "the chat template's own output (render adds Gemma 4's block if missing)"},
         "layer_scalars": desc["layer_scalars"],
     })  # fmt: skip
     failed = [t for t in self_tests if not t["passed"]]

@@ -28,8 +28,8 @@ from curveline.tasks.base import read_items
 ROOT = Path(__file__).resolve().parents[1]
 FIX = Path(__file__).parent / "fixtures"
 # Model bodies: tiny Llama for Qwen keys (the pure-torch gated-DeltaNet path is ~100x slower on CPU; hooks are
-# architecture-agnostic and tested per family in test_hooks), tokenizers by template family.
-FAMILY = {"qwen3_5": ("llama", "qwen"), "qwen3": ("llama", "qwen"), "gemma2": ("gemma2", "gemma2")}
+# architecture-agnostic and tested per family in test_hooks), tokenizers by template family (Gemma-2-9B base: none).
+FAMILY = {"qwen3_5": ("llama", "qwen"), "qwen3": ("llama", "qwen"), "gemma2": ("gemma2", "gemma2_base")}
 
 
 def script(exp: str) -> ModuleType:
@@ -64,7 +64,7 @@ def fake_models(monkeypatch):
         return tiny.model(m), tiny.tokenizer(t), replace(MODELS[key], revision="test")
 
     def tok(spec: Any) -> Any:
-        return tiny.tokenizer("qwen") if spec.family != "gemma2" else tiny.tokenizer("gemma2")
+        return tiny.tokenizer("qwen") if spec.family != "gemma2" else tiny.tokenizer("gemma2_base")
 
     monkeypatch.setattr(models, "load", load)
     monkeypatch.setattr(models, "tokenizer", tok)
