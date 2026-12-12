@@ -89,6 +89,9 @@ def engine_kwargs(args: argparse.Namespace) -> dict[str, Any]:
     language_model_only is an EngineArgs field in vLLM 0.34.0 (LLM passes it through); it skips the vision encoder of
     multimodal checkpoints (Qwen3.5/3.6/3.8, Gemma 4) and is ignored for text-only ones (Qwen3-8B, Qwen3Guard).
     Do not set VLLM_BATCH_INVARIANT=1 in the environment: it aborts at startup on gated-DeltaNet models.
+    max_num_seqs is explicit: vLLM's default (1024 on an H200) needs one Mamba cache block per sequence on the
+    gated-DeltaNet models (Qwen3.5/3.6), more than a small GPU share holds (the dry run's 0.8B at 8 GB had 306), so
+    the engine refused to start; `engine` halves it until the engine starts.
     """
     return {
         "model": args.model,
@@ -99,15 +102,36 @@ def engine_kwargs(args: argparse.Namespace) -> dict[str, Any]:
         "enable_prefix_caching": False,
         "max_model_len": args.max_model_len,
         "gpu_memory_utilization": args.gpu_memory_utilization,
+        "max_num_seqs": args.max_num_seqs,
         "generation_config": "vllm",
         "language_model_only": True,
     }
 
 
+MIN_NUM_SEQS = 32  # below this, a failed start is not about the Mamba cache: re-raise
+
+
+def start(args: argparse.Namespace, llm_cls: Callable[..., Any]) -> Any:
+    """llm_cls(**engine_kwargs(args)), halving args.max_num_seqs after each failed start down to MIN_NUM_SEQS (the
+    engine core's own error, e.g. "max_num_seqs (256) exceeds available Mamba cache blocks (180)", is raised in its
+    child process, so the parent only sees that initialisation failed). The value that started is printed."""
+    while True:
+        try:
+            llm = llm_cls(**engine_kwargs(args))
+        except RuntimeError:
+            if args.max_num_seqs // 2 < MIN_NUM_SEQS:
+                raise
+            args.max_num_seqs //= 2
+            print(f"vLLM engine failed to start; retrying with max_num_seqs {args.max_num_seqs}", file=sys.stderr)
+            continue
+        print(f"vLLM engine started with max_num_seqs {args.max_num_seqs}", file=sys.stderr)
+        return llm
+
+
 def engine(args: argparse.Namespace) -> tuple[Any, Any]:
     from vllm import LLM, SamplingParams  # pyright: ignore[reportMissingImports]
 
-    return LLM(**engine_kwargs(args)), SamplingParams
+    return start(args, LLM), SamplingParams
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -126,6 +150,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     ap.add_argument("--dtype", default="bfloat16")
     ap.add_argument("--max-model-len", type=int, default=8192)
     ap.add_argument("--gpu-memory-utilization", type=float, default=0.85)
+    ap.add_argument("--max-num-seqs", type=int, default=256, help="halved until the engine starts (engine_kwargs)")
     return ap.parse_args(argv)
 
 

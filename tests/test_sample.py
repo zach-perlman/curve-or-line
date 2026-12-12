@@ -198,7 +198,26 @@ def test_engine_turns_prefix_caching_off_and_pins_the_revision():
     )
     kw = SV.engine_kwargs(args)
     assert kw["enable_prefix_caching"] is False and kw["revision"] == kw["tokenizer_revision"] == "r"
-    assert kw["generation_config"] == "vllm"
+    assert kw["generation_config"] == "vllm" and kw["max_num_seqs"] == 256
+
+    tried = []
+
+    def llm(**kw):  # a Mamba-cache refusal until max_num_seqs fits 100 blocks
+        tried.append(kw["max_num_seqs"])
+        if kw["max_num_seqs"] > 100:
+            raise RuntimeError("Engine core initialization failed. See root cause above.")
+        return "engine"
+
+    assert SV.start(args, llm) == "engine" and tried == [256, 128, 64]
+    args.max_num_seqs, tried[:] = 256, []
+
+    def broken(**kw):
+        tried.append(kw["max_num_seqs"])
+        raise RuntimeError("Engine core initialization failed.")
+
+    with pytest.raises(RuntimeError):  # not a cache problem: re-raised once halving would go below MIN_NUM_SEQS
+        SV.start(args, broken)
+    assert tried == [256, 128, 64, 32]
 
 
 def test_unpinned_models_and_missing_samples_are_refused(tmp_path, monkeypatch):
