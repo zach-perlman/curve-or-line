@@ -1,0 +1,54 @@
+# Gemma-4-31B-it twin of confidence_bins_qwen38.yaml (added 2026-12-12 when rung 2 moved up): same items, sampling and rule.
+# Confidence bins (confidence_bins): how many confidence items land in the middle bins, exploratory. About 10-15 min (vLLM).
+id: confidence_bins_gemma4_31b_it
+exp: exp07_confidence_gate
+model: gemma-4-31b-it
+confirmatory: false
+explore: true
+question: >-
+  Exploratory: under the fixed "no context" abstain prompt, 20 samples each, how are 300 TriviaQA / PopQA / NQ-Swap
+  items spread over modal share (the level variable), agreement among committed answers (split by modal correctness)
+  and abstention rate on Gemma-4-31B-it? How many reach the middle bins, and does abstention fall with modal share enough
+  to keep invited abstention as confidence's readout?
+why_it_matters: >-
+  The confidence geometry bins items by natural variation under one prompt; if the middle bins stay nearly empty
+  (or the model mostly abstains) the rung cannot run at the planned n. This decides between confidence and refusal for
+  rung 2 (its refusal twin is refusal_bins_gemma4_31b_it).
+decision_rule: >-
+  Pre-registered before any run (2026-12-12): rung 2's confidence readout. Items are binned into equal-count sextiles
+  of modal share over the bin half (the modal committed answer's count over the even 10 of the 20 samples, abstentions
+  in the denominator), as the harvest bins them (pipeline.binning: quantiles 6, edge drop, min_rows 20 = the harvest's
+  60 of 900 items scaled to 300; tied values collapse edges, so there can be fewer bins). Per bin: the mean abstain
+  rate over the score half (the odd 10) with a bootstrap 95% CI. Overall abstain rate = the mean over all 20 samples of
+  every item; spread = the lowest modal-share bin's mean minus the highest's (positive when abstention falls as modal
+  share rises); a reversal = an adjacent step whose 95% CI lies wholly above 0 (abstention rising with modal share).
+  Keep invited abstention (free-form p_abstain) as confidence's readout iff the overall abstain rate >= 0.05, the
+  spread >= 0.10 and there is no reversal; else use the binary readout (harvest task_params.formats [binary]) for the
+  confidence rung if day-1 check (i) can measure it, else lead rung 2 with refusal. summary.json rung2 (bins, steps,
+  legs) and rung2_choice (free_form_p_abstain | binary_else_refusal); occupancy.none still goes into the week-1
+  exploration memo.
+controls:
+  - abstentions are never an answer class; they lower modal share (confidence.agreement)
+  - binning on the even samples, abstention scored on the odd ones (regression to the mean)
+n: {items: 300, samples_per_item: 20}
+seeds: [0]
+sesoi: {points: 10}
+layer_rule: "n/a: unsteered vLLM sampling only"
+deviations:
+  - date: 2026-12-12
+    note: "before any run: decision_rule was None; it now holds the pre-registered go / no-go for confidence's readout (free-form p_abstain vs the binary readout vs refusal leading rung 2), computed by exp07 with params.rung2 (summary.json rung2, rung2_choice), and the question names modal share, the level variable; sampling unchanged (approved by Zach, 2026-12-12 audit, p-conf)"
+  - date: 2026-12-12
+    note: "before any run on this model: primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision); file renamed from jobs/explore/e5_confidence_bins_qwen36.yaml; explore job names made descriptive, same jobs (e2_* -> preview_*, e3_months -> months_curve_check, e4_budget_steer -> budget_steer_preview, e5_*_bins -> confidence_bins / refusal_bins, e6_budget_design -> budget_design_compare)"
+gpu_gb: 110  # vLLM sampling share (sample.py derives gpu_memory_utilization from it); day1.yaml's small-lane sanity jobs (<= 22) still fit beside it: 110 + 22 + headroom 6 <= 140
+params:
+  task_params:
+    n_per_source: 100
+    rungs: [none]
+    paths: {triviaqa: null, popqa: null, nqswap: null}
+    cache_dir: data/raw
+  n_samples: 20
+  temperature: 1.0
+  max_tokens: 32
+  max_model_len: 8192
+  n_boot: 2000
+  rung2: {quantiles: 6, min_rows: 20, edge: drop, min_abstain: 0.05, min_spread: 0.10}  # rung2_rule
