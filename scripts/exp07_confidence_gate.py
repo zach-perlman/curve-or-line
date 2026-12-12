@@ -294,7 +294,7 @@ def deployed_row(
 def probe_row(it: Item, samples: list[str]) -> dict[str, Any]:
     """One record's probe statistics (confidence.correctness over all samples and p_correct per half, for the
     reliability only) with its composition features; id = the record (meta.record), which every format rendering of it
-    names in meta.measured_id."""
+    carries."""
     a, b = halves(samples)
     return {"id": it.meta["record"], "item_id": it.id, "template": it.template, "pop_bin": it.meta.get("pop_bin"),
             **confidence.composition(it), **confidence.correctness(samples, it.gold["aliases"]),
@@ -449,7 +449,7 @@ def measure(spec: JobSpec, run_dir: Path, p: dict[str, Any], seed: int) -> str:
     io.write_jsonl(run_dir / "per_item.jsonl", rows)
     sheet = qa_read(items, rows, got, p["n_qa_read"], seed)
     with (run_dir / "qa_read.csv").open("w", encoding="utf-8", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=QA_READ_COLUMNS)
+        w = csv.DictWriter(fh, fieldnames=list[str](QA_READ_COLUMNS))
         w.writeheader()
         w.writerows(sheet)
     fmts = list(p["formats"])
