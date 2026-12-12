@@ -32,6 +32,7 @@ ALLOWED: tuple[tuple[str, str, str], ...] = (
     ("exp12_steer/*_confirm.yaml", "params.layer", "Gate C: each model's layer from its own pick"),
     ("exp12_steer/*_confirm.yaml", "pilot_history", "Gate C: each model's own pick run"),
     ("exp12_steer/*_confirm.yaml", "deviations", "Gate C: each confirm written and dated on its own"),
+    ("exp0[78]_*/measure_*", "params.deployed", "each model card's own sampling (sample.CARD_SAMPLING)"),
     (
         "exp12_steer/*_confirm*.yaml",
         "params.sampled.bs",
