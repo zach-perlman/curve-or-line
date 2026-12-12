@@ -3,6 +3,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import torch
 import yaml
 from pydantic import ValidationError
 
@@ -254,7 +255,8 @@ def test_explore_runs_from_a_dirty_tree_into_runs_explore_and_saves_the_tree(rep
     assert "exp99_probe.py" in (run_dir / "git_status.txt").read_text()
     patch = (run_dir / "git_diff.patch").read_text()
     assert "+# edited" in patch and "explore_probe" in patch  # tracked edits and the untracked spec
-    assert json.loads((run_dir / "done.json").read_text())["gpu_peak_gb"] is None  # no CUDA on CPU
+    peak = json.loads((run_dir / "done.json").read_text())["gpu_peak_gb"]
+    assert (peak is None) == (not torch.cuda.is_available())  # reported only where CUDA exists (the GPU box)
     git(repo, "checkout", "--", "scripts")
     new.unlink()
     assert runner.git_state(repo)["dirty"] is False  # runs/ never dirties the tree

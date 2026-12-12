@@ -55,6 +55,7 @@ def test_neutral_reference_reads_every_position_from_one_forward_per_prompt(fami
         old = real(model, ids, mask, read_layers=layers, read_pos=torch.tensor([[r.read_at]]))
         for ly in layers:
             assert np.array_equal(one["acts"][ly][i], old.acts[ly][0, 0].numpy())
-            assert np.allclose(batched["acts"][ly][i], old.acts[ly][0, 0].numpy(), rtol=1e-4, atol=1e-5)
+            # batched BLAS paths differ by ~2e-5 on many-core CPUs (the 128-core box)
+            assert np.allclose(batched["acts"][ly][i], old.acts[ly][0, 0].numpy(), rtol=1e-4, atol=1e-4)
         assert torch.equal(one["lp"][i], old.logits[0].log_softmax(-1))
-        assert torch.allclose(batched["lp"][i], old.logits[0].log_softmax(-1), atol=1e-5)
+        assert torch.allclose(batched["lp"][i], old.logits[0].log_softmax(-1), atol=1e-4)
