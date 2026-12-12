@@ -12,6 +12,7 @@ starting work (AGENTS.md). Keep it under 40 lines: merge related lines, and drop
 - 2026-12-10: When two design variables move together, estimate each with the other held fixed; calls left and calls made moved almost in lockstep on N 9-12, and later the stated budget and calls left moved one-for-one within a twin base.
 - 2026-12-10: Give the line baseline the same information as the curve (all training levels, same rows); a top-half minus bottom-half direction never used level 4 while the spline used every level.
 - 2026-12-10: Never let a step choose a setting on the rows it is then scored on; the curve's dimension was read off the dev bases the pick then scored.
+- 2026-12-12: Derive a design's rational policy from the exact prompt wording, including what stays possible after the last call and whether the action can wait; the draft's "scan iff r > B/2" broke under its own close rule, and a verify that could wait made the fixed check's rate zero at every r.
 - 2026-12-10: Print every readout target's tokenization under both tokenizers before trusting a first-token readout; Qwen glues "=" to some tool names, and p_check read "=" on three tools.
 
 ## Code

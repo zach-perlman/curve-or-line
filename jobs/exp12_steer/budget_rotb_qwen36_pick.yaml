@@ -39,7 +39,7 @@ decision_rule: >-
 controls:
   - hooks.self_test before any steering
   - fit on dev training-level rows only; test items and held-out levels never steered here
-  - "prompting arm: its note is one of four pre-registered phrasings (budget.ARM_NOTES), chosen on dev rows at the held-out targets by the dial's metric (twin) before the dev anchor is read (params.prompt_phrasing pick) and frozen in chosen_layer.json"
+  - "prompting arm: its note is one of three pre-registered phrasings (budget.ARM_NOTES), chosen on dev rows at the held-out targets by the dial's metric (twin) before the dev anchor is read (params.prompt_phrasing pick) and frozen in chosen_layer.json"
   - "family agreement (descriptive, computed by exp11): chosen_layer.json and summary.json carry the noise-corrected cos(u_N, u_k) with its interval and pre-stated reading at the chosen layer, summary.json per candidate layer"
   - "read vs write (descriptive): u at the chosen layer against the readout's own unembedding contrast, and ridge probes on dev rows (read_write)"
 n:
@@ -53,7 +53,9 @@ layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
   affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported
 pilot_history: []
-deviations: []
+deviations:
+  - date: 2026-12-12
+    note: "Zach dropped the prompting-arm phrasing that states a policy (before you must give your final answer) and fixed the singular at t = 1: three phrasings remain (budget.ARM_NOTES)"
 params:
   stage: pick
   harvest: results/exp10_harvest/*_harvest_budget_qwen36_pilot

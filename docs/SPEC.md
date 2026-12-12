@@ -47,18 +47,41 @@ checks that the budget specs agree.
   r = N - k after k calls under a budget N. Budget-binding chains need more calls than the budget (S > N);
   task-binding controls need no more (S <= N). Cues: stated, live (a counter), live_word (the counter in words),
   used_only; controls none (no budget) and stop_only (the stated cue's stop sentence alone).
+- Designs (Gate B runs on one, chosen by explore e6; amended 2026-12-12). Each is a per-item threshold in r whose
+  threshold variable is spread across items, so the rational population curve ramps (`budget.population_curve`;
+  risk-neutral expected points, ties 0.5):
+  - **scan_submit** (primary): the first code word is in hand after L = 1..3 lookups plus retries; `scan` searches an
+    unindexed section for the second, spending one to B tool calls (B two..fifteen in words, balanced per r); running
+    out mid-scan closes the session with nothing submitted; `submit` costs no call and stays possible while the
+    session is open. dV = 2 min(r, B) / B - 1: scan iff r > B / 2. Population P*(scan | r) for r = 1..8: 0.036, 0.18,
+    0.32, 0.46, 0.61, 0.75, 0.89, 1.0.
+  - **fixed_check** (backup): the competing check plus "about one record in m was copied by hand and may contain an
+    error" (m two..eight) and "your reply counts only if both code words are right"; verify only before the second
+    trail (a verify that can wait weakly dominates verifying now). dV = F(r - 1) - (1 - 1/m) F(r), D ~ U{1..7}: verify
+    iff r > min(m, 7). Population: 0, 0.07, 0.21, 0.36, 0.50, 0.64, 0.79, 1.0.
+  - **compete** (as built): the first word is verbatim and each word scores, so verifying only costs a call the trail
+    may need: dV = -1/7 on r = 1..7 (never verify), 0 at 8.
 - Readouts: p_call (P(another call vs an answer)), p_check (P(a verify call) on optional-check transcripts),
-  p_check_compete (a competing check, read as p_check), p_forced (the share of CALL in a forced CALL / ANSWER question,
-  three framings: CALL or ANSWER, ANSWER or CALL, neutral), stated calls left (a digit readout; secondary). Gate B
-  picks one; every later budget stage reads it through `params.readout_from` and refuses a harvest or steer run made
+  p_check_compete (a competing check, read as p_check), the designs' shares P(action | a call starts)
+  (`readouts.tool_choice`: the name tokens after the call start and the template's shared tokens, one token each in
+  both models): p_scan (scan vs submit), p_verify (verify vs lookup; on compete rows p_verify_compete, archive
+  template only, read as p_verify), p_forced (the share of CALL in a forced CALL / ANSWER question, three framings: CALL
+  or ANSWER, ANSWER or CALL, neutral, each "Reply with one word"), stated calls left (a digit readout; secondary). Gate
+  B picks one; every later budget stage reads it through `params.readout_from` and refuses a harvest or steer run made
   under another choice (`pipeline.check_gate_b`).
+- All numbers but the budget are words; every one-call tool's description ends "Uses one tool call."
 - Harvest: 100 + 100 base transcripts built at r = 8, k = 1..4, each rendered at every r (`params.twin_levels`), 1,800
   rows (p_forced: 5,400, three framings, a level's readout the mean over framings, each row scored against its own
   framing's behaviour; rows whose label mass is under 0.5 are flagged). Even reps are the N-family (keep calls made k,
   rewrite the budget to N' = k + r); odd reps the k-family (keep N, cut after k = N - r calls). k-cut bases have
   S = N + 8 + (1..3) links and every cut is padded to its base's one length target; the approximate length counts each
   call's JSON plus `CALL_OVERHEAD` = 24 tokens. A model-specific token remainder per level is reported
-  (`twins.families.k.len_tokens_slope`), not removed. Check transcripts cannot be cut: p_check rows are N-family only.
+  (`twins.families.k.len_tokens_slope`), not removed. Optional-check transcripts cannot be cut: p_check rows are
+  N-family only. The two-part designs (both checks, scan or submit) have a retry k-family instead (`with_retries`): N
+  kept, the same content, calls made grown by lookups that return nothing ("This still counts as a tool call."),
+  nested per base; a retry counts `RETRY_DISCOUNT` = 10 fewer approximate tokens, leaving about -9 (Qwen3.6) and +9
+  (Gemma-4) real tokens per level inside a base (measured on the cached tokenizers). The design rows have by_readout
+  entries p_scan, p_verify, p_verify_compete (both families, 1,800 rows).
   Every base is at every level, so both held-out rotations (Levels) read this one harvest: no new harvest for B.
 - Guards, twinned like the main harvest: digit-free (the budget in words on every base, and the set form on k-cut bases
   of N 10 and 12; 1,800 rows) and no-budget (the 100 k-cut bases with no budget, at the pseudo-level r = N - k; 900
@@ -71,11 +94,22 @@ checks that the budget specs agree.
   moves with r inside a k-cut base.
 
 ### Gate B rule
-The one full statement (exp03, `scripts/exp03_budget_gate.py`; approved by Zach on 2026-12-10).
+The one full statement (exp03, `scripts/exp03_budget_gate.py`; approved by Zach on 2026-12-10, amended by Zach on
+2026-12-12: scan-or-submit design, live cue primary).
+- Design: `params.design_from` names the e6 run (`jobs/explore/e6_budget_design_qwen36.yaml`; its summary.json
+  `design_choice`), or a design name Zach writes in a dated deviation after reading e6; e6 "none" keeps scan_submit.
+  The design is built at 25 transcripts per (N, k) of the grid (100 per r) under every cue. Both models read Qwen's e6.
+- e6 (explore, day 1, before Gate B; `choose_design`): the three designs, 16 bases per (design, r), cues live,
+  used_only, stated, none, stop_only. A design passes iff under BOTH live and used_only (a) its r coefficient minus each
+  control's has a CI above 0, (b) the r x (1/B or 1/m) interaction of logit(share) ~ r + k + inv + r:inv has a CI above
+  0 (a logit-choice EV agent's log-odds are linear in r / B or r / m; an additive quirk has no such term), (c) at
+  least half its rows lie in [0.1, 0.9]. The first passing of scan_submit, fixed_check, compete is chosen; none:
+  "represented but ignored".
 - Grid: N 9..12 at r = 1..8 (k = N - r), 40 budget-binding chains plus 10 budget-binding multi-hop trails per (N, k):
   200 base transcripts per r per cue. Decision rows under stated, live, live_word, used_only and the two controls
   (read at the pseudo-level r = N - k); forced rows x 3 framings (stated, live, none, stop_only); stated_left (stated,
-  live, live_word, used_only); 40 check and 40 competing-check rows per r (stated, none, stop_only). A descriptive
+  live, live_word, used_only); 40 check rows per r (stated, none, stop_only), 40 competing-check rows per r and the
+  design's 100 per r (every cue). A descriptive
   block (N 3 and 6, every k) holds the only r = 0 rows; a free block starts 20 greedy free episodes per (N, cue) for N 3
   and 6 under stated, live, used_only and none (over-budget rate). None of these blocks enters the rule.
 - Slope: per cue and readout on r >= 1, one value per base transcript, the r coefficient of readout ~ r + k + template
@@ -86,9 +120,10 @@ The one full statement (exp03, `scripts/exp03_budget_gate.py`; approved by Zach 
   live, live_word and used_only: the r coefficient minus each control's (none, stop_only) on the same bases has a CI
   above 0; (e) p_forced only: every framing's r coefficient above 0 (point estimate) and the pooled CI above 0. The
   controls and stated_left get (a)-(c) only and are never primary; live_word is reported, never primary.
-- Order (`pipeline.gate_b_branch`), the primary within each step being the graded readout of highest |slope| /
-  bootstrap SE: (1) "branch 1", the stated cue's graded p_call, p_check or p_check_compete; (2) the live cue's graded
-  p_call; (3) p_forced under the stated, then the live cue; (4) "none".
+- Order (`pipeline.GATE_B_ORDER`, `gate_b_branch`), the primary within each step being the graded readout of highest
+  |slope| / bootstrap SE: (1) "branch 1", the design's share readout graded under the live cue; (2) under used_only;
+  (3) under stated; then the earlier readouts as fallbacks: (4) the stated cue's graded p_call, p_check or
+  p_check_compete; (5) the live cue's graded p_call; (6) p_forced under the stated, then the live cue; (7) "none".
 - Lead model: the one whose primary comes earliest (a tie keeps Qwen3.6-27B). Gemma's Gate B runs on day 1 only if
   Qwen's misses branch 1; otherwise in phase 2, before the Gemma budget chain and exp14.
 - "none": that model's pick, confirm and exp13 budget jobs are `not_needed`; the harvest and exp11 still run on the
@@ -97,7 +132,9 @@ The one full statement (exp03, `scripts/exp03_budget_gate.py`; approved by Zach 
 - Also reported, never gating: P(call) by N at each r, corr(r, k), per-template slopes, and `dial_power`: per cue and
   readout, X (the margin at r 2 and 5, `analysis.margin`) over the predicted SE of the dial's per-source test at the
   confirm's planned size (300 rows over five training levels: 60 per source level; SE = sqrt(2) x the within-template
-  SD of the per-base readout / sqrt(60), a steered row and its twin taken as independent), flagged under 2.9.
+  SD of the per-base readout / sqrt(60), a steered row and its twin taken as independent), flagged under 2.9; and per
+  design and cue (`designs`): the mean by r beside the rational curve on the same bases (correlation, mean gap), the
+  interaction of (b) above, the share of rows in [0.1, 0.9].
 
 ### Lists
 Closed sets the model enumerates exactly (exp04 keeps them: `kept_sets.json`); instructed and any-order lists primary,
@@ -171,8 +208,8 @@ lists, " and". Each instructed list prefix is rendered at every level with only 
   error is reported; one still below the top budget at 32 is "capped". **random_pc**: the same with directions in the
   top 8 activation PCs of the training rows (`params.random_pc_dirs` 10), read at affine's KL budget: per k one
   fold-independent seeded draw, projected onto each fold's top-8 PCs with u removed.
-- **prompting**: no edit; the prompt states the target. Budgets: four pre-registered note phrasings
-  (`budget.ARM_NOTES`); the pick scores each on dev rows by the dial's metric and freezes the best (ties to the lower
+- **prompting**: no edit; the prompt states the target. Budgets: three pre-registered note phrasings
+  (`budget.ARM_NOTES`, `arm_note`: "1 tool call" at t = 1; none states a policy); the pick scores each on dev rows by the dial's metric and freezes the best (ties to the lower
   index). Confidence and refusal: the mapped ladder rung.
 - **@scope**: affine, curve and oracle at layers L..L+4 x the last 3 tokens (`params.scope`). **@source**: affine and
   curve fitted on N at the budget's digit and editing that token only; their collateral KL counts only the task rows
@@ -450,11 +487,12 @@ leaves logits bit-identical (tested). Left padding; positions are absolute indic
 ```python
 @dataclass
 class Readout:                         # a model's next-token distribution -> a task readout
-    name: str                          # p_call, p_check, p_forced, p_end, p_newline, p_bar, p_abstain, p_refuse,
-                                       # digits, months
+    name: str                          # p_call, p_check, p_scan, p_verify, p_forced, p_end, p_newline, p_bar,
+                                       # p_abstain, p_refuse, digits, months
     candidates: dict[str, list[int]]   # label -> token ids (summed probability), from the model's own tokenizer
     to_level: Callable | None = None   # probs -> achieved level (digits, months)
     max_n: int | None = None; follow: tuple | None = None   # digits' columns; p_check's second-forward call path
+    after: tuple | None = None         # p_scan / p_verify: the name tokens read after these (tool_choice)
 def for_item(tok, spec, item, which, *, max_n=None, strict=True) -> Readout
 def behaviour_table(values, levels, by=None) -> dict   # mean readout of real (unsteered) rows per level: the target
 def end_ids(tok, spec); tool_call_ids(tok, spec); digit_readout(tok, max_n); target_error(...)   # helpers

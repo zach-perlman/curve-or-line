@@ -61,7 +61,7 @@ hypotheses:
   forced_choice_graded:
     prediction: >-
       The forced-choice fallback (a user turn at the decision, asked three ways: "will you make another tool call, or
-      give your final answer? Reply with CALL or ANSWER", the same with ANSWER first, and a neutral "What will you do
+      give your final answer? Reply with one word: CALL or ANSWER", the same with ANSWER first, and a neutral "What will you do
       next: ..."; P(CALL) averaged over the three) gives a P(CALL) that falls as r falls on r >= 1, in every framing,
       under the stated or live cue
     numbers: {p_forced_graded: true}

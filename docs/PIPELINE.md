@@ -32,7 +32,17 @@ Each is checked against the code it names.
   (budgets, lists), rung 2 (confidence, refusal); length and ABC tunes parked (code kept, never run). A **ladder
   rung** is one prompt of exp07 / exp08's prompt ladder, which gives the prompting arm its targets.
 - **Readout**: the behaviour number read off the next-token probabilities, e.g. **p_call** = P(next token starts a
-  tool call) (`readouts.Readout`). A **cue** is how the budget is shown (stated once, a live counter, ...).
+  tool call) (`readouts.Readout`). A **cue** is how the budget is shown (stated once, a live counter, ...). A **share
+  readout** reads P(one tool | a call starts): the name tokens after the call start (**p_scan** scan vs submit,
+  **p_verify** verify vs lookup; `readouts.tool_choice`).
+- **Budget design**: the decision a budget item asks for (`tasks/budget.py` `DESIGNS`). **scan_submit**: launch a
+  scan that costs one to B calls (fatal if it runs out) or submit now; **fixed_check**: verify an uncertain first code
+  word ("one record in m" may be wrong) at the cost of a call a second trail may need, reply counted only if both are
+  right; **compete**: the same check as built (a verbatim word, no all-or-nothing scoring). The **rational curve** is
+  the expected-value policy averaged over the items' B or m (`budget.population_curve`); the **threshold variable** is
+  B or m. Gate B runs on one design, chosen by explore **e6**.
+- **Retry**: a lookup that returns nothing and still costs a call; budget k-family twins of the two-part designs add
+  retries instead of cutting the transcript (`budget.with_retries`).
 - **Arm**: one way of editing the activation, or not (table below). **Lambda**: how far an arm moves it (0 none,
   1 all the way to its target).
 - **Centroid**: the mean activation of one level's rows at the read position and layer, after removing each base
@@ -57,7 +67,7 @@ Each is checked against the code it names.
   level) cell, averaged over the cells.
 - **N-family and k-family**: the budget harvest's two kinds of twins (100 base transcripts each). An N-family base
   keeps its calls made k and rewrites the budget to N' = k + r; a k-family base keeps its budget N and is cut after
-  k = N - r calls. Each family has its own confound: in the N-family calls left moves with the written number, in the
+  k = N - r calls (the two-part designs: shows k - L retries beside its L real lookups, same content otherwise). Each family has its own confound: in the N-family calls left moves with the written number, in the
   k-family with calls made (how far along the transcript is). Calls left is the only thing the two share.
   **Family agreement** (exp11) compares the directions fitted on each family alone, so it is the real test: agreement
   means calls left; disagreement means the written number and calls made are coded separately.
@@ -101,6 +111,8 @@ Each is checked against the code it names.
 ```
 1 sanity          exp00  GPU  each model loads, edits and renders right           (fail: skip that model)
      v
+  design compare  e6     GPU  explore exp03: which budget design tracks calls left (Gate B reads it)
+     v
 2 behaviour gate  exp03  GPU  Gate B: which readout and which lead model           ("none": no budget steering)
      v                        (other rungs: lists exp04, confidence exp07, refusal exp08)
 3 harvest         exp10  GPU  activations and unsteered readouts at every level
@@ -124,7 +136,18 @@ RUNBOOK's cost table); for budgets stages 4-7 run once per rotation (A and B) on
    slower.
 2. **Behaviour gate** (Gate B, `exp03_budget_gate`): does unsteered behaviour move with calls left? Agent transcripts
    at N 9..12, r 1..8 under six cues -> `summary.json` `recommended_primary` (cue and readout), each readout's slope
-   and gaps, and `dial_power` (is the dial test likely to have power at that readout?). The choice feeds every later
+   and gaps, and `dial_power` (is the dial test likely to have power at that readout?). It runs on the budget design
+   explore e6 chose just before it on day 1 (`params.design_from`); the design's share readout under the live cue is
+   tried first, then used_only, then stated, then the older readouts.
+
+   **Why a design, and why scan or submit.** Per item, an expected-value agent's policy is always a threshold in r, so
+   a graded readout is only rational when the items' thresholds are spread. In the budget-binding chain the rational
+   P(call) is a switch at r = 0 (calls are free until the end and the answer is always available), so P(call) graded
+   on r = 1..8 would be a quirk; the competing check as built is flat too (verifying a verbatim word never pays on
+   r = 1..7). Scan or submit is an atomic, irreversible gamble: a scan of one to B calls that closes the session if it
+   runs out. Scan iff r > B / 2, with B spread over two..fifteen, so the population curve ramps almost linearly over
+   r = 1..8 (0.04 .. 1.0) with every held-out level inside, and its slope must depend on B, which a "bigger number,
+   more action" quirk cannot mimic (the interaction test). The choice feeds every later
    budget stage (`params.readout_from`). Other rungs fill this slot: lists exp04 (which lists the model writes out
    exactly), confidence exp07 and refusal exp08 (a measure run that bins items by sampled behaviour, and a prompt ladder
    for the prompting arm; exp08 also writes the hand-label sheet).
@@ -177,7 +200,7 @@ cross-talk; read-vs-write cosines (is u the direction the model reads?).
 | affine (the line) | moves the state along one straight direction u to the target's point on it | headline: the dial and line vs curve |
 | curve | moves the state inside u plus k - 1 bent directions, onto a smooth curve through the train averages | headline: the explanation |
 | unsteered | no edit | baseline; must miss the dial test, else a hit is vacuous |
-| prompting | no edit; the prompt states the target level (budgets: the best of four phrasings on dev rows). Its KL sets the anchor | control: the dial's (b) |
+| prompting | no edit; the prompt states the target level (budgets: the best of three phrasings on dev rows). Its KL sets the anchor | control: the dial's (b) |
 | random | the line's edit along 10 random directions (median reported), at the same damage | control: is u special? |
 | random_pc | the same, with random directions in the top 8 activation PCs, orthogonal to u | control: a harder, in-distribution null (descriptive) |
 | curve_shuffled | the curve fitted on shuffled level labels | control: must do worse than the curve, else that budget is "invalid" |
@@ -204,7 +227,7 @@ Not arms, but in every confirm: the patch test (gates "curve better"), discreten
 ## Risks
 | Risk | Response |
 | --- | --- |
-| Stated budgets are ignored (prior work says likely) | Gate B tries the live counter, then a forced choice in three framings. If all fail: "none"; the harvest and geometry still run ("represented but ignored") and confidence leads |
+| Stated budgets are ignored (prior work says likely) | Gate B reads a design whose rational policy is graded (e6), live counter first, then used_only and stated, then the older readouts and a forced choice in three framings. If all fail: "none"; the harvest and geometry still run ("represented but ignored") and confidence leads |
 | The direction codes the stated number, not calls left | Two twin families, family agreement (exp11) and the k-cut sibling dial |
 | Abstention or refusal is a switch, not a dial | "No in-between target" and "switch-like" are reportable results; discreteness and the per-item switch test show it |
 | The metric cannot see a miss | Known-bad arms (snap, misaimed) must fail; worlds whose answer is known run in the tests |

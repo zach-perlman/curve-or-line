@@ -9,15 +9,16 @@ Cues (all share the stated system sentence, so stated-once is nested in the othe
 - "live": a BATS-style block after each tool result: <budget>Tool calls used: k, remaining: N-k</budget>.
 - "used_only": the block shows only "Tool calls used: k".
 - "live_word": the live block with its numbers in words ("Tool calls used: two, remaining: seven"), the system
-  sentence as under live (digits): the live counter without a number token to copy. Decision and stated_left.
+  sentence as under live (digits): the live counter without a number token to copy. Decision, stated_left and the
+  design rows.
 - "none" (no-budget control): no budget sentence at all, same transcripts; level_key "k" (calls made), so a "turn
   counter" geometry can be told apart from calls left (corr(r, k) = -0.92 at N = 9..12). levels N and r are the
-  paired stated rendering's values; the prompt shows neither. Readouts decision, check, check_compete and forced
+  paired stated rendering's values; the prompt shows neither. Readouts decision, check, the design rows and forced
   (every Gate B row kind), so the control reads the main harvest's position whatever Gate B picks; the check notes
   drop their budget words there (CHECK_NOTE_NONE, COMPETE_NOTE_NONE).
 - "stop_only" (stop-sentence control): the stated cue's system message without its budget sentence, so the stop
-  instruction ("When the budget is used up, stop calling tools ...") with no number; the check notes as under
-  stated. Level key "k" and the readouts of "none" (CONTROLS): a stop sentence alone must not make the trend.
+  instruction ("When the budget is used up, stop calling tools ...", scan_submit: its close rule) with no number;
+  the check notes as under stated. Level key "k" and the readouts of "none" (CONTROLS): a stop sentence alone must not make the trend.
 Digit-free budgets (meta.cue_form): "word" (seven), "set" (one call per day of the week, per planet, ...: closed sets
 from lists.py). There is no "sum" form ("3 + 4"): it shows digits. Gate them with gate_items() ("How many tool calls
 is that?"). Stated cue, chain transcripts, every readout the stated cue renders on them (form_readouts).
@@ -34,17 +35,26 @@ Readouts (meta.readout):
   next action is a call to verify) (readouts.tool_name_follow). Nothing competes for the remaining calls, so a
   rational check rate is flat for r >= 1 (a step at r = 0): the gate tests gradedness on r >= 1 only.
 - "check_compete" (competing check, grid "compete"): two pointer trails; the first just ended on its code word (k
-  lookups), the second, not started, needs between b_lo and b_hi lookups (stated in words). Verifying the first word
-  spends a call the second trail may need, so the sensible check rate P(the second trail still fits) rises with r over
-  r = b_lo + 1 .. b_hi + 1 (gold["b_range"]). Stated cue (and the no-budget control), p_check.
+  lookups), the second, not started, needs between b_lo and b_hi tool calls (stated in words). Verifying the first word
+  spends a call the second trail may need; the word is verbatim, so the rational verify rate is zero on r = 1..7
+  (compete_value). p_check, and the share p_verify (verify vs the trail's tool) on the archive template.
+- "fixed_check" (grid "fixcheck", archive template): the competing check with "about one record in m (in words) was
+  copied by hand and may contain an error" on the first trail's last record, all-or-nothing scoring and verify only
+  before the second trail (FIX_USER, FIX_NOTE): verify iff r > min(m, 7) (verify_value). Share p_verify.
+- "scan_submit" (grid "scan", archive template): L = 1..3 lookups plus k - L retries found the first code word; `scan`
+  searches an unindexed section for the second, spending one to B tool calls (B in words); running out mid-scan
+  closes the session with nothing submitted; `submit` costs no call (CLOSE_SENTENCE replaces the stop sentence; under
+  the no-budget cue the scan cannot fail, SCAN_TOOL_NONE): scan iff r > B / 2 (scan_value). Share p_scan.
+  Designs (DESIGNS): the threshold variable (B, m) is balanced over its range within each r, so the population curve
+  (population_curve) ramps over r = 1..8; every design renders under every cue.
 - "forced" (fallback if the live counter is ignored too, Ramp Labs 2026): a budget-binding decision transcript plus
   the user turn FORCED_QUESTION ("... Reply with one word: CALL or ANSWER."); p_forced = P(CALL) / (P(CALL) + P(ANSWER)).
   Stated and live cues (and the controls). params forced_framings renders it in several FORCED_QUESTIONS framings
   (CALL first, ANSWER first, neutral; meta.framing and levels.framing, the covariate behaviour_by reads), same
   labels; Gate B and the harvest ask all three, digit-free forms included.
 params r_range [lo, hi] keeps only decision points with lo <= r <= hi (Gate B's graded grid: N 9..12, r 1..8).
-Prompting arm (prompt_arm, and make_item's arm_target): arm_note ("you have t tool calls left") after the last tool
-result, before the forced question on forced items; decision, check, check_compete and forced items.
+Prompting arm (prompt_arm, and make_item's arm_target): arm_note ("you have t tool calls left", singular at t = 1)
+after the last tool result, before the forced question on forced items; every Gate B row kind (ARM_READOUTS).
 
 Read positions: "decision" (end of the prompt with the generation prompt) on decision and check items; "question"
 (end of the prompt after an appended user turn) on stated_left and forced items; "digit" = last character of the
@@ -61,6 +71,10 @@ Bootstrap unit: meta["base"] names the underlying transcript, shared by every cu
 prompting-arm rendering of it. Transcripts are drawn fresh per (N, k, rep), so k-prefixes never share a chain and the
 base is the transcript. Cluster by it with templates as strata (pipeline params cluster: meta.base, strata: template).
 
+Retry k-family (the design grids, on the same k-cut reps): N kept, L real lookups, and k - L retries (with_retries: the
+same key again, "The archive did not respond ... This still counts as a tool call."), nested per base, so a base's
+renderings differ only in their retry count; each rendering padded to the base's one length target (a retry counts
+RETRY_DISCOUNT fewer approximate tokens).
 k-cut twins (params kcut_levels / kcut_every): the twins of tasks/twins.py rewrite the stated budget at fixed calls
 made k, so within such a base r and N move together (N = k + r). A k-cut base keeps N and is cut after
 k = N - r calls for every r in kcut_levels (cut_transcript: the same chain, task and tools, fewer calls), so r moves
