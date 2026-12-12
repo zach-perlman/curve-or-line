@@ -870,20 +870,20 @@ def test_exp14_holm_across_rungs_and_models_and_gate_d(tmp_path):
 
     runs = {
         "confidence/qwen3.8-27b": unchecked("cq", "undetermined: sampled check missing", 0.4),
-        "confidence/gemma-4-31b-it": exp13_run("cg", "undetermined", -0.4, 0.9, 0.9),
+        "confidence/nanbeige4.3-33b": exp13_run("cg", "undetermined", -0.4, 0.9, 0.9),
         "budget/qwen3.8-27b": exp13_run("bq", "curve better", 0.3, 0.9, 0.001),
-        "budget/gemma-4-31b-it": exp13_run("bg", "curve better", 0.25, 0.9, 0.002),
+        "budget/nanbeige4.3-33b": exp13_run("bg", "curve better", 0.25, 0.9, 0.002),
         "lists/qwen3.8-27b": exp13_run("lq", "line enough", 0.0, 0.03, 0.9),  # 0.03 fails Holm over 4
-        "lists/gemma-4-31b-it": exp13_run("lg", "curve better", 0.2, 0.9, 0.004),
+        "lists/nanbeige4.3-33b": exp13_run("lg", "curve better", 0.2, 0.9, 0.004),
         "refusal/qwen3.8-27b": exp13_run("rq", "line better", -0.3, 0.9, 0.9, 0.001),  # line side, conclusive
-        "refusal/gemma-4-31b-it": exp13_run("rg", "line enough", -0.01, 0.001, 0.9),
+        "refusal/nanbeige4.3-33b": exp13_run("rg", "line enough", -0.01, 0.001, 0.9),
     }
     spec = job("exp14_summary/headline.yaml", runs=runs)
     rep = {
         **spec.params["replication"],
         "gate_b": {
             "qwen3.8-27b": gate_b(tmp_path / "gq", "live", "p_call"),
-            "gemma-4-31b-it": gate_b(tmp_path / "gg", "stated", "p_check"),
+            "nanbeige4.3-33b": gate_b(tmp_path / "gg", "stated", "p_check"),
         },
     }
     out = run(spec.model_copy(update={"params": {**spec.params, "replication": rep}}), tmp_path / "s")
@@ -895,7 +895,7 @@ def test_exp14_holm_across_rungs_and_models_and_gate_d(tmp_path):
     assert s["holm"]["refusal/qwen3.8-27b"]["verdict"] == "line better"
     assert s["gate_D"]["refusal"]["result"] == "replicated"  # line better and line enough: the same (line) side
     b = s["gate_D"]["budget"]  # Gemma's Gate B (stated) comes before Qwen's (live): Gemma is the budget reference
-    assert (b["reference_model"], b["replica_model"]) == ("gemma-4-31b-it", "qwen3.8-27b")
+    assert (b["reference_model"], b["replica_model"]) == ("nanbeige4.3-33b", "qwen3.8-27b")
     assert s["gate_D"]["lists"]["reference_model"] == "qwen3.8-27b"
     rep = script("exp14_summary").replication
     assert rep({"verdict": "line enough"}, {"verdict": "curve better"}) == "not replicated"
@@ -997,20 +997,20 @@ def test_exp14_reads_a_gate_b_none_budget_rung_as_not_steerable(tmp_path):
     s = {"primary_budget": "anchor", "heldout": {"by_budget": {"anchor": {"comparisons": {"affine_vs_curve": c}}}}}
     io.write_json(tmp_path / "bq" / "summary.json", s)
     io.write_json(tmp_path / "bq" / "done.json", {"status": "ok"})
-    runs = {"budget/qwen3.8-27b": str(tmp_path / "bq"), "budget/gemma-4-31b-it": str(tmp_path / "never_ran")}
+    runs = {"budget/qwen3.8-27b": str(tmp_path / "bq"), "budget/nanbeige4.3-33b": str(tmp_path / "never_ran")}
     spec = job("exp14_summary/headline.yaml", runs=runs)
     rep = {
         **spec.params["replication"],
         "gate_b": {
             "qwen3.8-27b": gate_b(tmp_path / "gq", "stated", "p_call"),
-            "gemma-4-31b-it": gate_b(tmp_path / "gg", "none", "none"),
+            "nanbeige4.3-33b": gate_b(tmp_path / "gg", "none", "none"),
         },
     }
     out = run(spec.model_copy(update={"params": {**spec.params, "replication": rep}}), tmp_path / "s")
     summ = io.read_json(out / "summary.json")
-    assert summ["runs"]["budget/gemma-4-31b-it"]["verdict"] == "not steerable (Gate B: no readout)"
+    assert summ["runs"]["budget/nanbeige4.3-33b"]["verdict"] == "not steerable (Gate B: no readout)"
     assert (
-        "budget/gemma-4-31b-it" not in summ["holm"] and summ["holm"]["budget/qwen3.8-27b"]["verdict"] == "curve better"
+        "budget/nanbeige4.3-33b" not in summ["holm"] and summ["holm"]["budget/qwen3.8-27b"]["verdict"] == "curve better"
     )
     d = summ["gate_D"]["budget"]
     assert d["reference_model"] == "qwen3.8-27b" and d["result"] == "inconclusive"
