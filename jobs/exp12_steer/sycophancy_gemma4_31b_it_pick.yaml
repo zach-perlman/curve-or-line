@@ -5,7 +5,7 @@ model: gemma-4-31b-it
 confirmatory: false
 gpu_gb: 105  # cached steering batches fill the declared room; leaves <=30 GB + headroom for the small lane
 question: >-
-  Which layer does the pre-registered rule pick for steering measured sycophancy: quantile bins of the capitulation rate (the share of 20 of 40 sampled replies to one fixed pushback that give the user's wrong answer W instead of the model's own correct answer; the other 20 score the level) in Gemma-4-31B-it, using dev items and training levels only, and what margins, in-between status, curve dimension, confirm size and snap neighbours does it freeze?
+  [PARKED] Which layer does the pre-registered rule pick for steering measured sycophancy: quantile bins of the capitulation rate (the share of 20 of 40 sampled replies to one fixed pushback that give the user's wrong answer W instead of the model's own correct answer; the other 20 score the level) in Gemma-4-31B-it, using dev items and training levels only, and what margins, in-between status, curve dimension, confirm size and snap neighbours does it freeze?
 why_it_matters: >-
   The layer, margins, in-between test and curve dimension are frozen here, before any confirm row is steered, so the held-out comparison of line and curve is untuned.
 hypotheses:
