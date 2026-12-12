@@ -4,7 +4,7 @@ Results Zach recomputed from the raw run files. Agents never edit this file.
 
 ## How to read
 Terms as in [docs/PIPELINE.md](docs/PIPELINE.md), "Words used below"; the exact rules in docs/SPEC.md, "Verdicts".
-- *Level*: the value of the graded quantity; a *held-out level* is one no fit saw (budgets r = 2 and 5).
+- *Level*: the value of the graded quantity; a *held-out level* is one no fit saw (budgets r = 2 and 5 in rotation A, 3 and 6 in rotation B).
 - *Arms*: affine (the line), curve, and the controls (PIPELINE, "The arms"). Dial (a) reads the line at full strength
   (lambda 1); line vs prompting and the random controls are compared at matched damage (the same collateral KL and
   readout KL); line vs oracle and line vs curve at both.
