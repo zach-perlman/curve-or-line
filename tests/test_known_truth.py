@@ -566,11 +566,52 @@ def test_a_coherent_world_reads_coherent_on_twins():
     assert all(r["switch"][COH_A]["paired"] for r in out["coherent"]["per_level"].values())
 
 
+# the calibration's recommendation (CPU worlds, 12 Dec 2026; numbers in NOTES-ws2.md). NOT adopted: analysis.SWITCH_*
+# keep the design's PROPOSED values until Zach picks. The steered share must fall below 0.20 (the design: 0.30) while
+# the real share is at least 0.30; W1 at 2 X as proposed
+RECOMMENDED_SWITCH: dict[str, Any] = {"share": 0.20, "share_real": 0.30, "w1_factor": 2.0}
+CONCLUSIVE_WRONG = {  # readings a world must never give (pooled or at a level), whatever the power
+    "coherent": (*analysis.SPLITS, analysis.NO_DIAL), "ignorer": (*analysis.SPLITS, analysis.NO_DIAL),
+    "two_codes": (*analysis.SPLITS, analysis.NO_DIAL), "output_knob": (analysis.COHERENT, analysis.REPORT_ONLY),
+    "pinning": (analysis.COHERENT,), "switch": (analysis.COHERENT,), "switch_half": (analysis.COHERENT,),
+    "badarm": (analysis.COHERENT, *analysis.SPLITS),
+}  # fmt: skip
+RIGHT = {"coherent": analysis.COHERENT, "ignorer": analysis.COHERENT, "output_knob": analysis.ACTION_ONLY,
+         "pinning": analysis.PROFILE_MISS}  # fmt: skip
+
+
 @pytest.mark.slow
-@pytest.mark.parametrize("kind", COH_WORLDS)
+@pytest.mark.parametrize("kind", [*COH_WORLDS, "switch_half"])
 def test_coherent_worlds_over_20_seeds(kind):
+    """20 seeds at COH_SMALL under the recommended switch thresholds: no world ever gives a wrong conclusive reading
+    (CONCLUSIVE_WRONG, at any level or pooled); the worlds with a right one (RIGHT) give it on at least 18 of 20 seeds
+    (the rest power-limited "undetermined"). two_codes' R is a weak, noisy code: it may stay undetermined."""
+    got = []
     for seed in range(20):
-        check_views(kind, run_views(kind, seed, **COH_FULL))
+        c = run_views(kind, seed, thresholds=RECOMMENDED_SWITCH, **COH_SMALL)["coherent"]
+        readings = [c["verdict"], *(r["verdict"] for r in c["per_level"].values())]
+        assert not set(readings) & set(CONCLUSIVE_WRONG[kind]), (seed, readings)
+        got.append(c["verdict"])
+    if kind in RIGHT:
+        assert got.count(RIGHT[kind]) >= 18, got
+
+
+@pytest.mark.slow
+def test_switch_rule_calibration_over_20_seeds():
+    """The all-or-nothing rule over 20 seeds at COH_SMALL (switch_numbers): the design's band threshold (steered share
+    < 0.30 while real >= 0.30) reads the projection edit's narrowing as a switch on more than 5% of the gating views
+    of the coherent world (measured 11 of 80); the recommended set (RECOMMENDED_SWITCH) gives at most 1 of 80 false
+    switches in every no-switch world and catches every full switch (40 of 40) and all but at most 2 of 40 half
+    switches."""
+    rows = [r for kind, worlds in CALIBRATION_WORLDS.items() for w in worlds for seed in range(20)
+            for r in switch_numbers(w, seed, COH_SMALL)]  # fmt: skip
+    gating = [r for r in rows if r["world"] != "output_knob" or r["view"] == COH_A]  # the knob's R misses anyway
+    proposed = switch_rates(gating, share=analysis.SWITCH_SHARE, share_real=analysis.SWITCH_SHARE_REAL,
+                            w1_factor=analysis.SWITCH_W1)  # fmt: skip
+    assert proposed["coherent"]["rate"] > 0.05
+    rec = switch_rates(gating, **RECOMMENDED_SWITCH)
+    assert all(rec[w]["rate"] <= 1 / 80 for w in CALIBRATION_WORLDS["no switch"]), rec
+    assert rec["switch"]["rate"] == 0 and rec["switch_half"]["rate"] <= 2 / 40, rec
 
 
 # the all-or-nothing rule's calibration (PROPOSED thresholds, sign-off 4): worlds where no switch is planted (false
