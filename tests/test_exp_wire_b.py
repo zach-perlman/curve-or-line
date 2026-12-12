@@ -919,7 +919,9 @@ def test_exp14_holm_across_rungs_and_models_and_gate_d(tmp_path):
 
 @pytest.mark.parametrize(("cue", "readout", "kind", "name"), [("stated", "p_check", "check", "p_check"),
                                                                ("stated", "p_check_compete", "check_compete", "p_check"),
-                                                               ("live", "p_forced", "forced", "p_forced")])  # fmt: skip
+                                                               ("live", "p_forced", "forced", "p_forced"),
+                                                               ("live", "p_verify_compete", "check_compete",
+                                                                "p_verify")])  # fmt: skip
 def test_the_budget_harvest_follows_gate_b(tmp_path, fake_models, cue, readout, kind, name):
     """Gate B's recommended primary picks the harvest's pre-registered rows (params.by_readout) and the readout; the
     steering stages read the same choice and refuse another one."""

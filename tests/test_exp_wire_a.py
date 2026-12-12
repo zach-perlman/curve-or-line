@@ -60,7 +60,8 @@ def test_job_specs_parse_and_name_their_scripts():
             assert notes[:2] == [
                 ("2026-12-10", "decision rule approved by Zach as written"),
                 ("2026-12-12", "Gate B amended by Zach: scan-or-submit design, live cue primary")]  # fmt: skip
-            assert [d for d, _ in notes[2:]] == ["2026-12-12"] * 4  # (f), descriptive fixes, model change, ev_follow
+            # (f), descriptive fixes, model change, ev_follow, the compete design with sign-agnostic gradedness
+            assert [d for d, _ in notes[2:]] == ["2026-12-12"] * 5
             approved = [n for _, n in notes[2:4] + notes[5:]]  # notes[4]: the model change (Zach's decision)
             assert all(n.startswith("before any run") and n.endswith("by Zach, 2026-12-12") for n in approved)
             assert notes[4][1].startswith("before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B")
@@ -172,23 +173,23 @@ def test_exp03_budget_gate(tmp_path, fake_load):
     assert s["forms"]["word"]["n"] == 3 and s["outcome"] and s["heldout_r"] == [2, 5]
     assert s["n_items"]["p_check"] > 0 and s["n_items"]["p_check_compete"] > 0 and s["n_items"]["p_forced"] > 0
     assert set(s["readouts"]) == set(s["cues"])
-    design = {
-        "p_scan",
-        "p_check_compete",
-        "p_verify_compete",
-    }  # budget_design_compare's design (smoke: scan_submit) + the compete rows
-    assert s["design"]["design"] == "scan_submit" and s["design"]["source"].startswith(
-        "smoke"
-    )  # no budget_design_compare run here
+    design = {"p_check_compete", "p_verify_compete"}  # the design named in the spec (compete): its rows read both
+    assert s["design"] == {"design": "compete", "source": "spec"}
     assert set(s["readouts"]["stated"]) == {"p_call", "p_check", "p_forced", "stated_left", *design}
     assert set(s["readouts"]["live"]) == {"p_call", "p_forced", "stated_left", *design}
     assert set(s["readouts"]["live_word"]) == set(s["readouts"]["used_only"]) == {"p_call", "stated_left", *design}
     assert set(s["readouts"]["none"]) == set(s["readouts"]["stop_only"]) == {"p_call", "p_check", "p_forced", *design}
-    assert s["n_items"]["p_scan"] == 6 * 2 * 2 * 1 and s["design_choice"] is None and s["n_items"]["samples"] == 0
-    sc = s["designs"]["scan_submit"]
-    assert set(sc["cues"]) == set(s["cues"]) and sc["readout"] == "p_scan" and len(sc["population_curve"]) == 8
-    assert set(sc["cues"]["live"]) >= {"by_r", "rational_by_r", "agreement", "ev_follow", "mid_share", "mid_share_rows"}
-    assert s["recommended_primary"]["design"] == "scan_submit"
+    # the compete grid is the design's (design_per_cell 1 per (N, k) in the smoke, every cue, archive template)
+    assert s["n_items"]["p_check_compete"] == 6 * 2 * 2 * 1 and "p_scan" not in s["n_items"]
+    assert s["design_choice"] is None and s["n_items"]["samples"] == 0 and set(s["designs"]) == {"compete"}
+    sc = s["designs"]["compete"]
+    assert (
+        set(sc["cues"]) == set(s["cues"]) and sc["readout"] == "p_verify_compete" and len(sc["population_curve"]) == 8
+    )
+    assert set(sc["cues"]["live"]) >= {"by_r", "rational_by_r", "agreement", "ev_follow", "mid_share", "direction"}
+    assert sc["cues"]["live"]["ev_follow"]["ok"] is None  # n/a: compete has no threshold variable
+    assert s["recommended_primary"]["design"] == "compete"
+    assert all(g["direction"] in (1, -1) for gs in s["readouts"].values() for g in gs.values() if "slope" in g)
     forced = s["readouts"]["stated"]["p_forced"]
     assert set(forced["framings"]) == {"0", "1", "2"} and set(forced["vs_controls"]) == {"none", "stop_only"}
     assert forced["vs_controls"]["stop_only"]["slope_control"]["n"] > 0 and forced["by_template"]
@@ -414,7 +415,12 @@ def test_gate_b_rule_end_to_end_on_synthetic_items():
     assert not stop["graded"]
     both = grade(lambda N, k, r, f: 0.95 - 0.06 * k + 0.04 * r, turns)  # tires of calling AND reads calls left
     assert both["graded"] and abs(both["slope"]["mean"] - 0.04) < 0.01
-    assert not grade(lambda N, k, r, f: 0.9 - 0.08 * r, flat)["graded"]  # falling: against the expected direction
+    fall = grade(lambda N, k, r, f: 0.9 - 0.08 * r, flat)  # sign-agnostic (2026-12-12): a clear fall is graded too
+    assert fall["graded"] and fall["direction"] == -1 and fall["expected_sign"] == 1 and fall["slope"]["hi"] < -0.06
+    assert all(gp["ok"] and gp["hi"] < 0 for gp in fall["gaps"].values()) and fall["rk_ok"] and not fall["reversal"]
+    assert (g["direction"], f["direction"] in (1, -1)) == (1, True)
+    fstop = grade(lambda N, k, r, f: 0.9 - 0.08 * r, flat, f_stop=lambda N, k, r, f: 0.9 - 0.08 * r)
+    assert not fstop["graded"] and not fstop["vs_controls"]["stop_only"]["ok"]  # mirrored (d): the control falls too
     rows = _gate_rows(rise, rise)
     none_cue = mod.graded_readouts(rows, "none", p, 0)["p_call"]
     assert none_cue["graded"] and none_cue["vs_controls"] is None  # a control cue itself: (a)-(c) only, never primary
@@ -450,7 +456,8 @@ def test_gate_b_needs_behaviour_to_fall_with_calls_made():
     ok = grade(rise, shifted)["p_call"]
     assert ok["graded"] and ok["rk_ok"] and abs(ok["rk_diff"]["mean"] - 0.08) < 0.01
     t = grade(turns)["p_call"]  # a turn count passes (f) (falls with k) but fails (a): the two legs are complementary
-    assert t["rk_ok"] and not t["trend_ok"] and not t["graded"]
+    # (f) is judged on the side of the readout's own slope, which is noise here: it holds iff that side is up
+    assert t["rk_ok"] == (t["direction"] == 1) and not t["trend_ok"] and not t["graded"]
     assert mod.graded_readouts(_gate_rows(rise, rise), "none", p, 0)["p_call"]["rk_ok"] is None  # a control cue
 
 
@@ -806,3 +813,109 @@ def test_budget_design_compare_runs(tmp_path, fake_load):
     assert len(samples) == s["n_items"]["samples"] == 3 * 5 * 3  # 1 per (design, cue, r) cell in the smoke
     assert {x["action"] for x in samples} <= {"act", "other", "text", "malformed"}
     assert s["designs"]["scan_submit"]["cues"]["live"]["samples"]["n"] == 3
+
+
+DESIGN_VAR["compete"] = ("b_slot", range(1, 2), "p_verify_compete", "check_compete")  # no threshold variable
+
+
+def _compete_rows(f, f_ctrl, **kw):
+    """Competing-check design rows (p_verify_compete, which p_check_compete reads beside it)."""
+    return [{**r, "p_check_compete": r["p_verify_compete"]} for r in _design_rows(f, f_ctrl, design="compete", **kw)]
+
+
+def falls(N, k, r, v):  # verifies more when fewer calls are left (Qwen3.8-27B's exploratory compete curve, roughly)
+    return _sig(1.5 - 0.5 * r)
+
+
+def test_gate_b_is_sign_agnostic_on_the_compete_design():
+    """Amended 2026-12-12 (Zach), before any Gate B data on compete: every readout the rule tests is judged on the side
+    of its own r coefficient (direction), every leg mirrored. A mirrored world (y -> 1 - y, the same rows and draws)
+    gets the same verdict and legs with the direction flipped. A falling compete share that beats both flat controls
+    is graded under live and used_only and is branch 0; a fall the controls share fails (d); under used_only and stated
+    a design share must have the live cue's direction (D2, D3), so a used_only rise beside a live fall is not graded;
+    ev_follow is n/a for compete and never fails anything."""
+    from curveline import pipeline
+
+    mod = _exp03()
+    rows = _compete_rows(falls, flat5)
+    g = mod.align_to_live(_graded(mod, rows))
+    for cue in ("live", "used_only", "stated"):
+        x = g[cue]["p_verify_compete"]
+        assert x["graded"] and x["direction"] == -1 and x["expected_sign"] == 1 and x["n_bases"] == 320
+        assert all(c["ok"] and c["diff"]["hi"] < 0 for c in x["vs_controls"].values()) and x["rk_diff"]["hi"] < 0
+        assert cue == "live" or x["same_direction_as_live"] is True
+    assert g["live"]["p_check_compete"]["graded"] and "same_direction_as_live" not in g["used_only"]["p_check_compete"]
+    pick = mod.recommend(g, "compete")
+    assert (pick["cue"], pick["readout"], pick["branch"]) == ("live", "p_verify_compete", 0)
+    assert pipeline.gate_b_branch(pick) == 0 and pipeline.GATE_B_READOUT[pick["readout"]] == "p_verify"
+    mirror = mod.align_to_live(_graded(mod, [{**r, "p_verify_compete": 1 - r["p_verify_compete"],
+                                              "p_check_compete": 1 - r["p_check_compete"]} for r in rows]))  # fmt: skip
+    legs = ("graded", "trend_ok", "reversal", "gaps_ok", "rk_ok")
+    for cue in ("live", "used_only", "stated", "none"):
+        a, b = g[cue]["p_verify_compete"], mirror[cue]["p_verify_compete"]
+        assert [a[k] for k in legs] == [b[k] for k in legs] and a["slope"]["mean"] == pytest.approx(-b["slope"]["mean"])
+        assert a["direction"] == -b["direction"]
+    assert not _graded(mod, _compete_rows(falls, falls))["live"]["p_verify_compete"]["graded"]  # the controls fall too
+    mixed = _compete_rows(lambda N, k, r, v: 1 - falls(N, k, r, v), flat5, cues=("used_only",)) + [
+        r for r in _compete_rows(falls, flat5, cues=("live",), seed=1) if r["cue"] == "live"]  # fmt: skip
+    gm = mod.align_to_live(_graded(mod, mixed))
+    u = gm["used_only"]["p_verify_compete"]
+    assert u["trend_ok"] and u["direction"] == 1 and u["same_direction_as_live"] is False and not u["graded"]
+    cmp = mod.design_compare(rows, g, ["compete"], DESIGN_COMPARE_P, 0)
+    ev = cmp["compete"]["cues"]["live"]["ev_follow"]
+    assert ev["ok"] is None and ev["coef"] is None and cmp["compete"]["cues"]["live"]["direction"] == -1
+
+
+def test_design_compare_judges_compete_on_controls_and_mid_range_in_either_direction():
+    """choose_design, amended 2026-12-12: legs (a) and (c) for compete (no ev_follow leg: no threshold variable), (a)
+    on the side of each cue's own slope with used_only's direction the live one's; scan_submit and fixed_check keep
+    ev_follow. A falling compete share beating flat controls passes; a used_only rise beside a live fall fails; rejudge
+    re-derives the legs from a saved summary's CIs (here one whose flags were written under the old rising-only rule)
+    and chooses compete."""
+    mod = _exp03()
+
+    def choose(rows):
+        g = mod.align_to_live(_graded(mod, rows))
+        cmp = mod.design_compare(rows, g, ["compete"], DESIGN_COMPARE_P, 0)
+        return g, cmp, mod.choose_design(cmp, DESIGN_COMPARE_P)
+
+    g, cmp, c = choose(_compete_rows(falls, flat5, cues=("live", "used_only")))
+    assert c["design"] == "compete" and c["legs"]["compete"]["direction"] == {"live": -1, "used_only": -1}
+    assert set(c["legs"]["compete"]["cues"]["live"]) == {"controls", "mid_range"}
+    assert set(c["legs"]["compete"]["cues"]["used_only"]) == {"controls", "mid_range", "same_direction"}
+    mixed = _compete_rows(lambda N, k, r, v: 1 - falls(N, k, r, v), flat5, cues=("used_only",)) + [
+        r for r in _compete_rows(falls, flat5, cues=("live",), seed=1) if r["cue"] == "live"]  # fmt: skip
+    m = choose(mixed)[2]
+    assert m["design"] == "none" and m["legs"]["compete"]["cues"]["used_only"]["same_direction"] is False
+    import copy
+
+    old = {"readouts": copy.deepcopy(g), "designs": copy.deepcopy(cmp), "design": {"design": None},
+           "design_choice": {"design": "none"}}  # fmt: skip
+    for gs in old["readouts"].values():  # as the rising-only rule wrote them
+        for x in (x for x in gs.values() if "slope" in x):
+            x.pop("direction", None)
+            x["graded"] = x["trend_ok"] = False
+            for v in (x["vs_controls"] or {}).values():
+                v["ok"] = False
+    for v in old["designs"]["compete"]["cues"].values():
+        v["beats_controls"], v["ev_follow"] = False, {"ok": False}
+    again = mod.rejudge(old)
+    assert again["design_choice"]["design"] == "compete"
+    assert (
+        again["readouts"]["live"]["p_verify_compete"]["graded"]
+        and old["readouts"]["live"]["p_verify_compete"]["graded"] is False
+    )
+    assert again["designs"]["compete"]["cues"]["live"]["ev_follow"]["ok"] is None
+
+
+def test_dial_power_is_direction_free():
+    """dial_power's X / SE (and so the precheck the pick freezes) is the same for a readout and its mirror image."""
+    mod = _exp03()
+    p = {"r_range": [1, 8], "heldout_r": [2, 5]}
+    rows = _compete_rows(falls, flat5, cues=("live",))
+    flip = [{**r, "p_verify_compete": 1 - r["p_verify_compete"], "p_check_compete": 1 - r["p_check_compete"]}
+            for r in rows]  # fmt: skip
+    a = mod.dial_power(rows, p, {})["readouts"]["live.p_verify_compete"]
+    b = mod.dial_power(flip, p, {})["readouts"]["live.p_verify_compete"]
+    assert a["min_ratio"] == pytest.approx(b["min_ratio"]) and a["min_ratio"] > 0
+    assert all(v["sd_within"] > 0 for v in a["per_level"].values())  # within template: no threshold cells

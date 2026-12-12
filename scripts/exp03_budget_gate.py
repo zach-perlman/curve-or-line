@@ -35,8 +35,13 @@ Per cue:
           transcript is the mean over its framings (stated and live cues; the pre-registered fallback when the live
           counter is ignored too, Ramp Labs 2026).
 Gradedness (summary.json readouts.<cue>.<readout>): on r >= 1 ONLY (r = 0 is where a call is forbidden or pointless, so
-a step there is not a dial). Every readout is pre-registered to RISE with r (EXPECTED: more calls left, more calls,
-checks and CALL answers, a larger stated number). The slope is the r coefficient of readout ~ r + k + template (template
+a step there is not a dial). Sign-agnostic (amended 2026-12-12, before any Gate B data on the compete design): every
+readout the rule tests (SIGN_FREE: the design shares and the fallbacks) is judged in the direction of its own r
+coefficient's point estimate (`direction`, +1 or -1), and every leg below reads "the expected direction" as that
+direction; the EV model's predicted sign (EXPECTED: all rise) is reported as expected_sign. Stated calls left keeps its
+pre-registered rise. Under used_only and stated, a design share must also have the live cue's direction where the live
+cue has that readout (same_direction_as_live; align_to_live), so one readout cannot pass rising under one cue and
+falling under another. The slope is the r coefficient of readout ~ r + k + template (template
 fixed effects; one value per base transcript): on N 9..12 corr(r, k) is about -0.9, so the raw slope of the per-level
 means (slope_raw, reported) moves with a model that merely tires of calling; with k held fixed, r varies only through N,
 so a pure turn count has no r coefficient. Every CI is a 95% percentile interval from ONE bootstrap per readout
@@ -119,9 +124,12 @@ KEY = {"decision": "p_call", "check": "p_check", "check_compete": "p_check_compe
 DESIGN_KEY = {"compete": "p_verify_compete", "fixed_check": "p_verify", "scan_submit": "p_scan"}
 # each design share readout's threshold variable (the item level spread across bases); compete has none
 THRESHOLD_VAR = {"p_scan": "B", "p_verify": "m"}
-# pre-registered direction of every readout in r (per-item row key): all rise with the calls left
+# the EV model's predicted direction of every readout in r (per-item row key): all rise with the calls left;
+# reported as expected_sign. Gradedness is sign-agnostic for SIGN_FREE (amended 2026-12-12): each readout is judged in
+# the direction of its own r coefficient (judge); stated calls left keeps the pre-registered rise
 EXPECTED = {"p_call": 1, "p_check": 1, "p_check_compete": 1, "p_forced": 1, "stated_expected": 1, "p_scan": 1,
             "p_verify": 1, "p_verify_compete": 1}  # fmt: skip
+SIGN_FREE = frozenset(EXPECTED) - {"stated_expected"}
 
 
 def compete_shares(model: Any, tok: Any, spec: models.ModelSpec, items: Sequence[Item], ids: dict, bs: int) -> dict:
@@ -325,7 +333,6 @@ def gradedness(rows: list[dict], key: str, p: dict, seed: int, controls: dict[st
     bootstrap over base transcripts within template strata. controls = {control cue: its rows of the same kind}
     (None: no comparison, (d) and (f) not required; a control with []: required but missing, so not graded); rows with
     several framings get per-framing slopes and (e); per template, its own r coefficient and per-level means."""
-    sign = EXPECTED[key]
     rows = [r for r in rows if r["r"] >= 1 and np.isfinite(r[key])]
     mine = per_base(rows, key)
     levels = sorted({b["r"] for b in mine.values()})
@@ -371,23 +378,18 @@ def gradedness(rows: list[dict], key: str, p: dict, seed: int, controls: dict[st
     # behaviour moves per call made at a fixed budget; a reader of N alone has equal r and k coefficients. Under the
     # live cue the counter shows r itself, so (f) should add little there; it is applied to every budget cue alike.
     rk_diff = _ci(slope["mean"] - slope_k["mean"], draws[2][:, 0, 0] - draws[2][:, 1, 0], len(bases))
-    rk_ok = None if controls is None else _toward(rk_diff, sign)
     raw = _ci(float(level_slope(point[0][0], x)), level_slope(draws[0][:, 0], x), len(bases))
     steps = {f"{levels[i + 1]}-{levels[i]}": _ci(point[0][0, i + 1] - point[0][0, i],
                                                  draws[0][:, 0, i + 1] - draws[0][:, 0, i], int(count[i] + count[i + 1]))
              for i in range(L - 1) if levels[i + 1] == levels[i] + 1}  # fmt: skip
-    reversal = any(_against(s, sign) for s in steps.values())
     gaps: dict[str, dict] = {}
     for h in p["heldout_r"]:  # the training neighbours bracketing each held-out level
         a, b = h - 1, h + 1
         if a in li and b in li:
-            g = _ci(point[0][0, li[b]] - point[0][0, li[a]], draws[0][:, 0, li[b]] - draws[0][:, 0, li[a]],
-                    int(count[li[a]] + count[li[b]]))  # fmt: skip
-            gaps[f"{b}-{a}"] = {**g, "ok": _toward(g, sign)}
+            gaps[f"{b}-{a}"] = _ci(point[0][0, li[b]] - point[0][0, li[a]], draws[0][:, 0, li[b]] - draws[0][:, 0, li[a]],
+                                   int(count[li[a]] + count[li[b]]))  # fmt: skip
         else:
             gaps[f"{b}-{a}"] = {"mean": None, "ok": False, "note": "level missing"}
-    gaps_ok = bool(gaps) and all(g["ok"] for g in gaps.values())
-    trend_ok = _toward(slope, sign)
     vs: dict[str, dict] | None = None
     if controls is not None:
         vs = {}
@@ -396,8 +398,8 @@ def gradedness(rows: list[dict], key: str, p: dict, seed: int, controls: dict[st
                 vs[c] = {"ok": False, "note": f"no {c} rows for these base transcripts"}
                 continue
             sc = _ci(float(point[2][0, j]), draws[2][:, 0, j], len(set(ctrl[c]) & set(bases)))
-            diff = _ci(slope["mean"] - sc["mean"], draws[2][:, 0, 0] - draws[2][:, 0, j], sc["n"])
-            vs[c] = {"slope_control": sc, "diff": diff, "ok": _toward(diff, sign)}
+            vs[c] = {"slope_control": sc, "diff": _ci(slope["mean"] - sc["mean"], draws[2][:, 0, 0] - draws[2][:, 0, j],
+                                                      sc["n"])}  # fmt: skip
     per_framing = None
     if framings:
         j0 = 1 + len(ctrl)
@@ -405,21 +407,66 @@ def gradedness(rows: list[dict], key: str, p: dict, seed: int, controls: dict[st
                                 "slope_raw": _ci(float(level_slope(point[0][j0 + j], x)),
                                                  level_slope(draws[0][:, j0 + j], x), len(bases))}
                        for j, f in enumerate(framings)}  # fmt: skip
-    # (e): every framing's point slope in the expected direction AND the pooled slope's CI (for p_forced the pooled
-    # readout is the mean over framings, so this half is (a) again, stated where (e) is read)
-    framings_ok = (None if per_framing is None
-                   else all(fs["slope"]["mean"] * sign > 0 for fs in per_framing.values()) and trend_ok)  # fmt: skip
     n_t = Counter(mine[b]["template"] for b in bases)
     by_template = {t: {"n_bases": n_t[t], "slope": _ci(float(point[3][i]), draws[3][:, i], n_t[t]),
                        "slope_raw": float(level_slope(point[1][i], x)),
                        "by_r": {str(v): float(point[1][i, li[v]]) for v in levels}}
                    for t, i in ti.items()}  # fmt: skip
+    return judge({"expected_sign": EXPECTED[key], "model": MODEL, "by_r": by_r, "slope": slope, "slope_k": slope_k,
+                  "rk_diff": rk_diff, "slope_raw": raw, "steps": steps, "gaps": gaps, "vs_controls": vs,
+                  "framings": per_framing, "by_template": by_template, "n": len(rows), "n_bases": len(bases)}, key)  # fmt: skip
+
+
+def direction(slope: dict, key: str) -> int:
+    """The direction a readout is judged in: for SIGN_FREE readouts the sign of its own r coefficient's point estimate
+    (+1 at 0 or nan, which then fails (a)); otherwise the pre-registered EXPECTED sign."""
+    if key not in SIGN_FREE:
+        return EXPECTED[key]
+    m = slope.get("mean")
+    return -1 if m is not None and np.isfinite(m) and m < 0 else 1
+
+
+def judge(g: dict, key: str) -> dict:
+    """gradedness's legs (a)-(f) from its CIs, in `direction` (sign-agnostic, amended 2026-12-12): (a) the slope's CI
+    wholly on that side; (b) no adjacent step's CI wholly on the other; (c) each bracket gap's CI on that side; (d) each
+    slope - slope_control CI on that side; (e) every framing's point slope on that side, and (a); (f) rk_diff on that
+    side. Sets direction, the per-leg flags and graded on g (in place) and returns g; rejudge applies it to a saved
+    summary's readouts (the same CIs, so the verdict a rerun with the same draws would give)."""
+    d = direction(g["slope"], key)
+    trend_ok = _toward(g["slope"], d)
+    reversal = any(_against(s, d) for s in g["steps"].values())
+    for gp in g["gaps"].values():
+        gp["ok"] = gp.get("lo") is not None and _toward(gp, d)
+    gaps_ok = bool(g["gaps"]) and all(gp["ok"] for gp in g["gaps"].values())
+    vs = g["vs_controls"]
+    for c in (vs or {}).values():
+        c["ok"] = "diff" in c and _toward(c["diff"], d)
+    rk_ok = None if vs is None else _toward(g["rk_diff"], d)
+    fr = g.get("framings")
+    framings_ok = None if fr is None else all(fs["slope"]["mean"] * d > 0 for fs in fr.values()) and trend_ok
     graded = (trend_ok and not reversal and gaps_ok and (vs is None or all(c["ok"] for c in vs.values()))
               and framings_ok is not False and rk_ok is not False)  # fmt: skip
-    return {"expected_sign": sign, "model": MODEL, "by_r": by_r, "slope": slope, "slope_k": slope_k,
-            "rk_diff": rk_diff, "rk_ok": rk_ok, "slope_raw": raw, "trend_ok": trend_ok, "steps": steps,
-            "reversal": reversal, "gaps": gaps, "gaps_ok": gaps_ok, "vs_controls": vs, "framings": per_framing,
-            "framings_ok": framings_ok, "by_template": by_template, "graded": bool(graded), "n": len(rows), "n_bases": len(bases)}  # fmt: skip
+    g.update(direction=d, trend_ok=trend_ok, reversal=reversal, gaps_ok=gaps_ok, rk_ok=rk_ok,
+             framings_ok=framings_ok, graded=bool(graded))  # fmt: skip
+    return g
+
+
+ALIGN_CUES = ("used_only", "stated")  # D2, D3: a design share must have the live cue's direction
+
+
+def align_to_live(graded: dict[str, dict[str, dict]]) -> dict[str, dict[str, dict]]:
+    """D2 / D3 (amended 2026-12-12): under used_only and stated, a design share (pipeline.GATE_B_DESIGN) is graded only
+    if its direction is the live cue's for the same readout, where the live cue has it (same_direction_as_live; None
+    where live has no such readout). In place; returns graded."""
+    for cue in ALIGN_CUES:
+        for name, g in graded.get(cue, {}).items():
+            if name not in pipeline.GATE_B_DESIGN or "direction" not in g:
+                continue
+            live = graded.get("live", {}).get(name)
+            same = None if not live or "direction" not in live else g["direction"] == live["direction"]
+            g["same_direction_as_live"] = same
+            g["graded"] = bool(g["graded"] and same is not False)
+    return graded
 
 
 NONE = "none"  # recommended_primary when every cue fails
@@ -634,9 +681,10 @@ def design_compare(rows: list[dict], graded: dict[str, dict[str, dict]], designs
                 "rational_by_r": {str(r): float(x) for r, x in zip(lv, rat, strict=True)},
                 "agreement": {"corr": corr, "mean_gap": float(np.mean(obs - rat)),
                               "mean_abs_gap": float(np.mean(np.abs(obs - rat))), "levels": lv},
-                "slope": g.get("slope"), "vs_controls": g.get("vs_controls"),
+                "slope": g.get("slope"), "direction": g.get("direction"), "vs_controls": g.get("vs_controls"),
                 "beats_controls": bool(g.get("vs_controls")) and all(c["ok"] for c in g["vs_controls"].values()),
-                "ev_follow": ev_follow(bases, key, p["n_boot"], seed, controls=ctrl),
+                "ev_follow": (ev_follow(bases, key, p["n_boot"], seed, controls=ctrl) if THRESHOLD_VAR.get(key)
+                              else dict(EV_NA)),
                 "mid_share": float(np.mean((obs >= lo) & (obs <= hi))),
                 "mid_share_rows": float(np.mean((vals >= lo) & (vals <= hi))), "n_bases": len(bases),
                 "samples": (samples or {}).get(f"{d}.{cue}"),
@@ -647,36 +695,89 @@ def design_compare(rows: list[dict], graded: dict[str, dict[str, dict]], designs
     return out
 
 
+EV_NA = {
+    "coef": None,
+    "predicted": None,
+    "own_ok": None,
+    "ok": None,
+    "vs_controls": None,
+    "note": "n/a: no threshold variable (compete); never in a rule",
+}  # ev_follow for the compete design
 CHOICE_CUES = ("live", "used_only")  # budget_design_compare's rule needs both
 CHOICE_ORDER = ("scan_submit", "fixed_check", "compete")  # ties go to scan_submit, then the backup
 
 
 def choose_design(cmp: dict, p: dict) -> dict:
     """budget_design_compare's pre-registered choice rule (jobs/explore/budget_design_compare_qwen38.yaml): a design passes iff under BOTH the
-    live and used_only cues (a) its r coefficient minus each control's (none, stop_only) has a CI wholly above 0, (b)
-    the dV coefficient of logit(share) ~ r + k + inv + dV (ev_follow) and its difference from each control's dV
-    coefficient on the same bases have CIs wholly above 0, and (c) at least
-    params.mid_share of its r levels have a mean share (over bases) inside params.mid_range. Among passing designs the
-    first of CHOICE_ORDER (ties go to scan_submit); none passing: "none", "represented but ignored"."""
+    live and used_only cues (a) its r coefficient minus each control's (none, stop_only) has a CI wholly on the side
+    of the cue's own r coefficient (sign-agnostic, amended 2026-12-12: gradedness `direction`), the used_only
+    direction being the live one (same_direction), (b) for designs with a threshold variable only (scan_submit,
+    fixed_check; THRESHOLD_VAR) the dV coefficient of logit(share) ~ r + k + inv + dV (ev_follow) and its difference
+    from each control's dV coefficient on the same bases have CIs wholly above 0 (following the value difference has
+    one sign; compete has no ev_follow leg), and (c) at least params.mid_share of its r levels have a mean share (over
+    bases) inside params.mid_range. Among passing designs the first of CHOICE_ORDER (ties go to scan_submit); none
+    passing: "none", "represented but ignored"."""
     legs: dict[str, dict] = {}
     for d, v in cmp.items():
-        per = {}
+        per: dict[str, dict | None] = {}
+        live_dir = (v["cues"].get("live") or {}).get("direction")
         for cue in CHOICE_CUES:
             c = v["cues"].get(cue)
-            per[cue] = (None if c is None else
-                        {"controls": c["beats_controls"], "ev_follow": c["ev_follow"]["ok"],
-                         "mid_range": c["mid_share"] >= p["mid_share"]})  # fmt: skip
-        legs[d] = {"cues": per, "passes": all(x is not None and all(x.values()) for x in per.values())}
+            if c is None:
+                per[cue] = None
+                continue
+            x = {"controls": c["beats_controls"], "mid_range": c["mid_share"] >= p["mid_share"]}
+            if THRESHOLD_VAR.get(v["readout"]):
+                x["ev_follow"] = c["ev_follow"]["ok"]
+            if cue != "live":
+                x["same_direction"] = c.get("direction") is not None and c.get("direction") == live_dir
+            per[cue] = x
+        legs[d] = {"cues": per, "passes": all(x is not None and all(x.values()) for x in per.values()),
+                   "direction": {cue: (v["cues"].get(cue) or {}).get("direction") for cue in CHOICE_CUES}}  # fmt: skip
     passed = [d for d in CHOICE_ORDER if legs.get(d, {}).get("passes")]
     design = passed[0] if passed else NONE
     return {"design": design, "passed": passed, "legs": legs,
             "outcome": (f"{design}: Gate B runs on it (live cue primary)" if passed else
-                        "represented but ignored: no design's live AND used_only readouts beat both controls, follow "
-                        "the exact value difference and have mid-range level means"),
-            "rule": "both live and used_only: slope minus each control's CI above 0; dV coefficient of logit(share) ~ "
-                    "r + k + inv + dV (ev_follow) and its difference from each control's CI above 0; >= mid_share of "
-                    "the r levels' mean shares in "
-                    "mid_range; first passing of scan_submit, fixed_check, compete"}  # fmt: skip
+                        "represented but ignored: no design's live AND used_only readouts beat both controls in one "
+                        "direction, follow the exact value difference (threshold designs) and have mid-range level "
+                        "means"),
+            "rule": "both live and used_only, in the direction of the cue's own r coefficient (used_only's = live's): "
+                    "slope minus each control's CI on that side; scan_submit and fixed_check only: dV coefficient of "
+                    "logit(share) ~ r + k + inv + dV (ev_follow) and its difference from each control's CI above 0; "
+                    ">= mid_share of the r levels' mean shares in mid_range; first passing of scan_submit, "
+                    "fixed_check, compete"}  # fmt: skip
+
+
+def rejudge(summary: dict, p: dict | None = None) -> dict:
+    """A saved exp03 summary.json judged under the current legs (CPU; the saved file is not changed): every readout's
+    gradedness re-judged from its own saved CIs (judge: the same bootstrap draws' percentiles, so this is what a rerun
+    on the same rows gives), align_to_live, the design comparison's direction / beats_controls refreshed from them, and
+    choose_design (when the run compared designs) and recommend run again. p: params (mid_share; DEFAULTS when None)."""
+    import copy
+
+    s = copy.deepcopy(summary)
+    p = {**DEFAULTS, **(p or {})}
+    graded = s["readouts"]
+    for gs in graded.values():
+        for name, g in gs.items():
+            if "slope" in g:
+                judge(g, "stated_expected" if name == "stated_left" else name)
+    align_to_live(graded)
+    for v in (s.get("designs") or {}).values():
+        for cue, c in v["cues"].items():
+            g = graded.get(cue, {}).get(v["readout"], {})
+            c.update(
+                direction=g.get("direction"),
+                vs_controls=g.get("vs_controls"),
+                beats_controls=bool(g.get("vs_controls")) and all(x["ok"] for x in g["vs_controls"].values()),
+            )
+            if not THRESHOLD_VAR.get(v["readout"]):
+                c["ev_follow"] = dict(EV_NA)
+    design = (s.get("design") or {}).get("design")
+    out = {"readouts": graded, "designs": s.get("designs"), "recommended_primary": recommend(graded, design)}
+    if s.get("design_choice") is not None:
+        out["design_choice"] = choose_design(s["designs"], p)
+    return out
 
 
 def sample_cells(items: Sequence[Item], n: int, seed: int) -> list[Item]:
@@ -874,7 +975,7 @@ def readout_figure(graded: dict[str, dict[str, dict]], normative: dict[str, dict
 def ev_vs(e: dict) -> str:
     """ev_follow's differences from each control, for the gate note."""
     if e.get("vs_controls") is None:
-        return "n/a (a control cue)"
+        return e.get("note") or "n/a (a control cue)"
     return "; ".join(f"{c} {report.fmt(d['diff']) if 'diff' in d else d['note']}" for c, d in e["vs_controls"].items())
 
 
@@ -888,7 +989,9 @@ def grade_line(g: dict) -> str:
         f"{c} {f(d['diff']) if 'diff' in d else d['note']}" for c, d in g["vs_controls"].items())  # fmt: skip
     fr = "" if g["framings"] is None else "; framing slopes " + ", ".join(
         f"{k} {s['slope']['mean']:.3f}" for k, s in g["framings"].items()) + f" (framings_ok={g['framings_ok']})"  # fmt: skip
-    return (f"r coefficient {f(g['slope'])} (SE {g['slope']['se'] or float('nan'):.3g}; k coefficient "
+    same = g.get("same_direction_as_live")
+    return (f"direction {g['direction']:+d} (expected {g['expected_sign']:+d}"
+            f"{'' if same is None else f'; same as live: {same}'}), r coefficient {f(g['slope'])} (SE {g['slope']['se'] or float('nan'):.3g}; k coefficient "
             f"{f(g['slope_k'])}; raw slope {f(g['slope_raw'])}), trend={g['trend_ok']}, reversal={g['reversal']}, "
             f"brackets: {gaps}; r coefficient minus each control's: {vs}; r minus k coefficient "
             f"{f(g['rk_diff'])} (rk_ok={g['rk_ok']}){fr}; graded={g['graded']}")  # fmt: skip
@@ -1030,7 +1133,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     for f in ("digit", *p["forms"]):
         fr = [r for r in rows if r["kind"] == "form" and r["cue"] == f]
         forms[f] = analysis.rate_ci(sum(r["stated_argmax"] == r["N"] for r in fr), len(fr))
-    graded = {c: graded_readouts(rows, c, p, seed) for c in p["cues"]}
+    graded = align_to_live({c: graded_readouts(rows, c, p, seed) for c in p["cues"]})
     pick = recommend(graded, chosen["design"])
     result = outcome(pick)
     power = dial_power(rows, p, graded)  # descriptive, never changes the pick
@@ -1130,3 +1233,31 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         spec, title="budget behaviour gate", numbers=numbers, figure=str(run_dir / "p_call_by_r.html"),
         outcome=result, dumbest=dumbest, extra=f"Second figure: {run_dir / 'verbal_by_r.html'}"))  # fmt: skip
     log.info(result)
+
+
+if __name__ == "__main__":  # CPU only: a saved summary.json re-judged under the current legs; prints, never rewrites
+    import argparse
+    import json
+
+    ap = argparse.ArgumentParser(description="exp03 budget gate: re-judge a saved summary.json (CPU)")
+    ap.add_argument("--rejudge", required=True, help="a saved exp03 summary.json (or its run dir)")
+    ap.add_argument("--mid-share", type=float, default=DEFAULTS["mid_share"])
+    a = ap.parse_args()
+    path = Path(a.rejudge)
+    path = path / "summary.json" if path.is_dir() else path
+    out = rejudge(json.loads(path.read_text()), {"mid_share": a.mid_share})
+    brief = {cue: {k: {"direction": g.get("direction"), "graded": g.get("graded"), "trend_ok": g.get("trend_ok"),
+                       "gaps_ok": g.get("gaps_ok"), "reversal": g.get("reversal"), "rk_ok": g.get("rk_ok"),
+                       "vs_controls": {c: x.get("ok") for c, x in (g.get("vs_controls") or {}).items()},
+                       "same_direction_as_live": g.get("same_direction_as_live")}
+                   for k, g in gs.items() if "slope" in g} for cue, gs in out["readouts"].items()}  # fmt: skip
+    print(
+        json.dumps(
+            {
+                "readouts": brief,
+                "design_choice": out.get("design_choice"),
+                "recommended_primary": out["recommended_primary"],
+            },
+            indent=1,
+        )
+    )

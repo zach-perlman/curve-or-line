@@ -106,6 +106,8 @@ def world(kind: str, seed: int, d: int, bases: int) -> dict[str, Any]:
             return 4.5 + (H @ w) / s + noise
         if kind == "nocode":  # behaviour follows the label by a route no activation edit can move
             return label + off[base] + noise
+        if kind == "linefall":  # the line world's readout falling with the level (budget's compete share falls in r)
+            return LEVELS.max() + LEVELS.min() - decode(H) + noise
         return decode(H) + noise
 
     return {"X": M[None] + eps[:, None] + jit, "M": M, "beh": beh, "rng": rng, "templ": rng.integers(0, 8, bases)}
@@ -219,9 +221,9 @@ def check(kind: str, out: dict[str, Any]) -> None:
     """What each world must read (the module docstring), and in every world with a level code the metric must see a
     whole-level miss: snap worse than the oracle."""
     v = out["pooled"]["verdict"]
-    if kind in ("line", "arc270"):
+    if kind in ("line", "linefall", "arc270"):
         assert out["sensitivity"]["pooled"]["pairs"]["snap_vs_oracle"]["ok"], "snap must read worse than the oracle"
-    if kind == "line":  # dial (a) at lambda 1 hits every held-out level; at the anchor (a@matched) the
+    if kind in ("line", "linefall"):  # dial (a) at lambda 1 hits every held-out level; at the anchor (a@matched) the
         # budget truncates every edit form at level 2 (far source levels stay short, the oracle's too): it hits, or
         # the matched reading names the budget, never the line
         assert v == "line enough"
@@ -274,6 +276,16 @@ def test_known_truth_worlds_read_what_they_are(kind, monkeypatch):
     check(kind, out)
     if kind == "line":
         check_dial(out)
+
+
+def test_a_falling_readout_reads_like_a_rising_one(monkeypatch):
+    """Gate B judges gradedness in either direction (2026-12-12), so the chain must too: the line world with its
+    readout falling in the level ("linefall") passes the in-between test at both held-out levels, gets the same margins
+    as the rising line, reads "line enough", and the dial (a) hits every held-out level (snap and misaimed never)."""
+    out = run("linefall", 0, monkeypatch, **SMALL)
+    assert all(v["ok"] for v in out["in_between"].values())
+    check("linefall", out)
+    check_dial(out)
 
 
 @pytest.mark.slow
