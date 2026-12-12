@@ -56,6 +56,7 @@ decision adds or replaces a line. "Awaiting sign-off" marks a coded default Zach
 | Dial (b), line vs prompting, at the damage matched to prompting; (c), headroom to the oracle, at both strengths | Whether steering is worth it against prompting is a matched-damage question |
 | Budgets read the dial per twin family and against the k-cut siblings | Only the k-cut sibling moves calls left at a fixed stated number |
 | Patch-test sufficiency scored by the headline metric | Rows spread around the target hide a biased edit under the per-row metric |
+| p_refuse and p_abstain count an "I" opening only through its whole token path; other openings by their first token | "I" also opens "I'd be happy to" and "I think", so a first-token "I" overcounts both |
 
 ## Damage
 | Decision | Why |

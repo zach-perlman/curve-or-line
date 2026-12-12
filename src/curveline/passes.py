@@ -85,8 +85,9 @@ def _pad_id(tok: Any) -> int:
 
 
 def _second_pass(ro: Readout) -> bool:
-    """Readouts next_probs completes with a second forward: two-digit answers, and a tool's name after the call."""
-    return (ro.max_n is not None and ro.max_n > 9) or ro.follow is not None
+    """Readouts next_probs completes with a second forward: two-digit answers, a tool's name after the call, and the
+    whole token paths of p_refuse's and p_abstain's "I" openings (Readout.second_pass)."""
+    return ro.second_pass
 
 
 def _values(logits: torch.Tensor, ros: Sequence[Readout]) -> tuple[np.ndarray, np.ndarray]:
@@ -207,8 +208,9 @@ def measure_many(
     condition value [n] (ros), kl [n] (KL(edited || unedited) at the last prompt position, against the unedited rows
     of the same batch; exactly 0 where the condition gives the row no edit), acts {layer: [n, d]} at each row's read position, top1 [n] (argmax next token), probe [n, w]
     (probe(log-probs [m, V], row indices [m]) per batch) and lp [n, V] (keep: memory grows with conditions).
-    Second-pass readouts (p_check's tool-call path, two-digit answers) read the prompt's last position and the appended
-    tokens in one suffix forward (readouts.second_reads). Conditions whose edits start at the same positions share one prefill per row."""
+    Second-pass readouts (p_check's tool-call path, two-digit answers, the "I" openings of p_refuse and p_abstain) read
+    the prompt's last position and the appended tokens in one suffix forward per appended variant
+    (readouts.second_reads). Conditions whose edits start at the same positions share one prefill per row."""
     n, C = len(rows), len(fn_ofs)
     if not USE_CACHE:
         return _many_direct(model, tok, rows, fn_ofs, ros=ros, layer=layer, kl=kl, read_layers=read_layers,
@@ -229,7 +231,7 @@ def measure_many(
         for i, r in enumerate(rows):
             for v, app in enumerate(apps[i]):
                 k = len(app)
-                pos = (-1 - k, *[q for q, _ in readouts.second_reads(ros[i])]) if k and ros is not None else (-1,)
+                pos = (-1 - k, *[q for q, _ in readouts.second_reads(ros[i], v)]) if k and ros is not None else (-1,)
                 jobs.append(cache.Job(list(r.ids) + list(app), suffix=need[i] + k, logit_pos=pos,
                                       read_pos=(r.read_at - k,)))  # fmt: skip
                 job_row.append(i)
@@ -266,7 +268,10 @@ def measure_many(
                         for b, c in enumerate(gc):
                             probes[(c, i)] = pr[b]
             if ros is not None:
-                for idx in _groups([ros[int(i)] for i in ri]):
+                same: dict[tuple[int, int], list[int]] = {}  # rows of one readout and appended variant read alike
+                for r, (i, v) in enumerate(zip(ri.tolist(), vi.tolist(), strict=True)):
+                    same.setdefault((id(ros[i]), v), []).append(r)
+                for idx in same.values():
                     ro = ros[int(ri[idx[0]])]
                     if not _second_pass(ro):
                         vals = ro.value(_cand_sums(p0[idx], ro.candidates).reshape(-1, len(ro.candidates)))
@@ -275,7 +280,7 @@ def measure_many(
                             for b, c in enumerate(gc):
                                 outs[c]["value"][ri[r]] = vals[a, b]
                         continue
-                    reads = readouts.second_reads(ro)  # logit positions 1.. of the chunk; their probabilities multiply
+                    reads = readouts.second_reads(ro, int(vi[idx[0]]))  # logit positions 1..; probabilities multiply
                     assert ch.logits.shape[2] == 1 + len(reads)
                     f0 = _cand_sums(p0[idx], ro.candidates)
                     f1 = np.prod(np.stack([_cand_sums(ch.logits[idx][:, :, 1 + q].softmax(-1), cands)

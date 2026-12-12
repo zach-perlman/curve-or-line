@@ -63,6 +63,22 @@ def test_box_check_runs_the_source_token_digits_and_short_rows():
     assert set(clean) == {"task", "neutral", "source", "digits", "short"} and "max_abs_dvalue" in clean["digits"]
 
 
+def test_box_check_runs_the_opening_rows():
+    """The opening rows (QA questions as refusal and confidence items) read as p_refuse / p_abstain, whose "I" paths
+    take one suffix forward per prefix, through both paths; the builder alternates the two readouts."""
+    mod = _script()
+    model = tiny.model("qwen3_5")
+    spec = replace(MODELS["qwen3.5-0.8b"], revision="t")
+    orows, oros = mod.opening_rows(TOK, spec, 6)
+    assert [ro.name for ro in oros] == ["p_refuse", "p_abstain"] * 3 and all(ro.branches for ro in oros)
+    rows = _rows()
+    report = mod.compare(model, TOK, rows, [_p_call()] * len(rows), _neutral(), layer=0, bs=4,
+                         extra={"openings": (orows, oros)})  # fmt: skip
+    assert report["passed"], report
+    assert set(report["conditions"]["affine_1"]) == {"task", "neutral", "openings"}
+    assert "max_abs_dvalue" in report["clean"]["openings"]
+
+
 def test_box_check_fails_on_a_broken_cache(monkeypatch):
     """The no-edit check alone cannot fail (KL 0 by construction on the cached path, means over rows). A cache that
     holds the wrong prefix for ONE row of twelve passes every per-condition mean gate but fails the per-row clean
@@ -230,3 +246,5 @@ def test_box_check_rows_on_real_tokenizers(key):
     short = mod.short_rows(tok, spec, 24)
     assert all(len({len(r.ids) for r in rs}) > 3 and max(len(r.ids) for r in rs) < 300 for rs, _ in short.values())
     assert {ro.name for ro in short["short"][1]} == {"months", "p_end"} and short["qa"][1] is None
+    _, oros = mod.opening_rows(tok, spec, 16)
+    assert {ro.name for ro in oros} == {"p_refuse", "p_abstain"} and all(ro.branches for ro in oros)
