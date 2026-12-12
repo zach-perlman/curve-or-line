@@ -69,3 +69,18 @@ is contested. We found no work that aims one direction at a held-out level at ma
 - [Linsefors, Nov 2026](https://www.lesswrong.com/posts/W9hyNv8EukB4WLniX/almost-orthogonal-directions-can-look-circular-in-pca-plots): near-orthogonal directions can look circular in PCA plots. [Kutluozen et al. 2026](https://arxiv.org/abs/2610.22655): random features support linear readouts. → Judge shape by curvature against nulls, not plots or probe accuracy.
 - [SteerCheck 2026](https://arxiv.org/abs/2608.24335) and [arXiv 2611.06001](https://arxiv.org/abs/2611.06001): match random controls on KL, not norm; draw random directions from the top activation PCs. → Our KL-matched random arm and the random_pc arm.
 - [arXiv 2612.15310, Dec 2026](https://arxiv.org/abs/2612.15310): a toy theory predicting a critical steering strength above which the behaviour appears. → A "switch" prediction to test against.
+
+## Model choice (sources read 2026-12-12; vendor numbers unverified)
+- Qwen3.8-27B model card (vendor, thinking on): Terminal-Bench 2.1 73.0, SWE-bench Pro 61.7, IFBench 79.5, GPQA Diamond
+  89.2 (huggingface.co/Qwen/Qwen3.8-27B). Artificial Analysis (independent): Intelligence Index v5 20 at xhigh, 10 with
+  reasoning off (artificialanalysis.ai/models/qwen3-8-27b).
+- Nanbeige4.3-33B (vendor card: huggingface.co/Nanbeige/Nanbeige4.3-33B). Artificial Analysis: index 20, AutomationBench
+  53.1% (Qwen3.8 48.2%), Terminal-Bench 4.1 29.3% (Qwen3.8 5.6%) (artificialanalysis.ai/models/nanbeige4-3-33b). No
+  thinking-off numbers found.
+- Gemma-4-31B-it: Artificial Analysis index 4, AutomationBench 4.9%, tau3-Banking 14.8% vs Qwen3.8's 48.0%
+  (artificialanalysis.ai/models/gemma-4-31b); Google's tau2-bench 76.9 is vendor-reported.
+- Qwen3.6 27B: Artificial Analysis (x.com/ArtificialAnlys/status/2049881951260283097): its AA-Omniscience gain over
+  Qwen3.5 27B came from abstention (hallucination rate 80% -> 48%, accuracy about flat); non-reasoning variants tied.
+- Our own measurement (exploratory, 16 bases per r, 2026-12-12): Qwen3.6-27B and Qwen3.8-27B differ in budget
+  behaviour (LOG), the only evidence here that is not read off a leaderboard.
+
