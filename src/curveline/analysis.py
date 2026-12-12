@@ -29,7 +29,7 @@ ANCHOR_ARMS = ("affine@anchor", "oracle@anchor")
 # Tasks A and B (FINAL_PROMPTS A.3 / B.3, 2026-12-12), read by coherent():
 # - patch (ceiling and locality reference; V1): the full residual from the anchor on replaced by the same base's real
 #   row at the target (twin_patch, task A) or by the same item's set-M row (set_patch, task B); one point per target,
-#   scored against each row's own patch goal (PATCH_GOAL);
+#   scored against each row's donor's own readout (patch_goal / patch_goal@k [C, n]);
 # - ablate (necessity; V2, descriptive): u mean-ablated from the anchor on in the unsteered rows;
 # - numeral, outconf (known-bad foreign directions at the line's KL; must not hit): numeral (task A's summary format)
 #   along u_num, outconf (task B, C10) along the output-confidence axis u_oc
@@ -1353,14 +1353,61 @@ def at_lam(res: dict[str, Any], arm: str, lam: float = 1.0) -> dict[str, Any]:
             **_units_of(res, len(targets))}  # fmt: skip
 
 
+FOREIGN_AXIS = "task"  # the axis the foreign arms' lambda grid is calibrated on (exp12 params.kl_axis, its default)
+
+
+def at_kl_per_target(res: dict[str, Any], arm: str, budgets: dict[float, float], axis: str) -> dict[str, Any]:
+    """at_budget of `arm` with each target read at its own budget (budgets {target: KL} on `axis`), in at_budget's
+    layout; {} when the arm is missing at some target."""
+    targets = sorted(set(res["target"].tolist()))
+    parts = {h: at_budget(res, arm, budgets[h], axis) for h in targets}
+    if not all(parts.values()):
+        return {}
+    first = parts[targets[0]]
+    keys = [k for k in ("error", "value", "target", *PAIR_UNITS, *METRIC_KEYS) if k in first]
+    if first.get("stratum") is not None:
+        keys.append("stratum")
+    out = dict(first)
+    for k in keys:
+        out[k] = np.concatenate([np.asarray(parts[h][k])[np.asarray(parts[h]["target"]) == h] for h in targets])
+    q = len(first["acc_qa"]) // max(len(targets), 1)
+    out["acc_qa"] = np.concatenate([parts[h]["acc_qa"][i * q : (i + 1) * q] for i, h in enumerate(targets)])
+    out["lam"] = {h: parts[h]["lam"][h] for h in targets}
+    out["status"] = {h: parts[h]["status"][h] for h in targets}
+    out["reached"] = all(s in ("interpolated", "within") for s in out["status"].values())
+    out["unreached"] = [h for h, s in out["status"].items() if s == "unreached"]
+    out["budgets"] = {f"{h:g}": float(b) for h, b in budgets.items()}
+    return out
+
+
+def _line_kl(res: dict[str, Any], lam: float, axis: str) -> dict[float, float] | None:
+    """The line's (affine) mean KL on `axis` at `lam` per target; None when it lacks a condition or a finite KL."""
+    out = {}
+    for h in sorted(set(res["target"].tolist())):
+        cs = np.flatnonzero((res["arm"] == "affine") & (res["target"] == h) & np.isclose(np.asarray(res["lam"], float),
+                                                                                           lam))  # fmt: skip
+        kl = _kl_axis(res, cs[0], axis) if len(cs) else math.nan
+        if not math.isfinite(kl):
+            return None
+        out[h] = kl
+    return out
+
+
 def arms_at(
-    res: dict[str, Any], budget: float | None, axis: str = "neutral", *, lam: float | None = None
-) -> dict[str, dict[str, Any]]:
+    res: dict[str, Any], budget: float | None, axis: str = "neutral", *, lam: float | None = None,
+    foreign_axis: str = FOREIGN_AXIS,
+) -> dict[str, dict[str, Any]]:  # fmt: skip
     """at_budget of every arm present in `res` (ARMS order; "random" = median_arm of its directions, an arm with
-    PARTS = best_part of them), arms without conditions left out; with `lam`, at_lam instead (full strength)."""
+    PARTS = best_part of them), arms without conditions left out; with `lam`, at_lam instead (full strength). The
+    foreign arms (FOREIGN_ARMS: numeral, outconf, on a lambda grid calibrated like random_pc) are matched to the line's
+    damage: at `lam`, each target read at the line's mean KL there on `foreign_axis` (at_kl_per_target; at_lam when the
+    line has no finite KL); at a budget, at that budget like every arm."""
     present, dirs = set(res["arm"].tolist()), random_dirs(res)
+    line_kl = _line_kl(res, lam, foreign_axis) if lam is not None and set(FOREIGN_ARMS) & present else None
 
     def at(a: str) -> dict[str, Any]:
+        if lam is not None and a in FOREIGN_ARMS and line_kl is not None:
+            return at_kl_per_target(res, a, line_kl, foreign_axis)
         if lam is not None:
             return at_lam(res, a, lam)
         assert budget is not None, "arms_at needs a budget or a lambda"
@@ -1729,9 +1776,11 @@ def combine_dial(dials: dict[str, dict[str, Any]]) -> dict[str, Any]:
 # [C, n], value0@k [n], mass@k [C, n], budget twin@k [T, n], heldout_real@k [m] with heldout_real_level and
 # heldout_real_cluster [m], shared by every readout); readout_view swaps them in, so every view is read at the same
 # conditions (KL from A's rows).
-# readout_view swaps these (a companion never inherits A's): also task B's set-M donor values (donor [T, n] at
-# donor_target) and task A's three-way action shares (shares [C, n, J], twin_shares [T, n, J] at twin_shares_target)
-VIEW_ARRAYS = ("value", "value0", "error", "twin", "sibling", "heldout_real", "mass", "donor", "shares", "twin_shares")
+# readout_view swaps these (a companion never inherits A's): also the patch arms' goals (pipeline's patch arm:
+# patch_goal / patch_goal@k [C, n], each row's donor's own unsteered readout in that view, nan off patch conditions)
+# and task A's three-way action shares (shares [C, n, J], twin_shares [T, n, J] at twin_shares_target)
+VIEW_ARRAYS = ("value", "value0", "error", "twin", "sibling", "heldout_real", "mass", "patch_goal", "shares",
+               "twin_shares")  # fmt: skip
 COHERENT = "sets L (coherent)"
 PROFILE_MISS = "rate match without the policy (profile miss)"
 POPULATION_SWITCH = "population switch"
@@ -1744,7 +1793,9 @@ SINGLE = "single readout: sets the {role}"  # a single-readout rung (the screen 
 # V1: a two-quantities, no-dial or profile-miss reading stands only if the patch (PATCH_ARMS) hits the views behind it
 EDIT_TOO_LOCAL = "edit too local for {views}"
 LOCALITY_UNDETERMINED = "undetermined: locality ({arm} neither hits nor misses {views})"
-PATCH_GOAL = {"twin_patch": "twin", "set_patch": "donor"}  # each patched row's goal: its twin / its set-M donor
+# the patch hit test per source level (on_target, the dial's rule) for twin_patch, pooled over them for set_patch
+# (B.3 S7), as the pick's locality gate reads them (pipeline.PATCH_PRESETS per_source)
+PATCH_PER_SOURCE = {"twin_patch": True, "set_patch": False}
 PATCH_MIN_PAIRS = 60  # B.3 V1: fewer set_patch pairs with the donor in bin h -> pooled over the held-out bins
 # V3 (task A's three-way action): A hits only if its per-row option shares also match its twins' (TV)
 DISTRIBUTION_MISS = "distribution miss: the action's mean lands, its per-row option shares do not (V3)"
@@ -1793,8 +1844,8 @@ COHERENT_RULE = (
 TASK_LEGS_RULE = (
     "tasks A and B (FINAL_PROMPTS A.3 / B.3), where the run has the arm or array: V1, a two-quantities, no-dial or "
     "profile-miss reading at h stands only if the patch (twin_patch, A; set_patch, B: the full residual from the "
-    "anchor on replaced, each row scored against its own twin / set-M donor, one cluster-bootstrap mean pooled over "
-    "the source levels, 90% CI inside +-X_v(h)) hits every view behind it, else "
+    "anchor on replaced, each row scored against its donor's own readout, patch_goal: per source level for "
+    "twin_patch, pooled over them for set_patch, 90% CI inside +-X_v(h)) hits every view behind it, else "
     f"'{EDIT_TOO_LOCAL.format(views='<view>')}' where the patch misses (Bonferroni interval outside), else "
     "'undetermined: locality'; V3 (A's three-way action), A hits only if also the upper 90% bound of mean_i "
     "TV(pi_steered,i, pi_twin,i(h)) <= T_adj(h) = mean_i of the twins' mean TV to the adjacent real levels, "
@@ -2109,22 +2160,15 @@ def _gating_cells(arms: dict[str, dict], frozen: dict[str, Any], targets: Sequen
 
 
 def patch_goal(view: dict[str, Any], arm: str) -> np.ndarray | None:
-    """Each (condition, row)'s goal under a patch arm (PATCH_GOAL), [C, n]: twin_patch, the row's own twin at the
-    condition's target (view twin [T, n] at twin_target: the same base's real row there); set_patch, its set-M donor's
-    own value (view donor [T, n] at donor_target, nan where the row's donor is not in that bin; twin as the fallback).
-    nan off the arm's conditions; None when the view has neither array."""
-    name = PATCH_GOAL[arm]
-    if view.get(name) is None and arm == "set_patch":
-        name = "twin"
-    if view.get(name) is None or view.get(f"{name}_target") is None:
+    """Each (condition, row)'s goal under a patch arm, [C, n]: the donor's own unsteered readout in this view (the
+    confirm's patch_goal / patch_goal@k, readout_view swapping k's in; twin_patch's donor is the same base's real row at
+    the target, set_patch's the same item's set-M row; nan for rows without a donor there), on the arm's conditions
+    only. None when the view has no patch_goal (the patch cannot be scored: V1 reads its locality undetermined)."""
+    if view.get("patch_goal") is None:
         return None
-    at = {float(t): i for i, t in enumerate(np.asarray(view[f"{name}_target"], float))}
-    src, tg = np.asarray(view[name], float), np.asarray(view["target"], float)
+    on = np.asarray(view["arm"]) == arm
     out = np.full(np.shape(view["value"]), math.nan)
-    for c in np.flatnonzero(np.asarray(view["arm"]) == arm):
-        i = at.get(float(tg[c]))
-        if i is not None:
-            out[c] = src[i]
+    out[on] = np.asarray(view["patch_goal"], float)[on]
     return out
 
 
@@ -2132,20 +2176,22 @@ def patch_hit(
     view: dict[str, Any], arm: str, h: float, margin: float, *, pooled_margin: float, n_cells: int, min_rows: int,
     n_boot: int, seed: int,
 ) -> dict[str, Any]:  # fmt: skip
-    """V1's hit test of a patch arm on one readout view at held-out level h (A.3 S6 / B.3 S7): the mean signed deviation
-    of the patched rows from their own goal (patch_goal), one cluster bootstrap pooled over the source levels (on_target
-    with one source): "hit" iff its 90% interval lies inside +-margin (X_v(h)), "miss" iff its interval at 1 - 0.10 /
+    """V1's hit test of a patch arm on one readout view at held-out level h (A.3 S6 / B.3 S7, as the pick's locality
+    gate reads it): on_target of the patched rows' signed deviation from their own goal (patch_goal), per source level
+    for twin_patch (every source must hit, the dial's rule), pooled over the source levels for set_patch
+    (PATCH_PER_SOURCE): "hit" iff the 90% interval lies inside +-margin (X_v(h)), "miss" iff an interval at 1 - 0.10 /
     n_cells lies wholly outside, else undetermined. The patch is read at its one point whatever the strength (a
-    ceiling, never damage-matched). set_patch: the pairs whose donor lies in bin h; with fewer than PATCH_MIN_PAIRS,
-    every held-out bin's pairs pooled at `pooled_margin`, flagged."""
+    ceiling, never damage-matched). set_patch: the pairs whose donor lies in bin h (its condition at h); with fewer than
+    PATCH_MIN_PAIRS, every held-out bin's pairs pooled at `pooled_margin`, flagged."""
     goal = patch_goal(view, arm)
     if goal is None:
-        return {"answer": None, "note": f"no {PATCH_GOAL[arm]} readouts in this view: {arm} cannot be scored"}
+        return {"answer": None, "note": f"no patch_goal readouts in this view: {arm} cannot be scored"}
     signed = np.asarray(view["value"], float) - goal
     e = at_lam({**view, "goal": goal, "signed": signed, "error": np.abs(signed)}, arm, 1.0)
     if not e:
         return {"answer": None, "note": f"{arm} has no condition at some held-out level"}
-    e["level"] = np.zeros(len(e["target"]))  # one mean over the source levels (the rule's statistic)
+    if not PATCH_PER_SOURCE[arm] or "level" not in e:
+        e["level"] = np.zeros(len(e["target"]))  # one mean over the source levels
     n_h = int(np.isfinite(e["signed"][e["target"] == h]).sum())
     flag, X = None, margin
     if arm == "set_patch" and n_h < PATCH_MIN_PAIRS:
@@ -2153,11 +2199,13 @@ def patch_hit(
         flag = f"pooled over the held-out bins: {n_h} < {PATCH_MIN_PAIRS} pairs with their donor in bin {h:g}"
         X = pooled_margin
     r = on_target(e, h, X, n_boot=n_boot, seed=seed, min_rows=min_rows, n_cells=n_cells)
-    one = next(iter((r.get("per_source") or {}).values()), {})
-    return {"answer": r.get("answer"), "margin": X, "n": one.get("n", 0), "mean": one.get("mean"),
-            "ci90": one.get("ci90"), "ci_miss": one.get("ci_miss"), "p": r.get("p"),
-            **({"flag": flag} if flag else {}), **({"note": one["answer"]} if one.get("answer", "").startswith("left")
-                                                    else {})}  # fmt: skip
+    src = r.get("per_source") or {}
+    tested = [x for x in src.values() if "mean" in x]
+    n = int(np.isfinite(e["signed"][e["target"] == h]).sum())  # the pairs tested (pooled: every held-out bin's)
+    return {"answer": r.get("answer"), "margin": X, "n": n, "per_source": PATCH_PER_SOURCE[arm],
+            "mean": max((x["mean"] for x in tested), key=abs) if tested else None,  # the worst source's
+            "by_source": {q: {k: x.get(k) for k in ("answer", "mean", "ci90", "n")} for q, x in src.items()},
+            "p": r.get("p"), "left_out": r.get("left_out", []), **({"flag": flag} if flag else {})}  # fmt: skip
 
 
 def locality(
@@ -2387,6 +2435,7 @@ def coherent(
     anchor: bool = False,
     relabels: Sequence[dict[str, Any]] | None = None,
     report_se: float | None = None,
+    foreign_axis: str = FOREIGN_AXIS,
 ) -> dict[str, Any]:
     """The coherent-setting criterion (COHERENT_RULE) at one strength: lambda `lam` (dial (a), full strength) or, with
     lam None, at `budget` on `axis` (a@matched). `held`: held_views (a headlined view per readout); `roles`: {report,
@@ -2404,7 +2453,8 @@ def coherent(
     single-readout on the action (R descriptive; `report_gate` records it). Per level: V3 on A (distribution_match; A's
     effective answer V3_MISS / V3_UNDETERMINED where it fails; its p joins A's), the foreign arms (dial_hits' foreign:
     outconf hitting R or A -> NOT_SPECIFIC where the level would read coherent or single-readout, else a flag; numeral
-    -> the claim relabelled NUMBER_IN_CONTEXT), V1 (locality: EDIT_TOO_LOCAL / LOCALITY_UNDETERMINED replace a
+    -> the claim relabelled NUMBER_IN_CONTEXT; at `lam` both are read at the line's KL per target on `foreign_axis`,
+    the axis their grid was calibrated on, arms_at), V1 (locality: EDIT_TOO_LOCAL / LOCALITY_UNDETERMINED replace a
     two-quantities, no-dial or profile-miss reading the patch does not back), and the claim (claim_of: `relabels`, the
     screen's S3 relabels, screen_relabels; V2's necessity labels per gating view, `necessity`)."""
     R, A = (None if roles.get(x) is None else str(roles[x]) for x in ("report", "action"))
@@ -2426,7 +2476,7 @@ def coherent(
     desc = [k for k in role_keys(roles) if k not in gating and k in held and k in frozen]
     m: dict[str, dict[str, dict]] = {}
     for k in [*gating, *desc]:
-        arms = arms_at(held[k], budget, axis, lam=lam)
+        arms = arms_at(held[k], budget, axis, lam=lam, foreign_axis=foreign_axis)
         if k != A:
             arms.pop("prompting", None)
         if anchor:
@@ -2737,8 +2787,8 @@ def frontier(res: dict[str, Any], axis: str = "neutral", n_boot: int = 1000, see
 # steer_eval / headline / confirm arrays that are NOT per condition (per row, per twin target, scalars): subset keeps
 # them whole even when the row count happens to equal the condition count
 NOT_PER_CONDITION = ("template", "row", "level", "value0", "cluster", "stratum", "by", "qa_row", "twin",
-                     "twin_target", "sibling", "sibling_target", "family", "layer", "companions", "donor",
-                     "donor_target", "twin_shares", "twin_shares_target", "share_labels")  # fmt: skip
+                     "twin_target", "sibling", "sibling_target", "family", "layer", "companions", "twin_shares",
+                     "twin_shares_target", "share_labels")  # fmt: skip
 PER_ROW_PREFIXES = (
     "heldout_real",
 )  # heldout_real, heldout_real@k, heldout_real_level / _cluster / _row / _stratum [m]

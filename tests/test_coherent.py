@@ -420,63 +420,73 @@ def _cond_values(res: dict[str, Any], arm: str, h: float, lam: float) -> dict[st
     return {k: (res["value"] if k == A else res[f"value@{k}"])[c] for k in KEYS}
 
 
-def _add(w: dict[str, Any], arm: str, h: float, vals: dict[str, np.ndarray], lam: float = 1.0) -> None:
-    """One more condition in w's res (C2 shape, as the ARMS workstream writes the new arms): `arm` at target h and
-    `lam`, every readout's values from `vals`, mass 1, a small KL; any other per-condition array gets nan rows."""
+def _add(w: dict[str, Any], arm: str, h: float, vals: dict[str, np.ndarray], lam: float = 1.0,
+         kl: np.ndarray | None = None, goals: dict[str, np.ndarray] | None = None) -> None:  # fmt: skip
+    """One more condition in w's res, in the shape the confirm writes the new arms (C2; NOTES-arms): `arm` at target
+    h and `lam`, every readout's values from `vals`, mass 1, KL `kl` (default small) on every axis; a patch arm's
+    patch_goal / patch_goal@k from `goals` (the donor's own readout per view); any other per-condition array nan."""
     res = w["res"]
     C, n = len(res["arm"]), len(res["row"])
+    if goals is not None and "patch_goal" not in res:
+        for k in KEYS:
+            res["patch_goal" if k == A else f"patch_goal@{k}"] = np.full((C, n), np.nan)
     for k, v in list(res.items()):
         if not analysis.per_condition(k, v, C):
             continue
-        name = k.split("@", 1)[0]
+        name, view = [*k.split("@", 1), A][:2]
         row = (np.array([arm]) if k == "arm" else np.array([float(lam)]) if k == "lam" else np.array([float(h)])
-               if k == "target" else vals[A][None] if k == "value" else vals[k.split("@", 1)[1]][None]
-               if name == "value" else np.ones((1, n)) if name == "mass" else np.full((1, n), 1e-3)
-               if k.startswith("kl_") else np.full((1, *np.shape(v)[1:]), np.nan))  # fmt: skip
+               if k == "target" else vals[view][None] if name == "value" else np.ones((1, n)) if name == "mass"
+               else (np.full(n, 1e-3) if kl is None else kl)[None] if k.startswith("kl_")
+               else (goals or {}).get(view, np.full(n, np.nan))[None] if name == "patch_goal"
+               else np.full((1, *np.shape(v)[1:]), np.nan))  # fmt: skip
         res[k] = np.concatenate([v, row])
 
 
 def _patch(w: dict[str, Any], arm: str, *, reach_r: bool, seed: int = 5) -> None:
-    """A patch arm (twin_patch / set_patch) at both held-out levels: every row read at the target (its twin's level)
+    """A patch arm (twin_patch / set_patch) at both held-out levels: every row read at the target (its donor's level)
     with its own offset, except R where the patch does not reach it (reach_r False: R moves only 15%, as the line in
-    the output_knob world). set_patch's goals are the donors (the twins renamed donor, twins dropped)."""
+    the output_knob world); goals (patch_goal@k) are the donors' own unsteered readouts, read afresh."""
     rng, off, src = np.random.default_rng(seed), w["off"], w["src"]
     for h in HELD:
         e = np.full(len(src), h)
-        _add(w, arm, h, {k: _read(k, e if k != R or reach_r else src + 0.15 * (e - src), off, rng) for k in KEYS})
-    if arm == "set_patch":
-        res = w["res"]
-        for k in [x for x in res if x == "twin" or x.startswith(("twin@", "twin_target"))]:
-            res[k.replace("twin", "donor", 1)] = res.pop(k)
+        vals = {k: _read(k, e if k != R or reach_r else src + 0.15 * (e - src), off, rng) for k in KEYS}
+        _add(w, arm, h, vals, goals={k: _read(k, e, off, rng) for k in KEYS})
 
 
 @pytest.mark.parametrize("arm", list(analysis.PATCH_ARMS))
 def test_v1_a_split_stands_only_where_the_patch_hits_both_views(arm):
     """A.3 / B.3 V1: the output-knob world reads "two quantities: sets the action, not the report"; with a patch that
     reaches the action but not the report (the edit is too local for R: R reads what sits before the anchor), the
-    level reads "edit too local for p_commit", never two quantities; with a patch that hits both, the split stands."""
-    local = synth("output_knob", twin=True)
+    level reads "edit too local for p_commit", never two quantities; with a patch that hits both, the split stands.
+    twin_patch is tested per source level, set_patch pooled over them (the pick's locality gate, PATCH_PER_SOURCE)."""
+    local = synth("output_knob")
     _patch(local, arm, reach_r=False)
     out = coherent_of(local)
     assert out["verdict"] == analysis.EDIT_TOO_LOCAL.format(views=R), out["per_level"]
     assert analysis.ACTION_ONLY not in levels_of(out) and analysis.REPORT_ONLY not in levels_of(out)
     loc = out["per_level"]["5"]["locality"]
     assert loc["arm"] == arm and loc["missed"] == [R] and loc["per_view"][A]["answer"] == analysis.HIT
+    assert len(loc["per_view"][A]["by_source"]) == (len(TRAIN) if arm == "twin_patch" else 1)
     assert "V1" in out["per_level"]["5"]["why"][-1]
-    hits = synth("output_knob", twin=True)
+    hits = synth("output_knob")
     _patch(hits, arm, reach_r=True)
     both = coherent_of(hits)
     assert both["verdict"] == analysis.ACTION_ONLY and both["per_level"]["2"]["locality"]["missed"] == []
-    coh = synth("coherent", twin=True)  # a coherent reading never needs the patch (V1 reads splits only)
+    coh = synth("coherent")  # a coherent reading never needs the patch (V1 reads splits only)
     _patch(coh, arm, reach_r=False)
     assert coherent_of(coh)["verdict"] == analysis.COHERENT
 
 
 def test_v1_set_patch_pools_the_bins_below_60_pairs_and_old_runs_skip_v1():
-    w = synth("output_knob", twin=True, n_per_source=10)  # 50 rows: fewer than 60 pairs per donor bin
+    w = synth("output_knob", n_per_source=10)  # 50 rows: fewer than 60 pairs per donor bin
     _patch(w, "set_patch", reach_r=True)
     loc = coherent_of(w)["per_level"]["2"]["locality"]
-    assert "pooled over the held-out bins" in loc["per_view"][A]["flag"]
+    assert "pooled over the held-out bins" in loc["per_view"][A]["flag"] and loc["per_view"][A]["n"] == 100
+    nogoal = synth("output_knob")  # a patch arm without its goals cannot back the split: locality undetermined
+    _patch(nogoal, "twin_patch", reach_r=True)
+    for k in [x for x in nogoal["res"] if x.startswith("patch_goal")]:
+        del nogoal["res"][k]
+    assert all(r["verdict"].startswith("undetermined: locality") for r in coherent_of(nogoal)["per_level"].values())
     plain = coherent_of(synth("output_knob"))  # no patch arm: V1 not applied, the split reads as before
     assert plain["verdict"] == analysis.ACTION_ONLY and plain["per_level"]["2"]["locality"]["arm"] is None
     assert plain["claim"]["text"] == analysis.ACTION_ONLY and plain["necessity"] == {} and plain["report_gate"] is None
@@ -526,32 +536,42 @@ def test_v3_the_action_matching_the_mean_but_not_the_per_row_shares_fails():
     assert b["verdict"] == analysis.COHERENT and b["per_level"]["2"]["distribution_match"]["applies"] is False
 
 
-def _copy_as(w: dict[str, Any], src: str, arm: str, lam: float, override: dict[str, str] | None = None) -> None:
-    """`arm` at lambda 1 at both held-out levels, its readouts those of arm `src` at `lam` (override {readout: other
-    source arm, read at lambda 0 / 1 as it has})."""
+def _copy_as(w: dict[str, Any], src: str, arm: str, override: dict[str, str] | None = None, scale: float = 1.0) -> None:
+    """A foreign arm on its own lambda grid (the line's lambdas x `scale`, each lambda's KL the line's at the same
+    lambda: the grid brackets the line's lambda-1 KL), its readouts those of arm `src` at the line's lambda (unsteered:
+    its one condition); override {readout: other source arm} likewise."""
+    res = w["res"]
     for h in HELD:
-        vals = _cond_values(w["res"], src, h, lam)
-        for k, other in (override or {}).items():
-            vals[k] = _cond_values(w["res"], other, h, 0.0 if other == "unsteered" else 1.0)[k]
-        _add(w, arm, h, vals)
+        for lam in LAMS:
+            kl = res["kl_task"][
+                np.flatnonzero((res["arm"] == "affine") & (res["target"] == h) & (res["lam"] == lam))[0]
+            ]
+            got = {
+                a: _cond_values(res, a, h, 0.0 if a == "unsteered" else lam) for a in {src, *(override or {}).values()}
+            }
+            vals = {**got[src], **{k: got[other][k] for k, other in (override or {}).items()}}
+            _add(w, arm, h, vals, lam=lam * scale, kl=kl)
 
 
 def test_foreign_known_bad_arms_must_not_hit():
     """A.3 S5: a numeral arm that moves R and A like the line (a numeral-only knob) relabels the claim "number in
     context" (the verdict itself stands); one that leaves them where they are relabels nothing. B.3 V3 / C10: an
-    output-confidence arm that hits A makes A's hit not specific and the level cannot read coherent."""
+    output-confidence arm that hits A makes A's hit not specific and the level cannot read coherent. The foreign arms
+    are read at the line's lambda-1 KL per target (their grid brackets it; here at lambda 2.5 of their own)."""
     num = synth()
-    _copy_as(num, "affine", "numeral", 1.0)
+    _copy_as(num, "affine", "numeral", scale=2.5)  # lambda 1 of the numeral grid is the line's lambda 0.4
     out = coherent_of(num)
     assert out["verdict"] == analysis.COHERENT and out["claim"]["quantity"] == analysis.NUMBER_IN_CONTEXT
     assert out["per_level"]["5"]["foreign"][A]["numeral"] == analysis.HIT
     assert analysis.NUMBER_IN_CONTEXT in out["claim"]["text"] and "numeral arm" in out["claim"]["text"]
+    got_lam = analysis.arms_at(analysis.headline(num["res"], "bias", num["table"]), None, lam=1.0)["numeral"]["lam"]
+    assert got_lam == {h: pytest.approx(2.5) for h in HELD}  # read at the line's KL, not at its own lambda 1
     off = synth()
-    _copy_as(off, "unsteered", "numeral", 0.0)
+    _copy_as(off, "unsteered", "numeral")
     clean = coherent_of(off)
     assert clean["claim"]["quantity"] == "L" and clean["per_level"]["2"]["foreign"][A]["numeral"] == analysis.MISS
     oc = synth()
-    _copy_as(oc, "affine", "outconf", 1.0, override={k: "unsteered" for k in KEYS if k != A})
+    _copy_as(oc, "affine", "outconf", override={k: "unsteered" for k in KEYS if k != A})
     got = coherent_of(oc)
     assert got["verdict"] == analysis.NOT_SPECIFIC.format(views=A) and analysis.COHERENT not in levels_of(got)
     assert any("not specific to confidence" in f for f in got["claim"]["flags"])

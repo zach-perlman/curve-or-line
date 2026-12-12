@@ -538,7 +538,13 @@ def run_views(kind: str, seed: int, *, d: int, bases: int, eval_bases: int, n_bo
     for k in keys[1:]:
         res[f"value@{k}"], res[f"value0@{k}"] = value[k], vals[k][ev]
         res[f"mass@{k}"], res[f"heldout_real@{k}"] = np.ones_like(value[k]), vals[k][real]
-    if metric == "twin" or kind == "too_local":  # each evaluated row's own base at every held-out level, unsteered
+    if kind == "too_local":  # the confirm's patch_goal@k: each row's donor (its own base at the target), unsteered
+        for k in keys:
+            g = np.full_like(value[k], np.nan)
+            for c in np.flatnonzero(arm == "twin_patch"):
+                g[c] = vals[k][be * L + round(tgt[c] - LEVELS[0])]
+            res["patch_goal" if k == COH_A else f"patch_goal@{k}"] = g
+    if metric == "twin":  # each evaluated row's own base at every held-out level, read unsteered
         res["twin_target"] = np.array(HELD_A)
         for k in keys:
             tw = np.stack([vals[k][(base == b) & (lab == h)][0] for h in HELD_A for b in be]).reshape(len(HELD_A), n)

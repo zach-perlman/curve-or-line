@@ -275,14 +275,15 @@ def dial_report(
     conditions (dial.coherent); None: the action alone, as before."""
     dkw = {"sesoi": kw["sesoi"], "margins": kw["margins"], "in_between": kw["in_between"], "min_rows": min_rows,
            "strict": strict, "n_boot": kw["n_boot"], "seed": kw["seed"]}  # fmt: skip
-    full = analysis.dial(analysis.arms_at(held, None, lam=1.0), **dkw)
+    fax = (coherent or {}).get("foreign_axis") or analysis.FOREIGN_AXIS  # the foreign arms' calibration axis
+    full = analysis.dial(analysis.arms_at(held, None, lam=1.0, foreign_axis=fax), **dkw)
     matched = {ax: analysis.dial(analysis.arms_at(held, b[budget], ax), **dkw)
                for ax, b in budgets_ax.items() if budget in b}  # fmt: skip
     views = None
     if coherent is not None:
         hv = analysis.held_views(held, coherent["roles"], kw["table"], analysis.metric_of(held), period=kw["period"])
         ckw = {"min_rows": min_rows, "strict": strict, "n_boot": kw["n_boot"], "seed": kw["seed"],
-               "relabels": coherent.get("relabels"), "report_se": coherent.get("report_se")}  # fmt: skip
+               "relabels": coherent.get("relabels"), "report_se": coherent.get("report_se"), "foreign_axis": fax}  # fmt: skip
         views = {"full": analysis.coherent(hv, coherent["roles"], coherent["frozen"], lam=1.0, **ckw),
                  "matched": {ax: analysis.coherent(hv, coherent["roles"], coherent["frozen"], lam=None, budget=b[budget],
                                                    axis=ax, **ckw) for ax, b in budgets_ax.items() if budget in b}}  # fmt: skip
@@ -363,7 +364,7 @@ def coherent_inputs(
         if roles["report"] == k:
             roles["report"] = None
     return {"roles": roles, "frozen": frozen, "notes": notes, "relabels": relabels, "screen": screen,
-            "report_se": report_se}  # fmt: skip
+            "report_se": report_se, "foreign_axis": s12.get("kl_axis") or analysis.FOREIGN_AXIS}  # fmt: skip
 
 
 def task_leg_lines(c: dict[str, Any]) -> list[tuple[str, str]]:
@@ -755,6 +756,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                 # the claim line: the verdict with its relabels (S3 screen, S5 numeral), V2 labels and flags (C10)
                 "claim": ((dial.get("coherent") or {}).get("claim") or {}).get("text"),
                 "screen": (coh or {}).get("screen"),
+                # the confirm's own V1 inputs (exp12 summary locality, its locality.json; descriptive): V1 itself is
+                # dial.coherent.per_level.<h>.locality, from the same patch rows
+                "locality_confirm": s12.get("locality"),
                 "dial": dial["answer"],
                 "explanation": expl["reading"],
                 "result": result,
