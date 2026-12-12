@@ -890,10 +890,12 @@ def test_exp14_holm_across_rungs_and_models_and_gate_d(tmp_path):
     s = io.read_json(out / "summary.json")
     assert s["holm"]["budget/qwen3.8-27b"]["verdict"] == "curve better"
     assert s["holm"]["lists/qwen3.8-27b"]["verdict"] == "undetermined (Holm)"
-    assert s["gate_D"]["budget"]["result"] == "replicated"
-    assert s["gate_D"]["lists"]["result"] == "inconclusive"  # the reference is no longer conclusive after Holm
+    lvc = {r: d["line_vs_curve"]["result"] for r, d in s["gate_D"].items()}  # descriptive since sign-off 3 (12 Dec)
+    assert {d["result"] for d in s["gate_D"].values()} == {"inconclusive"}  # Gate D reads the coherent block: none here
+    assert lvc["budget"] == "replicated"
+    assert lvc["lists"] == "inconclusive"  # the reference is no longer conclusive after Holm
     assert s["holm"]["refusal/qwen3.8-27b"]["verdict"] == "line better"
-    assert s["gate_D"]["refusal"]["result"] == "replicated"  # line better and line enough: the same (line) side
+    assert lvc["refusal"] == "replicated"  # line better and line enough: the same (line) side
     b = s["gate_D"]["budget"]  # Gemma's Gate B (stated) comes before Qwen's (live): Gemma is the budget reference
     assert (b["reference_model"], b["replica_model"]) == ("nanbeige4.3-33b", "qwen3.8-27b")
     assert s["gate_D"]["lists"]["reference_model"] == "qwen3.8-27b"
@@ -907,7 +909,7 @@ def test_exp14_holm_across_rungs_and_models_and_gate_d(tmp_path):
         == "not replicated"
     )
     assert "confidence/qwen3.8-27b" not in s["holm"] and "confidence/qwen3.8-27b" in s["excluded"]
-    assert s["gate_D"]["confidence"]["result"] == "inconclusive"  # not "not replicated" from the opposite-sign CIs
+    assert lvc["confidence"] == "inconclusive"  # not "not replicated" from the opposite-sign CIs
     assert "EXCLUDED" in (out / "note.md").read_text()
     r = s["runs"]["budget/qwen3.8-27b"]  # every headline with n, CI, baseline, controls, KL, seeds, commit
     assert (r["n"], r["n_clusters"], r["kl"], r["seeds"], r["commit"]) == (600, 40, "matched", [0], "abc123")

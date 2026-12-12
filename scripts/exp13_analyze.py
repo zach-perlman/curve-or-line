@@ -86,6 +86,19 @@ the oracle misses wherever the line does. The sampled check's verdict applies on
 its verdict, noted "task axis not sampled"), re-deciding only result verdicts behind every gate. The patch test (exp12)
 is scored by the headline metric.
 
+Coherent setting (redesign 2026-12-12; contract C2): where the pick froze roles (chosen_layer.json roles: report R,
+action A = params.readout, modulator [], descriptive []) and the steer run read companions (frontier.npz companions,
+value@k, value0@k, mass@k, twin@k, heldout_real@k), every readout is read at the same conditions
+(analysis.readout_view, held_views: its own behaviour table, table.json by_readout) and analysis.coherent decides per
+held-out level: R, A and every kept modulator value (with an in-between target there) must hit within their own
+margins (margin.by_readout), miss intervals Bonferroni over every gating cell, and no population switch (thresholds
+PROPOSED) -> "sets L (coherent)", else the split it reads ("two quantities: ...", "rate match without the policy
+(profile miss)", "population switch"), "no dial" or "undetermined: <view>"; pooled over the levels; p_coherent (the
+largest TOST p over the gating cells) for exp14's Holm. At lambda 1 and at the primary budget on every axis
+(dial.coherent, its matched reading beside it); (b) line vs prompting stays on A, (c) line vs oracle per view. The gate
+note and summary.json decision lead with the COHERENT verdict. A run without roles or companions reads A alone, as
+before.
+
 Writes summary.json, frontier.html/.json, explorer.html, gate_note.md.
 """
 
@@ -231,6 +244,7 @@ def dial_report(
     disc: str | None,
     strict: bool,
     min_rows: int,
+    coherent: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """What the summary leads with: the dial and the explanation block (analysis.explanation: the unchanged
     line-vs-curve verdicts read as why the line misses). (a) is a hit test per source level (min_rows rows each),
@@ -239,18 +253,119 @@ def dial_report(
     (analysis.dial_split): (a) at full strength (lambda 1, one dial for every axis); (b) line vs prompting at the
     primary budget on every damage axis that has it, standing where the axes agree; (c) line vs oracle at both; the
     matched (a) as dial.matched (a@matched), beside the explanation's matched_reading. With an uncalibrated or missing
-    first-token proxy check (sampled), the dial still reads the proxy and says so."""
+    first-token proxy check (sampled), the dial still reads the proxy and says so. `coherent` (coherent_inputs: the
+    pick's roles and per-readout margins, a steer run with companions): the coherent setting's criterion
+    (analysis.coherent) at lambda 1 and at the primary budget on every axis, read on every readout view at the same
+    conditions (dial.coherent); None: the action alone, as before."""
     dkw = {"sesoi": kw["sesoi"], "margins": kw["margins"], "in_between": kw["in_between"], "min_rows": min_rows,
            "strict": strict, "n_boot": kw["n_boot"], "seed": kw["seed"]}  # fmt: skip
     full = analysis.dial(analysis.arms_at(held, None, lam=1.0), **dkw)
     matched = {ax: analysis.dial(analysis.arms_at(held, b[budget], ax), **dkw)
                for ax, b in budgets_ax.items() if budget in b}  # fmt: skip
-    dial = analysis.dial_split(full, matched)
+    views = None
+    if coherent is not None:
+        hv = analysis.held_views(held, coherent["roles"], kw["table"], analysis.metric_of(held), period=kw["period"])
+        ckw = {"min_rows": min_rows, "strict": strict, "n_boot": kw["n_boot"], "seed": kw["seed"]}
+        views = {"full": analysis.coherent(hv, coherent["roles"], coherent["frozen"], lam=1.0, **ckw),
+                 "matched": {ax: analysis.coherent(hv, coherent["roles"], coherent["frozen"], lam=None, budget=b[budget],
+                                                   axis=ax, **ckw) for ax, b in budgets_ax.items() if budget in b}}  # fmt: skip
+        if "affine@anchor" in set(np.asarray(held["arm"]).tolist()):  # descriptive: the anchor-only edits
+            views["anchor"] = analysis.coherent(hv, coherent["roles"], coherent["frozen"], lam=1.0, anchor=True, **ckw)
+    dial = analysis.dial_split(full, matched, views=views)
     dial.update(budget=budget, axes=list(matched))
     if sampled.get("applied") or sampled.get("missing") or sampled.get("not_run"):
         dial["answer"] += " [read on the first-token proxy, which the sampled check did not calibrate]"
     return dial, analysis.explanation(a["by_budget"][budget], dial["answer"], patch_passed=patch_passed,
                                       discreteness=disc, dial=dial, full=a["by_budget"].get("full_strength"))  # fmt: skip
+
+
+def coherent_inputs(
+    s12: dict[str, Any], res: dict[str, Any], table: dict, sesoi: float, *, strict: bool
+) -> dict[str, Any] | None:
+    """The coherent setting's inputs (contract C2), or None for a run that reads the action alone (no roles frozen by
+    its pick; explore: roles naming companions the steer run did not read): roles {report, action, modulator [], descriptive []} (the steer
+    summary's, else the pick's chosen_layer.json) and per readout the frozen margins and in-between test
+    (analysis.frozen_view: the action's from the top-level margin at `sesoi`, each companion's from margin.by_readout).
+    Confirmatory (`strict`): roles naming a readout the steer run did not read, or without frozen margins or a
+    by_readout table, raise; explore runs drop that readout (noted)."""
+    pick = Path(s12["pick"]) / "chosen_layer.json" if s12.get("pick") else None
+    chosen = io.read_json(pick) if pick is not None and pick.exists() else {}
+    roles = s12.get("roles") or chosen.get("roles")
+    comps = analysis.companions(res)
+    if not roles:
+        return None
+    named = [k for k in analysis.role_keys(roles) if k != roles.get("action")]
+    if named and not comps:  # roles name companions the steer run did not read
+        if strict:
+            raise ValueError(f"the pick's roles name companions {named} but the steer run read none (contract C2)")
+        return None
+    mg = s12.get("margin") or chosen.get("margin") or {}
+    by = mg.get("by_readout") or (chosen.get("margin") or {}).get("by_readout") or {}
+    tables = table.get("by_readout") or {}
+    roles = {"report": roles.get("report"), "action": roles.get("action"), "modulator": list(roles.get("modulator") or []),
+             "descriptive": list(roles.get("descriptive") or [])}  # fmt: skip
+    if s12.get("readout") and roles["action"] and roles["action"] != s12["readout"]:
+        raise ValueError(f"the roles' action {roles['action']!r} is not the steer run's readout {s12['readout']!r}")
+    notes, frozen = [], {}
+    for k in analysis.role_keys(roles):
+        if k == roles["action"]:
+            frozen[k] = analysis.frozen_view(mg, sesoi)
+            continue
+        why = ("not a companion of the steer run" if k not in comps else "no frozen margin (margin.by_readout)"
+               if k not in by else "no behaviour table (table.json by_readout)" if k not in tables else None)  # fmt: skip
+        if why is None:
+            frozen[k] = analysis.frozen_view(by[k])
+            continue
+        if strict:
+            raise ValueError(f"the pick's roles name readout {k!r}: {why} (contract C2)")
+        notes.append(f"{k}: {why}, left out")
+        for role in ("modulator", "descriptive"):
+            roles[role] = [x for x in roles[role] if x != k]
+        if roles["report"] == k:
+            roles["report"] = None
+    return {"roles": roles, "frozen": frozen, "notes": notes}
+
+
+def coherent_lines(dial: dict[str, Any]) -> list[tuple[str, str]]:
+    """The gate note's lead (the coherent setting, dial.coherent): the verdict at lambda 1 with p_coherent and per level
+    each gating view's answer, the switch and the profile; the reading at matched damage per axis; per view its (a) and
+    (c) line vs oracle at lambda 1. [] for a run that reads the action alone."""
+    c = dial.get("coherent")
+    if not c:
+        return []
+    p = c.get("p_coherent")
+
+    def level(h: str, r: dict[str, Any]) -> str:
+        views = ", ".join(f"{k}: {a}" for k, a in r["answers"].items())
+        sw = "; ".join(f"{k} band {(v.get('band') or {}).get('fires')} W1 {(v.get('w1') or {}).get('hi90')} vs "
+                       f"{(v.get('w1') or {}).get('threshold')}" for k, v in r["switch"].items() if "w1" in v)  # fmt: skip
+        return (f"level {h}: {r['verdict']} (p {r['p']:.3g}; {views}; population switch {r['population_switch']} "
+                f"[{sw}]; profile {r['profile']['answer']})")  # fmt: skip
+
+    mt = c.get("matched") or {}
+    lines = [
+        ("COHERENT (dial.coherent), full strength (lambda 1): does one edit set L in the report, the action and every "
+         f"kept modulator, with no population switch? Roles {c['roles']}; per view its own margin and in-between test, "
+         f"miss intervals Bonferroni over {c['n_cells']} gating cells; switch thresholds {c['thresholds']}",
+         f"{c['verdict']}; p_coherent {'n/a' if p is None else f'{p:.3g}'}; "
+         + "; ".join(level(h, r) for h, r in c["per_level"].items())),
+        ("COHERENT at matched damage, every axis (dial.coherent.matched; standing where the axes agree)",
+         f"{mt.get('verdict')}; by axis {mt.get('by_axis')}"),
+    ]  # fmt: skip
+    an = c.get("anchor")
+    if an:
+        lines.append(("COHERENT under the anchor-only edits, lambda 1 (dial.coherent.anchor; descriptive: a split that "
+                      "vanishes there is an artefact of format-specific suffix tokens)",
+                      f"{an.get('verdict')}; flag {an.get('flag')}; per level "
+                      f"{ {h: r['verdict'] for h, r in (an.get('per_level') or {}).items()} }"))  # fmt: skip
+    for k, v in c["views"].items():
+        d = v["dial"]
+        vo = d.get("vs_oracle") or {}
+        lines.append((f"view {k} ({v['role']}): dial (a) at lambda 1 and (c) line vs oracle at lambda 1 "
+                      f"(dial.coherent.views.{k}.dial)",
+                      f"{(d.get('hits_target') or {}).get('answer')}; line vs oracle {report.fmt(vo)}, within the "
+                      f"margin: {vo.get('within_margin')}"))  # fmt: skip
+    return lines
 
 
 def _hits_line(block: dict[str, Any]) -> str:
@@ -279,7 +394,8 @@ def _hits_line(block: dict[str, Any]) -> str:
 
 
 def dial_lines(dial: dict[str, Any], expl: dict[str, Any], budget: str) -> list[tuple[str, str]]:
-    """The gate note's first lines, split by strength: (a) at lambda 1 and (b) at matched damage lead, then (a) per
+    """The gate note's first lines: the COHERENT verdict (coherent_lines) where the run has it, then, split by strength:
+    (a) at lambda 1 and (b) at matched damage, then (a) per
     budget twin family and against the k-cut siblings (lambda 1), (c) at both strengths, (a@matched) beside the matched
     reading, then the explanation's reading."""
     hit = dial.get("hits_target") or {}
@@ -287,6 +403,7 @@ def dial_lines(dial: dict[str, Any], expl: dict[str, Any], budget: str) -> list[
     fam = dial.get("by_family") or {}
     mt = (dial.get("matched") or {}).get("hits_target") or {}
     lines = [
+        *coherent_lines(dial),  # the coherent setting leads where the pick froze roles
         ("DIAL (a), full strength (lambda 1, every axis): does one direction set each held-out level? Per source "
          "level, a TOST of the mean signed deviation from each row's own goal within +-X; every source level must hit, "
          "the unsteered rows miss, snap and misaimed not hit; only where the in-between test passed (dial.hits_target)",
@@ -440,9 +557,12 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         ga = io.read_json(cdir / "guard_accuracy.json") if cdir and (cdir / "guard_accuracy.json").exists() else None
         corr = analysis.guard_correction(ga, samp_json, s12["heldout_levels"])
     result, verdict = decision_text(a, main_budget)
+    coh = coherent_inputs(s12, res, table, sesoi, strict=spec.confirmatory)  # None: the action alone
+    if coh and coh["notes"]:
+        notes += [f"coherent setting: {x}" for x in coh["notes"]]
     dial, expl = dial_report(held, a, kw, budgets_ax, main_budget, sampled=sampled, patch_passed=sufficiency["passed"],
                              disc=disc.get("verdict") if disc.get("status") == "ok" else None,
-                             strict=spec.confirmatory, min_rows=int(p["dial_min_rows"]))  # fmt: skip
+                             strict=spec.confirmatory, min_rows=int(p["dial_min_rows"]), coherent=coh)  # fmt: skip
     m = analysis.arms_at(held, budgets[main_budget], axes[0])
     sized = sizing(held, m, sesoi, seed)
     power = power_report(s12, a, main_budget)
@@ -545,6 +665,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             "patching": io.read_json(sdir / "patching.json"),
             "decision": {
                 "rule": spec.decision_rule,
+                "coherent": (dial.get("coherent") or {}).get("verdict"),  # None: the action alone (no roles)
+                "p_coherent": (dial.get("coherent") or {}).get("p_coherent"),
                 "dial": dial["answer"],
                 "explanation": expl["reading"],
                 "result": result,
