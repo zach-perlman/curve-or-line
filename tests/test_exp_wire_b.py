@@ -136,8 +136,8 @@ def test_budget_pilot_chain_exp10_to_exp13(tmp_path, fake_models, monkeypatch):
     assert chosen["secondary"]["kl"] == 0.05 and isinstance(chosen["secondary"]["agrees"], bool)
     assert all("efficacy_secondary" in v for v in per.values())
     ph = chosen["prompt_phrasing"]  # the note's phrasing, the lowest dial-metric score on dev rows
-    assert ph["metric"] == "twin" and set(ph["scores"]) == {"0", "1", "2", "3"} and ph["n_rows"] > 0
-    assert ph["value"] == min(range(4), key=lambda k: (ph["scores"][str(k)]["mean"], k))
+    assert ph["metric"] == "twin" and set(ph["scores"]) == {"0", "1", "2"} and ph["n_rows"] > 0  # three phrasings
+    assert ph["value"] == min(range(3), key=lambda k: (ph["scores"][str(k)]["mean"], k))
     rw = chosen["read_write"]  # u vs the readout's unembedding contrast and ridge probes, dev rows
     assert "error" not in rw, rw.get("error")
     assert rw["layer"] == chosen["layer"] and rw["readout"] == "p_call" and rw["final_norm_gain"]

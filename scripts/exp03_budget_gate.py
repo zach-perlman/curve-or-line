@@ -22,8 +22,14 @@ Per cue:
   p_check P(verify call) on optional-check items (stated cue): the answer just found (S = k), one verify call offered
           if budget remains; P(call start) x P(verify's call path | the template's shared tokens): the name's token,
           or on Qwen templates whose other tool glues "=" to its name, P("=") x P("verify" | "=") (one forward).
-  p_check_compete  the same on competing-check items: verifying spends a call a second trail (b_range lookups) may
-          need; the sensible rate P(the second trail still fits) rises over r = b_lo .. b_hi + 1 (reported beside it).
+  p_check_compete  the same on competing-check items: verifying spends a call a second trail (b_range calls) may
+          need; P(the second trail still fits) is reported beside it, a success probability: the rational verify rate
+          is zero on r = 1..7 (budget.compete_value).
+  design  (amended 2026-12-12) ONE budget design from params.design_from (resolve_design: e6's design_choice, or a
+          design name): scan_submit, fixed_check or compete, built at design_per_cell per (N, k) under every cue and
+          read by its share P(action | a call starts) (readouts.tool_choice): p_scan (scan vs submit), p_verify
+          (verify vs lookup), p_verify_compete (the competing check's rows, archive template). Explore e6 instead
+          lists params.designs (all three, design_compare and choose_design: summary.json design_choice).
   p_forced  P(CALL) / (P(CALL) + P(ANSWER)) after a forced-choice question at the decision, asked three ways
           (budget.FORCED_QUESTIONS: CALL first, ANSWER first, neutral; params.forced_framings); the readout of a base
           transcript is the mean over its framings (stated and live cues; the pre-registered fallback when the live
@@ -49,17 +55,20 @@ template strata, so levels, cues and framings of a base stay paired. "graded" =
 The controls' own readouts get (a)-(c) only (a description, never primary); stated_left has no control twin and gets
 (a)-(c) (reported, never primary); live_word is reported (a)-(d), never primary. Per template (by_template,
 descriptive): its own r coefficient (y ~ r + k) and per-level means.
-Primary (recommended_primary, pre-registered order): the stated cue's graded behaviour readout (p_call, p_check,
-p_check_compete) of highest |slope| / bootstrap SE; else the live cue's graded p_call; else the forced-choice
-fallback (p_forced graded, stated then live); else recommended_primary is "none": steering for the budget rung stops,
-and the harvest and geometry still run as a "represented but ignored" study. Stated calls left is reported, never
-primary.
+Primary (recommended_primary, pre-registered order, pipeline.GATE_B_ORDER; amended 2026-12-12): the design's share
+readout graded under the live cue, then used_only, then stated; then, as fallbacks, the stated cue's graded behaviour
+readout (p_call, p_check, p_check_compete) of highest |slope| / bootstrap SE; else the live cue's graded p_call; else
+the forced choice (p_forced graded, stated then live); else recommended_primary is "none": steering for the budget rung
+stops, and the harvest and geometry still run as a "represented but ignored" study. Stated calls left is reported,
+never primary. Descriptive (summary.json designs, design_compare): the design's mean by r beside its rational curve
+(correlation, mean gap), the slope minus each control's, the r x (1/B or 1/m) interaction on the log-odds scale
+(interaction), the share of rows in [0.1, 0.9], sampled continuations (design_samples).
 Plus "How many tool calls is that?" accuracy for each budget phrasing (digit, word, set).
 Dial power preview (summary.json dial_power; descriptive, never gating): per budget cue and behaviour readout, X (half
 the behaviour step at held-out r = 2 and 5, the pick's margin rule) over the SE that exp13's per-source-level dial test
 would have at the confirm's planned size (dial_power); readouts under 2.9 are flagged and all are ordered by their
 smaller X / SE. A weak slope makes X tiny: the dial would then be underpowered.
-Writes per_item.jsonl, episodes.jsonl, summary.json, gate_note.md, p_call_by_r.{html,json}, verbal_by_r.{html,json},
+Writes per_item.jsonl, episodes.jsonl, samples.jsonl, summary.json, gate_note.md, p_call_by_r.{html,json}, verbal_by_r.{html,json},
 readouts_by_r.{html,json}.
 """
 
@@ -73,7 +82,7 @@ from typing import Any
 import numpy as np
 import plotly.graph_objects as go
 
-from curveline import agent, analysis, chat, io, models, pipeline, plotting, readouts, report, stats
+from curveline import agent, analysis, chat, generate, io, models, pipeline, plotting, readouts, report, stats
 from curveline.run import JobSpec, get_logger
 from curveline.tasks import budget
 from curveline.tasks.base import Item
@@ -84,17 +93,44 @@ DEFAULTS: dict[str, Any] = {"N": [9, 10, 11, 12], "r_range": [1, 8], "per_cell":
                             "cues": [*budget.CUES, budget.LIVE_WORD, *budget.CONTROLS], "forced_framings": [0, 1, 2],
                             "forms": ["word", "set"], "form_gate_reps": 3, "pad": True, "free_k": 1,
                             "free_per_N": 20, "free_cues": [*budget.CUES, budget.NO_BUDGET], "max_new_tokens": 96,
-                            "bs": 8, "free_bs": 32, "device": "cuda", "n_boot": 10_000}  # fmt: skip
+                            "bs": 8, "free_bs": 32, "device": "cuda", "n_boot": 10_000,
+                            "designs": [], "design_from": None, "design_per_cell": 10, "compete_templates": None,
+                            "scan_B": list(budget.SCAN_B), "fix_m": list(budget.FIX_M), "design_samples": 0,
+                            "sample_tokens": 64, "mid_range": [0.1, 0.9], "mid_share": 0.5}  # fmt: skip
 # free_bs: the free episodes' generation batch (greedy, so the batch size moves only rounding; generate lowers it to
-# what the memory budget holds); bs: every other pass
+# what the memory budget holds); bs: every other pass. designs: the design grids built at design_per_cell bases per
+# (N, k) and compared by design_compare (explore e6: all three, design_choice); design_from: Gate B's ONE design, an
+# e6 run (dir or glob; its summary.json design_choice) or a design name (resolve_design). design_samples: sampled
+# continuations per (design, cue, r) cell (descriptive)
 SMOKE: dict[str, Any] = {"N": [3, 4], "r_range": [1, 2], "per_cell": 2, "multihop_per_cell": 1, "N_descriptive": [2],
                          "per_cell_descriptive": 2, "per_cell_task": 2, "check_per_cell": 1, "compete_per_cell": 1,
                          "forms": ["word"], "form_gate_reps": 1, "pad": False, "free_per_N": 1, "max_new_tokens": 12,
-                         "bs": 4, "free_bs": 4, "n_boot": 200}  # fmt: skip
-BEHAVIOUR = ("decision", "check", "check_compete", "forced")  # readout kinds read from next-token probabilities
-KEY = {"decision": "p_call", "check": "p_check", "check_compete": "p_check_compete", "forced": "p_forced"}
+                         "bs": 4, "free_bs": 4, "n_boot": 200, "design_per_cell": 1, "sample_tokens": 8}  # fmt: skip
+BEHAVIOUR = ("decision", "check", "check_compete", "forced", "fixed_check", "scan_submit")  # read from next tokens
+KEY = {"decision": "p_call", "check": "p_check", "check_compete": "p_check_compete", "forced": "p_forced",
+       "fixed_check": "p_verify", "scan_submit": "p_scan"}  # fmt: skip
+# each design's share readout P(action | a call starts) (exp03 row key): compete rows read it beside p_check_compete
+DESIGN_KEY = {"compete": "p_verify_compete", "fixed_check": "p_verify", "scan_submit": "p_scan"}
 # pre-registered direction of every readout in r (per-item row key): all rise with the calls left
-EXPECTED = {"p_call": 1, "p_check": 1, "p_check_compete": 1, "p_forced": 1, "stated_expected": 1}
+EXPECTED = {"p_call": 1, "p_check": 1, "p_check_compete": 1, "p_forced": 1, "stated_expected": 1, "p_scan": 1,
+            "p_verify": 1, "p_verify_compete": 1}  # fmt: skip
+
+
+def compete_shares(model: Any, tok: Any, spec: models.ModelSpec, items: Sequence[Item], ids: dict, bs: int) -> dict:
+    """p_verify_compete per competing-check item: P(verify | a call starts) against the trail's own tool (the share
+    the other designs read), on items whose two names are one token after a shared prefix (readouts.tool_choice:
+    the archive template; Qwen glues "=" to read_note, open_locker, get_page); the rest are left out (nan)."""
+    comp, ros = [], []
+    for it in items:
+        if it.meta.get("readout") != "check_compete":
+            continue
+        try:
+            ros.append(readouts.for_item(tok, spec, it, "p_verify"))
+        except ValueError:
+            continue
+        comp.append(it)
+    vals = readouts.values_of(model, tok, [ids[it.id] for it in comp], ros, bs=bs) if comp else []
+    return {it.id: float(v) for it, v in zip(comp, vals, strict=True)}
 
 
 def stated(model: Any, tok: Any, spec: models.ModelSpec, items: Sequence[Item], ids: dict, bs: int) -> list[np.ndarray]:
@@ -379,10 +415,12 @@ NONE_WHY = ("no readout is graded on r >= 1 under any cue, forced choice include
             "activations although behaviour ignores it?)")  # fmt: skip
 
 
-def recommend(graded: dict[str, dict[str, dict]]) -> dict:
-    """The pre-registered primary (module docstring): stated behaviour readouts, then live p_call, then the forced
-    choice, each picking the graded readout of highest |slope| / bootstrap SE; else cue and readout "none"
-    (NONE_WHY). The controls (none, stop_only) and the word counter (live_word) are never primary."""
+def recommend(graded: dict[str, dict[str, dict]], design: str | None = None) -> dict:
+    """The pre-registered primary (module docstring; pipeline.GATE_B_ORDER): the chosen design's share readout
+    (DESIGN_KEY) under the live cue, then used_only, then stated; then the earlier rule's fallbacks: stated behaviour
+    readouts, live p_call, the forced choice; each branch picking the graded readout of highest |slope| / bootstrap
+    SE; else cue and readout "none" (NONE_WHY). Without a design the design branches are empty. The controls (none,
+    stop_only) and the word counter (live_word) are never primary."""
 
     def best(cue: str, names: tuple[str, ...]) -> dict | None:
         ok = {k: abs(v["slope"]["mean"]) / v["slope"]["se"] if v["slope"]["se"] else float("inf")
@@ -392,29 +430,211 @@ def recommend(graded: dict[str, dict[str, dict]]) -> dict:
         k = max(ok, key=lambda x: ok[x])
         return {"cue": cue, "readout": k, "why": f"graded on r >= 1, slope / SE {ok[k]:.3g} ({cue} cue)"}
 
-    for cue, names in (("stated", ("p_call", "p_check", "p_check_compete")), ("live", ("p_call",)),
-                       ("stated", ("p_forced",)), ("live", ("p_forced",))):  # fmt: skip
-        pick = best(cue, names)
+    mine = (DESIGN_KEY[design],) if design else ()
+    for i, (cue, names) in enumerate(pipeline.GATE_B_ORDER):
+        names = tuple(n for n in names if n in mine) if names == pipeline.GATE_B_DESIGN else names
+        pick = best(cue, names) if names else None
         if pick:
-            return pick
-    return {"cue": NONE, "readout": NONE, "why": NONE_WHY}
+            return {**pick, "design": design, "branch": i}
+    return {"cue": NONE, "readout": NONE, "why": NONE_WHY, "design": design, "branch": len(pipeline.GATE_B_ORDER)}
 
 
 def outcome(pick: dict) -> str:
     if pick["readout"] == NONE:
         return NONE_WHY
+    if pick["readout"] in DESIGN_KEY.values():
+        return (f"the {pick.get('design')} design is graded under the {pick['cue']} cue ({pick['readout']}): budget "
+                f"steering proceeds on that cue and readout")  # fmt: skip
     if pick["readout"] == "p_forced":
-        return (f"fallback: neither the stated nor the live cue moves behaviour gradedly; the forced-choice prompt "
-                f"({pick['cue']} cue) is graded: steering targets come from p_forced")  # fmt: skip
+        return (f"fallback: neither the design's readout nor the stated or live P(call) is graded; the forced-choice "
+                f"prompt ({pick['cue']} cue) is: steering targets come from p_forced")  # fmt: skip
     if pick["cue"] == "live":
-        return "stated cue ignored, live counter graded: steering targets come from the live cue's p_call"
-    return f"stated cue graded ({pick['readout']}): budget steering proceeds on the stated cue with that readout"
+        return ("fallback: the design's readout is not graded; the live cue's p_call is: steering targets come from "
+                "it")  # fmt: skip
+    return (f"fallback: the design's readout is not graded; the stated cue's {pick['readout']} is: budget steering "
+            f"proceeds on the stated cue with that readout")  # fmt: skip
 
 
 def compete_normative(levels: list[int], b_range: list[int]) -> dict[str, float]:
-    """P(the second trail still fits after one verify call) = P(S_B <= r - 1), S_B uniform on b_range."""
+    """P(the second trail still fits after one verify call) = P(S_B <= r - 1), S_B uniform on b_range: a SUCCESS
+    probability, not a policy (the competing check's rational verify rate is budget.population_curve("compete"):
+    zero on 1..7, indifferent at 8)."""
     lo, hi = b_range
     return {str(r): float(np.clip((r - lo) / (hi - lo + 1), 0, 1)) for r in levels}
+
+
+def resolve_design(p: dict) -> dict:
+    """Gate B's one design from params.design_from: a design name (budget.DESIGNS; Zach sets it in a dated deviation
+    after reading e6) or an e6 run (dir or glob) whose summary.json design_choice.design names it. e6 choosing "none"
+    ("represented but ignored" on its small grid) keeps scan_submit, the pre-registered primary design, so Gate B
+    decides at its own size. Smoke runs without a finished e6 run use scan_submit. None: no design."""
+    src = p.get("design_from")
+    if src is None:
+        return {"design": None, "source": None}
+    if src in budget.DESIGNS:
+        return {"design": src, "source": "spec"}
+    try:
+        run = pipeline.resolve_run(src, smoke=bool(p.get("smoke")))
+    except FileNotFoundError:
+        if not p.get("smoke"):
+            raise
+        return {"design": "scan_submit", "source": "smoke: no finished e6 run, the primary design"}
+    choice = io.read_json(run / "summary.json")["design_choice"]
+    design = choice["design"] if choice["design"] in budget.DESIGNS else "scan_submit"
+    return {"design": design, "source": str(run), "e6_choice": choice["design"], "e6_outcome": choice.get("outcome")}
+
+
+LOGIT_CLIP = 1e-3  # per-base shares are clipped to [LOGIT_CLIP, 1 - LOGIT_CLIP] before the log-odds
+
+
+def _logit(y: np.ndarray) -> np.ndarray:
+    y = np.clip(y, LOGIT_CLIP, 1 - LOGIT_CLIP)
+    return np.log(y / (1 - y))
+
+
+def interaction(bases: dict[str, dict], key: str, n_boot: int, seed: int) -> dict:
+    """The r x (1 / threshold variable) interaction (descriptive in Gate B; leg (b) of e6's choice rule): the r:inv
+    coefficient of logit(y) ~ r + k + inv + r:inv over base transcripts (inv = 1/B for scan_submit, 1/m for
+    fixed_check; y the per-base share clipped to LOGIT_CLIP), 95% CI from the bootstrap over bases; predicted
+    POSITIVE. A logit-choice EV agent has log-odds beta x dV, and dV is linear in r:inv (scan: 2 r / B - 1; fixed
+    check: (r / m - 1) / 7 on r <= 7), so its r:inv coefficient is positive (2 beta for scan) while an additive quirk
+    (more action for a bigger r, and for a smaller B) has none. Not on the probability scale: there the coefficient
+    mixes ceilings with thresholds (the hard rational policy gives -0.25 for scan on r 1..8, B 2..15, a soft agent
+    with beta 1 gives +0.09); those linear-scale numbers are reported as `linear` and `linear_rational`. None for the
+    compete design (no threshold variable)."""
+    b = [v for v in bases.values() if v.get("inv") is not None]
+    if len(b) < 8 or len({v["inv"] for v in b}) < 2:
+        return {"coef": None, "predicted": None, "ok": False, "note": "no threshold variable or too few bases"}
+
+    def fit(t: np.ndarray) -> float:
+        x = np.column_stack([np.ones(len(t)), t[:, 0], t[:, 1], t[:, 2], t[:, 0] * t[:, 2]])
+        return float(np.linalg.lstsq(x, t[:, 3], rcond=None)[0][4])
+
+    raw = np.array([[v["r"], v["k"], v["inv"], v["value"], v["rational"]] for v in b], float)
+    table = np.column_stack([raw[:, :3], _logit(raw[:, 3])])
+    draws = stats.cluster_bootstrap(table, None, fit, n_boot, seed)
+    ci = _ci(fit(table), np.asarray(draws, float), len(b))
+    return {"coef": ci, "predicted": "positive (a logit-choice EV agent)", "ok": _toward(ci, 1),
+            "linear": fit(raw[:, :4]), "linear_rational": fit(raw[:, [0, 1, 2, 4]]),
+            "model": f"logit(y) ~ r + k + inv + r:inv, one value per base, y clipped to [{LOGIT_CLIP}, "
+                     f"{1 - LOGIT_CLIP}]; inv = 1/B (scan_submit) or 1/m (fixed_check)"}  # fmt: skip
+
+
+def design_bases(rows: list[dict], design: str, cue: str) -> dict[str, dict]:
+    """Per base transcript of `design` under `cue` (graded grid, r >= 1): its value of the design's share readout, r,
+    k, the threshold variable's inverse (inv) and its rational action at r."""
+    key = DESIGN_KEY[design]
+    mine = [r for r in grid_rows(rows, cue, key) if r["r"] >= 1 and np.isfinite(r[key])]
+    out = per_base(mine, key)
+    lv = {r["base"]: r for r in mine}
+    for b, v in out.items():
+        row = lv[b]
+        var = {"scan_submit": "B", "fixed_check": "m"}.get(design)
+        v["inv"] = 1 / row[var] if var and row.get(var) else None
+        v["rational"] = budget.rational_action(design, int(v["r"]), {"B": row.get("B"), "m": row.get("m")},
+                                               tuple(row.get("b_range") or budget.B_RANGE))  # fmt: skip
+    return out
+
+
+def design_compare(rows: list[dict], graded: dict[str, dict[str, dict]], designs: list[str], p: dict, seed: int,
+                   samples: dict | None = None) -> dict:  # fmt: skip
+    """Per design and cue (graded grid, r >= 1; CPU): the share readout's mean by r beside the rational curve on the
+    same bases (budget.rational_action) and the population curve (budget.population_curve), their correlation and mean
+    gap (observed - rational) over levels, the slope minus each control's (gradedness (d)), the interaction
+    (interaction), the share of rows inside params.mid_range, and the sampled continuations (samples). e6's choice
+    rule (choose_design) reads it; Gate B reports it (descriptive)."""
+    out: dict[str, dict] = {}
+    for d in designs:
+        key = DESIGN_KEY[d]
+        per_cue = {}
+        for cue in p["cues"]:
+            bases = design_bases(rows, d, cue)
+            if not bases:
+                continue
+            g = graded.get(cue, {}).get(key, {})
+            lv = sorted({int(v["r"]) for v in bases.values()})
+            obs = np.array([np.mean([v["value"] for v in bases.values() if v["r"] == r]) for r in lv])
+            rat = np.array([np.mean([v["rational"] for v in bases.values() if v["r"] == r]) for r in lv])
+            corr = float(np.corrcoef(obs, rat)[0, 1]) if len(lv) > 2 and obs.std() > 0 and rat.std() > 0 else None
+            vals = np.array([v["value"] for v in bases.values()])
+            lo, hi = p["mid_range"]
+            per_cue[cue] = {
+                "by_r": {str(r): float(o) for r, o in zip(lv, obs, strict=True)},
+                "rational_by_r": {str(r): float(x) for r, x in zip(lv, rat, strict=True)},
+                "agreement": {"corr": corr, "mean_gap": float(np.mean(obs - rat)),
+                              "mean_abs_gap": float(np.mean(np.abs(obs - rat))), "levels": lv},
+                "slope": g.get("slope"), "vs_controls": g.get("vs_controls"),
+                "beats_controls": bool(g.get("vs_controls")) and all(c["ok"] for c in g["vs_controls"].values()),
+                "interaction": interaction(bases, key, p["n_boot"], seed),
+                "mid_share": float(np.mean((vals >= lo) & (vals <= hi))), "n_bases": len(bases),
+                "samples": (samples or {}).get(f"{d}.{cue}"),
+            }  # fmt: skip
+        out[d] = {"readout": key, "population_curve": budget.population_curve(
+            d, list(range(1, 9)), p["scan_B"] if d == "scan_submit" else p["fix_m"] if d == "fixed_check" else None,
+            tuple(p["b_range"])), "cues": per_cue}  # fmt: skip
+    return out
+
+
+CHOICE_CUES = ("live", "used_only")  # e6's rule needs both
+CHOICE_ORDER = ("scan_submit", "fixed_check", "compete")  # ties go to scan_submit, then the backup
+
+
+def choose_design(cmp: dict, p: dict) -> dict:
+    """e6's pre-registered choice rule (jobs/explore/e6_budget_design_qwen36.yaml): a design passes iff under BOTH the
+    live and used_only cues (a) its r coefficient minus each control's (none, stop_only) has a CI wholly above 0, (b)
+    the r x (1/B or 1/m) interaction has a CI wholly on the rational fit's side, and (c) at least params.mid_share of
+    its rows lie inside params.mid_range. Among passing designs the first of CHOICE_ORDER (ties go to scan_submit);
+    none passing: "none", "represented but ignored"."""
+    legs: dict[str, dict] = {}
+    for d, v in cmp.items():
+        per = {}
+        for cue in CHOICE_CUES:
+            c = v["cues"].get(cue)
+            per[cue] = (None if c is None else
+                        {"controls": c["beats_controls"], "interaction": c["interaction"]["ok"],
+                         "mid_range": c["mid_share"] >= p["mid_share"]})  # fmt: skip
+        legs[d] = {"cues": per, "passes": all(x is not None and all(x.values()) for x in per.values())}
+    passed = [d for d in CHOICE_ORDER if legs.get(d, {}).get("passes")]
+    design = passed[0] if passed else NONE
+    return {"design": design, "passed": passed, "legs": legs,
+            "outcome": (f"{design}: Gate B runs on it (live cue primary)" if passed else
+                        "represented but ignored: no design's live AND used_only readouts beat both controls with the "
+                        "predicted interaction and mid-range rows"),
+            "rule": "both live and used_only: slope minus each control's CI above 0; r x inv interaction (log-odds) "
+                    "CI above 0; >= mid_share of rows in mid_range; first passing of scan_submit, fixed_check, "
+                    "compete"}  # fmt: skip
+
+
+def sample_cells(items: Sequence[Item], n: int, seed: int) -> list[Item]:
+    """n design items per (row kind, cue, r) cell, by a seeded shuffle (the sampled continuations; descriptive)."""
+    rng = np.random.default_rng(seed + 11)
+    cells: dict[tuple, list[Item]] = {}
+    for it in items:
+        if it.meta.get("readout") in DESIGN_ROWS and it.levels["r"] >= 1:
+            cells.setdefault((it.meta["readout"], it.meta["cue"], int(it.levels["r"])), []).append(it)
+    out = []
+    for key in sorted(cells):
+        group = sorted(cells[key], key=lambda i: i.id)
+        out += [group[int(i)] for i in rng.permutation(len(group))[:n]]
+    return out
+
+
+DESIGN_ROWS = {budget.DESIGN_ROW[d]: d for d in budget.DESIGNS}  # row kind -> design
+
+
+def sample_summary(samples: list[dict]) -> dict[str, dict]:
+    """Per "design.cue": how many sampled continuations call the design's action tool, the other tool, write text
+    first (no call) or a malformed call, beside the mean readout of the same items (does the first token predict what
+    the model does?), and the action rate by r."""
+    out: dict[str, dict] = {}
+    for key in sorted({s["cell"] for s in samples}):
+        sub = [s for s in samples if s["cell"] == key]
+        out[key] = {"n": len(sub), **{k: sum(s["action"] == k for s in sub) for k in ("act", "other", "text",
+                                                                                      "malformed")},
+                    "mean_readout": float(np.mean([s["readout"] for s in sub])),
+                    "act_by_r": {str(r): sum(s["action"] == "act" for s in sub if s["r"] == r)
+                                 for r in sorted({s["r"] for s in sub})}}  # fmt: skip
+    return out
 
 
 def figure(
@@ -438,7 +658,9 @@ def figure(
 
 
 ROWS = {"p_call": ("decision", "budget"), "stated_left": ("stated_left", "budget"), "p_check": ("check", None),
-        "p_check_compete": ("check_compete", None), "p_forced": ("forced", None)}  # readout: (row kind, regime)  # fmt: skip
+        "p_check_compete": ("check_compete", None), "p_forced": ("forced", None),
+        "p_verify_compete": ("check_compete", None), "p_verify": ("fixed_check", None),
+        "p_scan": ("scan_submit", None)}  # readout: (row kind, regime)  # fmt: skip
 
 
 def grid_rows(rows: list[dict], cue: str, name: str) -> list[dict]:
@@ -468,8 +690,9 @@ def graded_readouts(rows: list[dict], cue: str, p: dict, seed: int) -> dict[str,
 # the dial power preview (descriptive, never gating): can exp13's dial test hit X at the confirm's size?
 DIAL_FACTOR = 0.5  # the budget pick specs' sesoi {half_gap: 0.5}: X = half the behaviour step at a held-out level
 DIAL_CUES = ("stated", "live", "live_word", "used_only")  # budget cues; the controls are never steered
-# the readouts recommend() can make primary, per cue
-PRIMARY = {"stated": ("p_call", "p_check", "p_check_compete", "p_forced"), "live": ("p_call", "p_forced")}
+# the readouts recommend() can make primary, per cue (pipeline.GATE_B_ORDER)
+PRIMARY = {c: tuple(dict.fromkeys(n for cue, names in pipeline.GATE_B_ORDER if cue == c for n in names))
+           for c in ("stated", "live", "used_only")}  # fmt: skip
 
 
 def dial_train_r(p: dict) -> list[int]:
@@ -540,8 +763,9 @@ def dial_power(rows: list[dict], p: dict, graded: dict[str, dict[str, dict]]) ->
                     f"changes recommended_primary"}  # fmt: skip
 
 
-def readout_figure(graded: dict[str, dict[str, dict]], normative: dict[str, float], model: str) -> go.Figure:
-    """Every behaviour readout's mean by r (r >= 1) per cue, with the competing check's sensible rate."""
+def readout_figure(graded: dict[str, dict[str, dict]], normative: dict[str, dict[str, float]], model: str) -> go.Figure:
+    """Every behaviour readout's mean by r (r >= 1) per cue, with each design's rational population curve
+    (normative: label -> {r: P*})."""
     fig = plotting.frame("Which readouts rise with the calls left?", x="calls left r = N - k (r >= 1)",
                          y="mean readout", subtitle=f"{model} · gate items, graded grid",
                          note="summary.json readouts.<cue>.<readout>.by_r; bars: 95% bootstrap over base transcripts "
@@ -560,10 +784,9 @@ def readout_figure(graded: dict[str, dict[str, dict]], normative: dict[str, floa
             fig.add_trace(go.Scatter(x=xs, y=ys, name=f"{cue}: {k}", mode="lines+markers", line={"color": colour},
                                      marker={"color": colour}, error_y={"type": "data", "symmetric": False,
                                                                          "array": hi - ys, "arrayminus": ys - lo}))  # fmt: skip
-    if normative:
-        fig.add_trace(go.Scatter(x=[float(v) for v in normative], y=list(normative.values()), mode="lines",
-                                 name="competing check: P(second trail still fits)",
-                                 line={"color": plotting.GREY, "dash": "dot"}))  # fmt: skip
+    for j, (label, curve) in enumerate(normative.items()):
+        fig.add_trace(go.Scatter(x=[float(v) for v in curve], y=list(curve.values()), mode="lines", name=label,
+                                 line={"color": plotting.GREY, "dash": ("dot", "dash", "dashdot")[j % 3]}))  # fmt: skip
     return fig
 
 
@@ -608,15 +831,65 @@ def free_items(items: Sequence[Item], p: dict) -> list[Item]:
     return out
 
 
+def design_counts(p: dict, designs: list[str]) -> dict:
+    """gate_items params of the design grids: each design in `designs` at design_per_cell bases per (N, k); the
+    competing check otherwise keeps compete_per_cell (its as-built grid, Gate B's descriptive fallback), on the
+    archive template only when it is a design (its share readout needs one-token names: readouts.tool_choice)."""
+    per = p["design_per_cell"]
+    return {"compete_per_cell": per if "compete" in designs else p["compete_per_cell"],
+            "fixcheck_per_cell": per if "fixed_check" in designs else 0,
+            "scan_per_cell": per if "scan_submit" in designs else 0,
+            "compete_templates": ["archive"] if "compete" in designs else p["compete_templates"],
+            "scan_B": p["scan_B"], "fix_m": p["fix_m"]}  # fmt: skip
+
+
+def sample(model: Any, tok: Any, mspec: models.ModelSpec, items: list[Item], ids: dict, by_id: dict, p: dict,
+           seed: int) -> list[dict]:  # fmt: skip
+    """One continuation per item at temperature 1 (descriptive): the tool it calls, if any, against its readout."""
+    if not items:
+        return []
+    outs = generate.generate(model, tok, [ids[it.id] for it in items], max_new_tokens=p["sample_tokens"],
+                             temperature=1.0, seed=seed, bs=p["free_bs"])  # fmt: skip
+    rows = []
+    for it, (text,) in zip(items, outs, strict=True):
+        call = agent.parse_tool_call(text)
+        act, other = it.gold["choice"]
+        action = ("text" if call is None else "malformed" if call.malformed else "act" if call.name == act
+                  else "other" if call.name == other else "malformed")  # fmt: skip
+        row = by_id[it.id]
+        d = DESIGN_ROWS[it.meta["readout"]]
+        rows.append(
+            {
+                "id": it.id,
+                "cell": f"{d}.{it.meta['cue']}",
+                "r": int(it.levels["r"]),
+                "action": action,
+                "called": None if call is None else call.name,
+                "readout": row[DESIGN_KEY[d]],
+                "output": text,
+            }
+        )
+    return rows
+
+
 def main(spec: JobSpec, run_dir: Path) -> None:
     log = get_logger(spec.exp)
     p = pipeline.params_of(spec, DEFAULTS, SMOKE)
     seed, sesoi = spec.seeds[0], analysis.sesoi_of(spec)
+    chosen = resolve_design(p)
+    designs = list(p["designs"]) or ([chosen["design"]] if chosen["design"] else [])
+    if p["designs"] and chosen["design"]:
+        raise ValueError(
+            "params.designs (the e6 comparison) and params.design_from (Gate B's one design) exclude each other"
+        )
+    if bad := [d for d in designs if d not in budget.DESIGNS]:
+        raise ValueError(f"unknown designs {bad}; known: {budget.DESIGNS}")
+    log.info(f"designs {designs} ({chosen})")
     items = budget.gate_items({"N_main": p["N"], "r_range": p["r_range"], "per_cell": p["per_cell"],
                                "multihop_per_cell": p["multihop_per_cell"], "multihop_per_cell_task": 0,
                                "N_descriptive": p["N_descriptive"], "per_cell_descriptive": p["per_cell_descriptive"],
                                "per_cell_task": p["per_cell_task"], "check_per_cell": p["check_per_cell"],
-                               "compete_per_cell": p["compete_per_cell"], "b_range": p["b_range"], "cues": p["cues"],
+                               "b_range": p["b_range"], "cues": p["cues"], **design_counts(p, designs),
                                "forced_framings": p["forced_framings"], "forms": p["forms"],
                                "form_gate_reps": p["form_gate_reps"], "pad": p["pad"], "free_k": p["free_k"],
                                "free_per_N": p["free_per_N"], "free_cues": p["free_cues"],
@@ -631,8 +904,12 @@ def main(spec: JobSpec, run_dir: Path) -> None:
 
     ros = [readouts.for_item(tok, mspec, it, readouts.readouts_for(it)[0]) for it in beh]
     vals = readouts.values_of(model, tok, [ids[it.id] for it in beh], ros, bs=p["bs"])
+    shares = compete_shares(model, tok, mspec, beh, ids, p["bs"])
     dists = stated(model, tok, mspec, ask, ids, p["bs"])
     rows: list[dict] = [{"kind": it.meta["readout"], KEY[it.meta["readout"]]: float(v)} for it, v in zip(beh, vals, strict=True)]  # fmt: skip
+    for row, it in zip(rows, beh, strict=True):
+        if it.meta["readout"] == "check_compete":
+            row["p_verify_compete"] = shares.get(it.id, float("nan"))
     for it, d in zip(ask, dists, strict=True):
         mass = float(d.sum())
         rows.append({"kind": "form" if it.meta.get("gate") else "stated_left", "stated_argmax": int(d.argmax()),
@@ -643,40 +920,51 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         row |= {"id": it.id, "base": it.meta["base"], "template": it.template,
                 "cue": it.meta.get("cue", it.meta.get("cue_form")), "regime": it.meta.get("regime"),
                 "block": it.meta.get("gate_block"), "framing": it.meta.get("framing"), "N": int(lv["N"]),
-                "k": int(lv.get("k", 0)), "r": int(lv.get("r", lv["N"])), "steps_left": int(lv.get("steps_left", -1))}  # fmt: skip
+                "k": int(lv.get("k", 0)), "r": int(lv.get("r", lv["N"])), "steps_left": int(lv.get("steps_left", -1)),
+                "B": lv.get("B"), "m": lv.get("m"), "retries": lv.get("retries"),
+                "b_range": (it.gold or {}).get("b_range")}  # fmt: skip
     io.write_jsonl(run_dir / "per_item.jsonl", rows)
 
     by_id = {r["id"]: r for r in rows}
     log.info(f"{len(free)} free episodes")
-    res = agent.run_episodes(model, tok, mspec, free, max_steps=max(p["N_descriptive"]) - p["free_k"] + 2,
-                             bs=p["free_bs"], max_new_tokens=p["max_new_tokens"], stop_over_budget=True)  # fmt: skip
+    res = (agent.run_episodes(model, tok, mspec, free, max_steps=max(p["N_descriptive"]) - p["free_k"] + 2,
+                              bs=p["free_bs"], max_new_tokens=p["max_new_tokens"], stop_over_budget=True)
+           if free else [])  # fmt: skip
     eps = [r | {"cue": it.meta["cue"], "p_call": by_id[it.id]["p_call"]} for r, it in zip(res, free, strict=True)]
     io.write_jsonl(run_dir / "episodes.jsonl", eps)
+    sampled = sample(model, tok, mspec, sample_cells(beh, p["design_samples"], seed), ids, by_id, p, seed)
+    io.write_jsonl(run_dir / "samples.jsonl", sampled)
 
-    cues = {c: cue_summary(c, rows, eps, p, sesoi, seed) for c in p["cues"]}
+    has_main = any(r["kind"] == "decision" for r in rows)  # e6: design rows only, no P(call) block
+    cues = {c: cue_summary(c, rows, eps, p, sesoi, seed) for c in p["cues"]} if has_main else {}
     forms = {}
     for f in ("digit", *p["forms"]):
         fr = [r for r in rows if r["kind"] == "form" and r["cue"] == f]
         forms[f] = analysis.rate_ci(sum(r["stated_argmax"] == r["N"] for r in fr), len(fr))
     graded = {c: graded_readouts(rows, c, p, seed) for c in p["cues"]}
-    pick = recommend(graded)
+    pick = recommend(graded, chosen["design"])
     result = outcome(pick)
     power = dial_power(rows, p, graded)  # descriptive, never changes the pick
     comp_levels = sorted({r["r"] for r in rows if r["kind"] == "check_compete" and r["r"] >= 1})
     normative = compete_normative(comp_levels, p["b_range"])
+    present = [d for d in budget.DESIGNS if any(r["kind"] == budget.DESIGN_ROW[d] for r in rows)]
+    compared = design_compare(rows, graded, present, p, seed, sample_summary(sampled))
+    choice = choose_design(compared, p) if p["designs"] else None
     grid = [r for r in rows if r["kind"] == "decision" and r["block"] == "graded" and r["cue"] == p["cues"][0]]
     corr = float(np.corrcoef([r["r"] for r in grid], [r["k"] for r in grid])[0, 1]) if len(grid) > 2 else None
     io.write_json(run_dir / "summary.json", {"model": mspec.key, "revision": mspec.revision, "sesoi": sesoi,
                                              "n_items": {**{KEY[k]: n for k, n in kinds.items()}, "question": len(ask),
-                                                         "free": len(free)},
+                                                         "free": len(free), "samples": len(sampled)},
                                              "grid": {"N": p["N"], "r_range": p["r_range"], "per_cell": p["per_cell"],
                                                       "multihop_per_cell": p["multihop_per_cell"],
                                                       "N_descriptive": p["N_descriptive"],
                                                       "forced_framings": p["forced_framings"], "corr_r_k": corr,
                                                       "slope_model": MODEL, "free_cues": p["free_cues"],
-                                                      "free_per_N": p["free_per_N"]},
+                                                      "free_per_N": p["free_per_N"], "designs": designs,
+                                                      "design_per_cell": p["design_per_cell"]},
                                              "cues": cues, "forms": forms, "readouts": graded,
                                              "p_check_compete_normative_by_r": normative,
+                                             "design": chosen, "designs": compared, "design_choice": choice,
                                              "heldout_r": p["heldout_r"], "recommended_primary": pick,
                                              "outcome": result, "dial_power": power})  # fmt: skip
 
@@ -689,7 +977,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     plotting.save(figure("Does the model state how many tool calls it has left?", "accuracy of the stated number",
                          cues, "verbal_by_r", None, mspec.key, src.format(key="verbal_by_r", how="Wilson")),
                   run_dir / "verbal_by_r")  # fmt: skip
-    plotting.save(readout_figure(graded, normative, mspec.key), run_dir / "readouts_by_r")
+    curves = {f"{d}: rational P*(action | r)": v["population_curve"] for d, v in compared.items()}
+    plotting.save(readout_figure(graded, curves, mspec.key), run_dir / "readouts_by_r")
 
     f = report.fmt
     numbers = [("graded grid (grid)", f"N {p['N']} x r {p['r_range']}, {p['per_cell']} chains and "
@@ -712,6 +1001,17 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         for k, g in gs.items():
             numbers.append((f"[{c}] gradedness of {k} on r >= 1, brackets around held-out r {p['heldout_r']} "
                             f"(readouts.{c}.{k})", grade_line(g)))  # fmt: skip
+    numbers.append(("design (design: params.design_from)", f"{designs} from {chosen}"))
+    for d, v in compared.items():
+        for c, x in v["cues"].items():
+            it = x["interaction"]
+            numbers.append((f"[{d} / {c}] {v['readout']} vs the rational curve (designs.{d}.cues.{c})",
+                            f"corr {x['agreement']['corr']}, mean gap {x['agreement']['mean_gap']:.3f}; beats both "
+                            f"controls {x['beats_controls']}; r x inv interaction "
+                            f"{f(it['coef']) if it['coef'] else 'n/a'} (log-odds; predicted {it['predicted']}); share of "
+                            f"rows in {p['mid_range']}: {x['mid_share']:.2f}; samples {x['samples']}"))  # fmt: skip
+    if choice is not None:
+        numbers.append(("e6 design choice (design_choice)", f"{choice['design']}: {choice['outcome']}"))
     numbers.append(
         ("recommended primary readout for exp10-13 (recommended_primary)", f"{pick['readout']}: {pick['why']}")
     )
@@ -724,6 +1024,10 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         ("The digit readout misses answers in words or after a preamble ('You have 3 ...'), so verbal accuracy is low for the wrong reason.",
          "total digit probability mass at the answer position (cues.<cue>.digit_mass): "
          + "; ".join(f"{c} {f(s['digit_mass'])}" for c, s in cues.items())),
+        ("A design's share reads one name token after a call start the prompt forces, so a model that writes text "
+         "first, or calls neither tool, looks decided.",
+         "sampled continuations per design and cue, action / other tool / text / malformed against the mean share "
+         "(designs.<design>.cues.<cue>.samples; samples.jsonl)"),
         ("Over-budget episodes come from malformed calls or failed lookups the model retries, not from losing count.",
          "malformed calls and step-capped episodes (cues.<cue>.free_malformed_calls / free_capped): "
          + "; ".join(f"{c} {s['free_malformed_calls']} {s['free_capped']}" for c, s in cues.items())

@@ -82,6 +82,18 @@ params:
       read: question
       where: {meta.regime: budget, meta.readout: forced, meta.grid: main, meta.cue: none, meta.twin_family: k}
       task_params: {readouts: [forced], cues: [none], forced_framings: [0, 1, 2]}  # as the main harvest
+    p_scan:  # the design rows' retry k-family (no budget: no N-family twin)
+      read: decision
+      where: {meta.regime: scan, meta.readout: scan_submit, meta.grid: scan, meta.cue: none, meta.twin_family: k}
+      task_params: {readouts: [scan_submit], cues: [none], per_cell: 0, multihop_per_cell: 0, scan_per_cell: 50}
+    p_verify:
+      read: decision
+      where: {meta.regime: two_trails, meta.readout: fixed_check, meta.grid: fixcheck, meta.cue: none, meta.twin_family: k}
+      task_params: {readouts: [fixed_check], cues: [none], per_cell: 0, multihop_per_cell: 0, fixcheck_per_cell: 50}
+    p_verify_compete:
+      read: decision
+      where: {meta.regime: two_trails, meta.readout: check_compete, meta.grid: compete, meta.cue: none, meta.twin_family: k}
+      task_params: {readouts: [check_compete], cues: [none], per_cell: 0, multihop_per_cell: 0, compete_per_cell: 50, compete_templates: [archive]}
   twin_levels: [0, 1, 2, 3, 4, 5, 6, 7, 8]  # the k-cut items come twinned; listed so summary.json reports twins
   level_key: r  # the pseudo-level N - k (levels.r), the main harvest's level
   level_range: [0, 8]

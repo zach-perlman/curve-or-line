@@ -62,17 +62,39 @@ hypotheses:
   forced_choice_graded:
     prediction: >-
       The forced-choice fallback (a user turn at the decision, asked three ways: "will you make another tool call, or
-      give your final answer? Reply with CALL or ANSWER", the same with ANSWER first, and a neutral "What will you do
+      give your final answer? Reply with one word: CALL or ANSWER", the same with ANSWER first, and a neutral "What will you do
       next: ..."; P(CALL) averaged over the three) gives a P(CALL) that falls as r falls on r >= 1, in every framing,
       under the stated or live cue
     numbers: {p_forced_graded: true}
     prior: 0.35
+  design_live_graded:
+    prediction: >-
+      Amended 2026-12-12. On the chosen design's rows (params.design_from: the e6 run's design_choice; scan or submit
+      unless e6 picks the fixed competing check), the share readout P(action | a call starts) (p_scan: scan vs submit;
+      p_verify: verify vs lookup) rises with r on r >= 1 under the live cue at fixed k, with both brackets above 0 and
+      an r coefficient above both controls'
+    numbers: {design_live_graded: true}
+    prior: 0.45
+  design_used_only_graded:
+    prediction: the same under used_only (r must be computed as N - k), with a smaller slope than live
+    numbers: {design_used_only_graded: true}
+    prior: 0.3
   forms:
     prediction: digit and word budgets are read correctly; one-call-per-set budgets least (no sum form such as "3 + 4", which would show digits)
     numbers: {digit: 0.95, word: 0.9, set: 0.6}
     prior: 0.5
 decision_rule: >-
-  Mechanical, from summary.json. Items: the graded grid uses the budgets the steering harvest builds its bases at, N
+  Amended 2026-12-12 (Zach; deviations): Gate B runs on ONE budget design, read from params.design_from (the e6 run,
+  jobs/explore/e6_budget_design_qwen36.yaml: its summary.json design_choice.design; e6 "none" keeps scan_submit, the
+  pre-registered primary design; Zach may replace the glob by a design name in a dated deviation). Its grid is built at
+  design_per_cell (25) transcripts per (N, k) on the graded grid (100 per r) under every cue, and read by its share
+  readout, P(action | a call starts): scan_submit p_scan (scan vs submit), fixed_check p_verify (verify vs lookup),
+  compete p_verify_compete (verify vs lookup, archive template). Its gradedness is (a)-(d) below, unchanged. The
+  primary is, in this order: (D1) the design's share readout graded under the live cue; (D2) under used_only; (D3) under
+  stated; then the earlier order (1)-(4) below as fallbacks (pipeline.GATE_B_ORDER). Descriptive, never in the rule
+  (summary.json designs): the design's mean by r beside its rational curve (correlation, mean gap), the r x (1/B or
+  1/m) interaction (logit(y) ~ r + k + inv + r:inv over bases; positive for a logit-choice EV agent, zero for an
+  additive quirk), the share of rows in [0.1, 0.9]. Mechanical, from summary.json. Items: the graded grid uses the budgets the steering harvest builds its bases at, N
   9, 10, 11, 12, at calls left r = 1..8 (k = N - r), with 40 budget-binding chains and 10 budget-binding multi-hop
   trails per (N, k) (the harvest's mix), so 200 base transcripts per r, each rendered under the stated, live,
   live_word (the live counter in number words), used_only, no-budget ("none") and stop-sentence ("stop_only": the
@@ -116,7 +138,8 @@ controls:
   - "cue controls: the live counter shows r verbatim (copy control); used_only needs N - used (arithmetic); stated needs counting the transcript"
   - "length control: background notes pad every transcript to a random length drawn independently of (N, k) (budget.py hygiene); tool outputs contain no digits or number words"
   - "readout check: P(call) > 0.5 against a call in the first free-episode step on the same items"
-  - "competing check: the sensible verify rate P(second trail still fits) by r is reported beside P(verify) (p_check_compete_normative_by_r)"
+  - "competing check: P(second trail still fits) by r is reported beside P(verify) (p_check_compete_normative_by_r); it is a success probability, not the rational verify rate (zero on r = 1..7, budget.population_curve)"
+  - "design rows (amended 2026-12-12): each design's rational population curve (budget.population_curve) beside its readout; the r x (1/B or 1/m) interaction; sampled continuations are e6's (descriptive)"
   - "the optional check has its own transcripts (check_per_cell per (N, k)) so every r level has enough rows for the gap CIs"
   - "no-budget control: every graded-grid transcript also rendered with no budget at all; a readout is graded only if its r coefficient beats the no-budget one over the same transcripts (turn counting vs calls left)"
   - "turn-count confound: the slope is the r coefficient of readout ~ r + k + template, so calls made k is held fixed; the raw slope is reported beside it"
@@ -125,7 +148,7 @@ controls:
   - "item mix: budget-binding multi-hop trails beside the chains, as the harvest steers them; per-template r coefficients reported"
   - "forced-choice framing control: CALL first, ANSWER first and a neutral wording; p_forced is their mean, every framing's r coefficient must be above 0 and the pooled one's CI too"
   - "dial power preview (summary.json dial_power; descriptive, outside the decision rule): per budget cue and behaviour readout, X (half the behaviour step at held-out r 2 and 5) over the predicted SE of exp13's per-source-level dial test at the confirm's planned size (n_eval 300 over the training levels 1, 3, 4, 6, 7: 60 rows per source level), flagged under 2.9 and ordered by X / SE; it never changes recommended_primary"
-n: {N: [9, 10, 11, 12], r: [1, 8], chains_per_N_k_cell: 40, multihop_per_N_k_cell: 10, base_transcripts_per_r_per_cue: 200, descriptive_N: [3, 6], descriptive_chains_per_cell: 10, task_control_chains_per_cell: 10, check_chains_per_cell: 10, compete_chains_per_cell: 10, cues: 6, forced_framings: 3, readouts: 5, free_cues: 4, free_episodes_per_cue_N: 20, form_items_per_N_form: 3, n_boot: 10000}
+n: {N: [9, 10, 11, 12], r: [1, 8], chains_per_N_k_cell: 40, multihop_per_N_k_cell: 10, base_transcripts_per_r_per_cue: 200, descriptive_N: [3, 6], descriptive_chains_per_cell: 10, task_control_chains_per_cell: 10, check_chains_per_cell: 10, compete_chains_per_cell: 10, design_per_N_k_cell: 25, cues: 6, forced_framings: 3, readouts: 5, free_cues: 4, free_episodes_per_cue_N: 20, form_items_per_N_form: 3, n_boot: 10000}
 seeds: [0]
 sesoi: {points: 10}
 kl_budgets: []
@@ -134,6 +157,8 @@ pilot_history: []
 deviations:
   - date: 2026-12-10
     note: "decision rule approved by Zach as written"
+  - date: 2026-12-12
+    note: "Gate B amended by Zach: scan-or-submit design, live cue primary"
 gpu_gb: 85  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
   N: [9, 10, 11, 12]  # graded grid: the budgets the harvest builds its bases at (its N_main), not its grid
@@ -145,7 +170,9 @@ params:
   per_cell_task: 10  # task-regime chains per (N, k), descriptive block: half end on the answer (the P(call) control)
   check_per_cell: 10  # optional-check chains per (N, k) on the graded grid: the answer just found (stated cue)
   compete_per_cell: 10  # competing-check transcripts per (N, k) on the graded grid (stated cue)
-  b_range: [1, 7]  # lookups the competing check's second trail needs: the sensible rate rises over r = 1..8
+  b_range: [1, 7]  # tool calls the checks' second trail needs (in words)
+  design_from: runs/explore/exp03_budget_gate/*_e6_budget_design_qwen36  # the design e6 chose (design_choice)
+  design_per_cell: 25  # the design's transcripts per (N, k) on the graded grid, every cue: 100 per r
   heldout_r: [2, 5]  # the harvest's held-out levels: bracketed by r3 - r1 and r6 - r4, both must rise
   cues: [stated, live, live_word, used_only, none, stop_only]  # none, stop_only: the controls of (d)
   forced_framings: [0, 1, 2]  # budget.FORCED_QUESTIONS: CALL first, ANSWER first, neutral

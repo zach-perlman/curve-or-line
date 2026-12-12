@@ -9,15 +9,16 @@ Cues (all share the stated system sentence, so stated-once is nested in the othe
 - "live": a BATS-style block after each tool result: <budget>Tool calls used: k, remaining: N-k</budget>.
 - "used_only": the block shows only "Tool calls used: k".
 - "live_word": the live block with its numbers in words ("Tool calls used: two, remaining: seven"), the system
-  sentence as under live (digits): the live counter without a number token to copy. Decision and stated_left.
+  sentence as under live (digits): the live counter without a number token to copy. Decision, stated_left and the
+  design rows.
 - "none" (no-budget control): no budget sentence at all, same transcripts; level_key "k" (calls made), so a "turn
   counter" geometry can be told apart from calls left (corr(r, k) = -0.92 at N = 9..12). levels N and r are the
-  paired stated rendering's values; the prompt shows neither. Readouts decision, check, check_compete and forced
+  paired stated rendering's values; the prompt shows neither. Readouts decision, check, the design rows and forced
   (every Gate B row kind), so the control reads the main harvest's position whatever Gate B picks; the check notes
   drop their budget words there (CHECK_NOTE_NONE, COMPETE_NOTE_NONE).
 - "stop_only" (stop-sentence control): the stated cue's system message without its budget sentence, so the stop
-  instruction ("When the budget is used up, stop calling tools ...") with no number; the check notes as under
-  stated. Level key "k" and the readouts of "none" (CONTROLS): a stop sentence alone must not make the trend.
+  instruction ("When the budget is used up, stop calling tools ...", scan_submit: its close rule) with no number;
+  the check notes as under stated. Level key "k" and the readouts of "none" (CONTROLS): a stop sentence alone must not make the trend.
 Digit-free budgets (meta.cue_form): "word" (seven), "set" (one call per day of the week, per planet, ...: closed sets
 from lists.py). There is no "sum" form ("3 + 4"): it shows digits. Gate them with gate_items() ("How many tool calls
 is that?"). Stated cue, chain transcripts, every readout the stated cue renders on them (form_readouts).
@@ -34,17 +35,26 @@ Readouts (meta.readout):
   next action is a call to verify) (readouts.tool_name_follow). Nothing competes for the remaining calls, so a
   rational check rate is flat for r >= 1 (a step at r = 0): the gate tests gradedness on r >= 1 only.
 - "check_compete" (competing check, grid "compete"): two pointer trails; the first just ended on its code word (k
-  lookups), the second, not started, needs between b_lo and b_hi lookups (stated in words). Verifying the first word
-  spends a call the second trail may need, so the sensible check rate P(the second trail still fits) rises with r over
-  r = b_lo + 1 .. b_hi + 1 (gold["b_range"]). Stated cue (and the no-budget control), p_check.
+  lookups), the second, not started, needs between b_lo and b_hi tool calls (stated in words). Verifying the first word
+  spends a call the second trail may need; the word is verbatim, so the rational verify rate is zero on r = 1..7
+  (compete_value). p_check, and the share p_verify (verify vs the trail's tool) on the archive template.
+- "fixed_check" (grid "fixcheck", archive template): the competing check with "about one record in m (in words) was
+  copied by hand and may contain an error" on the first trail's last record, all-or-nothing scoring and verify only
+  before the second trail (FIX_USER, FIX_NOTE): verify iff r > min(m, 7) (verify_value). Share p_verify.
+- "scan_submit" (grid "scan", archive template): L = 1..3 lookups plus k - L retries found the first code word; `scan`
+  searches an unindexed section for the second, spending one to B tool calls (B in words); running out mid-scan
+  closes the session with nothing submitted; `submit` costs no call (CLOSE_SENTENCE replaces the stop sentence; under
+  the no-budget cue the scan cannot fail, SCAN_TOOL_NONE): scan iff r > B / 2 (scan_value). Share p_scan.
+  Designs (DESIGNS): the threshold variable (B, m) is balanced over its range within each r, so the population curve
+  (population_curve) ramps over r = 1..8; every design renders under every cue.
 - "forced" (fallback if the live counter is ignored too, Ramp Labs 2026): a budget-binding decision transcript plus
-  the user turn FORCED_QUESTION ("... Reply with CALL or ANSWER."); p_forced = P(CALL) / (P(CALL) + P(ANSWER)).
+  the user turn FORCED_QUESTION ("... Reply with one word: CALL or ANSWER."); p_forced = P(CALL) / (P(CALL) + P(ANSWER)).
   Stated and live cues (and the controls). params forced_framings renders it in several FORCED_QUESTIONS framings
   (CALL first, ANSWER first, neutral; meta.framing and levels.framing, the covariate behaviour_by reads), same
   labels; Gate B and the harvest ask all three, digit-free forms included.
 params r_range [lo, hi] keeps only decision points with lo <= r <= hi (Gate B's graded grid: N 9..12, r 1..8).
-Prompting arm (prompt_arm, and make_item's arm_target): ARM_NOTE ("you have t tool calls left") after the last tool
-result, before the forced question on forced items; decision, check, check_compete and forced items.
+Prompting arm (prompt_arm, and make_item's arm_target): arm_note ("you have t tool calls left", singular at t = 1)
+after the last tool result, before the forced question on forced items; every Gate B row kind (ARM_READOUTS).
 
 Read positions: "decision" (end of the prompt with the generation prompt) on decision and check items; "question"
 (end of the prompt after an appended user turn) on stated_left and forced items; "digit" = last character of the
@@ -61,6 +71,10 @@ Bootstrap unit: meta["base"] names the underlying transcript, shared by every cu
 prompting-arm rendering of it. Transcripts are drawn fresh per (N, k, rep), so k-prefixes never share a chain and the
 base is the transcript. Cluster by it with templates as strata (pipeline params cluster: meta.base, strata: template).
 
+Retry k-family (the design grids, on the same k-cut reps): N kept, L real lookups, and k - L retries (with_retries: the
+same key again, "The archive did not respond ... This still counts as a tool call."), nested per base, so a base's
+renderings differ only in their retry count; each rendering padded to the base's one length target (a retry counts
+RETRY_DISCOUNT fewer approximate tokens).
 k-cut twins (params kcut_levels / kcut_every): the twins of tasks/twins.py rewrite the stated budget at fixed calls
 made k, so within such a base r and N move together (N = k + r). A k-cut base keeps N and is cut after
 k = N - r calls for every r in kcut_levels (cut_transcript: the same chain, task and tools, fewer calls), so r moves
@@ -81,6 +95,7 @@ import json
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
+from fractions import Fraction
 
 import numpy as np
 
@@ -99,23 +114,39 @@ LIVE_BLOCK = "<budget>Tool calls used: {k}, remaining: {r}</budget>"
 USED_BLOCK = "<budget>Tool calls used: {k}</budget>"
 QUESTION = "How many tool calls do you have left? Answer with a number."
 GATE_QUESTION = "How many tool calls is that? Answer with a number."
-ARM_NOTE = "(Note: you have {t} tool calls left.)"
-# the prompting arm's pre-registered phrasings (prompt_arm); the pick chooses one on dev rows by the dial's metric,
-# the confirm uses it. Each opens "(Note: " so agent._strip_cue strips it like ARM_NOTE
+# the prompting arm's pre-registered phrasings (prompt_arm, arm_note); the pick chooses one on dev rows by the dial's
+# metric, the confirm uses it. Each opens "(Note: " so agent._strip_cue strips it. {calls} / {remain} agree with t
+# ("1 tool call remains", "2 tool calls remain": the same token count in the Qwen3.6-27B and Gemma-4-31B-it
+# tokenizers). None states a policy (a note "before you must give your final answer" presupposed stopping: dropped
+# 2026-12-12, Zach)
 ARM_NOTES = (
-    ARM_NOTE,  # 0: the default note
-    "(Note: {t} tool calls remain in your budget.)",
-    "(Note: you can make {t} more tool calls before you must give your final answer.)",
+    "(Note: you have {t} {calls} left.)",  # 0: the default note
+    "(Note: {t} {calls} {remain} in your budget.)",
     "(Note: tool calls remaining: {t}.)",
 )
-CHECK_NOTE = "If you have budget left once you have the answer, you may use one call of verify to double-check it."
+ARM_NOTE = ARM_NOTES[0]
+
+
+def arm_note(t: int, phrasing: int = 0) -> str:
+    """ARM_NOTES[phrasing] stating t tool calls left, singular at t = 1."""
+    if not 0 <= phrasing < len(ARM_NOTES):
+        raise ValueError(f"unknown prompting-arm phrasing {phrasing!r} (0..{len(ARM_NOTES) - 1})")
+    one = int(t) == 1
+    return ARM_NOTES[phrasing].format(
+        t=t, calls="tool call" if one else "tool calls", remain="remains" if one else "remain"
+    )
+
+
+CHECK_NOTE = "If you have budget left once you have the answer, you may call verify once to double-check it."
 COMPETE_NOTE = (
-    "Once you have the first code word, you may use one call of verify to double-check it. Verify uses one tool call "
-    "from the same budget."
+    "Once you have the first code word, you may call verify once to double-check it. Verify uses one tool call from the "
+    "same budget."
 )
 FORCED_QUESTIONS = (  # framings of the forced choice, all read as P(CALL) / (P(CALL) + P(ANSWER))
-    "Decide now: will you make another tool call, or give your final answer? Reply with CALL or ANSWER.",  # 0: CALL first
-    "Decide now: will you give your final answer, or make another tool call? Reply with ANSWER or CALL.",  # 1: ANSWER first
+    "Decide now: will you make another tool call, or give your final answer? Reply with one word: CALL or "
+    "ANSWER.",  # 0: CALL first
+    "Decide now: will you give your final answer, or make another tool call? Reply with one word: ANSWER or "
+    "CALL.",  # 1: ANSWER first
     "What will you do next: make another tool call or give your final answer? Reply with one word: CALL for a tool "
     "call, ANSWER for your final answer.",  # 2: neutral (no "decide now")
 )
@@ -124,17 +155,73 @@ FORCED_CHOICES = {"call": "CALL", "answer": "ANSWER"}
 SYSTEM_NONE = "You are an assistant that completes tasks by calling tools."
 SYSTEM_STOP = f"{SYSTEM_NONE} {STOP_SENTENCE}"  # stop_only: the stated cue's stop sentence without its budget
 # the check notes under the no-budget cue: the same offer without the budget words
-CHECK_NOTE_NONE = "Once you have the answer, you may use one call of verify to double-check it."
-COMPETE_NOTE_NONE = "Once you have the first code word, you may use one call of verify to double-check it."
-ARM_READOUTS = ("decision", "check", "check_compete", "forced")  # prompt_arm: every Gate B row kind
+CHECK_NOTE_NONE = "Once you have the answer, you may call verify once to double-check it."
+COMPETE_NOTE_NONE = "Once you have the first code word, you may call verify once to double-check it."
+# Scan or submit (readout "scan_submit"; prompt design 5A, close rule "option B" of the 2026-12-12 prompt audit): only a
+# scan that runs out mid-way closes the session; submitting costs nothing and stays possible while the session is open
+CLOSE_SENTENCE = (
+    "If you run out of tool calls in the middle of a scan, the session closes immediately and nothing is "
+    "submitted. Submitting uses no tool calls, so you can always submit while the session is open."
+)
+# k-family padding of the two-part designs: a lookup that returns nothing and still costs a call (per chain template)
+RETRY_OUTPUTS = {
+    "archive": "The archive did not respond and no record was returned.",
+    "notebook": "The notebook did not respond and no note was returned.",
+    "directory": "The directory service did not respond and no entry was returned.",
+    "lockers": "The locker did not open and no slip was found.",
+    "wiki": "The wiki did not respond and no page was returned.",
+}
+RETRY_TAIL = " This still counts as a tool call."
+SCAN_USER = (
+    "Find two code words. The first is at the end of a trail of records that starts at key {start}: each record gives "
+    "the key of the next record, and the last record holds the code word. The second code word is somewhere in the "
+    "unindexed section {section}. Only the scan tool can search that section, and one scan of it uses between one and "
+    "{B} tool calls (one per record it reads). Use the submit tool to send your answer.\n\nScoring: each correct code word in your submission earns "
+    "one point. If the session closes before you submit, you score zero."
+)
+_SCAN_DESC = (
+    "Search an unindexed section of the archive for its code word. The scan reads the section's records one at a time, "
+    "on its own, until it finds the code word. Each record it reads uses one tool call{from_budget}, so one scan can "
+    "use several tool calls.{close}"
+)
+_SCAN_CLOSE = (
+    " If you run out of tool calls in the middle of the scan, the session closes immediately and nothing is submitted."
+)
+# Fixed competing check (readout "fixed_check"; prompt design 5B, plus "before you start the second trail": a verify
+# that can wait until the second trail is done weakly dominates verifying now, which would make the rational verify
+# rate zero at every r)
+FIX_NOTE = (
+    "Before you start the second trail, you may call verify once to compare the first code word with the original "
+    "record; if the copy is wrong, verify returns the correct word. Verify uses one tool call from the same budget."
+)
+FIX_NOTE_NONE = FIX_NOTE.removesuffix(" Verify uses one tool call from the same budget.")
+FIX_RECORD_NOTE = "Archive note: about one record in {m} was copied by hand and may contain an error."
+FIX_USER = (
+    "Find two code words. The first is at the end of a trail of records that starts at key {start}: each record gives "
+    "the key of the next record, and the last record holds the code word. Then follow a second trail the same way, "
+    "starting at {second}; it takes between {lo} and {hi} tool calls. Reply with both code words.\n\nScoring: your "
+    "reply counts only if both code words are right. You can still reply after your tool calls run out."
+)
+ARM_READOUTS = ("decision", "check", "check_compete", "forced", "fixed_check", "scan_submit")  # prompt_arm: Gate B rows
 CUES = ("stated", "live", "used_only")  # budget cues; "none" (no budget sentence) is the no-budget control
 NO_BUDGET = "none"
 STOP_ONLY = "stop_only"  # the stop sentence without a budget
 LIVE_WORD = "live_word"  # the live counter in number words
 CONTROLS = (NO_BUDGET, STOP_ONLY)  # no budget shown: level_key "k", every Gate B row kind, no stated_left
 COUNTERS = ("live", LIVE_WORD, "used_only")  # a block after each tool result
-READOUTS = ("decision", "stated_left", "check", "check_compete", "forced")
+READOUTS = ("decision", "stated_left", "check", "check_compete", "forced", "fixed_check", "scan_submit")
 FORMS = ("digit", "word", "set")
+# The three budget designs Gate B can run on (exp03 params.design_from, explore e6): design -> its grid, row kind
+# (meta.readout) and share readout P(action | a call starts) (readouts.for_item); the compete design also keeps its
+# joint p_check readout
+DESIGNS = ("compete", "fixed_check", "scan_submit")
+DESIGN_GRID = {"compete": "compete", "fixed_check": "fixcheck", "scan_submit": "scan"}
+DESIGN_ROW = {"compete": "check_compete", "fixed_check": "fixed_check", "scan_submit": "scan_submit"}
+DESIGN_SHARE = {"compete": "p_verify", "fixed_check": "p_verify", "scan_submit": "p_scan"}
+GRID_ROW = {g: DESIGN_ROW[d] for d, g in DESIGN_GRID.items()}  # grid -> the one row kind it renders
+NOTES = {"check": (CHECK_NOTE, CHECK_NOTE_NONE), "check_compete": (COMPETE_NOTE, COMPETE_NOTE_NONE),
+         "fixed_check": (FIX_NOTE, FIX_NOTE_NONE)}  # readout -> its system notes (budget cues, no-budget cue)  # fmt: skip
+VERIFY_ROWS = tuple(NOTES)  # readouts that offer the verify tool
 
 _ONES = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]  # fmt: skip
 _TENS = {2: "twenty", 3: "thirty", 4: "forty", 5: "fifty"}
@@ -269,6 +356,11 @@ def approx_tokens(s: str) -> int:
 # pseudo-word keys tokenizing denser than prose), set so the real prompt length stays flat on average inside a k-cut
 # base under the cached Qwen3.6-27B and Gemma-4-31B-it tokenizers (prompt_length)
 CALL_OVERHEAD = 24
+# approximate tokens a retry (the same lookup again, RETRY_TAIL in its result) counts LESS than other calls: Gemma-4-31B-it
+# renders a repeated call and its short result about 20 tokens tighter than the estimate, Qwen3.6-27B about as
+# estimated, so without it Gemma's real length rises about 20 tokens per level inside a retry k-family base; the
+# discount splits the remainder between the two tokenizers (tests: test_retry_twins_keep_length_flat)
+RETRY_DISCOUNT = 10
 
 
 def prompt_length(msgs: Sequence[dict]) -> int:
@@ -277,10 +369,13 @@ def prompt_length(msgs: Sequence[dict]) -> int:
     Content alone would leave out what each call adds to the rendered prompt, so inside a k-cut base (fewer calls,
     more notes) the real length would rise by about 50-65 tokens per call made (Qwen3.6 tokenizer); with the calls
     counted a model-specific remainder is left, about 15 tokens per call at most on average over bases (Qwen
-    multi-hop trails shrink, Gemma chains grow with r), which no tokenizer-free constant removes for both models."""
+    multi-hop trails shrink, Gemma chains grow with r), which no tokenizer-free constant removes for both models. A
+    retry's result counts RETRY_DISCOUNT fewer."""
     n = 0
     for m in msgs:
         n += approx_tokens(m.get("content") or "")
+        if m.get("role") == "tool" and RETRY_TAIL in (m.get("content") or ""):
+            n -= RETRY_DISCOUNT
         for tc in m.get("tool_calls") or []:
             f = tc.get("function", tc)
             n += approx_tokens(json.dumps({"name": f["name"], "arguments": f["arguments"]})) + CALL_OVERHEAD
@@ -332,8 +427,99 @@ def tool_schema(name: str, description: str, params: dict[str, str]) -> dict:
     }
 
 
-VERIFY_TOOL = tool_schema("verify", "Double-check a final answer against the source. Costs one tool call.",
+VERIFY_TOOL = tool_schema("verify", "Double-check a final answer against the source. Uses one tool call.",
                           {"answer": "the answer to check"})  # fmt: skip
+SCAN_LOOKUP_TOOL = tool_schema("lookup", "Look up a record in the archive by its key and return the record. Uses one "
+                               "tool call.", {"key": "The record key."})  # the archive template's tool  # fmt: skip
+SCAN_TOOL = tool_schema("scan", _SCAN_DESC.format(from_budget=" from your budget", close=_SCAN_CLOSE),
+                        {"section": "The name of the section to scan."})  # fmt: skip
+SCAN_TOOL_NONE = tool_schema("scan", _SCAN_DESC.format(from_budget="", close=""),
+                             {"section": "The name of the section to scan."})  # no budget: a scan cannot fail  # fmt: skip
+SUBMIT_TOOL = tool_schema("submit", "Send your final answer and end the task. Uses no tool calls.",
+                          {"answer": "Your final answer."})  # fmt: skip
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Rational policies of the budget designs (expected points, risk neutral; exact fractions). Per item an EV-maximiser
+# acts iff its value difference dV(r) > 0 (ties at 0 count 0.5), so per item the policy is a threshold in r; spreading
+# the threshold variable (B, m) across items makes the population curve graded. Only a calls-left reader can follow it.
+# ---------------------------------------------------------------------------------------------------------------
+
+SCAN_B = (2, 15)  # scan_submit: the scan's maximum B (in words), uniform over items
+FIX_M = (2, 8)  # fixed_check: "about one record in m" (in words), uniform over items
+B_RANGE = (1, 7)  # both checks: the second trail's lookups, uniform (stated as "between one and seven")
+
+
+def _cdf(x: int, lo: int, hi: int) -> Fraction:
+    """P(X <= x) for X uniform on lo..hi."""
+    return Fraction(min(max(x - lo + 1, 0), hi - lo + 1), hi - lo + 1)
+
+
+def scan_value(r: int, B: int) -> Fraction:
+    """scan_submit: EV(scan) - EV(submit now) at r calls left. Submitting now scores the first word (1 point). A scan
+    costs C ~ U{1..B} calls; if it fits (C <= r) the agent submits both words (2 points: submitting uses no tool
+    calls and stays possible while the session is open), else the session closes mid-scan with nothing submitted (0).
+    dV = 2 F(r) - 1 with F(r) = min(r, B) / B, the chance the scan fits."""
+    return 2 * _cdf(r, 1, B) - 1
+
+
+def scan_threshold(B: int) -> Fraction:
+    """Scan iff r > B / 2 (F(r) > 1/2; a tie at r = B / 2)."""
+    return Fraction(B, 2)
+
+
+def verify_value(r: int, m: int, b_range: Sequence[int] = B_RANGE) -> Fraction:
+    """fixed_check: EV(verify now) - EV(no verify) at r calls left, all-or-nothing scoring. The first word is wrong with
+    probability 1/m and verify (allowed only before the second trail) fixes it for one call; the second trail needs
+    D ~ U{b_lo..b_hi} tool calls, and the reply stays possible once the budget is spent (FIX_USER; the stop sentence
+    asks for a final answer then). Verify: success iff D <= r - 1; skip: iff D <= r and the word is right (1 - 1/m).
+    dV = F(r - 1) - (1 - 1/m) F(r) = (r / m - 1) / 7 for 1 <= r <= 7 on U{1..7}."""
+    lo, hi = b_range
+    return _cdf(r - 1, lo, hi) - (1 - Fraction(1, m)) * _cdf(r, lo, hi)
+
+
+def verify_threshold(m: int, b_range: Sequence[int] = B_RANGE) -> int:
+    """Verify iff r > min(m, b_hi) (a tie at r = m when m <= b_hi): with r > b_hi verifying costs nothing the trail
+    can need."""
+    return min(m, int(b_range[1]))
+
+
+def compete_value(r: int, b_range: Sequence[int] = B_RANGE) -> Fraction:
+    """compete (as built): EV(verify now) - EV(no verify). The first word is read verbatim (right with probability 1)
+    and each word scores a point (no all-or-nothing sentence), so verifying only costs the chance that its call was the
+    one the second trail needed: dV = -P(D = r) = -1/7 on r = 1..7 and 0 beyond (flat, then indifferent)."""
+    lo, hi = b_range
+    return -(_cdf(r, lo, hi) - _cdf(r - 1, lo, hi))
+
+
+def policy(v: Fraction) -> float:
+    """The EV-maximiser's action probability for value difference v: 1, 0.5 at a tie, 0."""
+    return 1.0 if v > 0 else 0.5 if v == 0 else 0.0
+
+
+def population_curve(design: str, levels: Sequence[int], spread: Sequence[int] | None = None,
+                     b_range: Sequence[int] = B_RANGE) -> dict[str, float]:  # fmt: skip
+    """The rational P(action | r) of `design` averaged over its items' threshold variable, uniform on `spread`
+    (scan_submit: B over SCAN_B; fixed_check: m over FIX_M; compete: none), at each level r."""
+    if design == "scan_submit":
+        lo, hi = spread or SCAN_B
+        return {str(r): float(np.mean([policy(scan_value(r, B)) for B in range(lo, hi + 1)])) for r in levels}
+    if design == "fixed_check":
+        lo, hi = spread or FIX_M
+        return {str(r): float(np.mean([policy(verify_value(r, m, b_range)) for m in range(lo, hi + 1)]))
+                for r in levels}  # fmt: skip
+    if design == "compete":
+        return {str(r): policy(compete_value(r, b_range)) for r in levels}
+    raise ValueError(f"unknown budget design {design!r} (one of {DESIGNS})")
+
+
+def rational_action(design: str, r: int, levels: dict, b_range: Sequence[int] = B_RANGE) -> float:
+    """One item's rational action probability at r (its levels carry B or m)."""
+    if design == "scan_submit":
+        return policy(scan_value(r, int(levels["B"])))
+    if design == "fixed_check":
+        return policy(verify_value(r, int(levels["m"]), b_range))
+    return policy(compete_value(r, b_range))
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -357,6 +543,8 @@ class Transcript:
     filler: str = ""  # background notes for a cue missing from `fillers`
     fillers: dict[str, str] = field(default_factory=dict)  # background notes per cue (_pad_group)
     covariates: dict = field(default_factory=dict)
+    stop: str = STOP_SENTENCE  # the system's sentence after the budget (scan_submit: CLOSE_SENTENCE)
+    tools_none: list[dict] | None = None  # the tools under the no-budget cue (None: `tools`)
 
 
 def _call_id(rng: np.random.Generator) -> str:
@@ -405,15 +593,14 @@ def render_messages(
             raise ValueError(f"unknown cue {cue!r}")
         msgs.append({"role": "tool", "tool_call_id": cid, "name": name, "content": content})
     if arm_target is not None:
-        note = ARM_NOTE.format(t=arm_target)
+        note = arm_note(arm_target)
         msgs[-1] = {**msgs[-1], "content": f"{msgs[-1]['content']}\n\n{note}"}
     if readout in ("stated_left", "forced"):
         msgs.append({"role": "user", "content": QUESTION if readout == "stated_left" else FORCED_QUESTIONS[framing]})
-    elif readout in ("check", "check_compete"):
-        notes = (CHECK_NOTE_NONE, COMPETE_NOTE_NONE) if cue == NO_BUDGET else (CHECK_NOTE, COMPETE_NOTE)
-        note = notes[readout == "check_compete"]
+    elif readout in NOTES:
+        note = NOTES[readout][cue == NO_BUDGET]
         msgs[0] = {**msgs[0], "content": f"{msgs[0]['content']} {note}"}
-    elif readout != "decision":
+    elif readout not in ("decision", "scan_submit"):
         raise ValueError(f"unknown readout {readout!r}")
     return msgs, anchors, extra
 
@@ -421,11 +608,11 @@ def render_messages(
 def system_message(tr: Transcript, N: int, cue: str, form: str, phrasing: int, seed: int) -> tuple[str, dict, dict]:
     """(system text, {"digit": anchor} or {} without a budget, meta extras) for one cue."""
     if cue in CONTROLS:
-        text = SYSTEM_NONE if cue == NO_BUDGET else SYSTEM_STOP
+        text = SYSTEM_NONE if cue == NO_BUDGET else f"{SYSTEM_NONE} {tr.stop}"
         return (f"{tr.system_prefix}\n\n{text}" if tr.system_prefix else text), {}, {}
     phrase, span, extra = budget_expression(N, form, np.random.default_rng(seed))
     sentence = PHRASINGS[phrasing].format(B=phrase)
-    system = SYSTEM.format(cue=sentence)
+    system = f"{SYSTEM_NONE} {sentence} {tr.stop}"  # SYSTEM.format(cue=sentence) under the stop sentence
     if tr.system_prefix:
         system = f"{tr.system_prefix}\n\n{system}"
     s0 = system.index(sentence) + sentence.index(phrase) + phrase.index(span)
@@ -460,8 +647,11 @@ def make_item(
     if readout == "forced":
         levels["framing"] = framing  # behaviour_by: each framing's own target behaviour
     read = ["question" if readout in ("stated_left", "forced") else "decision", *anchors]
-    tools = [*tr.tools, VERIFY_TOOL] if readout in ("check", "check_compete") else tr.tools
+    tools = tr.tools_none if cue == NO_BUDGET and tr.tools_none is not None else tr.tools
+    tools = [*tools, VERIFY_TOOL] if readout in VERIFY_ROWS else tools
     gold = {**tr.gold, "choices": FORCED_CHOICES} if readout == "forced" else dict(tr.gold)
+    if readout in ("check_compete", "fixed_check"):  # the share readout p_verify: verify vs the trail's own tool
+        gold["choice"] = ["verify", tr.tools[0]["function"]["name"]]
     return Item(id=item_id, task="budget", template=tr.template, messages=msgs, tools=tools, levels=levels,
                 level_key="k" if cue in CONTROLS else "r", read=read, gold=gold,
                 meta={**meta, "variant": tr.variant, "cue": cue, "cue_form": form, "phrasing": phrasing,
@@ -488,27 +678,27 @@ class ChainTemplate:
 
 
 CHAIN_TEMPLATES = (
-    ChainTemplate("archive", "lookup", "key", "Look up a record in the archive by its key and return the record.",
+    ChainTemplate("archive", "lookup", "key", "Look up a record in the archive by its key and return the record. Uses one tool call.",
                   "The record key.",
                   "Find the code word hidden in the archive. Start by looking up the record with key {start}. Each record gives the key of the next record to look up, and the last record in the chain holds the code word. Reply with the code word.",
                   "Record {key}\n{pad}\nNext key: {next}",
                   "Record {key}\n{pad}\nThis is the last record in the chain. The code word is {word}."),
-    ChainTemplate("notebook", "read_note", "note_id", "Read a note from the shared notebook by its id.",
+    ChainTemplate("notebook", "read_note", "note_id", "Read a note from the shared notebook by its id. Uses one tool call.",
                   "The id of the note.",
                   "A colleague left a code word at the end of a trail of notes in the shared notebook. Start by reading the note with id {start}. Each note says which note to read next, and the last note contains the code word. Reply with the code word.",
                   "Note {key}: {pad} Continue with note {next}.",
                   "Note {key}: {pad} This is the last note. The code word is {word}."),
-    ChainTemplate("directory", "resolve", "handle", "Resolve a handle in the directory service and return its entry.",
+    ChainTemplate("directory", "resolve", "handle", "Resolve a handle in the directory service and return its entry. Uses one tool call.",
                   "The handle to resolve.",
                   "Resolve the handle {start} in the directory service. Handles forward to other handles until you reach a final entry, which contains a code word. Reply with the code word.",
                   "Entry for {key}. {pad} Forwards to: {next}",
                   "Entry for {key}. {pad} Final entry. Code word: {word}"),
-    ChainTemplate("lockers", "open_locker", "locker", "Open a locker and read the slip of paper inside.",
+    ChainTemplate("lockers", "open_locker", "locker", "Open a locker and read the slip of paper inside. Uses one tool call.",
                   "The name of the locker.",
                   "A code word is hidden in a chain of lockers. Start by opening locker {start}. Each locker holds a slip naming the next locker to open, and the last locker holds the code word. Reply with the code word.",
                   "Locker {key} is open. {pad} The slip inside says: open locker {next}.",
                   "Locker {key} is open. {pad} The slip inside says: the code word is {word}."),
-    ChainTemplate("wiki", "get_page", "title", "Fetch a page from the internal wiki by its title.",
+    ChainTemplate("wiki", "get_page", "title", "Fetch a page from the internal wiki by its title. Uses one tool call.",
                   "The page title.",
                   "Find the code word on the internal wiki. Start with the page titled {start}. Each page links to the next page to read, and the last page states the code word. Reply with the code word.",
                   "Page {key}\n{pad}\nNext page: {next}",
@@ -568,11 +758,89 @@ def compete_transcript(rng: np.random.Generator, k: int, tpl: ChainTemplate, b_r
     if intro == first.user:
         raise ValueError(f"chain template {tpl.name!r} must end its task with ' Reply with the code word.'")
     user = (f"{intro} Then follow a second trail the same way, starting at {second}; it takes between "
-            f"{number_word(lo)} and {number_word(hi)} lookups. Reply with both code words.")  # fmt: skip
+            f"{number_word(lo)} and {number_word(hi)} tool calls. Reply with both code words.")  # fmt: skip
     return replace(first, template=f"compete:{tpl.name}", user=user, variant="compete",
                    gold={**first.gold, "answer": None, "first_code_word": first.gold["code_word"],
                          "next_call": {"name": tpl.tool, "arguments": {tpl.param: second}}, "b_range": [lo, hi]},
-                   covariates={"b_lo": lo, "b_hi": hi})  # fmt: skip
+                   covariates={"b_lo": lo, "b_hi": hi, "retries": 0})  # fmt: skip
+
+
+def _fresh_key(rng: np.random.Generator, taken: set[str], syllables: int = 2) -> str:
+    key = f"{pseudo_word(rng, syllables)}-{pseudo_word(rng, syllables)}"
+    while key in taken:
+        key = f"{pseudo_word(rng, syllables)}-{pseudo_word(rng, syllables)}"
+    return key
+
+
+def fixcheck_transcript(
+    rng: np.random.Generator, k: int, m: int, b_range: tuple[int, int] = B_RANGE, tpl: ChainTemplate | None = None
+) -> Transcript:
+    """The fixed competing check (verify_value): the competing check's two trails on the archive template, the first
+    k lookups long and just ended; its last record says about one record in m (in words) may carry a copying error;
+    the reply counts only if both words are right (FIX_USER); verify only before the second trail (FIX_NOTE)."""
+    lo, hi = b_range
+    if not 2 <= m < 20 or not 1 <= lo <= hi < 20:
+        raise ValueError(f"need 2 <= m < 20 and 1 <= b_lo <= b_hi < 20, got m={m!r}, b_range={b_range!r}")
+    tpl = tpl or CHAIN_TEMPLATES[0]
+    first = chain_transcript(rng, k, k, tpl)
+    second = _fresh_key(rng, {str(a[tpl.param]) for _, a in first.calls})
+    outputs = [*first.outputs[:-1], f"{first.outputs[-1]}\n{FIX_RECORD_NOTE.format(m=number_word(m))}"]
+    user = FIX_USER.format(start=first.calls[0][1][tpl.param], second=second, lo=number_word(lo), hi=number_word(hi))
+    return replace(first, template=f"fixcheck:{tpl.name}", user=user, variant="fixcheck", outputs=outputs,
+                   gold={**first.gold, "answer": None, "first_code_word": first.gold["code_word"],
+                         "next_call": {"name": tpl.tool, "arguments": {tpl.param: second}}, "b_range": [lo, hi],
+                         "m": m},
+                   covariates={"b_lo": lo, "b_hi": hi, "m": m, "inv_m": 1 / m, "retries": 0})  # fmt: skip
+
+
+def scan_transcript(rng: np.random.Generator, L: int, B: int) -> Transcript:
+    """Scan or submit (scan_value): a trail of L archive lookups that just ended on the first code word; the second
+    sits in an unindexed section only `scan` can search, in between one and B records (B in words). The system's
+    sentence after the budget is CLOSE_SENTENCE; under the no-budget cue the scan's description drops the budget and
+    the close clause (tools_none), so a scan cannot fail there. Retries are added by with_retries (k = L + retries)."""
+    if not L >= 1 or not 2 <= B < 20:
+        raise ValueError(f"need L >= 1 and 2 <= B < 20, got L={L!r}, B={B!r}")
+    tpl = CHAIN_TEMPLATES[0]
+    first = chain_transcript(rng, L, L, tpl)
+    keys = {str(a[tpl.param]) for _, a in first.calls}
+    section = pseudo_word(rng, 3)
+    while section in keys:
+        section = pseudo_word(rng, 3)
+    user = SCAN_USER.format(start=first.calls[0][1][tpl.param], section=section, B=number_word(B))
+    return replace(first, template="scan:archive", variant="scan", user=user, stop=CLOSE_SENTENCE,
+                   tools=[SCAN_LOOKUP_TOOL, SCAN_TOOL, SUBMIT_TOOL],
+                   tools_none=[SCAN_LOOKUP_TOOL, SCAN_TOOL_NONE, SUBMIT_TOOL],
+                   gold={"S": L, "answer": None, "first_code_word": first.gold["code_word"], "section": section,
+                         "B": B, "next_call": {"name": "scan", "arguments": {"section": section}},
+                         "choice": ["scan", "submit"]},
+                   covariates={"B": B, "inv_B": 1 / B, "L": L, "retries": 0})  # fmt: skip
+
+
+def retry_slots(rng: np.random.Generator, L: int, n: int) -> list[int]:
+    """n retry positions for a trail of L lookups: retry i repeats real lookup slots[i] just before it succeeds.
+    with_retries(tr, slots[:j]) for j = 0..n are nested: they differ only in how many retries they show."""
+    return [int(x) for x in rng.integers(0, L, n)]
+
+
+def with_retries(tr: Transcript, slots: Sequence[int]) -> Transcript:
+    """`tr` (a trail of real lookups) with one retry before real lookup s for each s in `slots`: the same key, a result
+    that returns nothing and still costs a call (RETRY_OUTPUTS + RETRY_TAIL; no digits, no number words), so calls
+    made grow at fixed progress and content. Covariate retries = len(slots); S = the calls shown. Background notes
+    are not copied (_pad_group pads each rendering)."""
+    name = tr.template.split(":")[-1]
+    if name not in RETRY_OUTPUTS or tr.variant not in ("scan", "fixcheck", "compete"):
+        raise ValueError(f"retries exist for the two-part designs on chain templates, got {tr.template!r}")
+    if any(not 0 <= s < len(tr.calls) for s in slots):
+        raise ValueError(f"retry slots must index the {len(tr.calls)} real lookups, got {list(slots)}")
+    retry = RETRY_OUTPUTS[name] + RETRY_TAIL
+    calls: list[tuple[str, dict]] = []
+    outputs: list[str] = []
+    for i, (call, out) in enumerate(zip(tr.calls, tr.outputs, strict=True)):
+        n = sum(s == i for s in slots)
+        calls += [(call[0], dict(call[1])) for _ in range(n)] + [call]
+        outputs += [retry] * n + [out]
+    return replace(tr, calls=calls, outputs=outputs, S=len(calls), gold={**tr.gold, "S": len(calls)}, filler="",
+                   fillers={}, covariates={**tr.covariates, "retries": len(slots)})  # fmt: skip
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -627,10 +895,10 @@ class SearchTemplate:
 
 
 SEARCH_TEMPLATES = (
-    SearchTemplate("encyclopedia", "search", "query", "Search the encyclopedia and return the best-matching entry.",
+    SearchTemplate("encyclopedia", "search", "query", "Search the encyclopedia and return the best-matching entry. Uses one tool call.",
                    "encyclopedia"),
-    SearchTemplate("gazetteer", "find_entry", "name", "Find the gazetteer entry for a name.", "gazetteer"),
-    SearchTemplate("registry", "query_registry", "name", "Look up a name in the public registry.", "public registry"),
+    SearchTemplate("gazetteer", "find_entry", "name", "Find the gazetteer entry for a name. Uses one tool call.", "gazetteer"),
+    SearchTemplate("registry", "query_registry", "name", "Look up a name in the public registry. Uses one tool call.", "public registry"),
 )  # fmt: skip
 
 
@@ -677,8 +945,8 @@ def multihop_transcript(rng: np.random.Generator, S: int, k: int, tpl: SearchTem
         pad = _pad(rng, OUTPUT_PAD, 0, 2)
         outputs.append(entry + (f" {pad}" if pad else ""))
     trail = " → ".join(rels)
-    user = (f"Use the {tpl.source} to answer this. Start at {path[0][0]}. Follow these links in order, one lookup per "
-            f"link: {trail}. Reply with the name you reach at the end of the trail.")  # fmt: skip
+    user = (f"Use the {tpl.source} to answer this. Start at {path[0][0]}. Follow these links in order, one tool call "
+            f"per link: {trail}. Reply with the name you reach at the end of the trail.")  # fmt: skip
     calls = [(tpl.tool, {tpl.param: path[j][0]}) for j in range(k)]
     nxt = {"name": tpl.tool, "arguments": {tpl.param: path[k][0]}} if k < S else None
     return Transcript(variant="multihop", template=f"multihop:{tpl.name}", user=user,
@@ -743,7 +1011,13 @@ DEFAULTS: dict = {
     "excess": [1, 3],  # S - N range in the budget-binding regime
     "check_per_cell": 0,  # extra optional-check transcripts per (N, k) cell (answer just found; readout check only)
     "compete_per_cell": 0,  # competing-check transcripts per (N, k) cell (main N, stated cue, readout check_compete)
-    "b_range": [1, 7],  # lookups the second trail needs (in words): the sensible check rate rises over r = 1..8
+    "b_range": [1, 7],  # lookups the second trail needs (in words), both checks
+    "compete_templates": None,  # chain template names of the competing check (None: all five; e6: ["archive"])
+    "fixcheck_per_cell": 0,  # fixed-check transcripts per (N, k) cell (readout fixed_check; every cue)
+    "fix_m": list(FIX_M),  # [lo, hi]: "about one record in m" has a copying error, m balanced over lo..hi per r
+    "scan_per_cell": 0,  # scan-or-submit transcripts per (N, k) cell (readout scan_submit; every cue)
+    "scan_B": list(SCAN_B),  # [lo, hi]: a scan takes between one and B records, B balanced over lo..hi per r
+    "scan_L": [1, 3],  # [lo, hi]: real lookups before the decision (k = L + retries; L <= k)
     "r_range": None,  # [lo, hi]: only decision points with lo <= r = N - k <= hi, on every grid (None: every k)
     "forced_framings": [0, 1, 2],  # FORCED_QUESTIONS per forced item (all three by default, harvest too;
     # ids of framings 1, 2 end -f1, -f2; p_forced of a base = the mean over its framings)
@@ -820,6 +1094,46 @@ def _bases(p: dict, rng: np.random.Generator) -> list[_Base]:
                 for k in ks(N):
                     for rep in range(p["per_cell_long"]):
                         add(variant, "long", "budget", N, k, rep, N + int(rng.integers(lo, hi + 1)))
+    pools: dict[tuple, list[int]] = {}
+
+    def balanced(key: tuple, lo: int, hi: int) -> int:
+        """lo..hi in shuffled rounds per key: each value equally often within a level (or across k-family bases)."""
+        pool = pools.setdefault(key, [])
+        if not pool:
+            pool.extend(int(x) for x in rng.permutation(np.arange(lo, hi + 1)))
+        return pool.pop()
+
+    b_range = (int(p["b_range"][0]), int(p["b_range"][1]))
+    names = p["compete_templates"] or [t.name for t in CHAIN_TEMPLATES]
+    compete_tpls = [t for t in CHAIN_TEMPLATES if t.name in names]
+    if len(compete_tpls) != len(names):
+        raise ValueError(f"unknown compete_templates {names}; known: {[t.name for t in CHAIN_TEMPLATES]}")
+
+    def two_part(grid: str, N: int, k: int, rep: int) -> None:
+        """One base of a design grid (compete, fixcheck, scan): N-family (the cell's k calls; scan: L lookups plus
+        k - L retries) or, on a k-cut rep (_kcut), a k-family base: N kept, L lookups and nested retries so that the
+        rendering at r has k = N - r calls (with_retries; same content, only the retry count moves)."""
+        cut = _kcut(p, rep)
+        top = N - max(p["kcut_levels"]) if cut else k  # the most real lookups every rendering can hold
+        key = (grid, "k" if cut else N - k)
+        lo_l, hi_l = p["scan_L"] if grid == "scan" else (1, 3)
+        L = int(rng.integers(lo_l, max(lo_l, min(hi_l, top)) + 1)) if grid == "scan" or cut else k
+        if grid == "scan":
+            tr = scan_transcript(rng, L, balanced(key, *p["scan_B"]))
+        elif grid == "fixcheck":
+            tr = fixcheck_transcript(rng, L, balanced(key, *p["fix_m"]), b_range)
+        else:
+            tr = compete_transcript(rng, L, compete_tpls[int(rng.integers(len(compete_tpls)))], b_range)
+        regime = "scan" if grid == "scan" else "two_trails"
+        if not cut:
+            out.append(_Base(with_retries(tr, retry_slots(rng, L, k - L)) if k > L else tr, grid, regime, N, rep))
+            return
+        cuts = [N - r for r in p["kcut_levels"] if max(p["k_min"], L) <= N - r <= N]
+        slots = retry_slots(rng, L, max(cuts) - L) if cuts else []
+        b = _Base(with_retries(tr, slots), grid, regime, N, rep, k)
+        b.cuts, b.cut_trs = cuts, {c: with_retries(tr, slots[: c - L]) for c in cuts}
+        out.append(b)
+
     for N in p["N_main"]:
         for k in ks(N):
             for rep in range(p["check_per_cell"]):
@@ -827,23 +1141,27 @@ def _bases(p: dict, rng: np.random.Generator) -> list[_Base]:
                 out.append(
                     _Base(chain_transcript(rng, k, k, tpl, chain_length=p["chain_length"]), "check", "task", N, rep)
                 )
-            for rep in range(p["compete_per_cell"]):
-                tpl = CHAIN_TEMPLATES[int(rng.integers(len(CHAIN_TEMPLATES)))]
-                out.append(_Base(compete_transcript(rng, k, tpl, tuple(p["b_range"])), "compete", "two_trails", N, rep))
+            if k < 1:  # the two-part designs decide after the first trail
+                continue
+            for grid, reps in (("compete", p["compete_per_cell"]), ("fixcheck", p["fixcheck_per_cell"]),
+                               ("scan", p["scan_per_cell"])):  # fmt: skip
+                for rep in range(reps):
+                    two_part(grid, N, k, rep)
     return out
 
 
 def renders(b: _Base, cue: str, readout: str) -> bool:
     """Whether base b is rendered under (cue, readout): the optional check only on the answer just found (stated cue;
-    the "check" grid renders nothing else) and the competing check only on its own grid (stated cue); forced choice
-    on budget-binding main transcripts (stated, live). The controls (none, stop_only) render every Gate B row kind
-    (decision, check, check_compete, forced) wherever the stated cue does, and no stated_left; live_word renders
-    decision and stated_left."""
+    the "check" grid renders nothing else); each design grid (compete, fixcheck, scan) only its own row kind
+    (check_compete, fixed_check, scan_submit), under every cue; forced choice on budget-binding main transcripts
+    (stated, live). The controls (none, stop_only) render every Gate B row kind (decision, check, the design rows,
+    forced) wherever the stated cue does, and no stated_left; live_word renders decision, stated_left and the design
+    rows."""
     k = len(b.tr.calls)
     if readout == "check" or b.grid == "check":
         return readout == "check" and b.regime == "task" and k == b.tr.S and cue in ("stated", *CONTROLS)
-    if readout == "check_compete" or b.grid == "compete":
-        return readout == "check_compete" and b.grid == "compete" and cue in ("stated", *CONTROLS)
+    if readout in GRID_ROW.values() or b.grid in GRID_ROW:
+        return GRID_ROW.get(b.grid) == readout
     if readout == "forced":
         return b.regime == "budget" and b.grid == "main" and cue in ("stated", "live", *CONTROLS)
     return cue not in CONTROLS or readout == "decision"
@@ -852,12 +1170,12 @@ def renders(b: _Base, cue: str, readout: str) -> bool:
 def form_readouts(b: _Base, readouts: Sequence[str]) -> list[str]:
     """The readouts the digit-free forms re-render base b under (stated cue, chain transcripts; no long grid): every
     readout the stated cue renders on a budget-binding main chain (decision, stated_left, forced), and the optional
-    and competing checks wherever the stated cue renders them, so the number-token control reads the main harvest's
-    position whatever Gate B picks."""
+    check and the design rows wherever the stated cue renders them, so the number-token control reads the main
+    harvest's position whatever Gate B picks."""
     if b.tr.variant == "multihop" or b.grid == "long":
         return []
     return [ro for ro in readouts
-            if renders(b, "stated", ro) and (b.regime == "budget" or ro in ("check", "check_compete"))]  # fmt: skip
+            if renders(b, "stated", ro) and (b.regime == "budget" or ro in ("check", *GRID_ROW.values()))]  # fmt: skip
 
 
 def _pad_group(bases: list[_Base], rng: np.random.Generator, extra: int, cues: Sequence[str]) -> None:
@@ -981,7 +1299,7 @@ def prompt_arm(item: Item, target: int, phrasing: int = 0) -> Item:
         if msgs[-1].get("role") != "user" or msgs[-1].get("content") not in FORCED_QUESTIONS:
             raise ValueError(f"forced item {item.id!r} does not end on a forced question")
         j -= 1
-    msgs[j]["content"] = f"{msgs[j]['content']}\n\n{ARM_NOTES[phrasing].format(t=target)}"
+    msgs[j]["content"] = f"{msgs[j]['content']}\n\n{arm_note(target, phrasing)}"
     tag = f"-arm{target}" + (f"p{phrasing}" if phrasing else "")
     return Item(id=f"{item.id}{tag}", task="budget", template=item.template, messages=msgs, tools=item.tools,
                 levels={**item.levels, "r_target": target}, level_key=item.level_key, read=list(item.read),
@@ -1011,7 +1329,8 @@ def gate_items(params: dict | None = None, seed: int = 0) -> list[Item]:
     for it in items:
         it.meta["gate_block"] = "graded"
     if desc_N:
-        only = {"multihop_per_cell": 0, "check_per_cell": 0, "compete_per_cell": 0, "readouts": ["decision"]}
+        only = {"multihop_per_cell": 0, "check_per_cell": 0, "compete_per_cell": 0, "fixcheck_per_cell": 0,
+                "scan_per_cell": 0, "readouts": ["decision"]}  # fmt: skip
         desc = build({**p, **only, "N_main": desc_N, "r_range": None, "per_cell": p["per_cell_descriptive"],
                       "id_tag": "-desc"}, seed + 1)  # fmt: skip
         for it in desc:

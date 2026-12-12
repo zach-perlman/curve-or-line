@@ -55,8 +55,9 @@ def test_job_specs_parse_and_name_their_scripts():
         assert spec.n and spec.layer_rule
         if spec.exp == "exp03_budget_gate":  # Gate B's rule is approved as written
             assert proposed_keys(path.read_text()) == []
-            (dev,) = spec.deviations
-            assert (str(dev.date), dev.note) == ("2026-12-10", "decision rule approved by Zach as written")
+            assert [(str(d.date), d.note) for d in spec.deviations] == [
+                ("2026-12-10", "decision rule approved by Zach as written"),
+                ("2026-12-12", "Gate B amended by Zach: scan-or-submit design, live cue primary")]  # fmt: skip
         else:
             assert spec.deviations == []
         assert spec.sesoi or spec.exp == "exp00_sanity"  # a sanity check has thresholds (decision_rule), no SESOI
@@ -135,10 +136,17 @@ def test_exp03_budget_gate(tmp_path, fake_load):
     assert s["forms"]["word"]["n"] == 3 and s["outcome"] and s["heldout_r"] == [2, 5]
     assert s["n_items"]["p_check"] > 0 and s["n_items"]["p_check_compete"] > 0 and s["n_items"]["p_forced"] > 0
     assert set(s["readouts"]) == set(s["cues"])
-    assert set(s["readouts"]["stated"]) == {"p_call", "p_check", "p_check_compete", "p_forced", "stated_left"}
-    assert set(s["readouts"]["live"]) == {"p_call", "p_forced", "stated_left"}
-    assert set(s["readouts"]["live_word"]) == set(s["readouts"]["used_only"]) == {"p_call", "stated_left"}
-    assert set(s["readouts"]["none"]) == set(s["readouts"]["stop_only"]) == {"p_call", "p_check", "p_check_compete", "p_forced"}  # fmt: skip
+    design = {"p_scan", "p_check_compete", "p_verify_compete"}  # e6's design (smoke: scan_submit) + the compete rows
+    assert s["design"]["design"] == "scan_submit" and s["design"]["source"].startswith("smoke")  # no e6 run here
+    assert set(s["readouts"]["stated"]) == {"p_call", "p_check", "p_forced", "stated_left", *design}
+    assert set(s["readouts"]["live"]) == {"p_call", "p_forced", "stated_left", *design}
+    assert set(s["readouts"]["live_word"]) == set(s["readouts"]["used_only"]) == {"p_call", "stated_left", *design}
+    assert set(s["readouts"]["none"]) == set(s["readouts"]["stop_only"]) == {"p_call", "p_check", "p_forced", *design}
+    assert s["n_items"]["p_scan"] == 6 * 2 * 2 * 1 and s["design_choice"] is None and s["n_items"]["samples"] == 0
+    sc = s["designs"]["scan_submit"]
+    assert set(sc["cues"]) == set(s["cues"]) and sc["readout"] == "p_scan" and len(sc["population_curve"]) == 8
+    assert set(sc["cues"]["live"]) >= {"by_r", "rational_by_r", "agreement", "interaction", "mid_share"}
+    assert s["recommended_primary"]["design"] == "scan_submit"
     forced = s["readouts"]["stated"]["p_forced"]
     assert set(forced["framings"]) == {"0", "1", "2"} and set(forced["vs_controls"]) == {"none", "stop_only"}
     assert forced["vs_controls"]["stop_only"]["slope_control"]["n"] > 0 and forced["by_template"]
@@ -466,3 +474,173 @@ def test_gate_b_dial_power_preview():
     assert abs(mod.dial_power(shifted, p, {})["readouts"]["stated.p_call"]["per_level"]["2"]["sd_within"] - 0.1) < 0.01
     smoke = mod.dial_power(rows, {"r_range": [1, 2], "heldout_r": [2, 5]}, {})  # one training level: no X
     assert smoke["order"] == [] and all(d["note"] for d in smoke["readouts"].values())
+
+
+def _sig(z):
+    return 1 / (1 + np.exp(-z))
+
+
+DESIGN_VAR = {"scan_submit": ("B", range(2, 16), "p_scan", "scan_submit"),
+              "fixed_check": ("m", range(2, 9), "p_verify", "fixed_check")}  # fmt: skip
+
+
+def _design_rows(f, f_ctrl, *, design="scan_submit", cues=("live", "used_only", "stated"), f_stop=None, per=10, seed=0):
+    """Synthetic design rows on the graded grid (N 9..12, r 1..8, `per` bases per (N, r), the threshold variable B or m
+    balanced within each r): value f(N, k, r, v) with N(0, 0.3) noise on its log-odds, under each budget cue and
+    f_ctrl / f_stop under the controls (no budget, the close rule without a number), one template."""
+    var, values, key, kind = DESIGN_VAR[design]
+    rng = np.random.default_rng(seed)
+    rows = []
+    for r in range(1, 9):
+        pool = []
+        for N in (9, 10, 11, 12):
+            for rep in range(per):
+                if not pool:
+                    pool = [int(x) for x in rng.permutation(list(values))]
+                v = pool.pop()
+                base = {"base": f"{design}-N{N}-r{r}-x{rep}", "template": "scan:archive", "N": N, "k": N - r, "r": r,
+                        "regime": "scan", "block": "graded", "framing": None, "kind": kind, var: v, "b_range": [1, 7]}  # fmt: skip
+                for cue, fn in [*[(c, f) for c in cues], ("none", f_ctrl), ("stop_only", f_stop or f_ctrl)]:
+                    mu = float(np.clip(fn(N, N - r, r, v), 0.002, 0.998))
+                    y = float(_sig(np.log(mu / (1 - mu)) + rng.normal(0, 0.3)))  # base-to-base noise in log-odds
+                    rows.append({**base, "cue": cue, key: y})
+    return rows
+
+
+def scan_soft(N, k, r, B):  # a logit-choice EV agent: log-odds 2 x (2 r / B - 1)
+    return _sig(2 * (2 * r / B - 1))
+
+
+def fix_soft(N, k, r, m):
+    return _sig(2 * (r / m - 1))
+
+
+def flat5(*a):
+    return 0.5
+
+
+def turns_d(N, k, r, v):  # tires of calling: ignores the budget and the threshold
+    return 0.9 - 0.07 * k
+
+
+def quirk(N, k, r, v):  # bigger number, more action; smaller threshold, more action; no threshold scaling
+    return _sig(0.6 * r - 3 + 4 / v)
+
+
+E6_P = {"n_boot": 400, "heldout_r": [2, 5], "cues": ["live", "used_only", "stated", "none", "stop_only"],
+        "mid_range": [0.1, 0.9], "mid_share": 0.5, "scan_B": [2, 15], "fix_m": [2, 8], "b_range": [1, 7]}  # fmt: skip
+
+
+def _graded(mod, rows):
+    return {c: mod.graded_readouts(rows, c, E6_P, 0) for c in E6_P["cues"]}
+
+
+def test_gate_b_design_branches_flat_fails_graded_passes_turn_count_fails():
+    """Amended Gate B (2026-12-12): the chosen design's share readout is primary under live, then used_only, then
+    stated (pipeline.GATE_B_ORDER branches 0-2), the earlier readouts after it as fallbacks. A logit-choice EV agent's
+    p_scan is graded under each cue and beats both controls; a flat readout fails; a pure turn count (a function of k)
+    fails (no r coefficient, nothing beyond the controls)."""
+    from curveline import pipeline
+
+    mod = _exp03()
+    g = _graded(mod, _design_rows(scan_soft, flat5))
+    for cue in ("live", "used_only", "stated"):
+        x = g[cue]["p_scan"]
+        assert x["graded"] and all(c["ok"] for c in x["vs_controls"].values()) and x["n_bases"] == 320
+    assert g["none"]["p_scan"]["vs_controls"] is None  # a control cue: (a)-(c) only, never primary
+    pick = mod.recommend(g, "scan_submit")
+    assert (pick["cue"], pick["readout"], pick["branch"]) == ("live", "p_scan", 0) == (
+        pick["cue"], pick["readout"], pipeline.gate_b_branch(pick))  # fmt: skip
+    assert "scan_submit design is graded under the live cue" in mod.outcome(pick)
+    assert not _graded(mod, _design_rows(flat5, flat5))["live"]["p_scan"]["graded"]
+    t = _graded(mod, _design_rows(turns_d, turns_d))["live"]["p_scan"]
+    assert not t["graded"] and not t["trend_ok"] and not any(c["ok"] for c in t["vs_controls"].values())
+    stop = _graded(mod, _design_rows(scan_soft, flat5, f_stop=scan_soft))["live"]["p_scan"]
+    assert not stop["graded"] and not stop["vs_controls"]["stop_only"]["ok"]  # the close rule alone makes it
+    used = _design_rows(scan_soft, flat5, cues=("used_only",)) + [
+        r for r in _design_rows(flat5, flat5, cues=("live",), seed=1) if r["cue"] == "live"
+    ]  # live flat, used graded
+    pick = mod.recommend(_graded(mod, used), "scan_submit")
+    assert (pick["cue"], pick["branch"]) == ("used_only", 1)
+
+    def gd(slope, se):
+        return {"graded": True, "slope": {"mean": slope, "se": se, "lo": slope - 2 * se, "hi": slope + 2 * se}}
+
+    nope = {"graded": False, "slope": {"mean": 0.0, "se": 0.1, "lo": -0.2, "hi": 0.2}}
+    fb = mod.recommend({"live": {"p_scan": nope}, "used_only": {"p_scan": nope}, "stated": {"p_scan": nope,
+                        "p_call": gd(0.1, 0.01)}}, "scan_submit")  # fmt: skip
+    assert (fb["readout"], fb["branch"]) == ("p_call", 3) and mod.outcome(fb).startswith("fallback")
+    other = mod.recommend({"live": {"p_verify": gd(0.1, 0.01), "p_scan": nope}}, "scan_submit")
+    assert other["readout"] == "none"  # another design's readout is never primary
+    assert pipeline.gate_b_branch({"cue": "live", "readout": "p_forced"}) == 6
+    assert pipeline.gate_b_branch({"cue": "none", "readout": "none"}) == len(pipeline.GATE_B_ORDER) == 7
+
+
+def test_e6_choice_rule_on_simulated_designs():
+    """e6's pre-registered rule (choose_design): live AND used_only slopes beat both controls, a positive r x (1/B or
+    1/m) interaction on the log-odds scale, and at least half the rows in [0.1, 0.9]; ties go to scan_submit; none
+    passing is "represented but ignored". The interaction separates a logit-choice EV agent from an additive quirk
+    whose slopes also beat the controls."""
+    mod = _exp03()
+
+    def choose(scan_f, fix_f):
+        rows = _design_rows(scan_f, flat5, cues=("live", "used_only")) + _design_rows(
+            fix_f, flat5, design="fixed_check", cues=("live", "used_only"), seed=1)  # fmt: skip
+        g = _graded(mod, rows)
+        cmp = mod.design_compare(rows, g, ["scan_submit", "fixed_check"], E6_P, 0)
+        return cmp, mod.choose_design(cmp, E6_P)
+
+    cmp, c = choose(scan_soft, flat5)
+    assert c["design"] == "scan_submit" and c["passed"] == ["scan_submit"]
+    live = cmp["scan_submit"]["cues"]["live"]
+    assert live["agreement"]["corr"] > 0.9 and live["interaction"]["coef"]["lo"] > 0 and live["mid_share"] >= 0.5
+    assert (
+        live["interaction"]["linear_rational"] < 0
+    )  # the hard rational policy on the probability scale (why: log-odds)
+    assert set(live["by_r"]) == set(live["rational_by_r"]) == {str(r) for r in range(1, 9)}
+    assert cmp["scan_submit"]["population_curve"]["8"] == 1.0
+    assert choose(flat5, fix_soft)[1]["design"] == "fixed_check"
+    assert choose(scan_soft, fix_soft)[1]["design"] == "scan_submit"  # a tie goes to scan_submit
+    _, none = choose(flat5, flat5)
+    assert none["design"] == "none" and none["passed"] == [] and none["outcome"].startswith("represented but ignored")
+    cq, q = choose(quirk, flat5)
+    ql = cq["scan_submit"]["cues"]["live"]
+    assert ql["beats_controls"] and not ql["interaction"]["ok"] and q["design"] == "none"  # slope yes, threshold no
+    sat = choose(lambda N, k, r, B: float(r > B / 2), flat5)[0]["scan_submit"]["cues"]["live"]
+    assert sat["mid_share"] < 0.5  # a hard switch per item: few rows mid-range
+
+
+def test_gate_b_reads_its_design_from_the_e6_run(tmp_path):
+    """params.design_from: a design name, or an e6 run whose summary.json design_choice names it; e6 "none" keeps
+    scan_submit; no finished e6 run raises (smoke runs fall back to scan_submit)."""
+    mod = _exp03()
+    assert mod.resolve_design({"design_from": None})["design"] is None
+    assert mod.resolve_design({"design_from": "fixed_check"}) == {"design": "fixed_check", "source": "spec"}
+    for got, want in (("fixed_check", "fixed_check"), ("none", "scan_submit")):
+        run_dir = tmp_path / f"20261212-000000_e6_{got}"
+        run_dir.mkdir()
+        io.write_json(run_dir / "summary.json", {"design_choice": {"design": got, "outcome": "x"}})
+        io.write_json(run_dir / "done.json", {"status": "ok"})
+        d = mod.resolve_design({"design_from": str(tmp_path / f"*_e6_{got}")})
+        assert d["design"] == want and d["e6_choice"] == got and d["source"] == str(run_dir)
+    with pytest.raises(FileNotFoundError):
+        mod.resolve_design({"design_from": str(tmp_path / "*_never")})
+    assert mod.resolve_design({"design_from": str(tmp_path / "*_never"), "smoke": True})["design"] == "scan_submit"
+
+
+def test_e6_budget_design_runs(tmp_path, fake_load):
+    """The e6 spec (explore, exp03 with params.designs): design rows only, every design under the five cues, the
+    comparison and the choice in summary.json, sampled continuations in samples.jsonl."""
+    run_dir = run("explore/e6_budget_design_qwen36.yaml", tmp_path)
+    s = io.read_json(run_dir / "summary.json")
+    assert set(s["designs"]) == {"compete", "fixed_check", "scan_submit"} and s["cues"] == {}
+    assert s["design_choice"]["design"] in ("none", "compete", "fixed_check", "scan_submit")
+    assert set(s["design_choice"]["legs"]) == set(s["designs"]) and s["design"]["design"] is None
+    rows = io.read_jsonl(run_dir / "per_item.jsonl")
+    assert {r["kind"] for r in rows} == {"check_compete", "fixed_check", "scan_submit"}
+    assert {r["cue"] for r in rows} == {"live", "used_only", "stated", "none", "stop_only"}
+    assert all(r["template"].endswith(":archive") for r in rows)  # design 1 on the archive template
+    samples = io.read_jsonl(run_dir / "samples.jsonl")
+    assert len(samples) == s["n_items"]["samples"] == 3 * 5 * 3  # 1 per (design, cue, r) cell in the smoke
+    assert {x["action"] for x in samples} <= {"act", "other", "text", "malformed"}
+    assert s["designs"]["scan_submit"]["cues"]["live"]["samples"]["n"] == 3

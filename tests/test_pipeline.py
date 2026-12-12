@@ -267,7 +267,7 @@ def test_prompting_words_move_to_neutral_prompts():
     item = _budget_items(1)[0]
     arm = budget.prompt_arm(item, 3)
     pre, suf = prompts.insertion(item, arm)
-    assert pre == "" and suf == "\n\n" + budget.ARM_NOTE.format(t=3)
+    assert pre == "" and suf == "\n\n" + budget.arm_note(3)
     n = neutral.build()[0]
     moved = prompts.with_insertion(n, pre, suf)
     assert moved.msgs[0]["content"] == n.msgs[0]["content"] + suf
@@ -657,11 +657,46 @@ def test_budget_harvest_spec_has_two_twin_families_with_the_row_counts_it_states
             assert all(rows["N", x] + rows["k", x] == spec.n["items_per_level"] == 200 for x in levels)
             forced = _harvest_items(p, "p_forced")
             assert len(forced) == 5400 and Counter(it.meta["twin_family"] for it in forced) == {"N": 2700, "k": 2700}
-            for ro in ("p_check", "p_check_compete"):  # a check transcript cannot be cut: N-family only
-                its = _harvest_items(p, ro)
-                assert len(its) == 1800 and {it.meta["twin_family"] for it in its} == {"N"}
+            its = _harvest_items(p, "p_check")  # the optional check cannot be cut: N-family only
+            assert len(its) == 1800 and {it.meta["twin_family"] for it in its} == {"N"}
+            its = _harvest_items(p, "p_check_compete")  # the competing check: a retry k-family on the odd reps
+            assert len(its) == 1800 and Counter(it.meta["twin_family"] for it in its) == {"N": 900, "k": 900}
         else:
             assert bases["N"] == 4 and len(per_base) == 8  # smoke: per N 6, 7 reps 0, 2 N-family and 1, 3 k-cut
+
+
+@pytest.mark.parametrize("name", ["budget_qwen36_pilot", "budget_gemma4_31b_it_pilot"])
+@pytest.mark.parametrize("readout", ["p_scan", "p_verify", "p_verify_compete"])
+def test_budget_harvest_routes_the_gate_b_design_rows_with_both_twin_families(name, readout):
+    """Gate B amended 2026-12-12: whichever design wins (its share readout p_scan, p_verify or p_verify_compete),
+    params.readout_from routes the harvest to that design's rows (by_readout), under Gate B's cue, at every r of
+    level_range: half the bases N-family (only the budget rewritten, k fixed), half a retry k-family (N fixed, calls
+    made grown by retries); r = N - k on every row; every row names the two tools its share reads."""
+    spec = load_spec(ROOT / f"jobs/exp10_harvest/{name}.yaml")
+    kind = {"p_scan": "scan_submit", "p_verify": "fixed_check", "p_verify_compete": "check_compete"}[readout]
+    for smoke in (False, True):
+        p = pipeline.params_of(spec.model_copy(update={"smoke": smoke}), pipeline.DEFAULTS, pipeline.SMOKE)
+        items = _harvest_items(p, readout)
+        lo, hi = p["level_range"]
+        levels = list(map(float, range(int(lo), int(hi) + 1)))
+        per_base: dict[str, list] = {}
+        for it in items:
+            assert it.meta["readout"] == kind and it.meta["twinned"] and not it.meta["eval_only"]
+            assert it.levels["r"] == it.levels["N"] - it.levels["k"]
+            per_base.setdefault(it.meta["base"], []).append(it)
+        fams = Counter(its[0].meta["twin_family"] for its in per_base.values())
+        assert fams["N"] == fams["k"] > 0
+        for its in per_base.values():
+            fixed = "k" if its[0].meta["twin_family"] == "N" else "N"
+            assert sorted(it.levels["r"] for it in its) == levels and len({it.levels[fixed] for it in its}) == 1
+        if not smoke:
+            assert len(items) == 1800 and fams["N"] == 100
+    want = ["scan", "submit"] if readout == "p_scan" else ["verify", "lookup"]  # tool_choice's names (test_readouts)
+    assert all(
+        it.gold["choice"] == want and [t["function"]["name"] for t in it.tools or []][-1] in want for it in items
+    )
+    gb = pipeline.GATE_B_READOUT.get(readout, readout)
+    assert gb == readout.replace("_compete", "")  # p_verify_compete reads as p_verify on harvest rows
 
 
 def test_per_level_caps_each_level_or_spreads_a_total():

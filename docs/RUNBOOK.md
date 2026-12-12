@@ -46,10 +46,12 @@ cost"; every number there is an estimate until `done.json` says otherwise.
 3. `bash scripts/box.sh run testmodel "make test-model"`, then `status col-testmodel-<MMDD-HHMM>` until `EXIT 0`.
 4. `bash scripts/box.sh lanes configs/plans/day1.yaml`; every few minutes `bash scripts/box.sh status
    col-lanes-day1-<MMDD-HHMM>`; the plan is done when the log ends `EXIT 0`. It runs sanity on every session model,
-   both cache checks (Gemma's after a model swap), Qwen's Gate B and the quick jobs e2-e5: explore specs that write to
-   `runs/explore/`, gate nothing and feed the exploration memo.
-5. Read Qwen's Gate B (an estimated 2.00-2.95 GPU-h) on the box or after `bash scripts/box.sh pull` ("Reading day 1",
-   step 3; `pull` can run any number of times). If it misses branch 1, run `bash scripts/box.sh lanes
+   both cache checks (Gemma's after a model swap), e6 then Qwen's Gate B, and the quick jobs e2-e5: explore specs that
+   write to `runs/explore/` and feed the exploration memo. e6 alone feeds a gate: Gate B waits for it and reads its
+   design (`params.design_from`); if e6 fails, Gate B is skipped: write the design name into Gate B's `design_from`
+   in a dated deviation (scan_submit, the pre-registered primary) and rerun Gate B alone.
+5. Read e6, then Qwen's Gate B (an estimated 2.30-3.40 GPU-h) on the box or after `bash scripts/box.sh pull` ("Reading day 1",
+   steps 3-4; `pull` can run any number of times). If it misses branch 1, run `bash scripts/box.sh lanes
    configs/plans/gate_b_gemma.yaml` (Gemma's exp03) once day1.yaml has ended.
 6. With every plan ended and the box still up: the day-1 checks in an explore kernel ("Day-1 checks"; `box.sh sync`,
    then `box.sh kernel start`), one card per check, then `bash scripts/box.sh kernel stop <name>`. They need a model
@@ -66,17 +68,25 @@ The e5 refusal look is optional, in phase 2 (refusal.yaml's header).
    >= 6 of 8 top-1, thinking off, digit tokens. A failed sanity run skips that model's jobs; fix it first.
 2. `cache/check_cache_qwen3.6-27b.json` and `cache/check_cache_gemma-4-31b-it.json`: PASS or FAIL ("The prompt cache
    check"); its measured ms per row x condition replace the cost estimates.
-3. **Gate B** (the rule: [SPEC](SPEC.md), "Gate B rule"). In
+3. **e6**, the budget design comparison (the rule: [SPEC](SPEC.md), "Gate B rule"). In
+   `runs/explore/exp03_budget_gate/<stamp>_e6_budget_design_qwen36/summary.json` read `design_choice` (design,
+   passed, the legs per design and cue: controls, interaction, mid_range) and per design and cue `designs.<design>.cues
+   .<cue>`: `by_r` beside `rational_by_r` and `agreement` (corr, mean gap), `vs_controls`, `interaction` (the log-odds
+   r x inv coefficient; `linear` beside it), `mid_share`, `samples` (do sampled replies call the tool the share
+   favours?); `samples.jsonl` has the replies. Gate B already ran on the chosen design; to overrule it, append a dated
+   deviation naming a design in `design_from` and rerun Gate B.
+4. **Gate B** (the rule: [SPEC](SPEC.md), "Gate B rule"). In
    `results/exp03_budget_gate/<stamp>_budget_gate_qwen36/summary.json` read `recommended_primary` (cue and readout),
    `outcome` (the branch), per readout `readouts.<cue>.<readout>` (slope, slope_raw, trend_ok, reversal, gaps,
-   vs_controls, framings, by_template, graded), `grid.corr_r_k`, and `dial_power` (X / SE per readout; under 2.9 the
-   dial test may lack power at that readout). Branch 1 (a stated-cue p_call, p_check or p_check_compete): Qwen leads
-   budgets and Gemma's Gate B waits for phase 2. Another branch: run `gate_b_gemma.yaml`; the lead is decided as in
+   vs_controls, framings, by_template, graded), `design` and `designs` (the design's readout beside its rational
+   curve, descriptive), `grid.corr_r_k`, and `dial_power` (X / SE per readout; under 2.9 the dial test may lack power
+   at that readout). Branch 1 (the design's share readout under the live cue): Qwen leads budgets and Gemma's Gate B
+   waits for phase 2. Another branch: run `gate_b_gemma.yaml`; the lead is decided as in
    "Gates". "none": that model's budget steering stops.
-4. The quick jobs (`runs/explore/`): e2 (R² by layer at the decision token vs the question, the centroid PCA, kappa
+5. The quick jobs (`runs/explore/`): e2 (R² by layer at the decision token vs the question, the centroid PCA, kappa
    with its nulls), e3 (months: does the curve beat the line at small KL?), e4 (does anything steer P(call) toward
    r = 2 and 5 before the KL gets large?), e5 (items per middle bin for confidence).
-5. The day-1 checks' cards; check (e) decides `pc_space`. Then the memo (step 8 above).
+6. The day-1 checks' cards; check (e) decides `pc_space`. Then the memo (step 8 above).
 
 ### Every later session
 ```bash
@@ -141,7 +151,7 @@ sign-off" from its DECISIONS line.
 | Budget harvest (session 2) | the k-cut padding constant: tokens one call adds beside its JSON | `src/curveline/tasks/budget.py`: `CALL_OVERHEAD` | 24; the model-specific remainder is reported (`twins.families.k.len_tokens_slope`), not removed |
 | Budget geometry (session 2) | the sweep's false-discovery rate | `jobs/exp11_geometry/budget_qwen36_pilot.yaml`: `params.bh_q` | 0.1 |
 | Budget rotation B (sessions 2-3) | the geometry, pick, Gate C and exp13 rows of this table again, for rotation B's budget specs (held out 3, 6), same keys | `jobs/exp11_geometry/budget_rotb_qwen36_pilot.yaml`, `jobs/exp12_steer/budget_rotb_qwen36_pick.yaml`, `jobs/exp12_steer/budget_rotb_qwen36_confirm.TEMPLATE.yaml`, `jobs/exp13_analyze/budget_rotb_qwen36_confirm.yaml` | rotation A's value |
-| Budget pick (session 2) | the four prompting-arm phrasings the pick chooses from | `src/curveline/tasks/budget.py`: `ARM_NOTES` | the four notes in the code |
+| Budget pick (session 2) | the three prompting-arm phrasings the pick chooses from | `src/curveline/tasks/budget.py`: `ARM_NOTES` | the three notes in the code |
 | Every pick (sessions 2, 4-7) | the in-between test: both steps above a quarter of the gap | `jobs/exp12_steer/<rung>_qwen36_pick.yaml`: `decision_rule` | a quarter |
 | Every pick | the KL that sizes the confirm and picks snap's neighbour when there is no dev anchor | same file: `params.size_kl` | null = the dev anchor; 0.2 nats without one |
 | Every pick | the layer rule's fraction of the best score | same file: `params.rule_frac` | 0.9 |
@@ -424,34 +434,37 @@ Replace each row with measured times (`done.json` seconds, the cache check's ms 
 
 | Row | Phase | Big lane GPU-h | Small lane (beside) | CPU lane (beside) | Wall clock h | $ at $3.50-4.00/h |
 | --- | --- | --- | --- | --- | --- | --- |
-| Session 1: day 1 | 1 | 3.3-5.0 | 0.1-0.2 | 0.2-0.4 | 4.3-6.5 | 15-26 |
+| Session 1: day 1 | 1 | 3.9-5.9 | 0.1-0.2 | 0.2-0.4 | 4.9-7.4 | 17-30 |
 | Explore sessions (a cap) | 1 | 1.5-4.0 | - | 0.2-0.5 | 1.8-4.6 | 6-18 |
 | Session 2: budget pilot | 1 | 0.9-1.7 | 0.9-1.8 | 0.3-0.6 | 1.2-2.3 | 4-9 |
 | Session 3: budget confirm | 1 | 1.0-2.1 | - | 0.1-0.2 | 1.3-2.6 | 5-10 |
 | Budget rotation B on the lead (its pick in session 2, its confirm in session 3) | 1 | 1.3-2.5 | - | 0.3-0.6 | 1.4-2.8 | 5-11 |
 | Session 4: confidence (pilot + confirm) | 1 | 1.3-2.9 | - | 0.3-0.7 | 1.6-3.4 | 6-14 |
-| **Phase 1 subtotal (H200)** | **1** | **9.3-18.2** | **1.0-2.0** | **1.4-3.0** | **11.6-22.2** | **41-88** |
-| Gemma's Gate B (gate_b_gemma.yaml: in session 7, or in session 1 if Qwen misses branch 1) | 2 | 2.1-3.2 | - | - | 2.1-3.2 | 7-13 |
+| **Phase 1 subtotal (H200)** | **1** | **9.9-19.1** | **1.0-2.0** | **1.4-3.0** | **12.2-23.1** | **43-92** |
+| Gemma's Gate B (gate_b_gemma.yaml: in session 7, or in session 1 if Qwen misses branch 1) | 2 | 2.4-3.7 | - | - | 2.4-3.7 | 8-15 |
 | e5 refusal bins (optional explore, before session 5) | 2 | 0.3-0.4 | - | - | 0.3-0.4 | 1-2 |
 | Session 5: refusal (pilot + confirm) | 2 | 2.8-5.4 | - | 0.3-0.6 | 3.1-5.8 | 11-23 |
 | Session 6: lists (pilot + confirm) | 2 | 0.9-1.9 | - | 0.3-0.6 | 1.5-3.1 | 5-12 |
 | Session 7: Gemma replication (pilots + confirms) | 2 | 7.1-14.6 | - | 0.9-2.1 | 7.6-15.6 | 27-62 |
 | Budget rotation B on the replica (session 7) | 2 | 1.3-2.5 | - | 0.3-0.6 | 1.4-2.8 | 5-11 |
-| **Phase 2 subtotal (H200)** | **2** | **14.5-28.0** | **-** | **1.8-3.9** | **16.0-30.9** | **56-123** |
-| **H200 total** | | **23.8-46.2** | **1.0-2.0** | **3.2-6.9** | **27.6-53.1** | **97-211** |
+| **Phase 2 subtotal (H200)** | **2** | **14.8-28.5** | **-** | **1.8-3.9** | **16.3-31.4** | **57-125** |
+| **H200 total** | | **24.7-47.6** | **1.0-2.0** | **3.2-6.9** | **28.5-54.5** | **100-217** |
 | dry run (a cheap CUDA-13 GPU) | 1 | - | - | - | 1.0-1.5 | 1-2 |
 | storage (none on the Vast path; RunPod's 300 GB volume, ~$5-14 a week) | both | - | - | - | - | 0-85 |
-| **All in** | | | | | | **98-298** |
+| **All in** | | | | | | **101-304** |
 
-All in leaves $302-502 under the ~$600 cap. At RunPod's Secure rate ($5.29/h) the GPU part is ~1.3-1.5x. Without the
+All in leaves $296-499 under the ~$600 cap. At RunPod's Secure rate ($5.29/h) the GPU part is ~1.3-1.5x. Without the
 prompt cache (a real FAIL) the exp12 picks and confirms return to whole-prompt cost: about 55-105 GPU-h more over both
 phases ($190-420; more with rotation B's extra pick and confirm per model, not re-estimated), which could break the
 cap; drop the Gemma replication of the non-headline rungs first. Sessions 4
 and 5 share one per-stage estimate for the confidence and refusal stages; each row takes half of it.
 
 Where the big-lane hours go (GPU-h; per-stage estimates, then the per-model additions):
-- Session 1 = sanity 0.15-0.25, two cache checks 0.18-0.23, Gate B on Qwen 2.00-2.95, the quick jobs 0.92-1.58 (e2
-  0.33-0.50, e3 0.17-0.33, e4 0.25-0.50, e5 confidence 0.17-0.25). Gemma's Gate B 2.10-3.15; e5 refusal 0.25-0.42.
+- Session 1 = sanity 0.15-0.25, two cache checks 0.18-0.23, e6 (the budget design comparison) 0.25-0.45, Gate B on
+  Qwen 2.30-3.40 (2.00-2.95 plus 0.30-0.45 for the design's rows and the competing check under every cue: ~5,800 more
+  forwards on ~37,000), the quick jobs 0.92-1.58 (e2 0.33-0.50, e3 0.17-0.33, e4 0.25-0.50, e5 confidence 0.17-0.25).
+  Gemma's Gate B 2.40-3.60; e5 refusal 0.25-0.42. e6 = 1,920 forwards of ~1.76k tokens (3.4M tokens, Qwen3.6
+  tokenizer), 480 sampled 64-token replies and the model load; an estimate until its done.json.
   Explore sessions are a cap, not an estimate.
 - Session 2 = four budget harvests 0.32-0.56 (about 3x their share if Gate B falls back to p_forced), the pick
   0.14-0.24, months (Gate A) 0.30-0.60, examples 0.06-0.13, plus 0.03-0.17 for twin scoring and the prompting phrasings

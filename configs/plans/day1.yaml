@@ -1,8 +1,8 @@
 # Phase 1 (docs/PIPELINE.md, "Phases"); Gemma's sanity and cache check run here, its Gate B in gate_b_gemma.yaml.
 # Session 1, day 1 on the H200 (docs/RUNBOOK.md, "Session 1, day 1"): sanity on every session model, the cache check on both big
-# models, Gate B (exp03, frozen spec) on Qwen3.6-27B, and the day-1 quick jobs (explore e2-e4, e5 confidence), side by
-# side, unattended. Gemma's Gate B runs only if Qwen's misses branch 1 (configs/plans/gate_b_gemma.yaml); the e5 refusal
-# look is an optional phase-2 job (a comment in refusal.yaml).
+# models, e6 (the budget design comparison) then Gate B (exp03) on Qwen3.6-27B, and the day-1 quick jobs (explore e2-e4,
+# e5 confidence), side by side, unattended. Gemma's Gate B runs only if Qwen's misses branch 1 (the design under the
+# live cue; configs/plans/gate_b_gemma.yaml); the e5 refusal look is an optional phase-2 job (a comment in refusal.yaml).
 #   bash scripts/box.sh lanes configs/plans/day1.yaml   Vast, from the VPS (the path: docs/RUNBOOK.md)
 #   make day1                                           RunPod: setup, then this plan in tmux (RUNBOOK appendix)
 # Each lane runs its earliest-listed ready job; a model's jobs wait for its download and its sanity run, exp12 jobs
@@ -16,7 +16,8 @@ jobs:
   - jobs/exp00_sanity/qwen36_27b.yaml       # big lane, as soon as Qwen3.6-27B is down
   - {check_cache: qwen3.6-27b, gpu_gb: 80}   # ~7-9 GPU-min (estimate); every Qwen exp12 job (e4 today) waits for it
   - jobs/explore/e2_*.yaml                  # quick: small budget harvests (decision token, question); geometry on the CPU
-  - jobs/exp03_budget_gate/qwen36.yaml      # Gate B on Qwen3.6-27B (frozen spec): the day's main job
+  - jobs/explore/e6_budget_design_qwen36.yaml   # ~0.25-0.45 GPU-h: the budget design comparison Gate B reads (design_from)
+  - jobs/exp03_budget_gate/qwen36.yaml      # Gate B on Qwen3.6-27B on e6's design (waits for e6): the day's main job
   - jobs/explore/e3_*.yaml                  # quick: months, one steering sweep
   - jobs/explore/e4_*.yaml                  # quick: budget steering sweep at held-out r (after e2's geometry)
   - jobs/explore/e5_confidence_bins_qwen36.yaml   # quick: confidence bin occupancy (vLLM)

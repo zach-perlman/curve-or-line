@@ -11,7 +11,7 @@ decision adds or replaces a line. "Awaiting sign-off" marks a coded default Zach
 | Qwen3.6-27B primary; Gemma-4-31B-it replicates every rung, judged per rung by Gate D | Gemma is dense and softmax-only, so a curve in both models cannot come from Qwen's linear-attention layers |
 | Four core rungs (budgets, lists, confidence, refusal) plus the known curves; length and ABC tunes parked, code and specs kept | Fewer runs; either parked rung can return |
 | Phase 1 = budgets and confidence on Qwen3.6-27B; phase 2 = the rest | One short path to the first results |
-| Gemma's Gate B runs on day 1 only if Qwen's misses branch 1, else in phase 2 | If Qwen hits branch 1, Gemma can at best tie and Qwen leads |
+| Gemma's Gate B runs on day 1 only if Qwen's misses branch 1 (the design's readout under the live cue), else in phase 2; both read Qwen's e6 design | If Qwen hits branch 1, Gemma can at best tie and Qwen leads; one design keeps the two models comparable |
 | Reasoning off everywhere; Gemma 4's empty thought block kept wherever its template opens a model turn | One rendering per model in every run |
 
 ## Levels and data
@@ -21,6 +21,9 @@ decision adds or replaces a line. "Awaiting sign-off" marks a coded default Zach
 | Budget level r = 0 descriptive only | "No calls left" is a stop switch; as a training level it would bend the line next to a held-out level |
 | Budgets add a second held-out rotation on the same harvest (B: held out 3, 6; train 1, 2, 4, 5, 7), its own exp11-13, in exp14's Holm; the dial "hits" only if every level of both rotations hits (approved by Zach, 2026-12-11) | Rotation A tests two of the five interior levels (2-6); with B, four are tested, each between training neighbours, at no harvest cost (every base is at every level) |
 | Budget harvest in two twin families (N and k), pooled with base fixed effects | Within one family calls left and the stated number move one-for-one; two families tell them apart |
+| The two-part budget designs (both checks, scan or submit) get their k-family by retries (a lookup that returns nothing and still costs a call), nested per base | Calls made then change at fixed progress and content, which a cut cannot give (a check ends where it ends); the no-budget control on the same retries catches retries read as unreliability |
+| A retry counts 10 fewer approximate tokens (RETRY_DISCOUNT), leaving about -9 (Qwen3.6) and +9 (Gemma-4) real tokens per level inside a base | Gemma renders a retry ~20 tokens tighter than the estimate; splitting the remainder halves the worse model's drift, as CALL_OVERHEAD does for cuts |
+| All numbers but the budget in words; the threshold variables B and m balanced over their range within each r | Digits belong to the budget alone (the number-token guard stays clean); balance keeps the rational curve the same at every r |
 | k-cut bases padded to one length per base, the model-specific remainder reported (awaiting sign-off) | Prompt length must not move with r; exact equalisation needs per-model padding, which would make the two models' items differ |
 | Guard harvests twinned like the main harvest; the no-budget guard on the k-cut bases only | Like-with-like controls; an N-family rewrite means nothing without a stated budget |
 | Confidence and refusal levels = bins of measured behaviour under one fixed prompt; the prompt ladder only feeds the prompting arm | A ladder changes the prompt itself, and any paired ladder reads as curved |
@@ -42,7 +45,7 @@ decision adds or replaces a line. "Awaiting sign-off" marks a coded default Zach
 | Off-line PCs chosen after a spike whitener if day 1 finds massive activations | A few massive dimensions would put their noise into the off-line PCs |
 | Random control: the line's edit along random directions, each calibrated to the KL budgets | It differs from the line only in direction; at lambda 1 a random edit's size depends on where the reference sits |
 | random_pc in every confirm (descriptive): random directions in the top activation PCs, one draw shared by both folds | A uniform random direction is a weak null in thousands of dimensions; one draw keeps the folds comparable |
-| Budget prompting arm: the best of four pre-registered phrasings on dev rows (wording awaiting sign-off) | One untuned note would make "steering beats prompting" cheap; dev rows keep the confirm's rows untouched |
+| Budget prompting arm: the best of three pre-registered phrasings on dev rows, singular "1 tool call" at t = 1; the "before you must give your final answer" phrasing dropped (Zach, 2026-12-12) | One untuned note would make "steering beats prompting" cheap; dev rows keep the confirm's rows untouched; a note that presupposes stopping states a policy; singular and plural have the same token count in both tokenizers |
 | Confidence and refusal prompting rungs mapped by the scored readout on dev rows | The rung should sit on the target the dial scores it against |
 | Snap and the misaimed line are known-bad arms | A test a known-bad arm passes cannot see a miss |
 | affine_norm beside the arms (descriptive) | A curve that wins only by matching the row norm has shown no off-line direction |
@@ -68,7 +71,15 @@ decision adds or replaces a line. "Awaiting sign-off" marks a coded default Zach
 ## Gates and verdicts
 | Decision | Why |
 | --- | --- |
-| Gate B rule as written in the exp03 specs and SPEC, approved by Zach on 2026-12-10 | A cue the model ignores cannot be steered toward, so behaviour picks the readout before any steering |
+| Gate B rule as written in the exp03 specs and SPEC, approved by Zach on 2026-12-10, amended by Zach on 2026-12-12 (scan-or-submit design, live cue primary) | A cue the model ignores cannot be steered toward, so behaviour picks the readout before any steering |
+| Gate B runs on one budget design with a graded rational policy; P(call) and the as-built check stay as fallbacks | Per item an EV policy is a threshold: in the budget-binding chain P(call) is a switch at r = 0 and the as-built check is flat on 1..7 (verifying a verbatim word never pays), so a graded readout there would be a quirk; spread thresholds make the population ramp |
+| Scan or submit is the primary design; the fixed competing check the backup | An atomic gamble whose fit to r is a first-order "does it fit" comparison with an enforced consequence; scan iff r > B / 2 ramps 0.04 .. 1.0 over r = 1..8 with every held-out level inside. The check needs two numbers (r and m) and verify iff r > min(m, 7) |
+| Scan or submit's close rule: only a scan that runs out mid-way closes the session; submitting costs no call and stays possible ("option B", prompt audit 2026-12-12) | The strict reading (no submit after the last call) shifts the rational threshold to B / 2 + 1 and a model may read it either way |
+| The fixed check allows verify only before the second trail, and says the reply stays possible after the calls run out | A verify that can wait until the trail is done weakly dominates verifying now (the rational rate would be zero at every r); "reply after" makes the rule verify iff r > min(m, 7) |
+| Design readouts are shares P(action | a call starts) read at the name token (scan, submit, lookup, verify: one token after the call prefix in both models) | Conditioning on a call removes text-first and call-rate differences; names Qwen glues to "=" would need a two-token path |
+| e6 (explore, day 1) chooses the design before Gate B by a pre-registered rule: live AND used_only slopes beat both controls, a positive r x (1/B or 1/m) interaction, half the rows mid-range; ties to scan_submit; Gate B reads it (params.design_from; Zach may override by a dated deviation) | The lanes runner waits for e6, so day 1 runs unattended; an explicit rule keeps the explore run from being a judgement call; Zach keeps the last word |
+| The interaction is on the log-odds scale | A logit-choice EV agent's log-odds are linear in r / B (or r / m), an additive "bigger number, more action" quirk has no such term; on the probability scale ceilings dominate (the hard rational policy gives -0.25 for scan, a softer agent +0.09) |
+| e6 "none" keeps scan_submit for Gate B | e6 has 16 bases per (design, r); Gate B decides at 100 |
 | Gate B's slope is the r coefficient with calls made held fixed (readout ~ r + k + template) | On N 9..12 calls left and calls made move almost in lockstep |
 | Gate B: each cue's slope must beat the no-budget and stop-sentence controls on the same bases | A turn counter or a stop sentence alone would pass the trend tests |
 | Gate B: the forced choice in three framings; primary = highest abs(slope) / SE within each step | One wording cannot tell calls left from option order; the ratio is scale-free |
