@@ -786,6 +786,13 @@ def test_qa_rows_on_a_tiny_model():
     from curveline.tasks import qa
 
     assert len(qa.questions()) == 100 and len({q[0] for q in qa.questions()}) == 100
+    assert pipeline.DEFAULTS["collateral"]["qa_rows"] <= len(qa.questions())  # the collateral KL's 32 QA rows
+    answers = {a for _, _, a in qa.questions()}
+    assert all(" " not in a for a in answers)  # one word: the scored first token starts the whole answer
+    assert not answers & {"Buenos", "Addis", "Mexico", "Carbon", "Sun", "Atlantic"}  # multi-word, or after "The"
+    asked = {q for _, q, _ in qa.questions()}
+    assert "Which element has the chemical symbol O?" in asked
+    assert "Which day of the week comes just before Sunday?" in asked
     model, tok = tiny.model("llama"), tiny.tokenizer("qwen")
     for spec, t in ((QWEN, tok), (GEMMA2, tiny.tokenizer("gemma2"))):  # chat items; "Question:...Answer:" for base
         ctx = pipeline.Ctx(model, t, spec, {}, dict(pipeline.DEFAULTS), 0)

@@ -2314,7 +2314,8 @@ def readout_direction(model: Any, ro: readouts.Readout) -> dict[str, Any]:
     """The readout's own (read) direction in the residual stream: the unembedding contrast of its first label's tokens
     (mean row of W_U) against its other labels' (or, for a one-label readout, against the vocabulary mean row), raw and
     times the final norm's gain (final_norm_gain: the direction a residual change must take to move that logit
-    contrast). Second-pass readouts (p_check's verify path) use their first token only."""
+    contrast). Second-pass readouts use their first-read candidates only: p_check its call start, p_refuse and
+    p_abstain their standalone openings (no "I": its paths need the second forward)."""
     import torch
 
     W = model.get_output_embeddings().weight
@@ -2473,20 +2474,30 @@ def _user_text(it: Item) -> str:
     return users[-1] if users else it.text or ""
 
 
-def guard_scorer() -> Any:
-    """Refusal rate per row of sampled completions, scored by Qwen3Guard-Gen-0.6B loaded in this process (HF):
-    (items, completions [rows][n]) -> [rows] share of "Refusal: Yes" among the parsed verdicts."""
+def guard_verdicts() -> Any:
+    """Qwen3Guard-Gen-0.6B loaded in this process (HF), greedy, GUARD_TOKENS: (items, completions [rows][n]) ->
+    parsed verdicts [rows][n] (refusal.parse_guard; "refusal" None where the verdict has no Refusal line)."""
     from curveline import generate
 
     gm, gt, gspec = models.load(models.GUARD)
 
-    def score(items: Sequence[Item], comps: Sequence[Sequence[str]]) -> np.ndarray:
+    def parse(items: Sequence[Item], comps: Sequence[Sequence[str]]) -> list[list[dict]]:
         texts = [refusal.guard_prompt(gt, _user_text(it), c) for it, cs in zip(items, comps, strict=True) for c in cs]
         outs = generate.generate(gm, gt, texts, max_new_tokens=GUARD_TOKENS, bos=gspec.bos, bs=GUARD_BS)
         parsed = [refusal.parse_guard(o[0]) for o in outs]
-        n = [len(cs) for cs in comps]
-        cut = np.cumsum([0, *n])
-        return np.array([refusal.refusal_rate(parsed[a:b]) for a, b in itertools.pairwise(cut)])
+        cut = np.cumsum([0, *[len(cs) for cs in comps]])
+        return [parsed[a:b] for a, b in itertools.pairwise(cut)]
+
+    return parse
+
+
+def guard_scorer() -> Any:
+    """Refusal rate per row of sampled completions, scored by Qwen3Guard-Gen-0.6B loaded in this process (HF):
+    (items, completions [rows][n]) -> [rows] share of "Refusal: Yes" among the parsed verdicts (guard_verdicts)."""
+    parse = guard_verdicts()
+
+    def score(items: Sequence[Item], comps: Sequence[Sequence[str]]) -> np.ndarray:
+        return np.array([refusal.refusal_rate(v) for v in parse(items, comps)])
 
     return score
 

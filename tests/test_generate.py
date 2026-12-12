@@ -206,6 +206,27 @@ def test_a_checkpoints_sampling_defaults_are_not_used(family):
             setattr(own, k, saved.get(k))
 
 
+def test_card_sampling_knobs_top_k_top_p_and_presence_penalty():
+    """top_k 1 (or a tiny top_p) samples the greedy reply; a presence penalty acts on generated tokens only, so a large
+    one never repeats a reply token, while prompt tokens stay allowed; none of them without sampling."""
+    from curveline.generate import PresencePenalty, generate_ids
+
+    model, tok = tiny.model("llama"), tiny.tokenizer("qwen")
+    greedy = generate_ids(model, tok, PROMPTS, max_new_tokens=10, bos=False)
+    for top_k, top_p in ((1, 1.0), (0, 1e-6)):
+        got = generate_ids(model, tok, PROMPTS, max_new_tokens=10, temperature=1.0, n=2, bos=False, top_k=top_k,
+                           top_p=top_p)  # fmt: skip
+        assert got == [[g[0], g[0]] for g in greedy]
+    out = generate_ids(model, tok, PROMPTS, max_new_tokens=24, temperature=1.0, n=3, seed=1, presence_penalty=1e4,
+                       bos=False)  # fmt: skip
+    assert all(len(set(s)) == len(s) for row in out for s in row)
+    scores = torch.zeros(2, 6)
+    got = PresencePenalty(1.5, start=2)(torch.tensor([[1, 2, 3, 3], [4, 4, 5, 0]]), scores)
+    assert got[0].tolist() == [0, 0, 0, -1.5, 0, 0] and got[1].tolist() == [-1.5, 0, 0, 0, 0, -1.5]  # not 1, 2, 4
+    with pytest.raises(ValueError, match="need temperature"):
+        generate_ids(model, tok, PROMPTS, max_new_tokens=2, top_k=20, bos=False)
+
+
 def _add(seed: int, scale: float):
     v = torch.randn(32, generator=torch.Generator().manual_seed(seed)) * scale
 

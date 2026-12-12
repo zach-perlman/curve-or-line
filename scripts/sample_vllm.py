@@ -5,8 +5,10 @@
 
 Called by curveline.sample.run_vllm. Requests carry token ids rendered and encoded in the main env, so vLLM applies no
 chat template and adds no special tokens. Prefix caching is OFF (hybrid models cache state only on a block grid); the
-checkpoint's generation_config is ignored (plain temperature sampling: top_p 1, top_k off); multimodal checkpoints run
-text-only (language_model_only: no vision encoder, no dummy-image profiling).
+checkpoint's generation_config is ignored (plain temperature sampling: top_p 1, top_k off, no presence penalty, unless
+--top-p / --top-k / --presence-penalty are given: the measure runs' secondary "deployed behaviour" pass at the model
+card's settings); multimodal checkpoints run text-only (language_model_only: no vision encoder, no dummy-image
+profiling).
 
 Seeds: every request has its own seed (from the run seed and its id; vLLM gives its n samples seed, seed+1, ...), so
 its random draws do not depend on the other requests. Its logits still can: the numerics of a forward pass change with
@@ -48,16 +50,27 @@ def write_jsonl(path: str | Path, rows: Sequence[dict]) -> None:
 
 
 def sample(
-    llm: Any, params_cls: Any, rows: Sequence[dict], *, n: int, temperature: float, max_tokens: int, seed: int
+    llm: Any,
+    params_cls: Any,
+    rows: Sequence[dict],
+    *,
+    n: int,
+    temperature: float,
+    max_tokens: int,
+    seed: int,
+    top_p: float = 1.0,
+    top_k: int = 0,
+    presence_penalty: float = 0.0,
 ) -> list[dict]:
     """One output row per request: its n samples, finish reasons and token counts."""
     prompts = [{"prompt_token_ids": list(r["prompt_ids"])} for r in rows]
     params = [
         params_cls(
-            n=n, temperature=temperature, top_p=1.0, top_k=0, max_tokens=max_tokens, seed=request_seed(seed, r["id"])
+            n=n, temperature=temperature, top_p=top_p, top_k=top_k, presence_penalty=presence_penalty,
+            max_tokens=max_tokens, seed=request_seed(seed, r["id"]),
         )  # top_k=0 is "off" (vLLM 0.34 still accepts -1 but prefers 0)
         for r in rows
-    ]
+    ]  # fmt: skip
     outs = llm.generate(prompts, params)
     return [
         {
@@ -107,6 +120,9 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     ap.add_argument("--temperature", type=float, required=True)
     ap.add_argument("--max-tokens", type=int, required=True)
     ap.add_argument("--seed", type=int, required=True)
+    ap.add_argument("--top-p", type=float, default=1.0)
+    ap.add_argument("--top-k", type=int, default=0)
+    ap.add_argument("--presence-penalty", type=float, default=0.0)
     ap.add_argument("--dtype", default="bfloat16")
     ap.add_argument("--max-model-len", type=int, default=8192)
     ap.add_argument("--gpu-memory-utilization", type=float, default=0.85)
@@ -120,8 +136,9 @@ def main(
     rows = read_jsonl(args.requests)
     llm, params_cls = engine_fn(args)
     out = sample(
-        llm, params_cls, rows, n=args.n, temperature=args.temperature, max_tokens=args.max_tokens, seed=args.seed
-    )
+        llm, params_cls, rows, n=args.n, temperature=args.temperature, max_tokens=args.max_tokens, seed=args.seed,
+        top_p=args.top_p, top_k=args.top_k, presence_penalty=args.presence_penalty,
+    )  # fmt: skip
     write_jsonl(args.out, out)
     print(f"{len(out)} requests x {args.n} samples -> {args.out}", file=sys.stderr)
 

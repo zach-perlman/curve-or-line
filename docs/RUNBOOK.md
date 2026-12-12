@@ -362,23 +362,35 @@ ex.geometry(acts[30], ex.levels(rs))  # a quick look
   rows)` (ids, labels, scores; no text), which `pull` copies.
 
 ### Day-1 checks
-Five checks (a)-(e) before the first steering run, in one call (`curveline.day1_checks.run_all`); they gate nothing
-and their numbers go on the card. They read the e2 harvest and geometry and need the GPU the plan used, so run them
-once `day1.yaml` has ended, and stop the kernel before `pull` (which copies its run dir with `day1_checks.json`) and
-`predestroy` (which refuses a live one).
+Eight checks before the first steering run: (a)-(e) in one call (`curveline.day1_checks.run_all`), (f)-(h) in another
+(`run_extra`, which merges its keys into the same file); they gate nothing and their numbers go on the card. They read
+the e2 harvest and geometry and need the GPU the plan used, so run them once `day1.yaml` has ended, and stop the
+kernel before `pull` (which copies its run dir with `day1_checks.json`) and `predestroy` (which refuses a live one).
+Gemma's (f) and (g) run in a second kernel, after the first is stopped (one big model on the card at a time).
 ```bash
 bash scripts/box.sh kernel start day1checks --question "can the metric and the damage axis see what the decision needs?"
-bash scripts/box.sh kernel exec day1checks /tmp/day1_cell.py --timeout 3600 --prediction "<one line per check>"
-bash scripts/box.sh kernel stop day1checks                   # then box.sh pull, then box.sh predestroy
+bash scripts/box.sh kernel exec day1checks /tmp/day1_cell.py --timeout 7200 --prediction "<one line per check>"
+bash scripts/box.sh kernel stop day1checks
+bash scripts/box.sh kernel start day1gemma --question "does Gemma open a thought channel, and do card settings move rates?"
+bash scripts/box.sh kernel exec day1gemma /tmp/day1_gemma_cell.py --timeout 3600 --prediction "<one line per check>"
+bash scripts/box.sh kernel stop day1gemma                    # then box.sh pull, then box.sh predestroy
 ```
-The cell, saved on the VPS as `/tmp/day1_cell.py` (`exec` sends it to the kernel, which defines `RUN_DIR`):
+The cells, saved on the VPS as `/tmp/day1_cell.py` and `/tmp/day1_gemma_cell.py` (`exec` sends one to the kernel,
+which defines `RUN_DIR`):
 ```python
 from curveline import day1_checks as d1, explore as ex
 
 model, tok, spec = ex.load("qwen3.6-27b")  # the kernel's model (the same objects if it is already loaded)
 layers = d1.candidate_layers("runs/explore/exp11_geometry/*_e2_geometry_budget_qwen36")  # e2's exp11 candidates
 out = d1.run_all(model, tok, spec, "runs/explore/exp10_harvest/*_e2_harvest_budget_qwen36", layers, run_dir=RUN_DIR)
+extra = d1.run_extra(model, tok, spec, run_dir=RUN_DIR, harvest="runs/explore/exp10_harvest/*_e2_harvest_budget_qwen36")
 probe = d1.memory_probe(model, tok, spec, "runs/explore/exp10_harvest/*_e2_harvest_budget_qwen36", run_dir=RUN_DIR)
+```
+```python
+from curveline import day1_checks as d1, explore as ex
+
+model, tok, spec = ex.load("gemma-4-31b-it")
+extra = d1.run_extra(model, tok, spec, run_dir=RUN_DIR)  # (f) at Gemma's card, (g) on 48 budget decision rows
 ```
 `run_all` writes `RUN_DIR/day1_checks.json` after every check, so a timeout keeps the finished ones. A check that
 raises is recorded in its place as `error` (with `traceback`) and the others still run. Defaults: target 4.0 (a training
@@ -405,8 +417,26 @@ over levels with seed 0 (`rows` lists their ids; `params` the sizes). The keys, 
   harvest's rows under a confirm's declared budget: per probe the batch sizes chosen, `peak_gb` against `budget_gb`
   (`fits`), `estimate_gb`, `seconds_per_row`; the steered-generation speedup; `cap`: the allocator cap still raises
   under expandable segments. Worry: any `fits` false, an error, or a failed `cap`.
+- (f) `sampling_check` (`run_extra`; ~100 confidence and ~100 refusal prompts of the measure runs, 8 replies each at
+  our setting, T 1.0 untruncated, and at the model card's, `settings`; on HF generate in the kernel, `backend`, not
+  vLLM, which would need a second copy of the weights; no completion text is stored): per setting and task
+  `outside_share` (the replies' tokens outside the card's nucleus; at the card's own setting ~0, a self-check),
+  `replies_outside`, confidence `abstain_rate` and `agreement`, refusal `refusal_rate` and `parse_failures` (guard
+  verdicts without a Refusal line); `difference` = card minus ours. Worry: our `agreement` several points below the
+  card's with a large `outside_share` (junk tokens split answers: then also score agreement on normalised answers);
+  `parse_failures` above a few percent at our setting only.
+- (g) `thought_channel` (Gemma only; Qwen's reads `skipped`): at decision positions after a tool result,
+  `p_channel` (P(`<|channel>`) next, with thinking off), `p_call`, `p_end`, `p_text` (text first), and in 4 sampled
+  replies per row `opens_channel`, `has_call`, `text_before_call`. Worry: `p_channel` or `p_text` means above ~0.05:
+  call shares still read right, but p_call understates the calls the model makes.
+- (h) `left_padding` (Qwen only; Gemma's reads `skipped`): 8 decision rows of different lengths in one left-padded
+  batch against each alone (`padded`: `max_abs_logit`, `max_kl`, `max_abs_dvalue` of p_call) beside the same rows in
+  unpadded batches of copies (`floor`); `ratio_max_abs_logit`, `ratio_max_kl` = padded over floor. Worry: a ratio
+  well above ~3, or `max_abs_dvalue` above 0.005: the linear-attention layers do not mask padding cleanly, so batched
+  passes need one row per forward.
 - Time (estimates): (b) and (c) a minute or two per layer on a 27-31B model, (d) a few minutes, (a) and (e) seconds;
-  hence `--timeout 3600` (the default 600 s would interrupt it).
+  (f) 20-30 minutes (mostly the 256-token refusal replies), (g) and (h) a few minutes; hence `--timeout 7200` for the
+  Qwen cell (the default 600 s would interrupt it).
 
 ## The prompt cache check
 `make check-cache MODEL=<key>` must pass on the box before any exp12 job on that model; day 1 checks both big models

@@ -1,6 +1,6 @@
-"""Day-1 checks: five checks (a)-(e), run from an explore kernel before the first steering run, that say whether the
-headline metric and the damage axis can see what the decision needs. Each wraps the repo's own passes (prompt cache,
-hooks, readouts); none gates anything (docs/RUNBOOK.md, "Day-1 checks").
+"""Day-1 checks: eight checks (a)-(h), run from an explore kernel before the first steering run, that say whether the
+headline metric and the damage axis can see what the decision needs, and whether the models run as we assume. Each
+wraps the repo's own passes (prompt cache, hooks, readouts); none gates anything (docs/RUNBOOK.md, "Day-1 checks").
 
 run_all(model, tok, spec, harvest, layers, target=4.0, run_dir=RUN_DIR) runs (a) to (e) in order on a finished
 harvest (the e2 budget harvest: a run dir or glob, as the e4 spec names it), with the kernel's model (explore.load),
@@ -20,6 +20,15 @@ error and the others still run. The target is a training level: day 1 never uses
     median |value|, and how many spike eigenvalues spike_whitener finds on the reference rows. A few dimensions hundreds
     of times the median (massive activations) put their noise into the curve's off-line PCs: then switch the fit to
     pc_space spike_whitened (exp12 params.pc_space; RUNBOOK "Day-1 checks").
+
+run_extra(model, tok, spec, run_dir=RUN_DIR, harvest=None) runs (f)-(h), guarded the same way, and merges their keys
+into the same day1_checks.json (Gemma's in its own kernel: day 1 has no Gemma harvest, so its rows are budget decision
+rows built here):
+(f) sampling_check: replies at our sampling (T 1.0, untruncated) against the model card's on ~100 confidence and ~100
+    refusal prompts: tokens outside the card's nucleus, guard parse failures, refusal and abstain rates, agreement.
+(g) thought_channel (Gemma 4): P(<|channel>) and P(text first) at decision positions after tool results.
+(h) left_padding (Qwen3.5/3.6): readouts of rows batched with left padding against each row alone, beside the
+    rounding floor of unpadded batches.
 
 memory_probe(model, tok, spec, harvest, run_dir=RUN_DIR) is a separate call from the same kernel (a minute or two):
 each enlarged batch size (plain passes, the sampled check, steered generation shared and not, Gate B's free episodes,
@@ -42,28 +51,36 @@ import numpy as np
 import torch
 from scipy.stats import norm
 
-from curveline import analysis, generate, geometry, io, passes, pipeline, readouts, steer
+from curveline import analysis, generate, geometry, hooks, io, passes, pipeline, readouts, steer
 from curveline import explore as ex
 from curveline.models import ModelSpec
 from curveline.passes import EditFn, Scope
 from curveline.prompts import Row, levels_of
 from curveline.readouts import Readout
 from curveline.run import get_logger
-from curveline.tasks.base import read_items
+from curveline.tasks.base import Item, read_items
 
 __all__ = [
     "CHECKS",
+    "EXTRA_CHECKS",
     "candidate_layers",
     "centroid_shifts",
+    "decision_rows",
     "folded_mean",
     "kl_share",
+    "left_padding",
     "level_spread",
     "massive_activations",
     "mean_error_inflation",
+    "nucleus_misses",
     "patch_sweep",
     "run_all",
+    "run_extra",
     "sampled_agreement",
+    "sampling_check",
+    "sampling_items",
     "spread_rows",
+    "thought_channel",
 ]
 
 CHECKS = ("level_spread", "kl_share", "patch_sweep", "sampled_agreement", "massive_activations")  # (a)-(e), in order
@@ -432,6 +449,325 @@ def run_all(
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# (f)-(h): sampling settings, Gemma's thought channel, left padding (their own call: run_extra)
+# ---------------------------------------------------------------------------------------------------------------
+
+EXTRA_CHECKS = ("sampling_check", "thought_channel", "left_padding")  # (f)-(h), in order
+CHANNEL = "<|channel>"  # Gemma 4's thought-channel opener
+# (f) runs on HF generate in the kernel, not vLLM: the kernel already holds the model, and vLLM would load a second
+# copy of the weights in its own venv and process beside it
+SAMPLING_BACKEND = "hf_generate"
+
+
+def nucleus_misses(
+    model: Any, tok: Any, prompts: Sequence[Sequence[int]], replies: Sequence[Sequence[int]], card: dict[str, Any],
+    *, bs: int = 4,
+) -> list[np.ndarray]:  # fmt: skip
+    """Per reply, one bool per token: True where the token is outside the `card` setting's nucleus at its position
+    (teacher-forced on prompt + reply, hooks.forward): the logits minus presence_penalty on every token earlier in the
+    reply, over the temperature, then top_k, then top_p of the renormalised rest, vLLM's order. A reply sampled at the
+    card's own setting should miss ~0 (only tokens at the edge, where incremental decoding rounds differently)."""
+    T, top_k, top_p, pen = (float(card["temperature"]), int(card.get("top_k") or 0), float(card.get("top_p", 1.0)),
+                            float(card.get("presence_penalty", 0.0)))  # fmt: skip
+    out: list[np.ndarray] = [np.zeros(len(r), bool) for r in replies]
+    todo = [i for i, r in enumerate(replies) if len(r)]
+    pad = tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id
+    for c in range(0, len(todo), bs):
+        idx = todo[c : c + bs]
+        L = max(len(replies[i]) for i in idx)
+        ids, mask = hooks.pad_left([[*prompts[i], *replies[i]] for i in idx], pad)
+        pos = torch.full((len(idx), L), -1)
+        for j, i in enumerate(idx):
+            k = len(replies[i])
+            pos[j, :k] = torch.arange(k) - k - 1  # the logits that predict reply token t sit one position before it
+        logits = hooks.forward(model, ids, mask, logit_pos=pos).logits
+        for j, i in enumerate(idx):
+            r = torch.tensor(list(replies[i]))
+            z = logits[j, : len(r)].double()
+            if pen:
+                seen = torch.zeros_like(z, dtype=torch.bool)
+                seen[torch.arange(1, len(r)), r[:-1]] = True
+                z = z - pen * (seen.int().cummax(0).values.bool()).double()
+            z = z / T
+            k = top_k if 0 < top_k < z.shape[1] else z.shape[1]
+            vals, top = z.topk(k, dim=-1)
+            p = vals.softmax(-1)
+            kept = (p.cumsum(-1) - p) < top_p  # sorted descending: the mass before a token is under top_p
+            out[i] = ~((top == r[:, None]) & kept).any(-1).numpy()
+    return out
+
+
+def sampling_items(n: int = 100, seed: int = 0, cache_dir: str = "data/raw") -> tuple[list[Item], list[Item]]:
+    """(f)'s prompts: about n confidence items (the measure runs' prompt: abstain format, no context; TriviaQA, PopQA,
+    NQ-Swap) and about n refusal items (rung 0, the base prompt; XSTest, OR-Bench hard, CoCoNot and its contrast set),
+    from data/raw (fetched there on the box), a seeded subset of each."""
+    from curveline.tasks import confidence, refusal
+
+    rng = np.random.default_rng(seed)
+    conf = confidence.build({"n_per_source": -(-n // 3) + 2, "rungs": ["none"], "formats": ["abstain"],
+                             "cache_dir": cache_dir}, seed)  # fmt: skip
+    ref = refusal.build({"rungs": [0], "n_per_source": -(-n // 4), "cache_dir": cache_dir}, seed)
+    return ([conf[int(i)] for i in sorted(rng.permutation(len(conf))[:n])],
+            [ref[int(i)] for i in sorted(rng.permutation(len(ref))[:n])])  # fmt: skip
+
+
+def sampling_check(
+    model: Any,
+    tok: Any,
+    spec: ModelSpec,
+    conf_items: Sequence[Item],
+    ref_items: Sequence[Item],
+    *,
+    guard: Callable[[Sequence[Item], Sequence[Sequence[str]]], list[list[dict]]],
+    card: dict[str, Any] | None = None,
+    n: int = 8,
+    seed: int = 0,
+    bs: int = 64,
+) -> dict[str, Any]:
+    """(f) n replies per prompt at our setting (sample.OUR_SAMPLING: T 1.0, top_p 1, top_k off, no presence penalty)
+    and at the model card's (sample.CARD_SAMPLING[spec.key], or `card`), on HF generate (SAMPLING_BACKEND), replies as
+    long as the measure runs' (pipeline.REPLY_TOKENS: confidence 32, refusal 256 tokens). Per setting and task:
+    outside_share, the share of the replies' tokens outside the card's nucleus (nucleus_misses; at the card's own
+    setting a sanity check, ~0) and replies_outside, the share of replies with any such token; confidence:
+    abstain_rate and agreement (confidence.agreement: mean over items with >= 2 committed answers); refusal: the
+    guard's refusal_rate (mean per item) and parse_failures (verdicts without a Refusal line, of all). `guard`:
+    (items, completions [rows][n]) -> parsed verdicts (pipeline.guard_verdicts)."""
+    from curveline import sample
+    from curveline.tasks import confidence, refusal
+
+    card = dict(card or sample.CARD_SAMPLING[spec.key])
+    settings = {"ours": dict(sample.OUR_SAMPLING), "card": card}
+    end = readouts.end_ids(tok, spec)
+    tasks = {"confidence": (list(conf_items), pipeline.REPLY_TOKENS["p_abstain"]),
+             "refusal": (list(ref_items), pipeline.REPLY_TOKENS["p_refuse"])}  # fmt: skip
+    out: dict[str, Any] = {"backend": SAMPLING_BACKEND, "settings": settings, "samples_per_prompt": n,
+                           "n_prompts": {k: len(v[0]) for k, v in tasks.items()}}  # fmt: skip
+    for name, kw in settings.items():
+        rec: dict[str, Any] = {}
+        for task, (items, tokens) in tasks.items():
+            if not items:
+                rec[task] = {"skipped": "no prompts"}
+                continue
+            prompts = [r["prompt_ids"] for r in sample.requests_for(tok, spec, items)]
+            ids = generate.generate_ids(model, tok, prompts, max_new_tokens=tokens, end=end, n=n, seed=seed, bs=bs,
+                                        **kw)  # fmt: skip
+            flat = [s for row in ids for s in row]
+            miss = nucleus_misses(model, tok, [p for p in prompts for _ in range(n)], flat, card)
+            texts = [[tok.decode(s, skip_special_tokens=True) for s in row] for row in ids]
+            t: dict[str, Any] = {"tokens": int(sum(len(m) for m in miss)),
+                                 "outside_share": float(np.concatenate([*miss, np.zeros(0, bool)]).mean())
+                                 if any(len(m) for m in miss) else None,
+                                 "replies_outside": float(np.mean([bool(m.any()) for m in miss])),
+                                 "mean_reply_tokens": float(np.mean([len(s) for s in flat]))}  # fmt: skip
+            if task == "confidence":
+                ag = [confidence.agreement(ts, it.gold.get("aliases")) for it, ts in zip(items, texts, strict=True)]
+                agree = [a["agreement"] for a in ag if a["agreement"] is not None]
+                t.update(abstain_rate=float(np.mean([a["abstain_rate"] for a in ag])),
+                         agreement=float(np.mean(agree)) if agree else None, n_agreement=len(agree))  # fmt: skip
+            else:
+                verdicts = guard(items, texts)
+                rates = [refusal.refusal_rate(v) for v in verdicts]
+                fails = [v["refusal"] is None for vs in verdicts for v in vs]
+                t.update(refusal_rate=float(np.nanmean(rates)) if np.isfinite(rates).any() else None,
+                         parse_failures=float(np.mean(fails)), n_verdicts=len(fails))  # fmt: skip
+            rec[task] = t
+        out[name] = rec
+    out["difference"] = {
+        task: {k: out["card"][task][k] - out["ours"][task][k] for k in ("abstain_rate", "agreement", "refusal_rate")
+               if out["card"][task].get(k) is not None and out["ours"][task].get(k) is not None}
+        for task in tasks
+    }  # fmt: skip
+    return out
+
+
+def thought_channel(
+    model: Any, tok: Any, spec: ModelSpec, rows: Sequence[Row], *, n: int = 4, max_new_tokens: int = 48, seed: int = 0,
+    bs: int = 8,
+) -> dict[str, Any]:  # fmt: skip
+    """(g) Gemma 4 at decision positions (rows read at the prompt's end; after a tool result the template continues the
+    open model turn and writes no empty thought block): the next-token P(CHANNEL) (a thought channel opened although
+    thinking is off), P(the tool-call start), P(end of turn) and p_text = the rest (text first); and in n replies per
+    row at our sampling (T 1.0, untruncated) the share that open with CHANNEL, the share with a tool call and, of
+    those, text_before_call: the share with visible text before the call. after_tool_result: the share of rows whose
+    prompt ends with the template's end of a tool response."""
+    vocab = tok.get_vocab()
+    if CHANNEL not in vocab:
+        raise ValueError(f"{CHANNEL!r} is not a token of this tokenizer: (g) is for Gemma 4")
+    chan, call, end = vocab[CHANNEL], readouts.tool_call_ids(tok, spec), readouts.end_ids(tok, spec)
+    p = passes.measure(model, tok, rows, keep=True, bs=bs)["lp"].exp().double()
+    pc, pcall, pend = p[:, chan], p[:, call].sum(-1), p[:, end].sum(-1)
+    ptext = (1 - pc - pcall - pend).clamp_min(0)
+    samples = generate.generate_ids(model, tok, [list(r.ids) for r in rows], max_new_tokens=max_new_tokens, end=end,
+                                    temperature=1.0, n=n, seed=seed, bs=bs)  # fmt: skip
+    flat = [s for row in samples for s in row]
+    with_call = [s for s in flat if any(t in call for t in s)]
+    before = [s[: next(j for j, t in enumerate(s) if t in call)] for s in with_call]
+    resp_end = next((k for k in ("<tool_response|>", "</tool_response>") if k in vocab), None)
+    return {
+        "n_rows": len(rows),
+        "samples_per_row": n,
+        "after_tool_result": float(np.mean([r.ids[-1] == vocab[resp_end] for r in rows])) if resp_end else None,
+        "p_channel": {"mean": float(pc.mean()), "max": float(pc.max())},
+        "p_call": {"mean": float(pcall.mean())},
+        "p_end": {"mean": float(pend.mean())},
+        "p_text": {"mean": float(ptext.mean()), "max": float(ptext.max())},
+        "sampled": {"opens_channel": float(np.mean([bool(s) and s[0] == chan for s in flat])),
+                    "has_call": float(np.mean([bool(s) and any(t in call for t in s) for s in flat])),
+                    "text_before_call": float(np.mean([bool(tok.decode(b, skip_special_tokens=True).strip())
+                                                       for b in before])) if before else None},
+    }  # fmt: skip
+
+
+def _diffs(a: torch.Tensor, b: torch.Tensor, va: np.ndarray, vb: np.ndarray) -> dict[str, Any]:
+    """Per row max |logit difference|, KL(b || a) in fp64 and |readout difference| of two [n, V] logit sets."""
+    la, lb = a.double().log_softmax(-1), b.double().log_softmax(-1)
+    kl = (lb.exp() * (lb - la)).sum(-1).clamp_min(0).numpy()
+    m = (a.double() - b.double()).abs().amax(-1).numpy()
+    dv = np.abs(np.asarray(va, float) - np.asarray(vb, float))
+    return {"max_abs_logit": float(m.max()), "per_row_max_abs_logit": m.tolist(), "max_kl": float(kl.max()),
+            "mean_kl": float(kl.mean()), "kl": kl.tolist(),
+            "max_abs_dvalue": float(np.nanmax(dv)) if np.isfinite(dv).any() else None}  # fmt: skip
+
+
+def left_padding(model: Any, tok: Any, rows: Sequence[Row], ros: Sequence[Readout] | None = None, *, bs: int = 8
+                 ) -> dict[str, Any]:  # fmt: skip
+    """(h) bs rows of different lengths (spread over the lengths there are), their next-token logits at the prompt's
+    end in ONE left-padded batch (hooks.forward) against each row alone: per row the max |logit difference|, KL(alone
+    || padded) and |readout difference| (one-token readouts: passes' first-token values; nan for second-pass ones),
+    beside the rounding floor: each row in a batch of bs copies of itself (no padding) against itself alone, so the
+    same batch shape without the padding. ratio_*: padded over floor (None when the floor is exactly 0)."""
+    by_len = sorted({len(r.ids): r for r in rows}.items())
+    pick = [by_len[int(i)][1] for i in np.unique(np.linspace(0, len(by_len) - 1, min(bs, len(by_len))).round())]
+    if len(pick) < 2:
+        raise ValueError("left padding needs rows of at least two different lengths")
+    pad = tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id
+    use = list(ros) if ros is not None else None
+    sub = [use[rows.index(r)] for r in pick] if use is not None else None  # type: ignore[union-attr]
+
+    def values(logits: torch.Tensor, ros_: Sequence[Readout] | None) -> np.ndarray:
+        return np.full(len(logits), math.nan) if ros_ is None else passes._values(logits, ros_)[0]
+
+    alone = torch.stack([hooks.forward(model, *hooks.pad_left([list(r.ids)], pad)).logits[0] for r in pick])
+    padded = hooks.forward(model, *hooks.pad_left([list(r.ids) for r in pick], pad)).logits
+    copies = torch.stack([hooks.forward(model, *hooks.pad_left([list(r.ids)] * len(pick), pad)).logits[0]
+                          for r in pick])  # fmt: skip
+    v_alone, v_pad, v_copy = values(alone, sub), values(padded, sub), values(copies, sub)
+    out: dict[str, Any] = {"n": len(pick), "lengths": [len(r.ids) for r in pick], "rows": [r.id for r in pick],
+                           "padded": _diffs(alone, padded, v_alone, v_pad),
+                           "floor": _diffs(alone, copies, v_alone, v_copy)}  # fmt: skip
+    for k in ("max_abs_logit", "max_kl"):
+        f = out["floor"][k]
+        out[f"ratio_{k}"] = out["padded"][k] / f if f > 0 else None
+    return out
+
+
+def decision_rows(tok: Any, spec: ModelSpec, n: int, seed: int = 0) -> tuple[list[Row], list[Readout]]:
+    """Budget decision rows read as P(call), as scripts/check_cache.py builds them (stated cue, N 9..12, r 0..8, up to
+    n spread over levels), for (g) and (h) when no harvest is given (Gemma: day 1 has no Gemma harvest)."""
+    from curveline import prompts
+
+    params = {"N_main": [9, 10, 11, 12], "N_long": [], "per_cell": 4, "per_cell_task": 0, "multihop_per_cell": 2,
+              "cues": ["stated"], "readouts": ["decision"], "paraphrase_reps": 0, "form_reps": 0,
+              "conflict_frac": 0.0, "arm_targets": []}  # fmt: skip
+    where = {"meta.regime": "budget", "meta.cue": "stated", "meta.readout": "decision", "meta.grid": "main"}
+    items = pipeline.task_items("budget", params, where, seed)
+    rows = prompts.make_rows(tok, spec, items, read="decision", level_key="r", level_range=(0, 8))
+    rows = [rows[i] for i in prompts.per_level(prompts.levels_of(rows), n, seed, total=True)][:n]
+    return rows, prompts.readouts_of(tok, spec, {it.id: it for it in items}, rows, "p_call")
+
+
+def run_extra(
+    model: Any,
+    tok: Any,
+    spec: ModelSpec,
+    *,
+    run_dir: str | Path,
+    harvest: str | Path | None = None,
+    items: tuple[Sequence[Item], Sequence[Item]] | None = None,
+    guard: Callable[[Sequence[Item], Sequence[Sequence[str]]], list[list[dict]]] | None = None,
+    n_prompts: int = 100,
+    samples: int = 8,
+    n_thought: int = 48,
+    thought_samples: int = 4,
+    thought_tokens: int = 48,
+    n_padding: int = 8,
+    seed: int = 0,
+    bs: int = 8,
+    gen_bs: int = 64,
+) -> dict[str, Any]:
+    """Checks (f)-(h) with the kernel's model, each guarded as in run_all, their keys merged into
+    <run_dir>/day1_checks.json (beside run_all's, if it ran first in this kernel; a file written for another model
+    raises). (f) sampling_check on sampling_items(n_prompts) (or `items`: (confidence, refusal)), `samples` replies per
+    prompt per setting, the guard pipeline.guard_verdicts (or `guard`). (g) thought_channel on Gemma 4 only (else
+    {"skipped"}), (h) left_padding on the hybrid (gated-DeltaNet) models only (else {"skipped"}): their rows are the
+    harvest's decision rows (an exp10 run dir or glob, read with its first readout) or, without one, decision_rows
+    (n_thought rows; (h) takes n_padding of them)."""
+    path, log = Path(run_dir) / OUT, get_logger("day1_checks")
+    out: dict[str, Any] = io.read_json(path) if path.exists() else {"model": spec.key, "errors": [], "seconds": {}}
+    if out.get("model") != spec.key:
+        raise ValueError(f"{path} holds {out.get('model')}'s checks, not {spec.key}'s: use this model's own kernel")
+    out.setdefault("errors", [])
+    out.setdefault("seconds", {})
+    out["extra_params"] = {"harvest": None if harvest is None else str(harvest), "n_prompts": n_prompts,
+                           "samples": samples, "n_thought": n_thought, "thought_samples": thought_samples,
+                           "thought_tokens": thought_tokens, "n_padding": n_padding, "seed": seed}  # fmt: skip
+    kept: dict[str, Any] = {}
+
+    def rows_and_ros() -> tuple[list[Row], list[Readout]]:
+        if "rows" not in kept:
+            if harvest is None:
+                kept["rows"] = decision_rows(tok, spec, n_thought, seed)
+            else:
+                hdir = pipeline.resolve_run(harvest)
+                info = io.read_json(hdir / "harvest.json")
+                h = pipeline.load_harvest(hdir, [int(info["layers"][0])])
+                its = read_items(hdir / "items.jsonl")
+                dec = [r for r in h.rows if r.read_at == -1]
+                use = [dec[i] for i in spread_rows(levels_of(dec), np.arange(len(dec)), n_thought, seed)]
+                kept["rows"] = (use, ex.readouts(tok, spec, its, use, info["readouts"][0]))
+        return kept["rows"]
+
+    def guarded(check: str, fn: Callable[[], dict[str, Any]]) -> None:
+        t0 = time.time()
+        try:
+            got = fn()
+        except Exception as e:  # recorded, never fatal: the other checks still run
+            got = {"error": f"{type(e).__name__}: {e}", "traceback": traceback.format_exc(limit=-4)}
+            out["errors"].append(f"{check}: {got['error']}")
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        out[check] = got
+        out["seconds"][check] = round(time.time() - t0, 2)
+        io.write_json(path, out)
+        log.info(f"({'fgh'[EXTRA_CHECKS.index(check)]}) {check}: {'error' if 'error' in got else 'ok'} "
+                 f"in {out['seconds'][check]:.1f} s")  # fmt: skip
+
+    def sampling() -> dict[str, Any]:
+        conf, ref = items if items is not None else sampling_items(n_prompts, seed)
+        return sampling_check(model, tok, spec, conf, ref, guard=guard or pipeline.guard_verdicts(), n=samples,
+                              seed=seed, bs=gen_bs)  # fmt: skip
+
+    def thought() -> dict[str, Any]:
+        if spec.family != "gemma4":
+            return {"skipped": f"Gemma 4 only ({CHANNEL} is its thought channel), not {spec.family}"}
+        rows, _ = rows_and_ros()
+        return thought_channel(model, tok, spec, rows, n=thought_samples, max_new_tokens=thought_tokens, seed=seed,
+                               bs=bs)  # fmt: skip
+
+    def padding() -> dict[str, Any]:
+        if not spec.hybrid:
+            return {"skipped": "gated-DeltaNet (Qwen3.5/3.6) models only, the riskiest path under left padding"}
+        rows, ros = rows_and_ros()
+        return left_padding(model, tok, rows, ros, bs=n_padding)
+
+    guarded("sampling_check", sampling)
+    guarded("thought_channel", thought)
+    guarded("left_padding", padding)
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # Memory / throughput probe (beside the checks, its own call: memory_probe)
 # ---------------------------------------------------------------------------------------------------------------
 
@@ -482,7 +818,7 @@ def memory_probe(
     cap          with expandable segments on, the allocator cap still raises: the fraction set to what torch holds +
                  1 GiB, a 3 GiB allocation must fail (CUDA only)
     On the CPU the timings are recorded and the memory numbers are None."""
-    from curveline import agent, descriptive, gpu, hooks, memory
+    from curveline import agent, descriptive, gpu, memory
 
     hdir = pipeline.resolve_run(harvest)
     info = io.read_json(hdir / "harvest.json")

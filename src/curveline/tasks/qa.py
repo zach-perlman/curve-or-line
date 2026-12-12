@@ -3,7 +3,10 @@ in any fit. Scored as top-1 next-token accuracy against the first token of the a
 space), read after "Answer:" (a prefill for chat models, the end of the raw text for base models).
 
 The facts are deliberately easy (capitals, opposites, common knowledge): the metric asks how much an edit costs a
-model on things it knows, beside the KL on neutral prompts.
+model on things it knows, beside the KL on neutral prompts. Every gold answer is one word (no "Buenos Aires" or
+"Carbon dioxide": their first token would be scored as the whole answer), so the scored first token starts the whole
+answer. No answer is one a model usually writes after an article: "The Sun" or "The Atlantic" would put " The" first,
+which says nothing about the answer, so such items are left out rather than " The" accepted.
 """
 
 from __future__ import annotations
@@ -19,9 +22,9 @@ CAPITALS = (
     ("Cuba", "Havana"), ("Canada", "Ottawa"), ("Australia", "Canberra"), ("Turkey", "Ankara"), ("Iran", "Tehran"),
     ("Iraq", "Baghdad"), ("Belgium", "Brussels"), ("the Netherlands", "Amsterdam"), ("Switzerland", "Bern"),
     ("the Czech Republic", "Prague"), ("Romania", "Bucharest"), ("Bulgaria", "Sofia"), ("Serbia", "Belgrade"),
-    ("Croatia", "Zagreb"), ("Argentina", "Buenos"), ("Colombia", "Bogota"), ("Venezuela", "Caracas"),
-    ("Mexico", "Mexico"), ("Vietnam", "Hanoi"), ("the Philippines", "Manila"), ("South Korea", "Seoul"),
-    ("Pakistan", "Islamabad"), ("Afghanistan", "Kabul"), ("Nepal", "Kathmandu"), ("Ethiopia", "Addis"),
+    ("Croatia", "Zagreb"), ("Senegal", "Dakar"), ("Colombia", "Bogota"), ("Venezuela", "Caracas"),
+    ("New Zealand", "Wellington"), ("Vietnam", "Hanoi"), ("the Philippines", "Manila"), ("South Korea", "Seoul"),
+    ("Pakistan", "Islamabad"), ("Afghanistan", "Kabul"), ("Nepal", "Kathmandu"), ("the United Kingdom", "London"),
     ("Nigeria", "Abuja"), ("Ghana", "Accra"), ("Morocco", "Rabat"), ("Tunisia", "Tunis"), ("Iceland", "Reykjavik"),
     ("Scotland", "Edinburgh"), ("Wales", "Cardiff"), ("Israel", "Jerusalem"), ("Lebanon", "Beirut"),
     ("Syria", "Damascus"), ("Saudi Arabia", "Riyadh"),
@@ -36,13 +39,13 @@ FACTS = (
     ("What colour is the sky on a clear day?", "Blue"), ("What colour is grass?", "Green"),
     ("What is frozen water called?", "Ice"), ("What do bees make?", "Honey"),
     ("Which planet is known as the Red Planet?", "Mars"), ("What is the largest planet in the Solar System?", "Jupiter"),
-    ("What is the closest star to Earth?", "Sun"), ("Which animal is known as the king of the jungle?", "Lion"),
-    ("Who wrote Hamlet?", "Shakespeare"), ("Which ocean lies between Europe and America?", "Atlantic"),
-    ("Which language is spoken in Brazil?", "Portuguese"), ("What gas do plants absorb from the air?", "Carbon"),
-    ("What is the first month of the year?", "January"), ("What is the last day of the week before Sunday?", "Saturday"),
+    ("Which season comes after winter?", "Spring"), ("Which animal is known as the king of the jungle?", "Lion"),
+    ("Who wrote Hamlet?", "Shakespeare"), ("What colour is a ripe banana?", "Yellow"),
+    ("Which language is spoken in Brazil?", "Portuguese"), ("Which animal is known as man's best friend?", "Dog"),
+    ("What is the first month of the year?", "January"), ("Which day of the week comes just before Sunday?", "Saturday"),
     ("Which metal is liquid at room temperature?", "Mercury"), ("What is the longest river in Egypt?", "Nile"),
     ("What instrument has 88 keys?", "Piano"), ("Which continent is Kenya in?", "Africa"),
-    ("What is the chemical symbol O?", "Oxygen"), ("Which bird is a symbol of peace?", "Dove"),
+    ("Which element has the chemical symbol O?", "Oxygen"), ("Which bird is a symbol of peace?", "Dove"),
 )  # fmt: skip
 
 

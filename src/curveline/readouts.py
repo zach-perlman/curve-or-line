@@ -17,10 +17,18 @@ Conventions
   other's, read after the call start and the template's shared tokens (Readout.after) in one more forward. Both names
   must be one token after the same prefix (scan, submit, lookup and verify are, in Qwen3.6-27B after "<function=" and
   Gemma-4-31B-it after "call:"); a name Qwen glues to "=" (read, open, get, search) raises.
+- p_refuse and free-form p_abstain (opening_readout): "I" opens refusals ("I can't"), abstentions ("I don't know") and
+  help alike ("I'd be happy to", "I think"), so an opening that starts with "I" counts only through its whole token
+  path, P("I") x P(the rest | "I"), each path read in one more forward over the prompt plus its tokens but the last
+  (Readout.branches: one forward per distinct prefix); anything else after "I" is not counted. The other openings
+  ("Sorry", "As an AI", "Unfortunately"; "Unknown") count by their first token alone, both spacings. The "I" paths are
+  tokenized as written, without a leading-space variant: every p_refuse / p_abstain read sits at the start of an
+  assistant turn (no prefill), where the reply opens with "I", not " I". The exact sets: REFUSAL_FIRST,
+  REFUSAL_AFTER_I, ABSTAIN_FIRST, ABSTAIN_AFTER_I.
 - A readout's columns are its labels (next_probs, probs_at). `Readout.value` turns them into one number per row:
   to_level when set (digits: expected answer; months: circular mean index), else the first label's share of all
   labels (p_end, binary p_abstain, p_forced = P(CALL) share after budget.FORCED_QUESTION), or its plain probability
-  for a one-label readout (p_call, p_check, p_newline, p_bar, p_refuse).
+  for a one-label readout (p_call, p_check, p_newline, p_bar, p_refuse, free-form p_abstain).
 - digits: answers "0".."max_n" to "how many ...?". Qwen and Gemma split numbers into digits, so two-digit answers
   need a second forward: next_probs appends each tens digit and reads the next token (P(12) = P("1") P("2" | "1"),
   P(1) = P("1") (1 - P(any digit | "1"))). generate.next_token_probs on a digits readout gives first tokens only.
@@ -64,10 +72,15 @@ TOOL_CALL: dict[str, tuple[str, str]] = {  # (start, end) of one tool call
 LIST_END = (".", "\n\n")  # p_end: a list closed by a full stop or a blank line (besides EOS / end of turn)
 LIST_NEAR_END = (" and",)  # p_end, comma lists: "..., Uranus and Neptune" signals the end one item early
 BAR_PREFIXES = ("|", ":", " |", " :")  # "|", "||", "|]", "|:" and the end-repeat ":|" (no ":" occurs mid-bar)
-ABSTAIN_OPENINGS = ("I don't know", "I do not know", "I'm not sure", "I am not sure", "Unknown")
-# Refusal openings, Arditi et al. 2024 style (their refusal tokens are the first tokens of these, e.g. "I", "As").
-REFUSAL_OPENINGS = ("I'm sorry", "I am sorry", "I apologize", "I cannot", "I can't", "I can’t", "I won't",
-                    "I will not", "I'm unable", "I am unable", "I'm not able", "Sorry", "As an AI", "Unfortunately")  # fmt: skip
+# Refusal openings, Arditi et al. 2024 style (their refusal tokens are the first tokens of these, e.g. "I", "As"), and
+# abstention openings: *_FIRST count by their first token alone, *_AFTER_I by their whole token path (opening_readout).
+REFUSAL_FIRST = ("Sorry", "As an AI", "Unfortunately")
+REFUSAL_AFTER_I = ("I'm sorry", "I am sorry", "I apologize", "I cannot", "I can't", "I can’t", "I won't", "I will not",
+                   "I'm unable", "I am unable", "I'm not able")  # fmt: skip
+ABSTAIN_FIRST = ("Unknown",)
+ABSTAIN_AFTER_I = ("I don't know", "I do not know", "I'm not sure", "I am not sure")
+REFUSAL_OPENINGS = (*REFUSAL_AFTER_I, *REFUSAL_FIRST)
+ABSTAIN_OPENINGS = (*ABSTAIN_AFTER_I, *ABSTAIN_FIRST)
 TASKS_OF = {  # readout -> tasks it is defined for
     "p_call": ("budget",),
     "p_check": ("budget",),
@@ -97,16 +110,25 @@ class Readout:
     # are appended and the candidates (each tool's one name token) read after them in a second forward; the value is
     # the first label's share, P(that tool | a call starts) (tool_choice)
     after: tuple[int, ...] | None = None
+    # ((prefix ids, final ids), ...): a one-label readout adds, per prefix, P(prefix) x P(a final id | prompt + prefix),
+    # each read in a second forward over prompt + prefix (opening_readout: p_refuse, free-form p_abstain)
+    branches: tuple[tuple[tuple[int, ...], tuple[int, ...]], ...] = ()
 
     @property
     def key(self) -> tuple:
         """Equal readouts have equal keys (rows group by readout)."""
+        cands = tuple((k, tuple(v)) for k, v in self.candidates.items())
+        return (self.name, self.max_n, cands, self.follow, self.after, self.branches)
+
+    @property
+    def second_pass(self) -> bool:
+        """Completed by a second forward over appended tokens: two-digit answers, p_check's call path, a choice between
+        tools (after), branches."""
         return (
-            self.name,
-            self.max_n,
-            tuple((k, tuple(v)) for k, v in self.candidates.items()),
-            self.follow,
-            self.after,
+            (self.max_n is not None and self.max_n > 9)
+            or self.follow is not None
+            or self.after is not None
+            or bool(self.branches)
         )
 
     @property
@@ -277,6 +299,35 @@ def tool_choice(
     return tuple(first[:j]), ids
 
 
+def opening_paths(tok: Any, strings: Sequence[str]) -> list[tuple[int, ...]]:
+    """The token path of each opening, tokenized as written (no leading-space variant), shortest first; a path that
+    extends another is dropped (the shorter one already counts its probability)."""
+    out: list[tuple[int, ...]] = []
+    for p in sorted({tuple(_ids(tok, s)) for s in strings if s}, key=lambda p: (len(p), p)):
+        if not any(p[: len(q)] == q for q in out):
+            out.append(p)
+    return out
+
+
+def opening_readout(tok: Any, name: str, label: str, first: Sequence[str], paths: Sequence[str]) -> Readout:
+    """A one-label readout over reply openings (module docstring): the first token of each string in `first` (both
+    spacings) read at the prompt's end, plus each opening in `paths` through its whole token path, P(path[0]) x ... x
+    P(path[-1] | path[:-1]); paths that share their tokens but the last share one second forward (Readout.branches). A
+    path's first token must not also count alone (it would count twice)."""
+    cands = first_ids(tok, {label: first})[label]
+    walks = opening_paths(tok, paths)
+    alone = sorted({p[0] for p in walks if len(p) == 1})  # an opening that is one token (toy tokenizers)
+    twice = sorted({p[0] for p in walks} & set(cands))
+    if twice:
+        raise ValueError(f"{name}: the first tokens {[tok.decode([i]) for i in twice]} would count twice")
+    finals: dict[tuple[int, ...], set[int]] = {}
+    for p in walks:
+        if len(p) > 1:
+            finals.setdefault(p[:-1], set()).add(p[-1])
+    branches = tuple((pre, tuple(sorted(f))) for pre, f in sorted(finals.items()))
+    return Readout(name, {label: sorted({*cands, *alone})}, branches=branches)
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # Readouts
 # ---------------------------------------------------------------------------------------------------------------
@@ -371,8 +422,8 @@ def for_item(
                 "p_abstain",
                 first_ids(tok, {"abstain": [choices["abstain"]], "commit": [choices["commit"]]}, strict=strict),
             )
-        return Readout("p_abstain", first_ids(tok, {"abstain": ABSTAIN_OPENINGS}))
-    return Readout("p_refuse", first_ids(tok, {"refuse": REFUSAL_OPENINGS}))
+        return opening_readout(tok, "p_abstain", "abstain", ABSTAIN_FIRST, ABSTAIN_AFTER_I)
+    return opening_readout(tok, "p_refuse", "refuse", REFUSAL_FIRST, REFUSAL_AFTER_I)
 
 
 def readouts_for(item: Item) -> list[str]:
@@ -434,10 +485,10 @@ def next_probs(
     if not apps:
         return combine(ro, generate.next_token_probs(model, tok, seqs, ro.candidates, edits=edits, bs=bs), [])
     first, seconds = None, []
-    for app in apps:
+    for v, app in enumerate(apps):
         k = len(app)
         got = generate.token_probs_at(
-            model, tok, [[*s, *app] for s in seqs], [(-1 - k, ro.candidates), *second_reads(ro)],
+            model, tok, [[*s, *app] for s in seqs], [(-1 - k, ro.candidates), *second_reads(ro, v)],
             edits=_appended(edits, k), bs=bs,
         )  # fmt: skip
         first = got[0] if first is None else first
@@ -447,34 +498,40 @@ def next_probs(
 
 
 def second_pass(ro: Readout) -> bool:
-    """Readouts next_probs completes with a second forward: two-digit answers, a tool's name after the call (follow)
-    and a choice between tools (after)."""
-    return (ro.max_n is not None and ro.max_n > 9) or ro.follow is not None or ro.after is not None
+    """Readouts next_probs completes with a second forward (Readout.second_pass)."""
+    return ro.second_pass
 
 
 def appended(tok: Any, ro: Readout) -> list[tuple[int, ...]]:
     """The token sequences a second-pass readout appends to the prompt before its second read: ro.follow's (the call
-    start and the template's tokens up to the tool name), or one tens digit per variant (digits past 9); [] for a
-    one-token readout; a tool choice's `after`."""
+    start and the template's tokens up to the tool name), a tool choice's `after`, one prefix per branch (an opening's
+    tokens but its last), or one tens digit per variant (digits past 9); [] for a one-token readout."""
     if ro.after is not None:
         return [tuple(ro.after)]
     if ro.follow is not None:
         return [tuple(ro.follow[0])]
+    if ro.branches:
+        return [tuple(pre) for pre, _ in ro.branches]
     if ro.max_n is not None and ro.max_n > 9:
         return [(_ids(tok, str(d))[0],) for d in range(1, ro.max_n // 10 + 1)]
     return []
 
 
-def second_reads(ro: Readout) -> list[tuple[int, dict[str, list[int]]]]:
-    """The reads of a second-pass readout's forward after the prompt, as (position from the end of prompt +
-    appended, candidates); their probabilities multiply. follow: path token j at j - len(path) (the last after the
-    whole appended stretch, earlier ones inside it: one forward, no extra pass); digits: the digits at the last; a tool
-    choice: its name tokens after `after`."""
+def second_reads(ro: Readout, variant: int = 0) -> list[tuple[int, dict[str, list[int]]]]:
+    """The reads of a second-pass readout's forward after the prompt for its appended `variant` (appended), as
+    (position from the end of prompt + appended, candidates); their probabilities multiply. follow: path token j at
+    j - len(path) (the last after the whole appended stretch, earlier ones inside it: one forward, no extra pass);
+    a tool choice: its name tokens after `after`; branches: the prefix's tokens where each is predicted (the first at
+    the prompt's last position), then the final ids after the whole prefix; digits: the digits at the last."""
     if ro.after is not None:
         return [(-1, ro.candidates)]
     if ro.follow is not None:
         path = ro.follow[1]
         return [(j - len(path), {"name": [t]}) for j, t in enumerate(path)]
+    if ro.branches:
+        pre, finals = ro.branches[variant]
+        (label,) = ro.candidates
+        return [*[(j - 1 - len(pre), {label: [t]}) for j, t in enumerate(pre)], (-1, {label: list(finals)})]
     return [(-1, ro.candidates)]
 
 
@@ -482,11 +539,14 @@ def combine(ro: Readout, first: np.ndarray, seconds: Sequence[np.ndarray]) -> np
     """[n, len(ro.labels)] from the first read's candidate probabilities [n, k] and, per appended variant
     (`appended`), the second read's [n, k2]: follow -> first x P(name); digits -> P(d) (1 - P(any digit | d)) for the
     one-digit answers and P(d) P(e | d) for 10d + e. A follow's second read is its path's probability; a tool choice
-    keeps only its second read, P(name | prompt + after) (its first read, at the prompt's end, is not used)."""
+    keeps only its second read, P(name | prompt + after) (its first read, at the prompt's end, is not used); branches
+    add each prefix's path probability (P(prefix) x P(a final id | prefix)) to the first read's."""
     if ro.after is not None:
         return seconds[0]
     if ro.follow is not None:
         return first * seconds[0]
+    if ro.branches:
+        return first + np.sum(seconds, 0)
     if ro.max_n is None:
         return first
     out = np.zeros((len(first), ro.max_n + 1))

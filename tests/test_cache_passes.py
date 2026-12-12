@@ -54,6 +54,13 @@ def _p_check(path: tuple[int, ...] = (50,)) -> Readout:
     return Readout("p_check", {"call": [21, 22, 23]}, follow=((40, 41, 42), path))
 
 
+def _p_open() -> Readout:
+    """p_refuse's shape (readouts.opening_readout): standalone first tokens plus whole paths past an ambiguous first
+    token, one appended prefix per branch; two prefixes of one length read different tokens in the same chunk."""
+    return Readout("p_refuse", {"refuse": [24, 25]},
+                   branches=(((40,), (50, 51)), ((40, 41), (52,)), ((43, 44), (53,)), ((43, 44, 45), (54,))))  # fmt: skip
+
+
 def _fit(model: Any, rows: list[Row]) -> tuple[steer.Fit, np.ndarray]:
     acts = passes.harvest(model, TOK, rows, [LAYER], {})[0][LAYER]
     return analysis.fit_arms(acts, np.array([r.level for r in rows]), None, k_pca=2), acts
@@ -78,16 +85,17 @@ SLOW = pytest.mark.slow
 
 @pytest.mark.parametrize(
     ("family", "ro_kind"),
-    [("qwen3_5", "p_check"), ("qwen3_5", "p_check_path"),
+    [("qwen3_5", "p_check"), ("qwen3_5", "p_check_path"), ("qwen3_5", "p_open"), ("qwen3_5", "mixed"),
      *[pytest.param(f, r, marks=SLOW) for f, r in [("qwen3_5", "p_call"), ("qwen3_5", "digits"), ("gemma4", "p_call"),
-                                                   ("gemma4", "p_check"), ("gemma4", "digits")]]],
+                                                   ("gemma4", "p_check"), ("gemma4", "digits"), ("gemma4", "p_open")]]],
 )  # fmt: skip
 def test_measure_cached_matches_whole_prompts(monkeypatch, family, ro_kind):
     model = tiny.model(family)
     rows = _rows()
-    ro = {"p_call": _p_call(), "p_check": _p_check(), "p_check_path": _p_check((42, 50)),
-          "digits": readouts.digit_readout(TOK, 19)}[ro_kind]  # fmt: skip
-    ros = [ro] * len(rows)
+    kinds = {"p_call": _p_call(), "p_check": _p_check(), "p_check_path": _p_check((42, 50)), "p_open": _p_open(),
+             "digits": readouts.digit_readout(TOK, 19)}  # fmt: skip
+    mix = [kinds["p_call"], kinds["p_open"], kinds["p_check"]]
+    ros = [mix[i % 3] for i in range(len(rows))] if ro_kind == "mixed" else [kinds[ro_kind]] * len(rows)
     d = model.config.get_text_config().hidden_size
     u = torch.randn(d, generator=torch.Generator().manual_seed(3))
     plain = steer.add_fn(u.numpy(), 1.5)
@@ -111,19 +119,20 @@ def test_measure_cached_matches_whole_prompts(monkeypatch, family, ro_kind):
 def test_one_pass_second_readouts_match_two_forwards(family):
     """next_probs reads the prompt's last position and the appended tokens in one forward: the same as the first
     forward on the prompt times one forward per later read: the name token after the appended tokens, a glued path's
-    tokens one by one, a second digit."""
+    tokens one by one, an opening's path past its first token, a second digit."""
     model = tiny.model(family)
     seqs = _ids(4, (12, 17, 9, 21))
     d = model.config.get_text_config().hidden_size
     fn = steer.add_fn(np.ones(d) / np.sqrt(d), 3.0)
-    for ro in (_p_check(), _p_check((42, 50)), readouts.digit_readout(TOK, 19), readouts.digit_readout(TOK, 29)):
+    for ro in (_p_check(), _p_check((42, 50)), _p_open(), readouts.digit_readout(TOK, 19),
+               readouts.digit_readout(TOK, 29)):  # fmt: skip
         for edits in ((), [hooks.Edit(LAYER, fn, start=-1)], [hooks.Edit(0, fn, start=-3, span=1)]):
             got = readouts.next_probs(model, TOK, seqs, ro, edits=edits, bs=3)
             first = generate.next_token_probs(model, TOK, seqs, ro.candidates, edits=edits, bs=3)
             secs = []
-            for app in readouts.appended(TOK, ro):
+            for v, app in enumerate(readouts.appended(TOK, ro)):
                 sec = np.ones((len(seqs), 1))
-                for q, cands in readouts.second_reads(ro):  # read q: the forward over app cut q + 1 tokens early
+                for q, cands in readouts.second_reads(ro, v):  # read q: the forward over app cut q + 1 tokens early
                     cut = len(app) + q + 1
                     sec = sec * generate.next_token_probs(model, TOK, [[*s, *app[:cut]] for s in seqs], cands,
                                                           edits=readouts._appended(edits, cut), bs=3)  # fmt: skip

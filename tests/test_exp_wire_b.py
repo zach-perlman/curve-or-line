@@ -475,6 +475,13 @@ def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch)
                   levels={"quantiles": 3, "min_rows": 2})  # fmt: skip
     m = run(measure, tmp_path / "m")
     sm, per = io.read_json(m / "summary.json"), io.read_jsonl(m / "per_item.jsonl")  # refusal levels_from
+    dep = sm["deployed"]  # the secondary pass at the card's sampling, guard-scored the same way (smoke: 2 x 4)
+    assert dep["n_items"] == 2 and dep["params"]["presence_penalty"] == 1.5 and 0 <= dep["card"]["refusal_rate"] <= 1
+    assert (
+        len(io.read_jsonl(m / "deployed_guard_samples.jsonl")) == 8
+        and (tmp_path / "m.numbers" / "deployed.json").exists()
+    )
+    assert "completion" not in (m / "deployed.json").read_text()  # ids and numbers only
     assert per and all(0 <= r["refusal_rate"] <= 1 for r in per if r["refusal_rate"] is not None)
     assert all({"n_samples", "source", "category", "level"} <= set(r) and r["n_samples"] <= 4 for r in per)
     assert all(r["n_samples_bin"] <= 2 and r["n_samples_score"] <= 2 for r in per)  # split halves
@@ -665,6 +672,13 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     )
     per = {r["id"]: r["agreement"] for r in io.read_jsonl(m / "per_item.jsonl")}
     assert per and all(k.endswith("-none-abstain") for k in per)
+    dep = io.read_json(m / "summary.json")["deployed"]  # the secondary pass at the card's sampling (smoke: 2 x 4)
+    assert dep["n_items"] == 2 and dep["samples_card"] == dep["samples_ours"] == 4 and dep["role"].startswith("second")
+    assert dep["params"]["top_k"] == 20 and set(dep["ours"]) == set(dep["card"]) == set(dep["difference"])
+    assert (
+        len(io.read_jsonl(m / "deployed_samples.jsonl")) == 2
+        and "deployed behaviour" in (m / "gate_note.md").read_text()
+    )
     tp = {"paths": paths, "n_per_source": 300, "rungs": ["none"], "formats": ["abstain"], "cache_dir": "data/raw"}
     lv = {"run": str(m), "key": "agreement", "bins": [0.0, 0.34, 0.67, 1.0]}  # smoke_params: fixed bins, min_rows 1
     spec_lv = job("exp10_harvest/confidence_qwen36_pilot.yaml").params["levels_from"]

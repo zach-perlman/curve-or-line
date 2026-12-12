@@ -28,6 +28,8 @@ pilot_history: []
 deviations:
   - date: 2026-12-11
     note: "before any run: gpu_gb raised to 128 (vLLM takes 128 / 140 = 0.91 of the card, up from 90-95): its lanes plans run it with nothing else on the GPU (big and cpu lanes only), and 128 + headroom 6 fits the card; resource only, no design change (approved by Zach, h-speed)"
+  - date: 2026-12-12
+    note: "before any run: params.deployed added, a secondary deployed-behaviour pass on 200 items (20 samples each) at the model card's sampling, reported beside the T 1.0 rates and never used for levels, bins or verdicts; sampling of the main 40 samples unchanged (approved by Zach, n-polish)"
 gpu_gb: 128  # vLLM sampling share (sample.py derives gpu_memory_utilization from it): alone on the card in its plans
 params:
   task_params:
@@ -43,3 +45,6 @@ params:
   min_rungs: 5
   min_spread: 0.3
   n_boot: 10000
+  # secondary "deployed behaviour" pass (Gemma 4 card sampling, sample.CARD_SAMPLING): reported beside the
+  # T 1.0 rates, never used for levels, bins or verdicts (docs/DECISIONS.md)
+  deployed: {rows: 200, n_samples: 20, temperature: 1.0, top_p: 0.95, top_k: 64, presence_penalty: 0.0}

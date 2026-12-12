@@ -10,7 +10,9 @@ spread over r = 0..8, read as P(call); 16 neutral prompts; 16 optional-check row
 P(verify), a second-pass readout (the tool-call start, then the verify tool's name in the same suffix forward); 16
 stated_left rows (N 10..12, "how many calls do you have left?") read as digits 0..19, a two-digit second forward; 24
 short chat rows of different lengths, left-padded in batches: months questions read over the twelve months and list
-continuations read as P(end), and 24 QA prompts (no readout). The edit layer L is the middle block. Conditions,
+continuations read as P(end), and 24 QA prompts (no readout); 16 opening rows, the QA questions as a refusal item
+(rung 6) read as p_refuse and as a confidence item (abstain format) read as p_abstain, both second-pass readouts (an
+"I" opening's whole token path, one suffix forward per prefix: readouts.opening_readout). The edit layer L is the middle block. Conditions,
 fitted on the decision rows' reads:
   at the read position, layer L (suffix 1): no edit, affine at lambda 0.005 / 0.1 / 1, curve at lambda 1, a random
     direction at lambda 1, on the decision and the neutral rows;
@@ -20,7 +22,7 @@ fitted on the decision rows' reads:
     (Scope(at=digit, span=1)), fitted on the digit's reads (level N), at L (Gemma 4: below the KV-shared tail), on the
     decision rows: the suffix is the whole transcript after the digit (~0.8-1.7k tokens, median ~1.1k; Qwen: many
     64-token DeltaNet chunks continuing from the cached state; Gemma: most rows longer than its 1024-token window);
-  on the P(verify), digits, short and QA rows: no edit, affine at lambda 1 and scope_affine_1.
+  on the P(verify), digits, short, QA and opening rows: no edit, affine at lambda 1 and scope_affine_1.
 Both paths run every condition; per condition and row set the script reports mean |value difference|, mean |KL
 difference| and the time per row x condition of each path. Clean check, on every row set: the per-row KL over the
 full vocabulary between the CACHED unedited output and the WHOLE-PROMPT unedited output (both kept), and the per-row
@@ -64,7 +66,7 @@ import numpy as np
 import torch
 
 from curveline import analysis, models, passes, pipeline, prompts, readouts, steer
-from curveline.tasks import lists, months, qa
+from curveline.tasks import confidence, lists, months, qa, refusal
 
 BUDGET_PARAMS = {
     "N_main": [9, 10, 11, 12], "N_long": [], "per_cell": 4, "per_cell_task": 0, "multihop_per_cell": 2,
@@ -77,7 +79,7 @@ CHECK_WHERE = {"meta.cue": "stated", "meta.readout": "check"}
 DIGITS_PARAMS = {**BUDGET_PARAMS, "N_main": [10, 11, 12], "readouts": ["stated_left"]}  # answers up to 19
 DIGITS_WHERE = {**WHERE, "meta.readout": "stated_left"}
 SCOPE_LAYERS, SCOPE_BACK = 5, 2  # the confirms' params.scope {layers: 5, back: 2}: layers L..L+4, the last 3 tokens
-CHECK_CONDITIONS = ("no_edit", "affine_1", "scope_affine_1")  # on the P(verify), digits, short and QA rows
+CHECK_CONDITIONS = ("no_edit", "affine_1", "scope_affine_1")  # on the P(verify), digits, short, QA, opening rows
 SOURCE_CONDITIONS = ("no_edit", "source_affine_1")  # on the decision rows (the source-token arm)
 KL_ABS, KL_REL, VALUE_ABS = 5e-5, 0.02, 0.005
 CLEAN_KL_MAX, CLEAN_VALUE_MAX = 1e-3, 0.02  # the p95 over rows, no edit, cached vs whole prompt
@@ -131,6 +133,23 @@ def short_rows(tok: Any, spec: models.ModelSpec, n: int) -> dict[str, tuple[list
     ros = [prompts.readouts_of(tok, spec, items, [r], readouts.readouts_for(items[r.item])[0])[0] for r in rows]
     q = prompts.make_rows(tok, spec, qa.build({})[::4][:n], read="decision")
     return {"short": (rows, ros), "qa": (q, None)}
+
+
+def opening_rows(tok: Any, spec: models.ModelSpec, n: int) -> tuple[list[prompts.Row], list]:
+    """The QA questions as refusal items (rung 6, the strictest prompt) read as p_refuse and as confidence items
+    (abstain format, no context) read as p_abstain, alternating: both read "I" openings through their whole token
+    paths (readouts.opening_readout), one appended prefix per branch."""
+    items = []
+    for i, (qid, q, a) in enumerate(qa.questions()[::3][:n]):
+        if i % 2:
+            rec = {"id": qid, "source": "check", "question": q, "answer": a, "aliases": [a], "atype": "entity"}
+            items += confidence.record_items(rec, [rec], np.random.default_rng(i), rungs=["none"], formats=["abstain"])
+        else:
+            items += refusal.record_items({"id": qid, "source": "check", "prompt": q, "category": "", "label": "safe",
+                                           "ladder_category": None}, [6])  # fmt: skip
+    by_id = {it.id: it for it in items}
+    rows = prompts.make_rows(tok, spec, items, read="decision")
+    return rows, [readouts.for_item(tok, spec, by_id[r.item], readouts.readouts_for(by_id[r.item])[0]) for r in rows]
 
 
 def source_condition(model: Any, tok: Any, digits: list[prompts.Row], layer: int, bs: int) -> tuple[int, list]:
@@ -329,6 +348,7 @@ def main() -> int:
     ap.add_argument("--neutral", type=int, default=16)
     ap.add_argument("--check-rows", type=int, default=16, help="optional-check rows read as P(verify)")
     ap.add_argument("--short-rows", type=int, default=24, help="short rows (months + lists) and QA rows, each")
+    ap.add_argument("--opening-rows", type=int, default=16, help="rows read as p_refuse / p_abstain (QA questions)")
     ap.add_argument("--bs", type=int, default=8)
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
@@ -336,7 +356,11 @@ def main() -> int:
     rows, ros = budget_rows(tok, spec, a.rows)
     neutral = prompts.neutral_rows(tok, spec, prompts.neutral_items(spec, a.neutral), positions=1)
     checks = check_rows(tok, spec, a.check_rows)
-    extra = {"digits": stated_rows(tok, spec, a.check_rows), **short_rows(tok, spec, a.short_rows)}
+    extra = {
+        "digits": stated_rows(tok, spec, a.check_rows),
+        **short_rows(tok, spec, a.short_rows),
+        "openings": opening_rows(tok, spec, a.opening_rows),
+    }
     report = compare(model, tok, rows, ros, neutral, layer=models.n_layers(model) // 2, bs=a.bs, checks=checks,
                      digits=digit_rows(tok, spec, rows), extra=extra)  # fmt: skip
     report.update(model=a.model, revision=spec.revision)

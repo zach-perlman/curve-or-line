@@ -29,6 +29,7 @@ decision adds or replaces a line. "Awaiting sign-off" marks a coded default Zach
 | Confidence and refusal levels = bins of measured behaviour under one fixed prompt; the prompt ladder only feeds the prompting arm | A ladder changes the prompt itself, and any paired ladder reads as curved |
 | Measure runs: 40 samples per item, the even 20 bin it, the odd 20 score it | Binning noise must not pull the targets toward the mean |
 | Sampling at T = 1.0 with no sharpening, the same for both models, not either model card's settings | Measured rates must not be sharpened, and one setting serves both models |
+| Card settings only as a secondary "deployed behaviour" row (measure runs, 200 items), never for levels or verdicts | Top-p / top-k truncation erases minority replies (a 10% "I don't know" opening can vanish), so card-setting rates are sharpened; the card row shows how the deployed model behaves |
 | Lists: closed sets the model enumerates exactly | A listing error would read as a level |
 | Refusal data: borderline and over-refusal prompts only, CBRN and weapons screened out | No harmful content in the data or the released numbers |
 | Datasets and models pinned at revisions | A run must be rebuildable from its manifest |
@@ -59,6 +60,7 @@ decision adds or replaces a line. "Awaiting sign-off" marks a coded default Zach
 | Dial (b), line vs prompting, at the damage matched to prompting; (c), headroom to the oracle, at both strengths | Whether steering is worth it against prompting is a matched-damage question |
 | Budgets read the dial per twin family and against the k-cut siblings | Only the k-cut sibling moves calls left at a fixed stated number |
 | Patch-test sufficiency scored by the headline metric | Rows spread around the target hide a biased edit under the per-row metric |
+| p_refuse and p_abstain count an "I" opening only through its whole token path; other openings by their first token | "I" also opens "I'd be happy to" and "I think", so a first-token "I" overcounts both |
 
 ## Damage
 | Decision | Why |
