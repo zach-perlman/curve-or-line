@@ -47,6 +47,13 @@ SMOKE_GEN = {"rows": 4, "n": 2, "max_new_tokens": 8, "episodes": 2, "extra_steps
 SMOKE_CROSS = {"n": 4}
 TRANSFER = ("forced-choice rows: the forced question is dropped so the agent can act; the edit fitted at the "
             "question's read is applied at the decision read (a transfer)")  # fmt: skip
+ANCHOR_TRANSFER = ("the fit reads an anchor before the prompt's end (params.read, the coherent setting) and the confirm "
+                   "edits from it on; this pass edits from the decision token only (a transfer)")  # fmt: skip
+
+
+def anchored(rows: Sequence[Any]) -> bool:
+    """Whether the confirm's rows are read before their prompt's end (an anchor read: read_at < -1)."""
+    return any(int(r.read_at) != -1 for r in rows)
 
 
 def matched_budget(ctx: Ctx, out: dict[str, Any], budgets: Sequence[float]) -> dict[str, Any]:
@@ -219,7 +226,7 @@ def steered_generation(ctx: Ctx, h: Harvest, out: dict[str, Any], budgets: Seque
         "sampled": sampled_info,
         "episodes": episode_info,
         "skipped": skipped,
-        "notes": [TRANSFER] if forced else [],
+        "notes": [*([TRANSFER] if forced else []), *([ANCHOR_TRANSFER] if anchored(rows) else [])],
         "work": work,
     }
 
@@ -294,4 +301,5 @@ def crosstalk(ctx: Ctx, h: Harvest, out: dict[str, Any], budgets: Sequence[float
         "per_item": {k: np.asarray(x, float).tolist() for k, x in vals.items()},
         "control": "the same step along a seeded random unit direction (+-random)",
         "local_only": "no completion: first-token readout only, nothing generated",
+        "notes": [ANCHOR_TRANSFER] if anchored(rows) else [],
     }  # fmt: skip

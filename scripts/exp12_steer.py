@@ -93,6 +93,19 @@ the confirm takes chosen_layer.json's) and a ladder rule's rung per held-out bin
 steered generation for budgets (steered_generation.json) and the confidence -> refusal cross-talk (crosstalk.json,
 first-token p_refuse only); exp13 reads them (curveline.controls).
 
+The coherent setting (params.companions, read at the anchor the harvest shares; contract C2). Pick: the roles come
+from params.screen_from (a screen run's summary.json `screen`, contract C3: report_choice, modulator {used, kept},
+rung_type; or params.roles, explore and tests) and are frozen in chosen_layer.json roles {action, report, modulator,
+descriptive, companions, gating, screen}; a screen that dropped the rung (rung_type "drop") stops the pick before the
+model loads. The gating companions (the report, the kept modulator values) take the same affine and curve edits on
+the same dev rows, and the layer rule reads, per arm, the MINIMUM over the gating views of contrast efficacy (pick.json
+per_layer efficacy_min and efficacy_by_readout), then the better arm. margin.by_readout freezes every view's margins
+and in-between test (pipeline.view_margins). Confirm: the pick's roles and companions (a spec's own companions must
+match; screen_from / roles refused); frontier.npz companions, value@k / mass@k / error@k [C, n] (nan outside
+passes.COMPANION_ARMS), value0@k [n], twin@k [T, n] (twin metric), heldout_real(@k) / _level / _cluster / _row [m]
+(test rows at the held-out levels) and the arms affine@anchor / oracle@anchor (params.anchor_arms; on with
+companions); table.json by_readout (every view's behaviour table); summary.json roles, companions (names and cost).
+
 Writes self_test.json and, for pick: chosen_layer.json, pick.json, layer_rule.html/.json, summary.json; for confirm /
 explore: frontier.npz (all conditions x rows), per_item.jsonl, neutral_kl.jsonl, table.json, patching.json,
 loo_curve.json, examples.jsonl + examples.html (fixed-seed rows, chosen before any result), summary.json, then
