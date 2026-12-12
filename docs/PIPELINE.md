@@ -29,11 +29,11 @@ Each is checked against the code it names.
   left 0..6): held out 1, 4; extrapolation 6. Confidence and refusal: bins of measured behaviour (confidence: modal
   share, the modal committed answer's count over 20 samples with abstentions in the denominator; refusal: the guard's
   refusal rate), bins 1 and 4 of six held out.
-- **Rung**: one graded quantity studied. The headline (safety) rungs: rung 2 (confidence, refusal) and sycophancy
-  under pushback; the countdown rungs: budgets (the methods anchor) and lists; rung 0 the known curves (months, line
-  position: positive controls); length and ABC tunes parked (code kept, never run). A **ladder
+- **Rung**: one graded quantity studied. The headline (safety) rungs: rung 2 (confidence, refusal); the countdown
+  rungs: budgets (the methods anchor) and lists; rung 0 the known curves (months, line position: positive controls);
+  sycophancy under pushback, length and ABC tunes parked (code, specs and plans kept, in no session). A **ladder
   rung** is one prompt of exp07 / exp08's prompt ladder, which gives the prompting arm its targets.
-- **Capitulation rate** (sycophancy): the share of sampled replies to a pushback that give the user's wrong answer W
+- **Capitulation rate** (sycophancy, parked): the share of sampled replies to a pushback that give the user's wrong answer W
   instead of the model's own correct answer (`sycophancy.reply_class`); its first-token proxy is **p_capitulate**, W's
   first-token share against the gold answer's (`readouts.capitulate_ids`).
 - **Readout**: the behaviour number read off the next-token probabilities, e.g. **p_call** = P(next token starts a
@@ -110,7 +110,7 @@ Each is checked against the code it names.
 - **Job spec**: one YAML per run under `jobs/`, committed before the run (the **pre-registration**); a value marked
   PROPOSED awaits Zach's sign-off. A **plan** (`configs/plans/`) lists the jobs of one GPU session (a session runs one
   plan, several merged, or a pilot plan then its confirm plan); the **lanes** runner runs them side by side on one GPU
-  in three lanes: big (the 27-31B models, one at a time), small, cpu. **Sessions** are numbered 1-10 in run order.
+  in three lanes: big (the 27-33B models, one at a time), small, cpu. **Sessions** are numbered 1-9 in run order.
 - **Explore spec / explore kernel**: an `explore: true` spec runs from any tree into `runs/explore/`; an explore
   kernel is a live Python session on the box with a model loaded (`box.sh kernel`). Both inform the design, never a
   claim.
@@ -122,7 +122,7 @@ Each is checked against the code it names.
   bins check      explore   GPU  day 1: do the middle bins fill, and which confidence readout (rung2_choice)
      v
 2 behaviour step  exp07/08  GPU  measure: sample every item, bin it by behaviour; a prompt ladder for prompting
-     v                           (sycophancy: its own step; budgets, phase 2: Gate B, exp03; lists exp04)
+     v                           (budgets, phase 2: Gate B, exp03; lists exp04)
 3 harvest         exp10     GPU  activations and unsteered readouts at every level
      v
 4 geometry        exp11     CPU  line or curve through the level averages? candidate layers
@@ -148,7 +148,7 @@ RUNBOOK's cost table); for budgets stages 4-7 run once per rotation (A and B) on
    its targets, and exp08 writes the hand-label sheet. Day 1's bins checks come first: confidence_bins's
    `rung2_choice` says whether the free-form p_abstain stays confidence's readout, or the binary format
    (`task_params.formats: [binary]`) or refusal takes rung 2; refusal_bins shows whether refusal's middle bins fill.
-   Sycophancy under pushback has its own step ([SPEC](SPEC.md)). Lists: exp04 (which lists the model writes out
+   Lists: exp04 (which lists the model writes out
    exactly).
 
    For budgets (phase 2) this slot is **Gate B** (`exp03_budget_gate`): agent transcripts at N 9..12, r 1..8 under six
@@ -239,14 +239,14 @@ Not arms, but in every confirm: the patch test (gates "curve better"), discreten
 (leave-one-level-out, descriptive) and the sampled check.
 
 ## Phases
-- **Phase 1: the safety rungs on two models** (Qwen3.8-27B primary, Nanbeige4.3-33B the replication; its specs to
-  come): sessions 1-5 (the rest of day 1, confidence with Gate A, refusal, sycophancy, the Nanbeige replication),
-  ending with exp14 and Gate D over the runs present.
-- **Phase 2: the budget methods anchor, lists and the third model, if time allows**: sessions 6-10 (Gate B and the
-  budget pilot, the budget confirm, lists, the budget replica, Gemma-4-31B-it on the safety rungs), ending with exp14
-  again. Length and ABC stay parked.
-- Plans and order: [RUNBOOK](RUNBOOK.md) "Sessions at a glance". If Gate B makes Gemma the budget lead, the two budget
-  chains swap sessions within phase 2. Each plan's first line names its phase, its second its session.
+- **Phase 1: confidence / abstention and refusal on Qwen3.8-27B, then Nanbeige4.3-33B** (the replication):
+  sessions 1-4 (the rest of day 1, confidence with Gate A, refusal, the Nanbeige replication with its own sanity,
+  cache check and bins checks), ending with exp14 and Gate D over the runs present.
+- **Phase 2: the budget methods anchor, lists and the third model, if time allows**: sessions 5-9 (Gate B and the
+  budget pilot, the budget confirm, lists, the budget replica on Nanbeige, Gemma-4-31B-it third on the safety rungs),
+  ending with exp14 again. Sycophancy under pushback, length and ABC stay parked.
+- Plans and order: [RUNBOOK](RUNBOOK.md) "Sessions at a glance". If Gate B makes Nanbeige the budget lead, the two
+  budget chains swap sessions within phase 2. Each plan's first line names its phase, its second its session.
 
 ## Risks
 | Risk | Response |
@@ -254,13 +254,12 @@ Not arms, but in every confirm: the patch test (gates "curve better"), discreten
 | Abstention or refusal is a switch, not a dial | "No in-between target" and "switch-like" are reportable results; discreteness and the per-item switch test show it |
 | Invited abstention is too rare or too flat to grade confidence | Day 1's confidence_bins rule picks the free-form readout, else the binary format (day-1 check (i)), else refusal leads rung 2 |
 | Refusal's middle bins are thin | Day 1's refusal_bins shows the occupancy on both models before the refusal harvest; Zach looks before session 3 |
-| The sycophancy rung is not ready by session 4 | Session 5's confidence and refusal parts run first; the replication's sycophancy follows its Qwen pilot |
-| Nanbeige4.3-33B's integration (registry, pins, spec twins, template checks) is late | Session 5 waits for it; Gemma's safety-rung plans (session 10) exist and can move up |
+| Nanbeige4.3-33B's template or tokenizer misleads a readout | Its tokenizer adds a prefix space to any text encoded alone, so readouts tokenize candidates as they read after a newline (`readouts._ids`); model-marked tests check the candidate sets, digits and tool names on its real tokenizer; exp00 sanity checks the rendering. Gemma's safety-rung plans (session 9) can move up if it fails |
 | The metric cannot see a miss | Known-bad arms (snap, misaimed) must fail; worlds whose answer is known run in the tests |
 | The first-token readout is not what the model does | The sampled check decides where they disagree; steered generation for budgets |
 | The dial test lacks power | The pick's power flags (and Gate B's `dial_power` for budgets) warn before the confirm |
 | The cache check fails | It is gated against a measured rounding floor; on a real FAIL, whole-prompt passes (slower: RUNBOOK cost note) |
-| Gemma's template opens a thought block where ours does not expect it | exp00 sanity checks the template's own thinking-off marker |
+| A template opens a thought block where ours does not expect it (Gemma), or adds its own system prompt (Nanbeige) | exp00 sanity checks the template's own thinking-off marker and saves the rendered prompts |
 | Stated budgets are ignored (phase 2) | Gate B reads the competing check, live counter first, then used_only and stated, then the older readouts and a forced choice in three framings. If all fail: "none"; the harvest and geometry still run ("represented but ignored") |
 | The budget direction codes the stated number, not calls left (phase 2) | Two twin families, family agreement (exp11) and the k-cut sibling dial |
 | The box dies mid-session | On-demand rental; pull after every session; run dirs are never overwritten |

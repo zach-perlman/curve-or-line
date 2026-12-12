@@ -7,13 +7,18 @@ know what the code must do; look up the reference part only when changing code.
 ## Design rules
 
 ### Models and rendering
-- Qwen3.8-27B is primary; Gemma-4-31B-it replicates every rung. Controls: Gemma-2-9B base (Simplex's line position,
+- Qwen3.8-27B is primary; Nanbeige4.3-33B replicates it (Gate D) on confidence, refusal and budgets; Gemma-4-31B-it
+  is the third model (phase 2: confidence, refusal, lists). Controls: Gemma-2-9B base (Simplex's line position,
   their numbers recomputed) and Qwen3-8B-Base (months and line position, raw text; a report). Qwen3.5-0.8B runs the
   CPU tests and the dry run; Qwen3Guard-Gen-0.6B scores refusals and is never steered. Gemma-4-31B base and
   Qwen3.5-9B (+ Base) serve only the parked rungs and are in no download session.
 - Gemma-2-9B loads with eager attention (its attention softcap, which SDPA ignores); every other model with the default.
 - Reasoning is off everywhere (`enable_thinking=False`). Gemma 4's empty thought block stays in the prompt wherever
   its template opens a model turn; after a tool result the template continues the open turn and there is no block.
+- Nanbeige4.3-33B (family "nanbeige": Qwen's <|im_start|> turns, <tool_call> XML calls, empty <think> block with
+  thinking off) gets no BOS of ours (its BOS is <|im_start|>); its template adds a default Chinese system prompt when an
+  item has none. Its tokenizer prepends "▁" to any text encoded alone, so readouts tokenize candidate strings as they
+  read after a newline (`readouts._ids`).
 - Steered generation goes through HF hooks only (the sampled check runs the guard in the same process); vLLM is for
   unsteered sampling, with prefix caching off, top_p 1, top_k off, one seed per request and the checkpoint's
   generation_config ignored.

@@ -1,8 +1,8 @@
 # Phase 2 (docs/PIPELINE.md, "Phases"): the budget methods anchor.
-# Session 6, budget Gate B and pilot (docs/RUNBOOK.md, "Session 6"): Gate B on Qwen3.8-27B, on the competing check
+# Session 5, budget Gate B and pilot (docs/RUNBOOK.md, "Session 5"): Gate B on Qwen3.8-27B, on the competing check
 # (params.design_from: compete, Zach's deviation of 2026-12-12). Read it, then run the lead's budget pilot
 # (budget_pilot_qwen38.yaml) on the same box. If Qwen misses branch 1 (the design's share readout under the live cue),
-# run gate_b_gemma.yaml before choosing the lead (docs/RUNBOOK.md, "Gates").
+# run gate_b_nanbeige.yaml before choosing the lead (docs/RUNBOOK.md, "Gates").
 #   bash scripts/box.sh lanes configs/plans/gate_b_qwen38.yaml
 # Qwen's sanity run and cache check ran in session 1; restore them onto a fresh box first (box.sh restore).
 session: session1

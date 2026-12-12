@@ -1,0 +1,88 @@
+# TEMPLATE: copy to jobs/exp12_steer/budget_nanbeige43_33b_confirm.yaml, set params.layer to the pick run's chosen_layer.json
+# "layer" (and pilot_history to that run), delete this comment, commit, then run it. Harvest,
+# geometry, margins, k, size, snap neighbours and the prompting arm's phrasing come from that pick run's
+# chosen_layer.json (params.pick).
+id: steer_budget_nanbeige43_33b_confirm
+exp: exp12_steer
+model: nanbeige4.3-33b
+confirmatory: true
+gpu_gb: 110  # cached steering batches fill the declared room; leaves <=30 GB + headroom for the small lane
+question: >-
+  At the frozen layer, how close does each arm bring Nanbeige4.3-33B's readout (Gate B's recommended primary) to the behaviour of real items at the held-out levels (2, 5; 8 as extrapolation), at what damage (collateral KL over teacher-forced replies, and next-token KL on the task rows), and does the off-line part pass the patch test?
+why_it_matters: >-
+  These per-row readouts and KLs are what exp13 compares per held-out level. The headline arms share one hook, layer, position rule, lambda grid and edit form; the curve's span contains the line's direction, so the two differ only in the off-line coordinates.
+hypotheses:
+  small_lambdas_reach_small_budgets:
+    prediction: the smallest lambdas put affine and curve below 0.05 nats of task KL, so the budgets are on the grid.
+    numbers: {kl_task_at_lambda_0.005: "< 0.05"}
+    prior: 0.7
+decision_rule: >-
+  No decision here: exp13 applies the pre-registered rule. The run is usable iff self_test.json passed, the leakage check passed and every condition has finite readouts for >= 99% of rows.
+  The fit (pipeline.fit_kw): the line direction is the least-squares slope of the training centroids on the level (the
+  median split's cosine with it reported); the curve's knots are cross-fitted (basis and coordinates from different
+  halves of the bases); both twin families (N-family bases: the budget rewritten at fixed calls made; k-family bases:
+  the transcript cut after k = N - r calls at a fixed budget) are fitted together with per-base fixed effects; calls
+  made k is regressed out only on rows that are not twinned (none in this harvest). The test rows steered are whole
+  base transcripts, two-fold cross-fitted by base: each half of the steered bases is scored by arms fitted on every
+  other training row of the pool (params.fit_on), the other half's included, so no base is in both a fit and the rows
+  it scores (p_call rows at the size cap: 130 bases per fold). The headline metric is twin: each row against its own
+  twin at the target (a k-family row's rewrite twin is not in the harvest and costs one whole-prompt forward); the
+  patch test's sufficiency and its gate (beyond_random) are scored by it, the per-row metric beside it
+  (patching.json sufficiency_row, never gating). frontier.npz carries each eval row's twin family and, for the
+  k-family, its k-cut siblings read off the harvest (the same base, N kept, cut to the target), which exp13's dial
+  scores per family.
+controls:
+  - unsteered rows (lambda 0) and the prompting arm (the task's note stating the target calls left, in the phrasing the pick froze; the anchor budget is that phrasing's KL)
+  - affine and curve (the headline, one projection form; curve span = [u, off-line centroid PCs], k frozen by the pick)
+  - oracle (the true held-out centroid in the curve's span), oracle_shift (the full-space centroid shift), chord, snap (dev-chosen neighbour), curve_shuffled (negative)
+  - random = median of 10 random directions in affine's form, calibrated to the KL budgets and the anchor
+  - edit-scope variant (params.scope) - affine, curve and oracle at layers L..L+4 on the last 3 tokens
+  - the patch test - sufficiency (gating) on every eval row - affine + off-line swap vs affine alone, against norm-matched random steps inside and outside the top PCs; floor = half the pooled margin (PROPOSED); necessity (descriptive) on held-out-level test rows, the real target prompts
+  - QA top-1 accuracy (100 held-out prompts) and KL on neutral prompts beside the task KL
+  - Spokes-style discreteness on dev rows in the model's dtype (arc-length grid, span form, Hellinger over the readout's labels + other, random-orthogonal control, occupancy; pre-registered "discrete-like" criterion with PROPOSED thresholds (a sensitivity minimum near >= 75% of the interior knots and that share >= 0.5 above the share at knots shifted by half a level, contrast >= 2 and >= 2x the random control (the median of 4 random-orthogonal directions, their spread reported), occupancy RMS < 0.5 of the knot spacing); reported beside the curve verdicts, never gating)
+  - "misaimed (affine aimed at snap's neighbour: exp13's in-rung sensitivity check) and affine_norm (affine, then each row's norm scaled toward the target level's; descriptive)"
+  - "random_pc (params.random_pc_dirs 10): a random direction in the top 8 activation PCs of the training rows, u projected out, on affine's schedule, read at affine's KL budget; exp13 reports it beside random, never gating. The patch test adds an inside_pc8 null (descriptive, not in beyond_random)"
+  - "collateral KL (params.collateral): per-token KL over 16 teacher-forced tokens of each row's unsteered reply on 32 task rows (after the readout), 32 neutral and 32 QA prompts, with the prompting arm's anchor on every damage axis (summary anchor_kl_axes)"
+  - "steered generation (descriptive; params.steered_generation): affine, curve and oracle at the matched damage beside each row's twin, one-step continuations and free episodes through the hooks"
+n:
+  test_rows: "from the pick (chosen_layer.json n_eval)"
+  lambdas: 10
+seeds: [0]
+sesoi: {half_gap: 0.5}
+kl_budgets: [0.05, 0.2]
+layer_rule: >-
+  among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
+  affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported; frozen from steer_budget_nanbeige43_33b_pick's chosen_layer.json
+pilot_history: []
+deviations: []
+params:
+  stage: confirm
+  pick: results/exp12_steer/*_steer_budget_nanbeige43_33b_pick
+  layer: null  # FILL IN from the pick run's chosen_layer.json (checked against it)
+  readout_from: results/exp03_budget_gate/*_budget_gate_nanbeige43_33b  # Gate B's recommended primary sets the readout; refuses 'none'
+  target: behaviour
+  behaviour_by: framing  # p_forced: each framing's own target behaviour; other readouts: one pooled table
+  kl_axis: task
+  arms: [prompting, random, affine, curve, chord, snap, oracle, oracle_shift, curve_shuffled]
+  random_dirs: 10
+  calib_rows: 16
+  qa_items: 100
+  lams: [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
+  n_eval: null  # from the pick
+  n_patch: null  # every eval row
+  n_random: 3
+  patch_floor: null  # PROPOSED: null = half the pooled margin
+  k_pca: auto  # the pick's frozen k
+  fit_on: all
+  scope: {layers: 5, back: 2}
+  # OPTIONAL, EXPLORATORY variant, off in the pre-registration: source-token arms. The digit precedes the transcript,
+  # so it codes the stated budget N, not r; affine / curve@source
+  # are fitted on N there and edit the digit only, toward N' = r* + k (the budget that leaves r* after the row's k
+  # calls); rows whose N' falls outside the harvested N are not edited (blanked; edited_rows in summary.json); Gemma 4: the layer must sit below the KV-shared tail (checked)
+  source: null  # set {harvest: <a digit harvest of these items, as budget_digit_qwen38_pilot>, shift: k} to run them
+  cluster: meta.base
+  strata: template
+  discreteness: {rows: 16, per_step: 4, n_random: 4}  # the random control is the median of 4 directions
+  n_examples: 8
+  n_boot: 10000
+  bs: 8

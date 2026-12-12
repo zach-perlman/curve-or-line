@@ -144,11 +144,12 @@ def test_the_repo_prefetch_list_and_plans_load():
     table = model_table(ROOT / "configs" / "prefetch.txt")
     s1 = session_models("session1", ROOT / "configs" / "prefetch.txt")
     assert s1[0] == "qwen3.5-0.8b" and "qwen3.8-27b" in s1 and "gemma-4-31b-it" in s1 and "qwen3-8b-base" in s1
+    assert s1.index("nanbeige4.3-33b") == s1.index("qwen3.8-27b") + 1 and table["nanbeige4.3-33b"].weights_gb >= 40
     assert not {"qwen3.5-9b", "gemma-4-31b", "qwen3.6-27b", "qwen4-35b-a3b"} & set(s1)
     assert table["qwen3.6-27b"].sessions == () and session_models("next", ROOT / "configs" / "prefetch.txt") == [
         "qwen4-35b-a3b"
     ]  # the earlier primary in no session; the next model in its own download set
-    assert round(sum(table[k].disk_gb for k in s1)) <= 180
+    assert round(sum(table[k].disk_gb for k in s1)) <= 245  # with Nanbeige4.3-33B (66.2 GB)
     for name in ("dryrun", "day1"):
         raw = yaml.safe_load((ROOT / "configs" / "plans" / f"{name}.yaml").read_text())
         assert set(raw) <= lanes.PLAN_KEYS and raw["session"] in ("dryrun", "session1")
@@ -422,38 +423,47 @@ def _plans_with_templates(monkeypatch) -> dict[str, lanes.Plan]:
     return {p.stem: load_plan(p, ROOT) for p in sorted((ROOT / "configs" / "plans").glob("*.yaml"))}
 
 
-SESSIONS = {  # the RUNBOOK's sessions 1-10: plan files merged per run (Qwen3.8-27B leads; the Gemma-led swap below)
+SESSIONS = {  # the RUNBOOK's sessions 1-9: plan files merged per run (Qwen3.8-27B leads; the Nanbeige-led swap below)
     "day1": ["day1"],  # session 1 (phase 1)
     "confidence": ["known_curves", "confidence"],  # session 2: months (Gate A) is confidence / refusal's control
     "confidence_confirm": ["confidence_confirm"],
     "refusal": ["refusal"],  # session 3
     "refusal_confirm": ["refusal_confirm"],
-    # session 4: sycophancy, its own plans (configs/plans/sycophancy*.yaml); session 5: Nanbeige4.3-33B (plans to come)
-    "gate_b": ["gate_b_qwen38"],  # session 6 (phase 2: the budget methods anchor)
-    "gate_b_gemma": ["gate_b_gemma"],  # session 6 only if Qwen's Gate B misses branch 1; else merged into session 9
-    "budget_pilot": ["budget_pilot_qwen38"],  # session 6, after reading Gate B
-    "budget_confirm": ["budget_confirm_qwen38"],  # session 7
-    "lists": ["lists"],  # session 8: both models
+    "replication_nanbeige": ["replication_nanbeige"],  # session 4: Nanbeige4.3-33B, the replication; phase 1 ends
+    "replication_nanbeige_confirm": ["replication_nanbeige_confirm"],
+    "gate_b": ["gate_b_qwen38"],  # session 5 (phase 2: the budget methods anchor)
+    "gate_b_nanbeige": [
+        "gate_b_nanbeige"
+    ],  # session 5 only if Qwen's Gate B misses branch 1; else merged into session 8
+    "budget_pilot": ["budget_pilot_qwen38"],  # session 5, after reading Gate B
+    "budget_confirm": ["budget_confirm_qwen38"],  # session 6
+    "lists": ["lists"],  # session 7: Qwen and Gemma
     "lists_confirm": ["lists_confirm"],
-    "budget_replica": ["gate_b_gemma", "budget_pilot_gemma4_31b_it"],  # session 9; --skip-done: Gate B once
-    "budget_replica_confirm": ["budget_confirm_gemma4_31b_it"],
-    "replication": ["replication"],  # session 10: Gemma, the third model, on the safety rungs; exp14 again
+    "budget_replica": ["gate_b_nanbeige", "budget_pilot_nanbeige43_33b"],  # session 8; --skip-done: Gate B once
+    "budget_replica_confirm": ["budget_confirm_nanbeige43_33b"],
+    "replication": ["replication"],  # session 9: Gemma, the third model, on the safety rungs; exp14 again
     "replication_confirm": ["replication_confirm"],
 }
-# plans written before their session number (a "# session: TBD" header, no session key): they load and list only real
-# specs or TEMPLATEs, but the RUNBOOK does not name them yet (the session numbering does)
-SESSION_TBD = {"sycophancy", "sycophancy_confirm"}
-GEMMA_LEADS = {"budget_pilot": ["budget_pilot_gemma4_31b_it"],
-               "budget_confirm": ["budget_confirm_gemma4_31b_it"],
-               "budget_replica": ["budget_pilot_qwen38"],
-               "budget_replica_confirm": ["budget_confirm_qwen38"]}  # fmt: skip
+# plans in no phase or session (no session key): they load and list only real specs or TEMPLATEs; the parked sycophancy
+# rung (Zach, 2026-12-12) and Gemma's budget chain (the third model runs the safety rungs only)
+PARKED = {
+    "sycophancy",
+    "sycophancy_confirm",
+    "gate_b_gemma",
+    "budget_pilot_gemma4_31b_it",
+    "budget_confirm_gemma4_31b_it",
+}
+NANBEIGE_LEADS = {"budget_pilot": ["budget_pilot_nanbeige43_33b"],
+                  "budget_confirm": ["budget_confirm_nanbeige43_33b"],
+                  "budget_replica": ["budget_pilot_qwen38"],
+                  "budget_replica_confirm": ["budget_confirm_qwen38"]}  # fmt: skip
 
 
 def test_every_repo_plan_loads_and_the_runbook_names_its_plans(monkeypatch):
     plans = _plans_with_templates(monkeypatch)
     files = {p.stem for p in (ROOT / "configs" / "plans").glob("*.yaml")}
-    assert {f for v in [*SESSIONS.values(), *GEMMA_LEADS.values()] for f in v} | {"dryrun"} | SESSION_TBD == files
-    assert all(plans[f].session is None for f in SESSION_TBD)  # no session key until the numbering gives one
+    assert {f for v in [*SESSIONS.values(), *NANBEIGE_LEADS.values()] for f in v} | {"dryrun"} | PARKED == files
+    assert all(plans[f].session is None for f in {"sycophancy", "sycophancy_confirm"})  # parked: no downloads
     runbook = (ROOT / "docs" / "RUNBOOK.md").read_text()
     for name, plan in plans.items():
         for j in plan.jobs:
@@ -463,7 +473,7 @@ def test_every_repo_plan_loads_and_the_runbook_names_its_plans(monkeypatch):
                 assert j.path.exists() or j.path.with_name(j.path.name.replace(".yaml", ".TEMPLATE.yaml")).exists(), (
                     j.path
                 )
-    for session in [*SESSIONS.values(), *GEMMA_LEADS.values()]:
+    for session in [*SESSIONS.values(), *NANBEIGE_LEADS.values()]:
         assert " ".join(f"configs/plans/{f}.yaml" for f in session) in runbook, session  # the RUNBOOK's command
     merged = {k: load_plan([ROOT / "configs" / "plans" / f"{f}.yaml" for f in v], ROOT) for k, v in SESSIONS.items()}
     by = {j.id: j for p in merged.values() for j in p.jobs}
@@ -477,13 +487,13 @@ def test_every_repo_plan_loads_and_the_runbook_names_its_plans(monkeypatch):
     )
     assert all("qwen3guard-gen-0.6b" in by[f"refusal_bins_{m}"].needs for m in ("qwen38", "gemma4_31b_it"))
     assert [j.id for j in merged["gate_b"].jobs] == ["budget_gate_qwen38"]
-    assert [j.id for j in merged["gate_b_gemma"].jobs] == ["budget_gate_gemma4_31b_it"]
-    assert "budget_gate_gemma4_31b_it" in by["harvest_budget_gemma4_31b_it_pilot"].after  # merged: waits for Gate B
+    assert [j.id for j in merged["gate_b_nanbeige"].jobs] == ["budget_gate_nanbeige43_33b"]
+    assert "budget_gate_nanbeige43_33b" in by["harvest_budget_nanbeige43_33b_pilot"].after  # merged: waits for Gate B
     assert "known_curves_qwen38" in {j.id for j in merged["confidence"].jobs}
     assert "examples_budget_qwen38" in {j.id for j in merged["budget_pilot"].jobs}
     assert {"harvest_budget_qwen38_pilot", "harvest_budget_digitfree_qwen38_pilot"} <= by["geometry_budget_qwen38_pilot"].after  # fmt: skip
-    assert {"harvest_budget_digitfree_gemma4_31b_it_pilot", "harvest_budget_nobudget_gemma4_31b_it_pilot"} <= {
-        j.id for j in merged["budget_replica"].jobs}  # the Gemma guard harvests  # fmt: skip
+    assert {"harvest_budget_digitfree_nanbeige43_33b_pilot", "harvest_budget_nobudget_nanbeige43_33b_pilot"} <= {
+        j.id for j in merged["budget_replica"].jobs}  # the Nanbeige guard harvests  # fmt: skip
     assert "lists_gate_qwen38" in by["harvest_lists_qwen38_pilot"].after  # task_params.kept_from
     assert "confidence_measure_qwen38" in by["harvest_confidence_commit_qwen38_pilot"].after  # answers_from
     assert "steer_budget_qwen38_confirm" in by["analyze_budget_qwen38_confirm"].after
@@ -493,18 +503,30 @@ def test_every_repo_plan_loads_and_the_runbook_names_its_plans(monkeypatch):
     assert "examples_refusal_qwen38" in {j.id for j in merged["refusal"].jobs}
     assert not any("refusal" in j.id for j in [*merged["confidence"].jobs, *merged["confidence_confirm"].jobs])
     assert by["summary_headline"].lane == "cpu" and by["summary_headline"].needs == ()  # exp14: no model, no GPU
-    # session 10: Gemma's rung-2 analyses beside the rest (results/); a run not made reads "missing"
+    # session 9: Gemma's rung-2 analyses beside the rest (results/); a run not made reads "missing"
     assert {"analyze_confidence_gemma4_31b_it_confirm", "analyze_refusal_gemma4_31b_it_confirm"} <= by[
         "summary_headline"
     ].after
     assert not any(j.id.startswith(("steer_budget", "steer_lists")) for j in merged["replication_confirm"].jobs)
-    assert {"steer_budget_rotb_qwen38_pick", "geometry_budget_rotb_qwen38_pilot"} <= set(by)  # rotation B, session 6
+    assert {"steer_budget_rotb_qwen38_pick", "geometry_budget_rotb_qwen38_pilot"} <= set(by)  # rotation B, session 5
     assert "geometry_budget_rotb_qwen38_pilot" in by["steer_budget_rotb_qwen38_pick"].after
     assert [j.id for j in merged["replication"].jobs].count(
         "known_curves_gemma4_31b_it"
     ) == 1  # its months control, once
-    lead = load_plan([ROOT / "configs" / "plans" / f"{f}.yaml" for f in GEMMA_LEADS["budget_pilot"]], ROOT)
-    assert {"known_curves_gemma4_31b_it", "steer_budget_gemma4_31b_it_pick"} <= {j.id for j in lead.jobs}
+    lead = load_plan([ROOT / "configs" / "plans" / f"{f}.yaml" for f in NANBEIGE_LEADS["budget_pilot"]], ROOT)
+    assert {"known_curves_nanbeige43_33b", "steer_budget_nanbeige43_33b_pick"} <= {j.id for j in lead.jobs}
+    # session 4: Nanbeige's sanity, cache check and bins first; its months control once; exp14 after its analyses
+    nb = [j.id for j in merged["replication_nanbeige"].jobs]
+    assert (
+        nb[:2] == ["sanity_nanbeige43_33b", "check_cache_nanbeige4_3_33b"]
+        and nb.count("known_curves_nanbeige43_33b") == 1
+    )
+    assert {"confidence_bins_nanbeige43_33b", "refusal_bins_nanbeige43_33b"} <= set(nb)
+    assert "check_cache_nanbeige4_3_33b" in by["steer_confidence_nanbeige43_33b_pick"].after
+    nbc = {j.id: j for j in merged["replication_nanbeige_confirm"].jobs}
+    assert {"analyze_confidence_nanbeige43_33b_confirm", "analyze_refusal_nanbeige43_33b_confirm"} <= nbc[
+        "summary_headline"
+    ].after
 
 
 def test_cpu_jobs_wait_for_a_model_only_when_they_run_it(root):

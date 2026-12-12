@@ -1,5 +1,5 @@
 # Phase 2 (docs/PIPELINE.md, "Phases"): the budget methods anchor, if time allows.
-# The pre-registered budget confirm on Qwen3.8-27B, then its analysis: session 7 when Qwen leads; session 9 when it is
+# The pre-registered budget confirm on Qwen3.8-27B, then its analysis: session 6 when Qwen leads; session 8 when it is
 # the replica. Needs both rotations' confirm specs (A: held out 2, 5; B: held out 3, 6) written from their TEMPLATEs
 # with their own pick's layer, committed (Gate C). Gate A and the Gemma-2-9B line-position run (known_curves.yaml:
 # exp13's positive control) are descriptive and optional for the preflight. With Gate B "none" both are not_needed

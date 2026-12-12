@@ -1,12 +1,13 @@
-# Phase 2 (docs/PIPELINE.md, "Phases"): the budget methods anchor.
-# Gate B on Gemma-4-31B-it. In session 6 run it only if Qwen's Gate B (gate_b_qwen38.yaml) misses branch 1 (its
+# Phase 2 (docs/PIPELINE.md, "Phases"): the budget methods anchor. In no session since 2026-12-12: Gemma-4-31B-it is the
+# third model (safety rungs only) and Nanbeige4.3-33B the budget replica (gate_b_nanbeige.yaml); kept, as written below.
+# Gate B on Gemma-4-31B-it. In session 5 run it only if Qwen's Gate B (gate_b_qwen38.yaml) misses branch 1 (its
 # recommended_primary is not the design's share readout under the live cue: pipeline.gate_b_branch 0). Then
 # Gemma-4-31B-it could still come earlier in exp03's order and lead budgets; if Qwen hits branch 1, Gemma can at best
 # tie and Qwen leads (a tie keeps Qwen3.8-27B).
 #   bash scripts/box.sh lanes configs/plans/gate_b_gemma.yaml   after gate_b_qwen38.yaml has finished (one runner per tree)
-# If it did not run in session 6, it still must run before the Gemma budget pilot (its readout_from) and exp14's Gate
-# D for budgets: it is merged into session 9, the budget replica (docs/RUNBOOK.md, "Session 9"), which then waits for
-# it; --skip-done skips it there when session 6 already ran it.
+# If it did not run in session 5, it still must run before the Gemma budget pilot (its readout_from) and exp14's Gate
+# D for budgets: it is merged into session 8, the budget replica (docs/RUNBOOK.md, "Session 8"), which then waits for
+# it; --skip-done skips it there when session 5 already ran it.
 # Gemma's sanity run and cache check ran in session 1 (day1.yaml); restore them onto a fresh box first (box.sh restore).
 session: session1
 headroom_gb: 6

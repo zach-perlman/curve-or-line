@@ -1,0 +1,13 @@
+# Phase 2 (docs/PIPELINE.md, "Phases"): the budget methods anchor, if time allows.
+# The pre-registered budget confirm on Nanbeige4.3-33B, then its analysis: session 8 when it is the replica; session 6
+# when Nanbeige leads. Needs both rotations' confirm specs (A: held out 2, 5; B: held out 3, 6) written from their
+# TEMPLATEs, committed; the Gemma-2-9B line-position run (known_curves.yaml: exp13's positive control) is descriptive
+# and optional for the preflight. With Gate B "none" both are not_needed (when: gate_b).
+#   bash scripts/box.sh lanes configs/plans/budget_confirm_nanbeige43_33b.yaml
+session: session1
+headroom_gb: 6
+jobs:
+  - {job: jobs/exp12_steer/budget_nanbeige43_33b_confirm.yaml, when: gate_b}   # big lane, 110 GB
+  - {job: jobs/exp12_steer/budget_rotb_nanbeige43_33b_confirm.yaml, when: gate_b}   # big lane, 110 GB: rotation B (held out 3, 6)
+  - {job: jobs/exp13_analyze/budget_nanbeige43_33b_confirm.yaml, when: gate_b}   # cpu lane
+  - {job: jobs/exp13_analyze/budget_rotb_nanbeige43_33b_confirm.yaml, when: gate_b}   # cpu lane: rotation B's analysis

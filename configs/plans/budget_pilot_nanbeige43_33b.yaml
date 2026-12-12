@@ -1,0 +1,17 @@
+# Phase 2 (docs/PIPELINE.md, "Phases"): the budget methods anchor, if time allows.
+# The budget pilot on Nanbeige4.3-33B through the layer pick: session 8 when it is the replica (merged with
+# gate_b_nanbeige.yaml), session 5 when Gate B makes Nanbeige the lead. Harvests and geometry always run; the pick only if
+# Gate B found a graded readout (when: gate_b; "none" marks it not_needed). Its months control is in replication_nanbeige.yaml (session 4)
+# (skip-done). Two held-out rotations of the one harvest, each with its own geometry and pick: A (held out 2, 5) and
+# B (held out 3, 6; docs/SPEC.md, "Levels").
+session: session1
+headroom_gb: 6
+jobs:
+  - jobs/exp10_harvest/budget_nanbeige43_33b_pilot.yaml
+  - jobs/exp10_harvest/budget_digitfree_nanbeige43_33b_pilot.yaml   # number-token control
+  - jobs/exp10_harvest/budget_nobudget_nanbeige43_33b_pilot.yaml    # turn-counter control
+  - jobs/exp11_geometry/budget_nanbeige43_33b_pilot.yaml            # cpu lane
+  - jobs/exp11_geometry/budget_rotb_nanbeige43_33b_pilot.yaml       # cpu lane: rotation B's candidates (held out 3, 6), same harvest
+  - {job: jobs/exp12_steer/budget_nanbeige43_33b_pick.yaml, when: gate_b}
+  - {job: jobs/exp12_steer/budget_rotb_nanbeige43_33b_pick.yaml, when: gate_b}   # rotation B's pick, after its geometry
+  - jobs/exp01_known_curves/nanbeige43_33b.yaml   # months on Nanbeige: confidence / refusal exp13's positive control (descriptive)

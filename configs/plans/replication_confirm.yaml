@@ -1,7 +1,7 @@
 # Phase 2 (docs/PIPELINE.md, "Phases"): ends with exp14 (Holm, Gate D) over every run.
-# Session 10, the third model, after Gate C (docs/RUNBOOK.md, "Session 10"): the pre-registered Gemma-4-31B-it
-# confirms of confidence and refusal, their analyses, then exp14 across rungs and models. Gemma's sycophancy confirm
-# (the sycophancy plans) runs merged with it once committed:
+# Session 9, the third model, after Gate C (docs/RUNBOOK.md, "Session 9"): the pre-registered Gemma-4-31B-it
+# confirms of confidence and refusal, their analyses, then exp14 across rungs and models (Holm over every run; Gate D
+# compares Qwen3.8-27B with Nanbeige4.3-33B):
 #   bash scripts/box.sh lanes configs/plans/replication_confirm.yaml
 # exp14 also reads the other analyses (results/exp13_analyze/); a run not made reads "missing".
 session: session1
