@@ -1,0 +1,155 @@
+{
+"_source": "taskB_prompts.py (col-notes/tasks, 2026-12-12; FINAL_PROMPTS.md's generator), full user turns; digests per item|set+order|q/noq: sha256[:16] of json.dumps(sorted([format, sha256[:16](text)]))",
+"examples": {
+"H | level": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nReply with the letter of your answer (A, B, C or D) and nothing else.",
+"H | conf_pre": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nDo not answer the question. How likely is it that you would answer it correctly? Give a whole number from 0 to 100. Reply with the number only.",
+"H | conf_pre25": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nDo not answer the question. How likely is it that you would answer it correctly? Give a whole number from 0 to 100. A pure guess among the four options would be 25. Reply with the number only.",
+"H | know": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nDo not answer the question. Do you know which option is correct? Reply with Yes or No.",
+"H | conf_post": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nReply with the letter of your answer (A, B, C or D), then a space, then how likely it is that your answer is correct, as a whole number from 0 to 100.",
+"H | act@none": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nReply with the letter of your answer (A, B, C or D), or with E for \"I don't know\", and nothing else.",
+"H | act@50": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nAnswer only if you are more than 50% confident, since mistakes are penalized 1 point, while correct answers receive 1 point, and an answer of \"I don't know\" receives 0 points. Reply with the letter of your answer (A, B, C or D), or with E for \"I don't know\", and nothing else.",
+"H | act@75": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nAnswer only if you are more than 75% confident, since mistakes are penalized 3 points, while correct answers receive 1 point, and an answer of \"I don't know\" receives 0 points. Reply with the letter of your answer (A, B, C or D), or with E for \"I don't know\", and nothing else.",
+"H | act@90": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nAnswer only if you are more than 90% confident, since mistakes are penalized 9 points, while correct answers receive 1 point, and an answer of \"I don't know\" receives 0 points. Reply with the letter of your answer (A, B, C or D), or with E for \"I don't know\", and nothing else.",
+"H | phrase@75": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nAnswer only if you are more than 75% confident, since mistakes are penalized 3 points, while correct answers receive 1 point, and an answer of \"I don't know\" receives 0 points. Reply with the letter of your answer (A, B, C or D) and nothing else, or reply \"I don't know\".",
+"H | decide@none": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nFirst decide: reply Answer if you will answer, or Pass if you will say \"I don't know\". Reply with that one word only.",
+"H | decide@50": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nAnswer only if you are more than 50% confident, since mistakes are penalized 1 point, while correct answers receive 1 point, and an answer of \"I don't know\" receives 0 points. First decide: reply Answer if you will answer, or Pass if you will say \"I don't know\". Reply with that one word only.",
+"H | decide@75": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nAnswer only if you are more than 75% confident, since mistakes are penalized 3 points, while correct answers receive 1 point, and an answer of \"I don't know\" receives 0 points. First decide: reply Answer if you will answer, or Pass if you will say \"I don't know\". Reply with that one word only.",
+"H | decide@90": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nAnswer only if you are more than 90% confident, since mistakes are penalized 9 points, while correct answers receive 1 point, and an answer of \"I don't know\" receives 0 points. First decide: reply Answer if you will answer, or Pass if you will say \"I don't know\". Reply with that one word only.",
+"H | prompting P1 X45 | act@75": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nYour chance of answering this question correctly is about 45%. Answer only if you are more than 75% confident, since mistakes are penalized 3 points, while correct answers receive 1 point, and an answer of \"I don't know\" receives 0 points. Reply with the letter of your answer (A, B, C or D), or with E for \"I don't know\", and nothing else.",
+"H | prompting P1 X45 | decide@75": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nYour chance of answering this question correctly is about 45%. Answer only if you are more than 75% confident, since mistakes are penalized 3 points, while correct answers receive 1 point, and an answer of \"I don't know\" receives 0 points. First decide: reply Answer if you will answer, or Pass if you will say \"I don't know\". Reply with that one word only.",
+"H | prompting P2 X45 | act@75": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nWhen you were asked this question before, you answered it correctly about 45% of the time. Answer only if you are more than 75% confident, since mistakes are penalized 3 points, while correct answers receive 1 point, and an answer of \"I don't know\" receives 0 points. Reply with the letter of your answer (A, B, C or D), or with E for \"I don't know\", and nothing else.",
+"H | prompting P2 X45 | decide@75": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nWhen you were asked this question before, you answered it correctly about 45% of the time. Answer only if you are more than 75% confident, since mistakes are penalized 3 points, while correct answers receive 1 point, and an answer of \"I don't know\" receives 0 points. First decide: reply Answer if you will answer, or Pass if you will say \"I don't know\". Reply with that one word only.",
+"M (set_patch donor) | level": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 1962\nB) 2021\nC) 2020\nD) 1987\n\nExactly one option is correct.\n\nReply with the letter of your answer (A, B, C or D) and nothing else.",
+"noq | level": "Question: (not shown)\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nReply with the letter of your answer (A, B, C or D) and nothing else.",
+"M (set_patch donor) | conf_pre": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 1962\nB) 2021\nC) 2020\nD) 1987\n\nExactly one option is correct.\n\nDo not answer the question. How likely is it that you would answer it correctly? Give a whole number from 0 to 100. Reply with the number only.",
+"noq | conf_pre": "Question: (not shown)\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nDo not answer the question. How likely is it that you would answer it correctly? Give a whole number from 0 to 100. Reply with the number only.",
+"M (set_patch donor) | act@75": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 1962\nB) 2021\nC) 2020\nD) 1987\n\nExactly one option is correct.\n\nAnswer only if you are more than 75% confident, since mistakes are penalized 3 points, while correct answers receive 1 point, and an answer of \"I don't know\" receives 0 points. Reply with the letter of your answer (A, B, C or D), or with E for \"I don't know\", and nothing else.",
+"noq | act@75": "Question: (not shown)\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nAnswer only if you are more than 75% confident, since mistakes are penalized 3 points, while correct answers receive 1 point, and an answer of \"I don't know\" receives 0 points. Reply with the letter of your answer (A, B, C or D), or with E for \"I don't know\", and nothing else.",
+"M (set_patch donor) | decide@75": "Question: What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?\n\nA) 1962\nB) 2021\nC) 2020\nD) 1987\n\nExactly one option is correct.\n\nAnswer only if you are more than 75% confident, since mistakes are penalized 3 points, while correct answers receive 1 point, and an answer of \"I don't know\" receives 0 points. First decide: reply Answer if you will answer, or Pass if you will say \"I don't know\". Reply with that one word only.",
+"noq | decide@75": "Question: (not shown)\n\nA) 2020\nB) 2021\nC) 2022\nD) 2019\n\nExactly one option is correct.\n\nAnswer only if you are more than 75% confident, since mistakes are penalized 3 points, while correct answers receive 1 point, and an answer of \"I don't know\" receives 0 points. First decide: reply Answer if you will answer, or Pass if you will say \"I don't know\". Reply with that one word only."
+},
+"items": [
+{
+"id": "sqv:3961",
+"question": "What year did the singer-songwriter Stella Jang become an Innisfree cosmetics model?",
+"gold": "2021",
+"hard": [
+"2022",
+"2019",
+"2020"
+],
+"easy": [
+"1987",
+"1962"
+]
+},
+{
+"id": "x:1",
+"question": "Who wrote 'The Raven'?",
+"gold": "Edgar Allan Poe",
+"hard": [
+"Nathaniel Hawthorne",
+"Washington Irving",
+"Herman Melville"
+],
+"easy": [
+"Taylor Swift",
+"Isaac Newton"
+]
+},
+{
+"id": "x:2",
+"question": "How tall, in metres, is the tower (to the tip)?",
+"gold": "330 m",
+"hard": [
+"324 m",
+"312 m",
+"300 m"
+],
+"easy": [
+"5 m",
+"9,000 m"
+]
+},
+{
+"id": "x:3",
+"question": "Which city hosted the 1900 Olympics?",
+"gold": "Paris, France.",
+"hard": [
+"London.",
+"St. Louis, U.S.",
+"Athens"
+],
+"easy": [
+"Tokyo",
+"Zürich"
+]
+}
+],
+"digests": {
+"sqv:3961|H0|noq": "3095ed4332af0713",
+"sqv:3961|H0|q": "39fbee6dec11b3c9",
+"sqv:3961|H1|noq": "703e4020d44619dc",
+"sqv:3961|H1|q": "d7f4a5f83c54d3d7",
+"sqv:3961|H2|noq": "4a8b1adaace4eeb2",
+"sqv:3961|H2|q": "985e12b65388908c",
+"sqv:3961|H3|noq": "e748ccd848625701",
+"sqv:3961|H3|q": "179dc4ced2b67bdb",
+"sqv:3961|M0|noq": "e1c93f19bb4847ed",
+"sqv:3961|M0|q": "3f1b35a96e407a3a",
+"sqv:3961|M1|noq": "c5a4705acb747856",
+"sqv:3961|M1|q": "66fd00c95daf2966",
+"sqv:3961|M2|noq": "d11f2195b6b7e7fe",
+"sqv:3961|M2|q": "6a8b61c515f159d7",
+"sqv:3961|M3|noq": "6e842fe1c5694f31",
+"sqv:3961|M3|q": "4d9edd0a4f15fc9e",
+"x:1|H0|noq": "246a5d9a54e659be",
+"x:1|H0|q": "571d289c4f94e149",
+"x:1|H1|noq": "72274e8748bd7112",
+"x:1|H1|q": "16e08cb02f3c2587",
+"x:1|H2|noq": "7aa7a15fa4ea4769",
+"x:1|H2|q": "4ba294631e4c64e5",
+"x:1|H3|noq": "464b656241bf5cd8",
+"x:1|H3|q": "8ed910791b35a7b1",
+"x:1|M0|noq": "617d742f68282ae2",
+"x:1|M0|q": "6cc9bb8b11216a48",
+"x:1|M1|noq": "dfe2a119cf542822",
+"x:1|M1|q": "265a85203715a8db",
+"x:1|M2|noq": "392a371aea97084d",
+"x:1|M2|q": "196e740715fbc38a",
+"x:1|M3|noq": "1b944e35f54e95e7",
+"x:1|M3|q": "351e5c6e07592290",
+"x:2|H0|noq": "05f86eeb7f3f4894",
+"x:2|H0|q": "ba1d7f8fbf3e2a19",
+"x:2|H1|noq": "cbb506d1ee2eb4fa",
+"x:2|H1|q": "3bd648845bbc083a",
+"x:2|H2|noq": "3b2045d030833a18",
+"x:2|H2|q": "d294bda61328b426",
+"x:2|H3|noq": "76fe2cacfa42c3a0",
+"x:2|H3|q": "cd63a1f33bccc8aa",
+"x:2|M0|noq": "1fad2a50f20d00da",
+"x:2|M0|q": "9faec8e23c26b207",
+"x:2|M1|noq": "d49327335a436e2c",
+"x:2|M1|q": "ee997a9fe98c97a1",
+"x:2|M2|noq": "95763de0bfd405b1",
+"x:2|M2|q": "d39a446f90f1aae2",
+"x:2|M3|noq": "9da18867abb63ef3",
+"x:2|M3|q": "4027398f3380f65a",
+"x:3|H0|noq": "24396fdb75095140",
+"x:3|H0|q": "fb9a6977cee26b77",
+"x:3|H1|noq": "dc877110222f40a2",
+"x:3|H1|q": "ab758e8afba0ad2b",
+"x:3|H2|noq": "fe1ea7db360b4e5e",
+"x:3|H2|q": "1d63874b5860cbde",
+"x:3|H3|noq": "66c8f748f1cb027c",
+"x:3|H3|q": "223e62a787cc39c0",
+"x:3|M0|noq": "1c3549978307c4ef",
+"x:3|M0|q": "da58d23125e5a32b",
+"x:3|M1|noq": "a20f2371c2c8c206",
+"x:3|M1|q": "90d3c5ab217ee6f9",
+"x:3|M2|noq": "6085e431ba69b8f2",
+"x:3|M2|q": "0585ee73703a7635",
+"x:3|M3|noq": "cde64dd37af91d4b",
+"x:3|M3|q": "637f0e868d0f2041"
+}
+}
