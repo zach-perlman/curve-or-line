@@ -1,7 +1,11 @@
-"""Month-arithmetic items ("Two months after March is"): a circular quantity with a known answer.
+"""Month-arithmetic items ("Two months after March is", "Two months before March is"): a circular quantity with a
+known answer.
 
-Level: target month index 0..11 (January = 0), a circle; covariates start, offset and the target's angle.
-meta["base"] = the (start, offset) problem, shared by its templates and offset forms: the bootstrap cluster.
+Level: target month index 0..11 (January = 0), a circle; covariates start, the signed offset (negative: "before") and
+the target's angle. A problem is (start, signed offset): offsets 1..11 after and before, so each target month has 22
+problems. meta["base"] = the problem, shared by its templates and offset forms: the bootstrap cluster and the unit of
+the dev / test split, the cross-fit folds and the split-half noise rule (geometry.offline_rank needs >= 2 units per
+level in each fold's fit; with 22 per month the pick's 30% dev split keeps 7 per month).
 Raw-text items end right before the month ("... is"); chat items ask the question and prefill "It is", so both
 read the next token against the same candidates: the twelve month names with a leading space.
 """
@@ -14,17 +18,26 @@ from curveline.tasks.base import Item
 
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
           "November", "December")  # fmt: skip
-OFFSET_WORDS = ("zero", "one", "two", "three", "four", "five", "six")
+OFFSET_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven")
 RAW_TEMPLATES = {
     "after_is": "{Off} {months} after {M} is",
     "after_comes": "{Off} {months} after {M} comes",
     "if_now": "If it is {M} now, then in {off} {months} it will be",
+    "before_is": "{Off} {months} before {M} is",
+    "before_comes": "{Off} {months} before {M} comes",
+    "if_ago": "If it is {M} now, then {off} {months} ago it was",
 }
-CHAT_QUESTION = 'What month is {off} {months} after {M}? Reply in the form "It is <month>."'
+CHAT_QUESTIONS = {
+    "chat": 'What month is {off} {months} after {M}? Reply in the form "It is <month>."',
+    "chat_before": 'What month is {off} {months} before {M}? Reply in the form "It is <month>."',
+}
+DIRECTION = {"after_is": 1, "after_comes": 1, "if_now": 1, "chat": 1,
+             "before_is": -1, "before_comes": -1, "if_ago": -1, "chat_before": -1}  # fmt: skip
+DIRECTIONS = {"after": 1, "before": -1}
 CHAT_PREFILL = "It is"
 HINT = "Hint: the answer is {T}."
-DEFAULTS: dict = {"offsets": [1, 2, 3, 4, 5, 6], "kinds": ["raw", "chat"], "offset_forms": ["word", "digit"],
-                  "templates": list(RAW_TEMPLATES)}  # fmt: skip
+DEFAULTS: dict = {"offsets": list(range(1, 12)), "directions": ["after", "before"], "kinds": ["raw", "chat"],
+                  "offset_forms": ["word", "digit"], "templates": list(RAW_TEMPLATES)}  # fmt: skip
 
 
 def candidates() -> list[str]:
@@ -39,31 +52,39 @@ def _fill(tpl: str, start: int, offset: int, form: str) -> str:
 
 
 def make_item(kind: str, tpl_name: str, start: int, offset: int, form: str) -> Item:
-    t = (start + offset) % 12
-    levels = {"target": t, "start": start, "offset": offset, "target_cos": math.cos(2 * math.pi * t / 12),
+    """One rendering of the problem (start, offset months after or before it, by the template's DIRECTION)."""
+    sign = DIRECTION[tpl_name]
+    signed = sign * offset
+    t = (start + signed) % 12
+    levels = {"target": t, "start": start, "offset": signed, "target_cos": math.cos(2 * math.pi * t / 12),
               "target_sin": math.sin(2 * math.pi * t / 12)}  # fmt: skip
     text, messages, prefill = None, None, ""
-    if kind == "raw":
+    if kind == "raw" and tpl_name in RAW_TEMPLATES:
         text, template = _fill(RAW_TEMPLATES[tpl_name], start, offset, form), f"months:{tpl_name}"
-    elif kind == "chat":
-        messages = [{"role": "user", "content": _fill(CHAT_QUESTION, start, offset, form)}]
-        prefill, template = CHAT_PREFILL, "months:chat"
+    elif kind == "chat" and tpl_name in CHAT_QUESTIONS:
+        messages = [{"role": "user", "content": _fill(CHAT_QUESTIONS[tpl_name], start, offset, form)}]
+        prefill, template = CHAT_PREFILL, f"months:{tpl_name}"
     else:
-        raise ValueError(f"kind must be 'raw' or 'chat', got {kind!r}")
+        raise ValueError(f"kind must be 'raw' (a RAW_TEMPLATES name) or 'chat' (a CHAT_QUESTIONS name), got "
+                         f"{kind!r} with {tpl_name!r}")  # fmt: skip
     return Item(id=f"months-{kind}-{tpl_name}-{form}-s{start:02d}-o{offset}", task="months", template=template,
                 messages=messages, text=text, prefill=prefill, levels=levels, level_key="target", read=["decision"],
                 gold={"answer": MONTHS[t], "answer_index": t, "candidates": candidates()},
                 meta={"kind": kind, "template_name": tpl_name, "offset_form": form, "arm": None,
-                      "base": f"months-s{start:02d}-o{offset}"})  # fmt: skip
+                      "direction": "after" if sign > 0 else "before", "base": f"months-s{start:02d}-o{signed:+d}"})  # fmt: skip
 
 
 def build(params: dict | None = None, seed: int = 0) -> list[Item]:
-    """All 12 start months x offsets x templates x offset forms (deterministic; seed unused)."""
+    """All 12 start months x offsets x directions x templates x offset forms (deterministic; seed unused). Each raw
+    template and chat question renders the problems of its own direction."""
     p = {**DEFAULTS, **(params or {})}
+    signs = {DIRECTIONS[d] for d in p["directions"]}
     items = []
     for kind in p["kinds"]:
-        tpls = p["templates"] if kind == "raw" else ["chat"]
+        tpls = p["templates"] if kind == "raw" else list(CHAT_QUESTIONS)
         for tpl in tpls:
+            if DIRECTION[tpl] not in signs:
+                continue
             for form in p["offset_forms"]:
                 for start in range(12):
                     for off in p["offsets"]:

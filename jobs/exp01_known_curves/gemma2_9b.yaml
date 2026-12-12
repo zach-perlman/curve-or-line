@@ -57,7 +57,9 @@ layer_rule: >-
   among the 6 layers >= 15 (linepos; months: all) with the highest dev CV R^2: the earliest within 90% of the max of
   R^2 x the better of the affine and curve efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of KL on the task rows
 pilot_history: []
-deviations: []
+deviations:
+  - date: 2026-12-12
+    note: "months item grid widened (agent, 2026-12-12, before any months data; no spec value changed): tasks/months.py now builds offsets 1..11 after AND before (signed offset; problem = (start, signed offset), still meta.base, still the bootstrap / split / noise-rule unit), 22 problems per target month instead of 6. Why: months_curve_check_qwen38 crashed on the H200 in the pick (pipeline.span_k -> geometry.offline_rank -> _draw_halves: need >= 2 items per level): with 6 problems per month the 30% dev split kept 2 per month and each cross-fit fold fit 1. Now dev keeps 7 per month and each fold fit >= 3 (tests/test_months.py). Grouping templates into separate units was rejected: renderings of one problem share its start and offset, so split-half noise would be understated. n above is stale: 264 problems, 132 raw items per month (6 renderings); months rows and their steering cost grow about 3.7x."
 params:
   books:
     - https://www.gutenberg.org/cache/epub/1342/pg1342.txt

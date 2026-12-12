@@ -22,7 +22,9 @@ know what the code must do; look up the reference part only when changing code.
   The exp07 / exp08 measure runs add a "deployed behaviour" pass at the card's settings (`params.deployed`: 200 items,
   20 samples each), reported beside the T 1.0 rates and never used for levels, bins or verdicts.
 - Line position follows Simplex's corpus rules (skip 3 lines, the first 50, paragraphs over 50 words), widths 40..100
-  in steps of 1; months is raw-text month arithmetic, split dev / test by problem.
+  in steps of 1; months is month arithmetic (raw text and chat), offsets 1..11 after and before, so 22 problems
+  (start, signed offset) per target month, split dev / test by problem (the pick's split-half noise rule needs >= 2
+  problems per month in each cross-fit fold's fit; 6 per month crashed it on day 1).
 
 ### Levels
 All come from `params.split` (every third interior level held out, offset 1; extrapolation = the max for budgets and
