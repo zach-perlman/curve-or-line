@@ -290,3 +290,59 @@ def test_single_readout_rung_and_pooled_verdicts():
     assert mixed.startswith("undetermined") and analysis.ACTION_ONLY in mixed
     assert analysis.pooled_coherent(["undetermined: p_commit"] * 2).startswith("undetermined")
     assert analysis.coherent_p({"per_level": {"2": {"p": 0.01}, "5": {"p": None}}}) == 1.0
+
+
+def _exp13() -> Any:
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "exp13_analyze.py"
+    spec = importlib.util.spec_from_file_location("exp13_analyze", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+E13 = _exp13()
+
+
+def test_exp13_reads_the_roles_and_leads_its_gate_note_with_the_coherent_verdict():
+    """exp13 takes the roles and per-readout margins (C2) from the steer summary (else the pick's chosen_layer.json),
+    reads the coherent criterion at lambda 1 and at the primary budget on every axis, and its gate note leads with the
+    COHERENT line; a run without roles or companions reads the action alone (no coherent block, the old lead)."""
+    w = synth()
+    by = {k: v for k, v in w["margin"].items() if k != A}
+    s12 = {"margin": {**w["margin"][A], "by_readout": by}, "roles": w["roles"]}
+    sesoi = float(w["margin"][A]["value"])
+    coh = E13.coherent_inputs(s12, w["res"], w["table"], sesoi, strict=True)
+    assert coh is not None and set(coh["frozen"]) == {A, R, *MODS} and coh["frozen"][A]["sesoi"] == sesoi
+    assert E13.coherent_inputs({**s12, "roles": None}, w["res"], w["table"], sesoi, strict=True) is None
+    solo = {k: v for k, v in w["res"].items() if k != "companions"}
+    assert E13.coherent_inputs(s12, solo, w["table"], sesoi, strict=True) is None
+    gone = {**s12, "roles": {**w["roles"], "descriptive": ["conf_stated"]}}
+    with pytest.raises(ValueError, match="conf_stated"):
+        E13.coherent_inputs(gone, w["res"], w["table"], sesoi, strict=True)
+    loose = E13.coherent_inputs(gone, w["res"], w["table"], sesoi, strict=False)
+    assert loose is not None and loose["roles"]["descriptive"] == [] and "conf_stated" in loose["notes"][0]
+    with pytest.raises(ValueError, match="not the steer run's readout"):
+        E13.coherent_inputs({**s12, "readout": "p_refuse"}, w["res"], w["table"], sesoi, strict=True)
+    held = analysis.headline(w["res"], "bias", w["table"])
+    fz = coh["frozen"][A]
+    kw = {"sesoi": sesoi, "margins": fz["margins"], "in_between": fz["in_between"], "table": w["table"],
+          "period": None, "n_boot": 300, "seed": 0}  # fmt: skip
+    a = {"by_budget": {"anchor": {"comparisons": {}, "per_level": {}}}}
+    budgets = {"task": {"anchor": 0.01}, "neutral": {"anchor": 0.01}}
+    args = (held, a, kw, budgets, "anchor")
+    flags = {"sampled": {}, "patch_passed": False, "disc": None, "strict": True, "min_rows": 10}
+    dial, expl = E13.dial_report(*args, **flags, coherent=coh)
+    c = dial["coherent"]
+    assert c["verdict"] == analysis.COHERENT and set(c["matched"]["by_axis"]) == {"task", "neutral"}
+    assert dial["answer"].startswith("COHERENT: ") and expl["reading"].startswith("not needed")
+    lines = E13.dial_lines(dial, expl, "anchor")
+    assert lines[0][0].startswith("COHERENT (dial.coherent)") and lines[0][1].startswith(analysis.COHERENT)
+    assert lines[1][0].startswith("COHERENT at matched damage") and any(
+        x[0].startswith(f"view {R} (report)") for x in lines
+    )
+    old, _ = E13.dial_report(*args, **flags)
+    assert "coherent" not in old and E13.dial_lines(old, expl, "anchor")[0][0].startswith("DIAL (a), full strength")
