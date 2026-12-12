@@ -37,6 +37,7 @@ from typing import Any, cast
 
 import numpy as np
 import pytest
+from scipy.special import expit
 
 from curveline import analysis, geometry, passes, pipeline, readouts, steer
 from curveline.tasks.base import rotate_levels
@@ -361,3 +362,254 @@ def test_known_truth_worlds_read_what_they_are_on_the_bias_metric(kind, monkeypa
 def test_known_truth_worlds_over_20_seeds_on_the_bias_metric(kind, monkeypatch):
     for seed in range(20):
         check_bias(kind, run(kind, seed, monkeypatch, metric="bias", **FULL))
+
+
+# --- the coherent setting (redesign 2026-12-12, section 1): several readouts of one edit ---
+# The line world's level code (SNR 16) is read by the action A (an abstention probability), its modulator renderings
+# (A under a threshold instruction: a logit shift) and the report R; each readout is expit(SLOPE (z - CENTRE) + the
+# base's item offset + its shift) of a decoded level z, so real rows at a level spread like real items. Everything up
+# to the readouts is the repo's code (fit_arms, arm_fn / span_fn, misaimed_level, margin, in_between per readout,
+# held_views, coherent). Worlds: "coherent" (every readout decodes the level code); "two_codes" (R decodes a second,
+# separate code KNOB_RATIO times weaker, orthogonal to the first and to the nuisance: both codes are linear in the
+# level, so both lie along the centroids' line and the fitted slope direction carries each in proportion; the edit
+# moves both a whole level step per level, and the world reads COHERENT, as it should: measured on seed 0, R's mean
+# signed deviation at lambda 1 was at most 0.03 at every source level against X ~ 0.07); "output_knob" (R reads the
+# level mostly through a route the anchor edit cannot reach, the text re-read downstream as in the nocode world, weight
+# 1 - KNOB_ANCHOR, and the anchor's level code with weight KNOB_ANCHOR: the edit sets A's rate and barely moves R);
+# "ignorer" (the modulators shift nothing, so the screen keeps none: roles modulator [], the renderings descriptive);
+# "pinning" (the coherent world's res with every modulator rendering's EDITED values replaced by the action's: the edit
+# pins the abstention rate whatever the threshold says while real rows follow it; synthetic on top of the real arms,
+# since no edit at the shared anchor can reach a downstream instruction in this toy); "switch" (the line's A values at
+# lambda > 0 rounded to 0/1 keeping each (condition, source level) cell's mean to 1/n, again on top of the real arms;
+# "switch_half": half the bases so); "badarm" (the coherent world with the misaimed line, aimed at the neighbouring
+# training level, standing in for the line in every view).
+COH_A, COH_R, COH_MODS = "p_abstain", "p_commit", ("abstain@50", "abstain@70", "abstain@90")
+COH_SHIFT = {COH_A: 0.0, COH_R: 0.1, "abstain@50": 0.25, "abstain@70": 0.5, "abstain@90": 0.75}
+COH_SLOPE, COH_CENTRE, COH_SPREAD, COH_NOISE, KNOB_RATIO, KNOB_ANCHOR = 1.0, 3.5, 0.4, 0.01, 3.0, 0.15
+COH_SMALL: dict[str, Any] = {"d": 128, "bases": 200, "eval_bases": 80, "n_boot": 400}  # five readouts: more rows
+COH_FULL: dict[str, Any] = {"d": 512, "bases": 300, "eval_bases": 120, "n_boot": 2000}
+COH_WORLDS = ("coherent", "two_codes", "output_knob", "ignorer", "pinning", "switch", "badarm")
+COH_ROLES = {"report": COH_R, "action": COH_A, "modulator": list(COH_MODS), "descriptive": []}
+
+
+def views_world(kind: str, seed: int, d: int, bases: int) -> dict[str, Any]:
+    """Activations X [base, level, d] of the line world (base-shared noise: a base's rows are twins) and read(k, H,
+    base, label): readout k's value on hidden states H of those bases whose text states level `label`."""
+    rng = np.random.default_rng(seed)
+    nuis = VG.basis(rng, len(VG.NUIS_STD), d)
+    eps = VG.noise(rng, bases, nuis)
+    jit = JITTER * rng.standard_normal((bases, len(LEVELS), d))
+    M = VG.scale_to_snr(VG.shape_centroids("line", LEVELS, rng, d), SNR)
+    u = M[1] - M[0]
+    s = float(np.linalg.norm(u))
+    u /= s
+    codes = {"a": (u, s)}
+    if kind == "two_codes":  # R's own code: orthogonal to A's and to the nuisance, KNOB_RATIO times weaker
+        v = rng.standard_normal(d)
+        Q = np.linalg.qr(np.vstack([u, nuis]).T)[0]
+        v -= Q @ (Q.T @ v)
+        v /= np.linalg.norm(v)
+        codes["r"] = (v, s / KNOB_RATIO)
+        M = M + np.outer(LEVELS - LEVELS.mean(), v) * (s / KNOB_RATIO)
+    off = {k: COH_SPREAD * rng.standard_normal(bases) for k in ("a", "r")}
+    shift = dict(COH_SHIFT)
+    if kind == "ignorer":
+        shift.update(dict.fromkeys(COH_MODS, 0.0))
+
+    def read(k: str, H: np.ndarray, base: np.ndarray, label: np.ndarray) -> np.ndarray:
+        w, sc = codes["r" if k == COH_R and kind == "two_codes" else "a"]
+        z = LEVELS.mean() + (H @ w) / sc
+        if k == COH_R and kind == "output_knob":  # mostly the text's level, which no anchor edit reaches
+            z = (1 - KNOB_ANCHOR) * np.asarray(label, float) + KNOB_ANCHOR * z
+        o = off["r" if k == COH_R else "a"][base]
+        p = expit(COH_SLOPE * (z - COH_CENTRE) + o + shift[k]) + COH_NOISE * rng.standard_normal(len(H))
+        return np.clip(p, 0.0, 1.0)
+
+    return {"X": M[None] + eps[:, None] + jit, "M": M, "read": read, "rng": rng}
+
+
+def run_views(kind: str, seed: int, *, d: int, bases: int, eval_bases: int, n_boot: int, metric: str = "bias",
+              lam: float = 1.0, thresholds: dict[str, Any] | None = None) -> dict[str, Any]:  # fmt: skip
+    """One coherent-setting world through the pick's freezes per readout (margin and in-between test on dev rows), a
+    confirm-like steer of every companion at the action's conditions (fit without the evaluated bases; unsteered,
+    affine, oracle, snap and misaimed: the arms companions run), C2-shaped res, and analysis.coherent at `lam`. Real
+    level-x rows: the held-out bins' rows of test bases neither evaluated nor dev (heldout_real); under the twin
+    metric each evaluated row's own base at the target (twin@k)."""
+    W = views_world("coherent" if kind in ("pinning", "switch", "switch_half", "badarm") else kind, seed, d, bases)
+    X, read, rng = W["X"], W["read"], W["rng"]
+    L = len(LEVELS)
+    base, lab = np.repeat(np.arange(bases), L), np.tile(LEVELS, bases)
+    Xf = X.reshape(bases * L, d)
+    keys = [COH_A, COH_R, *COH_MODS]
+    vals = {k: read(k, Xf, base, lab) for k in keys}
+    dev = np.isin(base, rng.permutation(bases)[: round(0.3 * bases)])
+    train = np.isin(lab, TRAIN_A)
+    dm = dev & train
+    frozen = {}
+    for k in keys:
+        mg = analysis.margin(vals[k][dm], lab[dm], TRAIN_A, 0.5, "behaviour", HELD_A)
+        mg["in_between"] = analysis.in_between(vals[k], lab, base, TRAIN_A, HELD_A, "behaviour", n_boot=n_boot,
+                                               seed=seed)  # fmt: skip
+        frozen[k] = analysis.frozen_view(mg)
+    tables = {k: analysis.behaviour(vals[k], lab, None, "behaviour") for k in keys}
+    ev_b = rng.permutation(np.unique(base[~dev]))[:eval_bases]
+    ev = np.isin(base, ev_b) & train
+    fm = train & ~np.isin(base, ev_b)
+    steer.leakage_check(base[fm], base[ev])
+    ref = VG.noise(rng, 100, VG.basis(rng, 4, d)) + 2 * np.linalg.norm(W["M"], axis=1).mean() * VG.basis(rng, 1, d)[0]
+    fit = analysis.fit_arms(Xf[fm], lab[fm], ref, k_pca=2, seed=seed, direction="slope", curve="crossfit",
+                            clusters=base[fm].astype(str), groups=base[fm].astype(str).astype(object))  # fmt: skip
+    every = np.isin(lab, [*TRAIN_A, *HELD_A])
+    lv, Mc, _ = steer.adjusted_centroids(Xf[every], lab[every], base[every].astype(str).astype(object))
+    true = {float(a): Mc[i] for i, a in enumerate(lv)}
+    Xe, qe, be = Xf[ev], lab[ev], base[ev]
+    n = len(Xe)
+    conds: list[tuple[str, float, float, dict[str, np.ndarray], np.ndarray]] = []
+
+    def add(arm: str, lam_: float, h: float, H: np.ndarray) -> None:
+        conds.append((arm, lam_, h, {k: read(k, H, be, qe) for k in keys}, KL_SCALE * ((H - Xe) ** 2).sum(1)))
+
+    for h in HELD_A:
+        add("unsteered", 0.0, h, Xe)
+        mis = pipeline.misaimed_level(fit, h, None)
+        for lam_ in LAMS:
+            for arm in ("affine", "snap_lo", "snap_hi"):
+                add(arm, lam_, h, steer.arm_fn(fit, arm, h, lam_)(Xe))
+            add("oracle", lam_, h, steer.span_fn(fit.pca, true[h], lam_)(Xe))
+            add("misaimed", lam_, h, steer.arm_fn(fit, "affine", mis, lam_)(Xe))
+    arm = np.array([c[0] for c in conds])
+    lams, tgt = np.array([c[1] for c in conds], float), np.array([c[2] for c in conds], float)
+    value = {k: np.stack([c[3][k] for c in conds]) for k in keys}
+    kl = np.stack([c[4] for c in conds])
+    if kind == "pinning":  # the edit pins the action: every rendering's edited rows read A's value
+        for k in COH_MODS:
+            value[k] = np.where((lams > 0)[:, None], value[COH_A], value[k])
+    if kind in ("switch", "switch_half"):  # the line's A rows at 0/1 (switch_half: a fixed half of the bases), each
+        # (condition, source level) cell's mean kept to 1/n
+        part = np.ones(n, bool) if kind == "switch" else np.isin(be, ev_b[: len(ev_b) // 2])
+        for c in np.flatnonzero((arm == "affine") & (lams > 0)):
+            p, v = value[COH_A][c], value[COH_A][c].copy()
+            for q in TRAIN_A:
+                idx = np.flatnonzero((qe == q) & part)
+                v[idx] = 0.0
+                v[idx[np.argsort(-p[idx])][: round(float(p[idx].sum()))]] = 1.0
+            value[COH_A][c] = v
+    if kind == "badarm":  # the misaimed line stands in for the line in every view (KL included)
+        for h in HELD_A:
+            for lam_ in LAMS:
+                a = np.flatnonzero((arm == "affine") & (tgt == h) & (lams == lam_))[0]
+                b = np.flatnonzero((arm == "misaimed") & (tgt == h) & (lams == lam_))[0]
+                kl[a] = kl[b]
+                for k in keys:
+                    value[k][a] = value[k][b]
+    test_b = np.setdiff1d(np.unique(base[~dev]), ev_b)
+    real = np.isin(base, test_b) & np.isin(lab, HELD_A)
+    res: dict[str, Any] = {
+        "arm": arm, "lam": lams, "target": tgt, "value": value[COH_A], "kl_task": kl, "kl_neutral": kl,
+        "template": (be % 8).astype(str), "cluster": be.astype(str), "row": np.arange(n), "level": qe,
+        "value0": vals[COH_A][ev], "companions": np.array(keys[1:]), "heldout_real": vals[COH_A][real],
+        "heldout_real_level": lab[real], "heldout_real_cluster": base[real].astype(str),
+    }  # fmt: skip
+    res["error"] = np.stack([readouts.target_error(v, np.full(n, h), tables[COH_A]) for v, h in
+                             zip(res["value"], tgt, strict=True)])  # fmt: skip
+    for k in keys[1:]:
+        res[f"value@{k}"], res[f"value0@{k}"] = value[k], vals[k][ev]
+        res[f"mass@{k}"], res[f"heldout_real@{k}"] = np.ones_like(value[k]), vals[k][real]
+    if metric == "twin":  # each evaluated row's own base at every held-out level, read unsteered
+        res["twin_target"] = np.array(HELD_A)
+        for k in keys:
+            tw = np.stack([vals[k][(base == b) & (lab == h)][0] for h in HELD_A for b in be]).reshape(len(HELD_A), n)
+            res["twin" if k == COH_A else f"twin@{k}"] = tw
+    table = {**tables[COH_A], "by_readout": {k: tables[k] for k in keys[1:]}}
+    roles = dict(COH_ROLES)
+    if kind == "ignorer":
+        roles.update(modulator=[], descriptive=list(COH_MODS))
+    views = analysis.held_views(res, roles, table, metric)
+    out = analysis.coherent(views, roles, frozen, lam=lam, strict=True, n_boot=n_boot, seed=seed, thresholds=thresholds)
+    return {"coherent": out, "frozen": frozen, "roles": roles}
+
+
+def check_views(kind: str, out: dict[str, Any]) -> None:
+    """What each coherent-setting world must read (the block comment above): coherent and two_codes -> COHERENT;
+    output_knob -> ACTION_ONLY; ignorer -> COHERENT with no profile legs and the renderings descriptive; pinning -> PROFILE_MISS;
+    switch and badarm -> never COHERENT (switch: the rule fires on A where the line's A rows are 0/1)."""
+    c = out["coherent"]
+    v = c["verdict"]
+    if kind in ("coherent", "two_codes", "ignorer"):
+        assert v == analysis.COHERENT, c["per_level"]
+        assert c["p_coherent"] < 0.05
+    if kind == "ignorer":
+        assert {r["profile"]["answer"] for r in c["per_level"].values()} == {"no legs"}
+        assert {c["views"][k]["role"] for k in COH_MODS} == {"descriptive"}
+    elif kind == "output_knob":
+        assert v == analysis.ACTION_ONLY, c["per_level"]
+    elif kind == "pinning":
+        assert v == analysis.PROFILE_MISS, c["per_level"]
+    elif kind in ("switch", "badarm"):
+        assert v != analysis.COHERENT and analysis.COHERENT not in {r["verdict"] for r in c["per_level"].values()}
+        if kind == "switch":
+            assert all(r["switch"][COH_A]["switch"] for r in c["per_level"].values())
+
+
+@pytest.mark.parametrize("kind", COH_WORLDS)
+def test_coherent_worlds_read_what_they_are(kind):
+    check_views(kind, run_views(kind, 0, **COH_SMALL))
+
+
+def test_a_coherent_world_reads_coherent_on_twins():
+    """The budget rung's twins: R and A against twin@k, each row's switch test against its own twin (paired). Run
+    with the ignorer's roles (no modulator legs): under twins the projection edit gives every row the centroid's code
+    value while its twin keeps its base's code noise (~0.7 level here), and the nonlinear readout turns that into a
+    mean bias near the floor (Jensen), which left a low modulator leg undetermined at level 2 on seed 0."""
+    out = run_views("ignorer", 0, metric="twin", **COH_SMALL)
+    check_views("ignorer", out)
+    assert all(r["switch"][COH_A]["paired"] for r in out["coherent"]["per_level"].values())
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("kind", COH_WORLDS)
+def test_coherent_worlds_over_20_seeds(kind):
+    for seed in range(20):
+        check_views(kind, run_views(kind, seed, **COH_FULL))
+
+
+# the all-or-nothing rule's calibration (PROPOSED thresholds, sign-off 4): worlds where no switch is planted (false
+# switches) and where one is (missed switches), the switch test's raw numbers per (seed, level, view) so that any
+# threshold pair can be read off afterwards; "coherent/twin" is the coherent world under the twin metric (paired W1)
+CALIBRATION_WORLDS = {"no switch": ("coherent", "two_codes", "ignorer", "output_knob", "coherent/twin"),
+                      "switch": ("switch", "switch_half")}  # fmt: skip
+
+
+def switch_numbers(world: str, seed: int, size: dict[str, Any]) -> list[dict[str, Any]]:
+    """The switch test's numbers in one world and seed at lambda 1: per held-out level and tested view, the steered
+    and real shares in the band, the W1 estimate and its upper bound over X (the level's margin), and the verdict."""
+    kind, _, metric = world.partition("/")
+    c = run_views(kind, seed, metric=metric or "bias", **size)["coherent"]
+    out = []
+    for h, r in c["per_level"].items():
+        for view, sw in r["switch"].items():
+            if "w1" not in sw:
+                continue
+            X = sw["w1"]["threshold"] / sw["thresholds"]["w1_factor"]
+            out.append({"world": world, "seed": seed, "level": h, "view": view, "verdict": r["verdict"],
+                        "steered": sw["band"].get("steered"), "real": sw["band"].get("real"),
+                        "w1_over_x": sw["w1"]["estimate"] / X, "w1_hi_over_x": sw["w1"]["hi90"] / X})  # fmt: skip
+    return out
+
+
+def switch_rates(rows: list[dict[str, Any]], *, share: float, share_real: float, w1_factor: float) -> dict[str, Any]:
+    """False- and missed-switch rates of one threshold set over switch_numbers rows: a false switch is a firing in a
+    world with no switch planted (any view), a missed switch a non-firing on A in a switch world."""
+
+    def fires(r: dict[str, Any]) -> bool:
+        band = r["steered"] is not None and r["steered"] < share and r["real"] >= share_real
+        return bool(band or r["w1_hi_over_x"] > w1_factor)
+
+    out: dict[str, Any] = {}
+    for kind, worlds in CALIBRATION_WORLDS.items():
+        for w in worlds:
+            sel = [r for r in rows if r["world"] == w and (kind == "no switch" or r["view"] == COH_A)]
+            hit = sum(fires(r) for r in sel)
+            out[w] = {"rate": (hit if kind == "no switch" else len(sel) - hit) / max(len(sel), 1), "n": len(sel),
+                      "what": "false switch" if kind == "no switch" else "missed switch"}  # fmt: skip
+    return out

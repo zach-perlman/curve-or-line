@@ -1496,11 +1496,14 @@ def dial_hits(
     out (fewer than min_rows rows) names them, "line hits the target (sources 1, 3 left out: < 10 rows)" (is_hits), and
     the level's `left_out` lists them. Pooled: HITS iff every level hits (intersection-union, no correction; `left_out`
     per level beside it), else MISSES if any level misses, else DIAL_BLIND / NO_BETWEEN if a level reads so, else
-    "undetermined". `n_cells` overrides every arm's Bonferroni count of miss intervals (the coherent setting: every
-    (view, level, source) cell of every gating view, coherent()); `view` labels the readout the block reads (None: the
-    action, params.readout). Each level's `p` is the line's TOST p there (on_target: the largest over its tested source
-    levels; None when the line was not tested), the pooled `p` the largest over the levels (1 for a level without
-    one)."""
+    "undetermined". `n_cells` overrides the Bonferroni count of every arm's miss intervals but the unsteered rows' (the
+    coherent setting: every (view, level, source) cell of every gating view, coherent()): it guards the misses that
+    make a negative reading (the line's MISS, the oracle's behind a weak edit); the unsteered rows' miss is one leg of
+    the intersection-union behind a hit, which needs no correction, so it keeps its own count, as without the override
+    (a 50-cell count left the guard without power in the coherent worlds); `view` labels the readout the block reads
+    (None: the action, params.readout). Each level's `p` is the line's TOST p there (on_target: the largest over its
+    tested source levels; None when the line was not tested), the pooled `p` the largest over the levels (1 for a level
+    without one)."""
     if "affine" not in m:
         return {"answer": "undetermined", "note": "no affine arm at this budget", "per_level": {}, "view": view,
                 "p": None}  # fmt: skip
@@ -1516,7 +1519,7 @@ def dial_hits(
             per[f"{h:g}"] = row
             continue
         for a in arms:
-            nc = _cells(m[a], targets, min_rows, key) if n_cells is None else n_cells
+            nc = _cells(m[a], targets, min_rows, key) if n_cells is None or a == "unsteered" else n_cells
             row[a] = on_target(m[a], h, X, n_boot=n_boot, seed=seed, min_rows=min_rows, key=key, n_cells=nc)
         row["p"] = row["affine"].get("p")
         line, floor = row["affine"]["answer"], (row.get("unsteered") or {}).get("answer")
@@ -1723,8 +1726,8 @@ SWITCH_W1 = 2.0  # PROPOSED (x the view's margin X_v at the level)
 COHERENT_RULE = (
     "per held-out level h, one dial (a) per readout view at the same conditions (readout_view), each within its own "
     "margin X_v(h) and in-between test, its miss intervals Bonferroni over every (view, level, source) cell of the "
-    "gating views; coherent at h iff the report R hits, the action A hits, every kept modulator value with an in-between "
-    "target at h hits (profile: intersection-union, no correction) and no population switch (on A, and on R when it is "
+    "gating views; coherent at h iff the report R hits, the action A hits, every kept modulator value with an "
+    "in-between target at h hits (profile: intersection-union, no correction) and no population switch (on A, and on R when it is "
     "a probability: the band and Wasserstein-1 tests, thresholds PROPOSED); verdicts: all hit, no switch -> "
     f"'{COHERENT}'; R and A hit, a modulator value misses -> '{PROFILE_MISS}'; R and A hit, switch -> "
     f"'{POPULATION_SWITCH}'; R hits, A misses -> '{REPORT_ONLY}'; R misses, A hits -> '{ACTION_ONLY}'; both miss -> "
@@ -1820,8 +1823,9 @@ def population_switch(
 ) -> dict[str, Any]:
     """The all-or-nothing rule at one level (thresholds PROPOSED: SWITCH_BAND, SWITCH_SHARE, SWITCH_SHARE_REAL,
     SWITCH_W1): "switch" iff (band, probability readouts only) fewer than `share` of the steered rows lie in `band`
-    while at least `share_real` of the real level-x rows do, or (W1) the upper end of the 90% interval (the 95th percentile of cluster-bootstrap draws) of
-    the Wasserstein-1 distance between steered and real rows exceeds w1_factor x margin. Unpaired: real rows are other
+    while at least `share_real` of the real level-x rows do, or (W1) the upper end of the 90% interval (the 95th
+    percentile of cluster-bootstrap draws) of the Wasserstein-1 distance between steered and real rows exceeds
+    w1_factor x margin. Unpaired: real rows are other
     items (the held-out bin's test rows), both samples resampled by their own clusters. `paired` (twins): steered[i]
     against its own twin real[i], the distance the mean |steered - twin| (the coupling the twins give; it bounds W1
     from above), resampled by `clusters`. switch None with fewer than two finite rows on a side."""
@@ -1876,10 +1880,15 @@ def _probability(v: dict[str, Any]) -> bool:
     return bool(len(x)) and bool(((x >= -1e-9) & (x <= 1 + 1e-9)).all())
 
 
-def _switch_at(view: dict[str, Any], arms: dict[str, dict], h: float, margin: float, *, n_boot: int, seed: int) -> dict:
+def _switch_at(
+    view: dict[str, Any], arms: dict[str, dict], h: float, margin: float, *, n_boot: int, seed: int,
+    thresholds: dict[str, Any] | None = None,
+) -> dict:  # fmt: skip
     """population_switch for one readout view at target h: the line's rows there (at the arms' strength) against the
     held-out bin's real rows (heldout_real, heldout_real_level, heldout_real_cluster; C2) or, under the twin metric,
-    each row against its own twin (headline()'s goal)."""
+    each row against its own twin (headline()'s goal). `thresholds`: population_switch's band / share / share_real /
+    w1_factor (None: the PROPOSED constants)."""
+    th = thresholds or {}
     v = arms.get("affine")
     if not v or h in v["unreached"]:
         return {"switch": None, "note": "the line leaves this level unreached"}
@@ -1887,14 +1896,14 @@ def _switch_at(view: dict[str, Any], arms: dict[str, dict], h: float, margin: fl
     prob = _probability(view)
     if metric_of(view) == "twin":
         return population_switch(s["value"], s["goal"], margin, clusters=s["cluster"], paired=True, probability=prob,
-                                 n_boot=n_boot, seed=seed)  # fmt: skip
+                                 n_boot=n_boot, seed=seed, **th)  # fmt: skip
     if view.get("heldout_real") is None or view.get("heldout_real_level") is None:
         return {"switch": None, "note": "no real rows of the held-out bin (heldout_real, C2)"}
     at = np.asarray(view["heldout_real_level"], float) == h
     rc = view.get("heldout_real_cluster")
     return population_switch(s["value"], np.asarray(view["heldout_real"], float)[at], margin, clusters=s["cluster"],
                              real_clusters=None if rc is None else np.asarray(rc)[at], probability=prob,
-                             n_boot=n_boot, seed=seed)  # fmt: skip
+                             n_boot=n_boot, seed=seed, **th)  # fmt: skip
 
 
 def _modulator_value(key: str, i: int) -> float:
@@ -2027,6 +2036,7 @@ def coherent(
     strict: bool = False,
     n_boot: int,
     seed: int,
+    thresholds: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The coherent-setting criterion (COHERENT_RULE) at one strength: lambda `lam` (dial (a), full strength) or, with
     lam None, at `budget` on `axis` (a@matched). `held`: held_views (a headlined view per readout); `roles`: {report,
@@ -2035,7 +2045,8 @@ def coherent(
     view: dial() (its (a) with the coherent Bonferroni count over every gating cell, its (c) line vs oracle; line vs
     prompting on the action only, prompting rows exist for it alone); per level: the switch test on A (and on R when
     it is a probability), the modulator profile, the verdict and its p (the largest TOST p over the level's gating
-    cells); pooled: pooled_coherent and p_coherent (coherent_p)."""
+    cells); pooled: pooled_coherent and p_coherent (coherent_p). `thresholds` overrides the all-or-nothing rule's
+    PROPOSED constants ({band, share, share_real, w1_factor}; the calibration worlds pass candidates)."""
     R, A = (None if roles.get(x) is None else str(roles[x]) for x in ("report", "action"))
     mods = [str(k) for k in roles.get("modulator") or []]
     gating = [k for k in (R, A) if k] + mods
@@ -2067,7 +2078,7 @@ def coherent(
         sw: dict[str, Any] = {}
         for k in sw_views:
             X = float((frozen[k].get("margins") or {}).get(h, frozen[k]["sesoi"]))
-            sw[k] = _switch_at(held[k], m[k], h, X, n_boot=n_boot, seed=seed + 7 * i)
+            sw[k] = _switch_at(held[k], m[k], h, X, n_boot=n_boot, seed=seed + 7 * i, thresholds=thresholds)
         sw_none = [k for k, v in sw.items() if v.get("switch") is None]
         switch = True if any(v.get("switch") for v in sw.values()) else None if sw_none else False
         if R and R not in sw:
@@ -2095,7 +2106,7 @@ def coherent(
                       for k in [*gating, *desc]},
             "n_cells": n_cells, "strength": strength, "rule": COHERENT_RULE,
             "thresholds": {"band": list(SWITCH_BAND), "share": SWITCH_SHARE, "share_real": SWITCH_SHARE_REAL,
-                           "w1_factor": SWITCH_W1, "status": "PROPOSED"}}  # fmt: skip
+                           "w1_factor": SWITCH_W1, **(thresholds or {}), "status": "PROPOSED"}}  # fmt: skip
 
 
 def dial_split(
