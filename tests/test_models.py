@@ -12,6 +12,7 @@ REPOS = {
     "qwen3.8-27b": "Qwen/Qwen3.8-27B",
     "qwen3.6-27b": "Qwen/Qwen3.6-27B",  # the earlier primary: day-1 comparison only
     "qwen4-35b-a3b": "Qwen/Qwen4-35B-A3B",  # the next model if Qwen3.8-27B fails Gate B: registered, never run
+    "nanbeige4.3-33b": "Nanbeige/Nanbeige4.3-33B",  # the replication model (Gate D)
     "gemma-4-31b-it": "google/gemma-4-31B-it",
     "gemma-4-31b": "google/gemma-4-31B",
     "qwen3.5-9b": "Qwen/Qwen3.5-9B",
@@ -42,6 +43,9 @@ def test_registry_prompting_facts():
     g4, g4b = MODELS["gemma-4-31b-it"], MODELS["gemma-4-31b"]
     assert g4.loader == g4b.loader == "multimodal" and g4.bos and g4b.bos and g4b.base and not g4.base
     assert g4.empty_thought and not g4b.empty_thought and g4.chat_kwargs == {"enable_thinking": False}
+    nb = MODELS["nanbeige4.3-33b"]  # dense Llama with a Qwen-style template; its BOS <|im_start|> opens every turn
+    assert nb.family == "nanbeige" and not nb.bos and not nb.base and nb.loader == "causal" and not nb.hybrid
+    assert nb.chat_kwargs == {"enable_thinking": False} and not nb.empty_thought and nb.system_role
     g2 = MODELS["gemma-2-9b"]
     assert g2.base and g2.bos and not g2.system_role
     assert [k for k, s in MODELS.items() if s.base] == ["gemma-4-31b", "qwen3.5-9b-base", "gemma-2-9b", "qwen3-8b-base"]

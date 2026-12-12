@@ -45,6 +45,9 @@ CARD_SAMPLING = {
     "qwen3.8-27b": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5},
     "qwen3.6-27b": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5},
     "gemma-4-31b-it": {"temperature": 1.0, "top_p": 0.95, "top_k": 64, "presence_penalty": 0.0},
+    # Nanbeige4.3-33B's card (README at the pin) gives no non-thinking setting: its "reasoning and chat tasks" row
+    # (temperature 0.6, top_p 0.95; no top_k or presence penalty named); the agentic row is temperature 1.0
+    "nanbeige4.3-33b": {"temperature": 0.6, "top_p": 0.95, "top_k": 0, "presence_penalty": 0.0},
 }
 
 

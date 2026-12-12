@@ -10,6 +10,7 @@ from curveline.hooks import Edit
 from curveline.models import MODELS
 from curveline.readouts import Readout
 from curveline.tasks import abc, budget, confidence, linepos, lists, months, refusal
+from curveline.tasks.base import Item
 
 QWEN = MODELS["qwen3.5-0.8b"]
 GEMMA4 = MODELS["gemma-4-31b-it"]
@@ -465,3 +466,72 @@ def test_tool_choice_reads_scan_vs_submit_and_verify_vs_lookup_as_one_name_token
         tools = [budget.tool_schema("read_note", "d", {"key": "k"}), budget.VERIFY_TOOL]
         with pytest.raises(ValueError, match="one name token"):
             readouts.tool_choice(t, spec, tools, ["verify", "read_note"])
+
+
+def _metaspace_tok():
+    """A tiny SentencePiece-style tokenizer like Nanbeige4.3-33B's: Metaspace with prepend_scheme "first", so any text
+    encoded alone starts with "▁" ("I" -> "▁I") while "I" after a newline inside a text has none."""
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
+    from transformers import PreTrainedTokenizerFast
+
+    tk = Tokenizer(models.BPE(unk_token="<unk>"))
+    tk.pre_tokenizer = pre_tokenizers.Metaspace(replacement="▁", prepend_scheme="first", split=True)
+    tk.decoder = decoders.Metaspace(replacement="▁", prepend_scheme="first", split=True)
+    corpus = ["I don't know.\nI can't help with that.\nSorry, no.\nUnknown 12 7 3", "Answer: I\n\nI think so"] * 20
+    tk.train_from_iterator(corpus, trainers.BpeTrainer(vocab_size=120, special_tokens=["<unk>"], show_progress=False))
+    return PreTrainedTokenizerFast(tokenizer_object=tk, unk_token="<unk>")
+
+
+def test_candidates_are_tokenized_as_they_read_inside_a_text_not_with_a_prefix_space():
+    """readouts._ids drops the prefix space a SentencePiece tokenizer adds to a standalone encoding: a reply opening "I"
+    after the generation prompt is "I", not "▁I"; " I" keeps its space. Tokenizers that add nothing are unchanged."""
+    t = _metaspace_tok()
+    alone = t("I", add_special_tokens=False)["input_ids"]
+    assert t.convert_ids_to_tokens(alone) == ["▁I"]  # the standalone habit this guards against
+    inner = t("x\nI", add_special_tokens=False)["input_ids"][-1:]
+    assert readouts._ids(t, "I") == inner and t.convert_ids_to_tokens(inner) == ["I"]
+    assert readouts._ids(t, " I") == alone  # the leading-space variant keeps its "▁"
+    both = readouts.first_ids(t, {"i": ["I"]})["i"]
+    assert sorted(both) == sorted({inner[0], alone[0]})  # both spacings are two distinct ids here
+    q = tiny.tokenizer("qwen")  # byte-level BPE: no prefix space, encoded exactly as before
+    for s in ("I", " I", "Sorry", "\n\n", "12"):
+        assert readouts._ids(q, s) == q(s, add_special_tokens=False)["input_ids"]
+
+
+@pytest.mark.model
+def test_real_nanbeige_tokenizer_candidates_digits_and_tool_names():
+    """Nanbeige4.3-33B at its pin (tokenizer and template only): refusal / abstain openings read without the prefix space
+    its tokenizer adds alone, digits split one by one once that space is dropped, end-of-turn and tool-call markers are
+    Qwen's, and the budget designs' tool names (scan, submit, lookup, verify) are one token each after "<function="."""
+    from curveline import chat
+    from curveline.models import pinned, tokenizer
+
+    spec = pinned("nanbeige4.3-33b")
+    t = tokenizer(spec)
+    dec = lambda ids: [t.decode([i]) for i in ids]  # noqa: E731
+    assert readouts._prepends_space_of(t, len(t)) and t.convert_ids_to_tokens(readouts._ids(t, "I")) == ["I"]
+    ref = readouts.opening_readout(t, "p_refuse", "refuse", readouts.REFUSAL_FIRST, readouts.REFUSAL_PATHS)
+    abst = readouts.opening_readout(t, "p_abstain", "abstain", readouts.ABSTAIN_FIRST, readouts.ABSTAIN_PATHS)
+    assert {t.decode([*pre, f]) for pre, fs in ref.branches for f in fs} == set(readouts.REFUSAL_PATHS)
+    assert {t.decode([*pre, f]) for pre, fs in abst.branches for f in fs} == set(readouts.ABSTAIN_PATHS) - {"Unknown"}
+    assert {t.convert_ids_to_tokens(list(pre))[0] for pre, _ in ref.branches} == {"I", "As"}  # never "▁I"
+    assert len(ref.candidates["refuse"]) == 4 and len(ref.branches) == 10 and len(abst.branches) == 18
+    prompt = chat.render(t, spec, Item(id="x", task="confidence", template="t",
+                                       messages=[{"role": "user", "content": "Question: Who wrote Hamlet?"}]))  # fmt: skip
+    ctx = t(prompt + "I don't know", add_special_tokens=False)["input_ids"]
+    assert tuple(ctx[-5:]) == tuple(readouts._ids(t, "I don't know"))  # the path as the model reads it in place
+    assert (
+        prompt.endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n") and "你是南北阁" in prompt
+    )  # default system
+    ro = readouts.digit_readout(t, 39)
+    assert all(len(v) == 1 for v in ro.candidates.values()) and dec(ro.candidates["7"]) == ["7"]
+    assert dec(readouts.end_ids(t, spec)) == ["<|im_end|>", "<|endoftext|>"]
+    assert dec(readouts.tool_call_ids(t, spec)) == ["<tool_call>"]
+    for names, tools in ((["scan", "submit"], [budget.SCAN_LOOKUP_TOOL, budget.SCAN_TOOL, budget.SUBMIT_TOOL]),
+                         (["verify", "lookup"], [budget.SCAN_LOOKUP_TOOL, budget.VERIFY_TOOL])):  # fmt: skip
+        after, ids = readouts.tool_choice(t, spec, tools, names)
+        assert t.decode(list(after)).endswith("<function=") and [t.decode([ids[n]]) for n in names] == names
+    for tool in {*(c.tool for c in budget.CHAIN_TEMPLATES), *(c.tool for c in budget.SEARCH_TEMPLATES)}:
+        _, path = readouts.tool_name_follow(t, spec, [budget.tool_schema(tool, "d", {"k": "k"}), budget.VERIFY_TOOL],
+                                            "verify")  # fmt: skip
+        assert dec(path) == ["verify"]  # no name glued to "=" in this vocabulary

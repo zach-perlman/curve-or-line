@@ -161,22 +161,29 @@ def test_locate_counts_a_prepended_bos():
 
 
 @pytest.mark.model
-@pytest.mark.parametrize("key", ["qwen3.8-27b", "gemma-4-31b-it", "qwen3.5-0.8b"])
+@pytest.mark.parametrize("key", ["qwen3.8-27b", "nanbeige4.3-33b", "gemma-4-31b-it", "qwen3.5-0.8b"])
 def test_real_chat_templates(key):
     spec = pinned(key)
     tok = tokenizer(spec)
     text = chat.render(tok, spec, chat_item(prefill="Calls left:"))
     ids = chat.encode(tok, spec, text)
     assert text.endswith("Calls left:")
-    # the encoded ids follow spec.bos whatever the tokenizer adds by habit (Gemma 4's adds no BOS by itself)
-    assert (
-        (ids[0] == tok.bos_token_id and ids.count(tok.bos_token_id) == 1) if spec.bos else tok.bos_token_id not in ids
-    )
+    # the encoded ids follow spec.bos whatever the tokenizer adds by habit (Gemma 4's adds no BOS by itself; Nanbeige's
+    # adds its BOS, <|im_start|>, which its template writes to open every turn: bos=False, nothing prepended)
+    if spec.family == "nanbeige":
+        assert tok.bos_token == "<|im_start|>" and ids == tok(text, add_special_tokens=False)["input_ids"]
+        assert ids.count(tok.bos_token_id) == text.count("<|im_start|>") >= 3 and ids[0] == tok.bos_token_id
+    else:
+        assert (
+            (ids[0] == tok.bos_token_id and ids.count(tok.bos_token_id) == 1)
+            if spec.bos
+            else tok.bos_token_id not in ids
+        )
     raw = generate.encode_all(tok, ["Answer: 5"], spec.bos)[0]
     assert (
         (raw[0] == tok.bos_token_id and raw.count(tok.bos_token_id) == 1) if spec.bos else tok.bos_token_id not in raw
     )
-    if spec.family in ("qwen3_5", "qwen3"):
+    if spec.family in ("qwen3_5", "qwen3", "nanbeige"):
         assert "<think>\n\n</think>" in text
     if spec.empty_thought:  # Gemma 4 continues its open turn after a tool result: no block; one after a user turn
         assert spec.empty_thought not in text and text.endswith("<tool_response|>Calls left:")
@@ -199,7 +206,7 @@ def test_real_base_tokenizers(key):
 
 
 @pytest.mark.model
-@pytest.mark.parametrize("key", ["qwen3.8-27b", "gemma-4-31b-it"])
+@pytest.mark.parametrize("key", ["qwen3.8-27b", "nanbeige4.3-33b", "gemma-4-31b-it"])
 def test_real_templates_name_the_verify_call(key):
     """p_check reads verify's first own name token after the template's own call prefix (readouts.py)."""
     from curveline import readouts

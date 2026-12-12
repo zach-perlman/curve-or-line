@@ -149,10 +149,16 @@ def test_card_settings_reach_vllm_only_when_asked(tmp_path, monkeypatch):
                                                       "presence_penalty": 1.5}  # fmt: skip
     assert sample.CARD_SAMPLING["gemma-4-31b-it"] == {"temperature": 1.0, "top_p": 0.95, "top_k": 64,
                                                       "presence_penalty": 0.0}  # fmt: skip
+    # Nanbeige's card (README at the pin): the "reasoning and chat" row; no top_k (0: off, as ours) or penalty named
+    assert sample.CARD_SAMPLING["nanbeige4.3-33b"] == {"temperature": 0.6, "top_p": 0.95, "top_k": 0,
+                                                       "presence_penalty": 0.0}  # fmt: skip
 
 
 @pytest.mark.parametrize("exp", ["exp07_confidence_gate", "exp08_refusal_gate"])
-@pytest.mark.parametrize(("stem", "key"), [("qwen38", "qwen3.8-27b"), ("gemma4_31b_it", "gemma-4-31b-it")])
+@pytest.mark.parametrize(
+    ("stem", "key"),
+    [("qwen38", "qwen3.8-27b"), ("nanbeige43_33b", "nanbeige4.3-33b"), ("gemma4_31b_it", "gemma-4-31b-it")],
+)
 def test_measure_specs_carry_the_card_settings_as_a_secondary_pass(exp, stem, key):
     """Every measure spec's params.deployed is its model's card (sample.CARD_SAMPLING) on 200 items; the main pass
     keeps our T 1.0; the ladder specs have none."""
