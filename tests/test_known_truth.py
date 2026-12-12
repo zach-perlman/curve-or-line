@@ -566,9 +566,9 @@ def test_a_coherent_world_reads_coherent_on_twins():
     assert all(r["switch"][COH_A]["paired"] for r in out["coherent"]["per_level"].values())
 
 
-# the calibration's recommendation (CPU worlds, 12 Dec 2026; numbers in NOTES-ws2.md). NOT adopted: analysis.SWITCH_*
-# keep the design's PROPOSED values until Zach picks. The steered share must fall below 0.20 (the design: 0.30) while
-# the real share is at least 0.30; W1 at 2 X as proposed
+# the calibration's recommendation (CPU worlds, 12 Dec 2026; test_switch_rule_calibration_over_20_seeds). NOT adopted:
+# analysis.SWITCH_* keep the design's PROPOSED values until Zach picks. The steered share must fall below 0.20 (the
+# design: 0.30) while the real share is at least 0.30; W1 at 2 X as proposed
 RECOMMENDED_SWITCH: dict[str, Any] = {"share": 0.20, "share_real": 0.30, "w1_factor": 2.0}
 CONCLUSIVE_WRONG = {  # readings a world must never give (pooled or at a level), whatever the power
     "coherent": (*analysis.SPLITS, analysis.NO_DIAL), "ignorer": (*analysis.SPLITS, analysis.NO_DIAL),

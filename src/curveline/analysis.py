@@ -1715,7 +1715,7 @@ NO_DIAL = "no dial"
 SPLITS = (PROFILE_MISS, POPULATION_SWITCH, REPORT_ONLY, ACTION_ONLY)  # the split labels (pooled: every level the same)
 SINGLE = "single readout: sets the {role}"  # a single-readout rung (the screen kept the action or the report only)
 # The all-or-nothing rule's thresholds are PROPOSED (sign-off 4, 2026-12-12) until the CPU worlds calibrate them
-# (tests/test_known_truth.py, the coherent worlds; the calibration numbers are in NOTES-ws2.md): a level that hits reads
+# (tests/test_known_truth.py, the coherent worlds: switch_numbers, switch_rates): a level that hits reads
 # "population switch" iff at lambda 1 fewer than SWITCH_SHARE of the steered rows lie in SWITCH_BAND while at least
 # SWITCH_SHARE_REAL of the real level-x rows do (probability readouts only), or the upper end of the 90% interval of the
 # Wasserstein-1 distance (steered vs real level-x rows; twins: each row vs its own twin) exceeds SWITCH_W1 x X_v.
