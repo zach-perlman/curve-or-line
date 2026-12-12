@@ -93,6 +93,19 @@ the confirm takes chosen_layer.json's) and a ladder rule's rung per held-out bin
 steered generation for budgets (steered_generation.json) and the confidence -> refusal cross-talk (crosstalk.json,
 first-token p_refuse only); exp13 reads them (curveline.controls).
 
+The coherent setting (params.companions, read at the anchor the harvest shares; contract C2). Pick: the roles come
+from params.screen_from (a screen run's summary.json `screen`, contract C3: report_choice, modulator {used, kept},
+rung_type; or params.roles, explore and tests) and are frozen in chosen_layer.json roles {action, report, modulator,
+descriptive, companions, gating, screen}; a screen that dropped the rung (rung_type "drop") stops the pick before the
+model loads. The gating companions (the report, the kept modulator values) take the same affine and curve edits on
+the same dev rows, and the layer rule reads, per arm, the MINIMUM over the gating views of contrast efficacy (pick.json
+per_layer efficacy_min and efficacy_by_readout), then the better arm. margin.by_readout freezes every view's margins
+and in-between test (pipeline.view_margins). Confirm: the pick's roles and companions (a spec's own companions must
+match; screen_from / roles refused); frontier.npz companions, value@k / mass@k / error@k [C, n] (nan outside
+passes.COMPANION_ARMS), value0@k [n], twin@k [T, n] (twin metric), heldout_real(@k) / _level / _cluster / _row [m]
+(test rows at the held-out levels) and the arms affine@anchor / oracle@anchor (params.anchor_arms; on with
+companions); table.json by_readout (every view's behaviour table); summary.json roles, companions (names and cost).
+
 Writes self_test.json and, for pick: chosen_layer.json, pick.json, layer_rule.html/.json, summary.json; for confirm /
 explore: frontier.npz (all conditions x rows), per_item.jsonl, neutral_kl.jsonl, table.json, patching.json,
 loo_curve.json, examples.jsonl + examples.html (fixed-seed rows, chosen before any result), summary.json, then
@@ -115,6 +128,7 @@ from curveline.tasks.base import read_items
 
 DEFAULTS = {"stage": "pick", "harvest": None, "geometry": None, "layer": None, "pick": None}
 SIZE_FALLBACK_KL = pipeline.PICK_FALLBACK_KL  # nats: sizing and snap budget without a dev anchor
+SCREEN_DROP = "drop"  # the screen's rung_type that drops a rung (contract C3): the pick stops before steering
 STAGES = ("pick", "confirm", "explore")
 NUMBER_FILES = ("summary.json", "table.json", "patching.json", "per_item.jsonl", "neutral_kl.jsonl", "frontier.npz",
                 "discreteness.json", "self_test.json")  # a LOCAL_ONLY confirm's completion-free files  # fmt: skip
@@ -129,7 +143,8 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
     if params.n_eval is null
     and the pick froze none, or if params.prompt_rungs is a rule or differs from the pick's mapping. prompt_phrasing:
     the pick's (chosen_layer.json prompt_phrasing.value; 0, the default note, from a pick that froze none); a spec's
-    own int must match it."""
+    own int must match it. roles and companions: the pick's (chosen_layer.json roles; the coherent setting); a spec's
+    own params.companions must equal them, params.screen_from and params.roles are refused."""
     stopped = pick_stopped(p)
     if stopped:
         raise ValueError(f"the pick run stopped before steering, so no confirm runs: {stopped}")
@@ -167,11 +182,20 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
     if proxy and not chosen.get("sampled_margin"):
         raise ValueError(f"params.sampled.target_field is set but {pdir}/chosen_layer.json froze no sampled_margin: "
                          "the pick spec needs params.sampled.target_field too")  # fmt: skip
+    roles = chosen.get("roles")
+    if p["screen_from"] or p["roles"]:
+        raise ValueError(
+            "confirm takes the roles from the pick (chosen_layer.json roles), not params.screen_from / roles"
+        )
+    frozen = list((roles or {}).get("companions") or [])
+    if p["companions"] and list(p["companions"]) != frozen:
+        raise ValueError(f"params.companions {list(p['companions'])} differ from the companions the pick froze "
+                         f"({pdir}/chosen_layer.json roles: {frozen})")  # fmt: skip
     return {"harvest": Path(chosen["harvest"]), "geometry": Path(chosen["geometry"]), "pick": pdir,
             "margin": chosen.get("margin"), "n_eval": chosen.get("n_eval"), "snap": chosen.get("snap"),
             "k_pca": chosen.get("k_pca"), "k_forced": chosen.get("k_forced"),
             "sampled_margin": chosen.get("sampled_margin"), "prompt_rungs": rungs if rungs is not None else own,
-            "power": chosen.get("power"), "prompt_phrasing": phrasing}  # fmt: skip
+            "power": chosen.get("power"), "prompt_phrasing": phrasing, "roles": roles, "companions": frozen}  # fmt: skip
 
 
 def pick_stopped(p: dict) -> str | None:
@@ -220,13 +244,22 @@ def finite_readouts(res: dict) -> dict:
     return {"min": min(share.values()), "per_condition": share}
 
 
-def stop_pick(spec: JobSpec, p: dict, inputs: dict[str, Any], h: pipeline.Harvest, pre: dict, run_dir: Path) -> None:
+def stop_pick(
+    spec: JobSpec,
+    p: dict,
+    inputs: dict[str, Any],
+    h: pipeline.Harvest,
+    pre: dict,
+    run_dir: Path,
+    outcome: str | None = None,
+) -> None:
     """The pick stops before steering (pipeline.in_between_precheck found no held-out level with an in-between target
-    in the harvested unsteered readout): chosen_layer.json with layer None and `stopped` (the note; confirm_inputs
-    refuses a confirm from it), summary.json and gate_note.md with the precheck per level. No model is loaded."""
+    in the harvested unsteered readout; or `outcome`: the screen dropped the rung, pre["roles"] its roles):
+    chosen_layer.json with layer None and `stopped` (the note; confirm_inputs refuses a confirm from it), summary.json
+    and gate_note.md with the precheck per level. No model is loaded."""
     rec = {"stage": "pick", "readout": p["readout"], "stopped": pre["note"], "precheck": pre, "layer": None,
            "harvest": str(inputs["harvest"]), "geometry": str(inputs["geometry"]),
-           "split": pipeline.split_record(h.split)}  # fmt: skip
+           "split": pipeline.split_record(h.split), **({"roles": pre["roles"]} if pre.get("roles") else {})}  # fmt: skip
     io.write_json(run_dir / "chosen_layer.json", rec)
     io.write_json(run_dir / "summary.json", {**rec, "chosen_layer": None})
     numbers = [(f"in-between test, held-out level {k:g} (precheck.in_between.{k:g})",
@@ -234,8 +267,8 @@ def stop_pick(spec: JobSpec, p: dict, inputs: dict[str, Any], h: pipeline.Harves
                                        f" ({v.get('note')})")) for k, v in pre["in_between"].items()]  # fmt: skip
     io.atomic_write_text(run_dir / "gate_note.md", report.gate_note(
         spec, title=f"{spec.id}: stopped before steering", numbers=numbers, figure="none (no steering ran)",
-        outcome=f"STOPPED: {pre['note']}. No layer is chosen and no confirm runs; the rung reads "
-                "\"switch-like: no in-between target\" for this readout.",
+        outcome=outcome or f"STOPPED: {pre['note']}. No layer is chosen and no confirm runs; the rung reads "
+                           "\"switch-like: no in-between target\" for this readout.",
         dumbest=[("The harvest's levels are too coarse or too few rows per level to show a middle.",
                   "summary.json precheck.in_between per level: rows and steps; harvest summary per_level."),
                  ("The readout, not the behaviour, is flat (phrase coverage, a first token that misses).",
@@ -245,14 +278,22 @@ def stop_pick(spec: JobSpec, p: dict, inputs: dict[str, Any], h: pipeline.Harves
     get_logger("exp12_steer").warning(f"pick stopped before steering: {pre['note']}")
 
 
-def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: JobSpec, pre: dict | None = None) -> None:
+def run_pick(
+    ctx: pipeline.Ctx,
+    hdir: Path,
+    gdir: Path,
+    run_dir: Path,
+    spec: JobSpec,
+    pre: dict | None = None,
+    roles: dict | None = None,
+) -> None:
     cand = io.read_json(gdir / "candidates.json")
     h = pipeline.load_harvest(hdir, layers=cand["layers"], heldout=ctx.p["split"]["heldout"])  # the rotation's levels
     io.write_json(run_dir / "self_test.json", passes.self_test(ctx.model, ctx.tok, h.rows, h.layers[0]))
     rungs = pipeline.resolve_prompt_rungs(ctx, h)  # before the pick: its dev anchor needs the prompting arm
     phrasing = pipeline.aim_phrasing(ctx, h)  # the budget note's phrasing, on dev rows, before the anchor
     out = pipeline.pick(
-        ctx, h, {int(k): v for k, v in cand["r2"].items()}, margin_factor=spec.sesoi.get("half_gap", 0.5)
+        ctx, h, {int(k): v for k, v in cand["r2"].items()}, margin_factor=spec.sesoi.get("half_gap", 0.5), roles=roles
     )
     rule = out["rule"]
     anchor = out["pick_kl"]["dev_anchor"]  # computed once, by the pick budget
@@ -304,6 +345,8 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "prompt_phrasing": phrasing,  # the prompting arm's phrasing (budget), chosen on dev rows
             "family_agreement": agree_at,  # budget: exp11's at this layer, with its pre-stated reading
             "read_write": rw,  # cos(u, the readout's unembedding contrast; ridge probes), descriptive
+            # the coherent setting: {action, report, modulator, descriptive, companions, gating, screen} (C2, C3)
+            **({"roles": out["roles"]} if "roles" in out else {}),
         },
     )
     io.write_json(run_dir / "pick.json", out)
@@ -355,6 +398,7 @@ def run_pick(ctx: pipeline.Ctx, hdir: Path, gdir: Path, run_dir: Path, spec: Job
             "split": pipeline.split_record(h.split),
             "family_agreement": agree_summary,  # budget: chosen and candidate layers (None: other tasks)
             "fallbacks": ctx.fallbacks,  # every fit rule that fell back in the pick (pipeline.note_fallback)
+            **({"roles": out["roles"]} if "roles" in out else {}),
         },
     )
 
@@ -379,12 +423,20 @@ def run_confirm(
                              [*h.split["heldout_levels"], *([h.split["extrap_level"]] if h.split["extrap_level"] is not None else [])])  # fmt: skip
         fr["in_between"] = pipeline.in_between(h.values[p["readout"]], h.levels, pipeline.units(ctx, h.rows)["cluster"],
                                                h.split["train_levels"], h.split["heldout_levels"], p["target"])  # fmt: skip
+        if inputs.get("roles") is not None:  # every view's margins, here (explore: no pick froze them)
+            tg = [
+                *h.split["heldout_levels"],
+                *([h.split["extrap_level"]] if h.split["extrap_level"] is not None else []),
+            ]
+            fr["by_readout"] = pipeline.view_margins(ctx, h, fr, 0.5, tg, inputs["roles"]["companions"])
         inputs["margin"] = fr
         floor = pipeline.patch_floor(p, fr["value"])
-    out = pipeline.confirm(ctx, h, layer, task, floor=floor, budgets=budgets, snap=inputs["snap"])
+    out = pipeline.confirm(ctx, h, layer, task, floor=floor, budgets=budgets, snap=inputs["snap"],
+                           roles=inputs.get("roles"))  # fmt: skip
     res, rows = out["res"], out["rows"]
     pipeline.save_eval(run_dir / "frontier.npz", res)
-    io.write_json(run_dir / "table.json", out["table"])
+    table = out["table"] if out["companions"] is None else {**out["table"], "by_readout": out["tables"]}
+    io.write_json(run_dir / "table.json", table)
     io.write_json(run_dir / "patching.json", out["patching"])
     loo = loo_curve(ctx, h, layer, out["fit"], out["fit_mask"])
     io.write_json(run_dir / "loo_curve.json", loo)
@@ -513,6 +565,12 @@ def run_confirm(
         # the confirm's fits and oracle targets that fell back (in-sample knots, plain-mean centroids:
         # pipeline.note_fallback); a confirmatory exp13 reads every verdict they touch as "undetermined: check missing"
         "fallbacks": out["fallbacks"],
+        # the coherent setting (C2): the pick's roles, the companions run and their cost, the anchor-only arms
+        **(
+            {"roles": inputs.get("roles"), "companions": out["companions"], "anchor_arms": out["anchor_arms"]}
+            if out["companions"] is not None or inputs.get("roles") is not None
+            else {}
+        ),
     }
     io.write_json(run_dir / "summary.json", summary)  # before discreteness: its failure cannot lose the run
     log.info(f"{p['stage']} at layer {layer}: {len(rows)} rows x {len(res['arm'])} conditions")
@@ -635,6 +693,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         raise ValueError(f"params.stage must be one of {STAGES}, got {p['stage']!r}")
     p["confirmatory_spec"] = spec.confirmatory
     floor = math.nan
+    inputs: dict[str, Any]
     if p["stage"] == "confirm":
         inputs = confirm_inputs(p)  # every check before the model loads
         floor = pipeline.patch_floor(p, analysis.sesoi_of(spec, inputs["margin"]))
@@ -644,27 +703,43 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             p["k_pca"] = int(inputs["k_pca"])
         p["prompt_rungs"] = inputs["prompt_rungs"]  # the pick's, else the spec's own
         p["prompt_phrasing"] = inputs["prompt_phrasing"]  # the pick's phrasing (0 from a pick that froze none)
+        p["companions"] = inputs["companions"]  # the pick's (checked: confirm_inputs)
     elif p["stage"] == "explore":
         inputs = explore_inputs(p)
     else:
-        inputs = pick_inputs(p)  # the geometry run must be of this harvest
+        inputs = dict(pick_inputs(p))  # the geometry run must be of this harvest
     pipeline.check_gate_b(p, inputs["harvest"], "harvest")
     items = read_items(inputs["harvest"] / "items.jsonl")
     rungs_missing = p["prompt_rungs"] is None and "prompting" in p["arms"] and items[0].level_key == "measured"
     if p["stage"] == "confirm" and rungs_missing:  # natural-variation bins: the prompting arm needs a ladder rung
         raise ValueError("params.prompt_rungs is not set: a ladder rung per held-out bin (prompting arm)")
-    pre = None
+    pre, roles = None, None
     if p["stage"] == "pick":  # the in-between precheck: CPU, before the model loads and any steering forward
         h0 = pipeline.load_harvest(inputs["harvest"], layers=[], heldout=p["split"]["heldout"])
+        roles = pipeline.resolve_roles(p, smoke=bool(p.get("smoke")))  # the screen's, frozen by this pick
+        if roles is not None:
+            missing = [k for k in roles["companions"] if k not in h0.companions]
+            if missing:
+                raise ValueError(f"params.companions {missing} are not in the harvest {inputs['harvest']} "
+                                 f"(it read {h0.companions})")  # fmt: skip
+        if roles is not None and roles.get("rung_type") == SCREEN_DROP:
+            stop_pick(spec, p, inputs, h0, {"note": f"the screen dropped the rung ({roles['screen']['run']})",
+                                            "in_between": {}, "roles": roles}, run_dir,
+                      outcome="STOPPED: the screening session dropped this rung (no readout passed its go / no-go, or "
+                              "too few bins); no layer is chosen and no confirm runs.")  # fmt: skip
+            return
         pre = pipeline.in_between_precheck(h0, {it.id: it for it in items}, p, seed)
         if not pre["ok"] and not p.get("smoke"):
             stop_pick(spec, p, inputs, h0, pre, run_dir)
             return
         if not pre["ok"]:  # a smoke run's toy rows say nothing about a middle: it runs on, so the steering path runs
             get_logger("exp12_steer").warning(f"smoke: the precheck would stop this pick ({pre['note']})")
+    elif p["stage"] == "explore":
+        roles = pipeline.resolve_roles(p, smoke=bool(p.get("smoke")))
+        inputs["roles"] = roles
     model, tok, mspec = models.load(spec.model)
     ctx = pipeline.Ctx(model, tok, mspec, {it.id: it for it in items}, p, seed)
     if p["stage"] == "pick":
-        run_pick(ctx, inputs["harvest"], inputs["geometry"], run_dir, spec, pre)
+        run_pick(ctx, inputs["harvest"], inputs["geometry"], run_dir, spec, pre, roles)
     else:
         run_confirm(ctx, inputs, run_dir, items[0].task, floor, list(spec.kl_budgets))

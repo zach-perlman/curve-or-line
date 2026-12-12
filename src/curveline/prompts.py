@@ -37,6 +37,11 @@ def _field(it: Item, key: str) -> Any:
     return getattr(it, key) if src is None else src.get(name)
 
 
+def field_of(it: Item, key: str) -> Any:
+    """An Item field by name ("template", "meta.source", "levels.N"), None where a dict field lacks the key."""
+    return _field(it, key)
+
+
 def select(items: Sequence[Item], where: dict[str, Any] | None = None) -> list[Item]:
     """Items whose fields match `where` ({"meta.cue": "stated", "levels.N": [3, 6]}: a list means any of); items
     marked meta.eval_only (conflict trials, prompting-arm items) are always dropped: they are never fitted."""
@@ -107,6 +112,24 @@ def make_rows(
             if level_range is None or level_range[0] <= row.level <= level_range[1]:
                 out.append(row)
     return out
+
+
+def anchor_read(tok: Any, spec: models.ModelSpec, it: Item, name: str) -> tuple[list[int], int]:
+    """(token ids of the whole rendered prompt, read_at) of an item's anchor read `name`: make_rows' anchors path for
+    one item (read_at = the anchor token's position counted from the end, -1 = the last token)."""
+    if name not in it.meta.get("anchors", {}):
+        raise ValueError(f"item {it.id!r} has no anchor {name!r} (anchors {sorted(it.meta.get('anchors', {}))})")
+    text = chat.render(tok, spec, it)
+    ids, _ = chat.encode_with_offsets(tok, text, spec.bos)
+    off = {name: base.anchor_offsets(it, text)[name]}
+    return ids, chat.locate(tok, spec, text, off)[name] - len(ids)
+
+
+def same_prefix(a: Row, b: Row) -> bool:
+    """Whether two rows read at the same absolute token and share every token up to and including it: by causality
+    their reads there are identical, so one fit row serves both and one edit from it acts on the same activation."""
+    at_a, at_b = len(a.ids) + a.read_at, len(b.ids) + b.read_at
+    return at_a == at_b and list(a.ids[: at_a + 1]) == list(b.ids[: at_b + 1])
 
 
 def levels_of(rows: Sequence[Row]) -> np.ndarray:

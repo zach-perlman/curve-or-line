@@ -90,10 +90,18 @@ def _second_pass(ro: Readout) -> bool:
     return ro.second_pass
 
 
+def label_mass(probs: np.ndarray) -> np.ndarray:
+    """The label mass of rows of label probabilities [n, k] (next_probs / combine's columns): their total, the share's
+    denominator or the probability that the reply is one of the answers (digits: 0..max_n, as exp03's digit_mass); nan
+    for a one-label readout (p_refuse, p_abstain's openings: a probability, not a share). A value read off a small mass
+    says little (exp10 label_mass, the screen's "readable" leg)."""
+    p = np.asarray(probs, float)
+    return p.sum(1) if p.ndim == 2 and p.shape[1] > 1 else np.full(len(p), math.nan)
+
+
 def _values(logits: torch.Tensor, ros: Sequence[Readout]) -> tuple[np.ndarray, np.ndarray]:
     """Readout value of each row from its next-token logits (second-pass readouts are left nan for next_probs), and the
-    label mass of share readouts (the total probability on their labels, the share's denominator; nan for the rest): a
-    share read off a small mass says little."""
+    label mass (label_mass) of every multi-label readout, shares and to_level ones (digits, months) alike."""
     p = logits.softmax(-1)
     out, mass = np.full(len(ros), math.nan), np.full(len(ros), math.nan)
     for idx in _groups(ros):
@@ -102,8 +110,7 @@ def _values(logits: torch.Tensor, ros: Sequence[Readout]) -> tuple[np.ndarray, n
             continue
         probs = np.stack([p[idx][:, sorted(set(ids))].sum(-1).double().numpy() for ids in ro.candidates.values()], -1)
         out[idx] = ro.value(probs)
-        if probs.shape[1] > 1 and ro.to_level is None:
-            mass[idx] = probs.sum(1)
+        mass[idx] = label_mass(probs)
     return out, mass
 
 
@@ -131,7 +138,7 @@ def measure(
                                read_layers=read_layers, keep=keep, bs=bs, max_bs=max_bs)  # fmt: skip
     out = measure_many(model, tok, rows, [fn_of], ros=ros, layer=layer, kl=clean is not None,
                        read_layers=read_layers, keep=keep, bs=bs)[0]  # fmt: skip
-    return {k: out[k] for k in ("value", "kl", "acts", "lp")}
+    return {k: out[k] for k in ("value", "mass", "kl", "acts", "lp")}
 
 
 def _first(f: EditFn | Scope, row: Row) -> int:
@@ -205,8 +212,9 @@ def measure_many(
     bs: int = 8,
 ) -> list[dict[str, Any]]:
     """measure for many conditions (fn_ofs, each row index -> its edit) on the same rows, via the prompt cache: per
-    condition value [n] (ros), kl [n] (KL(edited || unedited) at the last prompt position, against the unedited rows
-    of the same batch; exactly 0 where the condition gives the row no edit), acts {layer: [n, d]} at each row's read position, top1 [n] (argmax next token), probe [n, w]
+    condition value [n] and mass [n] (ros; label_mass), kl [n] (KL(edited || unedited) at the last prompt position,
+    against the unedited rows of the same batch; exactly 0 where the condition gives the row no edit), acts
+    {layer: [n, d]} at each row's read position, top1 [n] (argmax next token), probe [n, w]
     (probe(log-probs [m, V], row indices [m]) per batch) and lp [n, V] (keep: memory grows with conditions).
     Second-pass readouts (p_check's tool-call path, two-digit answers, the path openings of p_refuse and p_abstain) read
     the prompt's last position and the appended tokens in one suffix forward per appended variant
@@ -274,11 +282,13 @@ def measure_many(
                 for idx in same.values():
                     ro = ros[int(ri[idx[0]])]
                     if not _second_pass(ro):
-                        vals = ro.value(_cand_sums(p0[idx], ro.candidates).reshape(-1, len(ro.candidates)))
-                        vals = np.asarray(vals).reshape(len(idx), len(gc))
+                        sums = _cand_sums(p0[idx], ro.candidates).reshape(-1, len(ro.candidates))
+                        vals = np.asarray(ro.value(sums)).reshape(len(idx), len(gc))
+                        mass = label_mass(sums).reshape(len(idx), len(gc))
                         for a, r in enumerate(idx):
                             for b, c in enumerate(gc):
                                 outs[c]["value"][ri[r]] = vals[a, b]
+                                outs[c]["mass"][ri[r]] = mass[a, b]
                         continue
                     reads = readouts.second_reads(ro, int(vi[idx[0]]))  # logit positions 1..; probabilities multiply
                     assert ch.logits.shape[2] == 1 + len(reads)
@@ -300,7 +310,9 @@ def measure_many(
             for c in range(C):
                 first = np.stack([firsts[(c, i)] for i in idx])
                 secs = [np.stack([seconds[(c, i, v)] for i in idx]) for v in range(nv)]
-                outs[c]["value"][idx] = ro.value(readouts.combine(ro, first, secs))
+                probs = readouts.combine(ro, first, secs)
+                outs[c]["value"][idx] = ro.value(probs)
+                outs[c]["mass"][idx] = label_mass(probs)
     if probe is not None:
         for c in range(C):
             width = max(len(probes[(c, i)]) for i in range(n))
@@ -309,7 +321,8 @@ def measure_many(
 
 
 def _blank(n: int, ros: Sequence[Readout] | None, kl: bool) -> dict[str, Any]:
-    return {"value": np.full(n, math.nan) if ros is not None else None, "kl": np.zeros(n) if kl else None,
+    return {"value": np.full(n, math.nan) if ros is not None else None,
+            "mass": np.full(n, math.nan) if ros is not None else None, "kl": np.zeros(n) if kl else None,
             "acts": {}, "top1": np.zeros(n, dtype=np.int64), "probe": None, "lp": None}  # fmt: skip
 
 
@@ -337,7 +350,7 @@ def _many_direct(
             r = _measure_direct(model, tok, rows, ros=ros, layer=layer, fn_of=f, clean=clean,
                                 read_layers=read_layers, keep=True, bs=bs)  # fmt: skip
             assert r["lp"] is not None
-            o.update(value=r["value"], kl=r["kl"], acts=r["acts"], top1=r["lp"].argmax(-1).numpy())
+            o.update(value=r["value"], mass=r["mass"], kl=r["kl"], acts=r["acts"], top1=r["lp"].argmax(-1).numpy())
             if probe is not None:
                 o["probe"] = probe(r["lp"], np.arange(n))
             o["lp"] = r["lp"] if keep else None
@@ -431,6 +444,8 @@ def _measure_direct(
 
             probs = readouts.next_probs(model, tok, [r.ids for r in sub], ros[idx[0]], edits=chunk_edits, bs=bs)
             value[idx] = ros[idx[0]].value(probs)
+            if mass is not None:
+                mass[idx] = label_mass(probs)
     return {"value": value, "mass": mass, "kl": kl, "acts": acts, "lp": lp_all}
 
 
@@ -597,8 +612,9 @@ def harvest(
     max_bs: int | None = None,
 ) -> tuple[dict[int, np.ndarray], dict[str, np.ndarray]]:
     """fp32 block outputs at each row's read position ({layer: [n, d]}) and its unsteered readout values per name, plus
-    "<name>_mass" for a share readout (p_forced, p_end, ...): its label mass per row, from the same forward (it flags
-    rows whose share rests on little probability). max_bs: measure's, for short prompts."""
+    "<name>_mass" for a multi-label readout (shares such as p_forced and p_end, digits, months): its label mass per
+    row (label_mass), from the same forward (it flags rows whose value rests on little probability). layers []: no
+    reads (the companion renderings' values, pipeline.build_harvest). max_bs: measure's, for short prompts."""
     names = list(ros)
     first = measure(model, tok, rows, ros=ros[names[0]] if names else None, read_layers=layers, bs=bs, max_bs=max_bs)
     outs = {names[0]: first} if names else {}
@@ -761,6 +777,41 @@ def _prompt_collateral(
 
 
 @dataclass
+class Companion:
+    """A companion rendering of steer_eval's task rows (pipeline.companion_rows): rows[i] is task row i's record in
+    another format (a report, a modulator value, a descriptive readout), the same token prefix up to the shared anchor
+    (its read position, read_at) and format-specific text after it; ros[i] its own readout (readouts.for_item "own");
+    table: its behaviour table (real unsteered rows per level) for error@k, None: no error@k."""
+
+    rows: Sequence[Row]
+    ros: Sequence[Readout]
+    table: dict | None = None
+
+
+# the arms a companion runs besides the unsteered rows (the design's four companion arms, snap as its chosen part or
+# both parts, plus the anchor-only variants): the coherent views need the line, its ceiling and the known-bad arms
+COMPANION_ARMS = ("affine", "oracle", "snap", "misaimed", "affine@anchor", "oracle@anchor")
+
+
+def _runs_on(arm: str, arms: Sequence[str]) -> bool:
+    """Whether condition `arm` is one of `arms` (snap runs as "snap" or as its PARTS)."""
+    return arm in arms or any(arm in parts and a in arms for a, parts in PARTS.items())
+
+
+def _check_companion_edits(conds: Sequence[Any], n: int) -> None:
+    """Refuse an absolute-position edit (Scope.at: the source-token arms) on companion rows: it names a position of the
+    task row's prompt, which sits elsewhere in another format's. Every other edit is placed from each row's own read
+    position (the anchor; a Scope's `back` counts from it), so the same function lands on the same anchor activation
+    in every format."""
+    for c in conds:
+        for i in range(n):
+            f = c.task(i)
+            if isinstance(f, Scope) and f.at is not None:
+                raise ValueError(f"arm {c.arm!r} edits an absolute position (Scope.at), which a companion row does "
+                                 "not share: run it on the task rows only")  # fmt: skip
+
+
+@dataclass
 class _Cond:
     """One steering condition of steer_eval: its edit per task row and the edit of the neutral and QA rows."""
 
@@ -826,6 +877,8 @@ def steer_eval(
     fold: np.ndarray | None = None,
     random_pc_dirs: int = 0,
     plain_bs: int | None = None,
+    companions: dict[str, Companion] | None = None,
+    companion_arms: Sequence[str] = COMPANION_ARMS,
 ) -> dict[str, Any]:
     """Every arm x lambda x target level on the same rows through the same hook, layer and positions. Returns arrays
     over conditions C (arm, lam, target) and rows n: value [C, n], error [C, n], kl_task [C, n], kl_neutral [C, m] (m
@@ -849,7 +902,14 @@ def steer_eval(
     arm: swap_kl, nan on QA); analysis reads them as the "collateral" axis (collateral_axis), and the random directions
     keep the lambdas bracketing the budgets and the prompting arm's collateral KL too. `fit` may be one fit per fold
     with `fold` [n] naming each task row's fold (two-fold cross-fitting by base: row i is edited by the fit that left
-    its base out; crossed), the neutral and QA rows by fold 0's; `extra` arms come crossed."""
+    its base out; crossed), the neutral and QA rows by fold 0's; `extra` arms come crossed.
+    `companions` {name k: Companion} (the coherent views, contract C2): companion row i takes task row i's own edit
+    c.task(i) under every condition of `companion_arms` (COMPANION_ARMS; the pick: affine and curve), placed from its
+    own read position (the anchor every format shares, so the edit acts on the same activation) through one more
+    measure_many per companion: value@k and mass@k [C, n] (label_mass), error@k [C, n] against its table, nan for the
+    other conditions (prompting rows exist only for the task's own format, random and the rest are not run), the
+    unsteered conditions its whole-prompt clean pass, also value0@k [n]; "companions" lists the names. No KL is read
+    on companion rows: every view keeps the task rows' KL, units and source levels."""
     n = len(rows)
     fits = [fit] if isinstance(fit, steer.Fit) else list(fit)
     if len(fits) > 1 and (fold is None or len(fold) != n):
@@ -990,7 +1050,56 @@ def steer_eval(
     )
     if by is not None:
         res["by"] = np.asarray(by)
+    if companions:
+        res.update(_companion_views(model, tok, plan, companions, companion_arms, n=n, layer=layer, by=by,
+                                    period=period, bs=bs, plain_bs=plain_bs))  # fmt: skip
     return res
+
+
+def _companion_views(
+    model: Any,
+    tok: Any,
+    plan: Sequence[Any],
+    companions: dict[str, Companion],
+    arms: Sequence[str],
+    *,
+    n: int,
+    layer: int,
+    by: np.ndarray | None,
+    period: float | None,
+    bs: int,
+    plain_bs: int | None,
+) -> dict[str, Any]:
+    """steer_eval's companion arrays (its docstring): per companion one whole-prompt clean pass and one measure_many
+    over the conditions of `arms`, each companion row edited by its task row's own edit."""
+    conds = [c for c in plan if isinstance(c, _Cond) and _runs_on(c.arm, arms)]
+    _check_companion_edits(conds, n)
+    out: dict[str, Any] = {"companions": np.array(list(companions))}
+    C = len(plan)
+    for k, comp in companions.items():
+        if len(comp.rows) != n or len(comp.ros) != n:
+            raise ValueError(f"companion {k!r}: {len(comp.rows)} rows / {len(comp.ros)} readouts for {n} task rows")
+        clean = measure(model, tok, comp.rows, ros=comp.ros, bs=bs, max_bs=plain_bs)
+        got = measure_many(model, tok, comp.rows, [c.task for c in conds], ros=comp.ros, layer=layer, bs=bs)
+        by_cond = {id(c): g for c, g in zip(conds, got, strict=True)}
+        value, mass = np.full((C, n), math.nan), np.full((C, n), math.nan)
+        error = np.full((C, n), math.nan)
+        for j, c in enumerate(plan):
+            if isinstance(c, _Cond):
+                if id(c) not in by_cond:
+                    continue
+                v, m, h = by_cond[id(c)]["value"], by_cond[id(c)]["mass"], c.target
+            elif c[0] == "unsteered":
+                v, m, h = clean["value"], clean["mass"], c[2]
+            else:  # the prompting arm: its rows are the task's own format only
+                continue
+            value[j], mass[j] = v, m
+            if comp.table is not None:
+                error[j] = readouts.target_error(v, np.full(n, h), comp.table, by, period=period)
+        out.update({f"value@{k}": value, f"mass@{k}": mass, f"value0@{k}": clean["value"]})
+        if comp.table is not None:
+            out[f"error@{k}"] = error
+    return out
 
 
 def patching(

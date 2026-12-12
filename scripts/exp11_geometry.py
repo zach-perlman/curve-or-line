@@ -36,6 +36,9 @@ line-null only); curved_after_strata = "curved" in the full analysis AND with re
 (There is no nuisance-ladder floor: kappa is a scale-free ratio, so a paired ladder of bland prefixes sits at
 0.78-0.80 whatever the model does, and no real curve could beat it.)
 params.workers > 1 runs the per-layer analyses in worker processes (pipeline.Pool).
+Positions (descriptive): a harvest with params.also_read (refusal: the post-instruction decision token beside the
+request anchor the fit reads) gets each position's dev CV R^2 of the level per layer (summary.json positions,
+pipeline.position_r2), which position predicts L better; the geometry and the candidates read the fit's position only.
 
 Writes geometry.json, candidates.json (layers + R^2, read by exp12 pick), geometry_panel.json (explorer panel),
 kappa_by_layer.html/.json, summary.json.
@@ -244,6 +247,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     agree = pipeline.family_agreement(h, items, cands, p, seed)  # None for other tasks
     if agree is not None:
         controls["family_agreement"] = agree
+    positions = pipeline.position_r2(h, h.layers, cl, seed)  # the harvest's also_read reads (refusal: decision)
+    if positions is not None:
+        controls["positions"] = positions
     io.write_json(run_dir / "geometry.json", {"sweep": geo, "candidates": full, "organisation": org})
     io.write_json(run_dir / "candidates.json", {"layers": cands, "r2": r2, "harvest": str(hdir), "split": split,
                                                 "family_agreement": agree})  # fmt: skip

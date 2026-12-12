@@ -28,6 +28,14 @@ within-base slope of the real prompt length on the level (len_tokens_slope, desc
 Marker reads (linepos, abc) whose token runs past the read character are dropped (prompts.make_rows) and counted
 per item and in total: summary.json and harvest.json dropped_reads.
 
+The coherent setting (params.companions, contract C1): params.read names the anchor every rendering of a record
+shares (the last alphanumeric token of the question / request / last tool message); one fit row per record is read
+there (its acts and the action's readouts), and each companion format (TASKS[task].formats: a report, modulator values,
+descriptive readouts) is rendered, read at the same anchor and measured without acts (readouts.for_item "own"):
+companions.npz value@<k> / mass@<k>, rows@<k>.jsonl, items@<k>.jsonl, per_level readout_value@<k>. A row whose
+renderings do not share its token prefix up to the anchor is dropped from every format and counted (summary.json and
+harvest.json prefix_dropped; pipeline.companion_rows). Every multi-label readout records its label mass, digits too.
+
 Levels in params.split.descriptive (budget r = 0) are harvested and reported (per_level, split "descriptive") but never
 trained on, held out or extrapolated to. A share readout (p_forced: P(CALL) / (P(CALL) + P(ANSWER))) also records its
 label mass per row (meta.npz value_<name>_mass, per_level readout_<name>_mass; summary.json label_mass flags rows under
@@ -126,6 +134,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
 
     lv, s, tmpl = h.levels, h.split, h.templates
     u = pipeline.units(ctx, h.rows)  # bootstrap clusters (params.cluster) within strata (params.strata)
+    vals = {**h.values, **h.comp_values}  # the companions' value@k / mass@k beside the action's readouts
     per_level = {}
     for x in sorted(set(lv.tolist())):
         at = lv == x
@@ -144,7 +153,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                     n_boot=p["n_boot"],
                     seed=seed,
                 )
-                for k, v in h.values.items()
+                for k, v in vals.items()
             },
         }
     fig = plotting.frame(
@@ -155,7 +164,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         note=f"meta.npz value_*; bars: 95% cluster-bootstrap CI ({p['cluster']} within {p['strata']})",
     )
     xs = sorted(set(lv.tolist()))
-    for k in h.values:
+    for k in [k for k in vals if not k.startswith("mass@")]:
         d = [per_level[str(x)][f"readout_{k}"] for x in xs]
         fig.add_scatter(
             x=xs,
@@ -170,6 +179,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             },
         )
     plotting.save(fig, run_dir / "readout_by_level")
+    coherent = (
+        {"companions": h.companions, "read": p["read"], "prefix_dropped": h.prefix_drops()} if h.companions else {}
+    )
     io.write_json(
         run_dir / "summary.json",
         {
@@ -191,12 +203,13 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             },
             "dev_items": len(set(h.items[s["dev"]])),
             "test_items": len(set(h.items[s["test"]])),
-            "nan_readouts": {k: int(np.isnan(v).sum()) for k, v in h.values.items()},
+            "nan_readouts": {k: int(np.isnan(v).sum()) for k, v in vals.items()},
             "descriptive_levels": s["descriptive_levels"],  # harvested and reported, never fitted or held out
-            "label_mass": {k: label_mass(v) for k, v in h.values.items() if k.endswith("_mass")},
+            "label_mass": {k: label_mass(v) for k, v in vals.items() if k.endswith("_mass") or k.startswith("mass@")},
             "dropped_reads": h.dropped_reads(),
             "gate_b": p.get("gate_b"),  # budget: Gate B's readout and the rows it chose (params.readout_from)
             "binning": binned,  # levels_from: edges, items per level, dropped and merged bins
             "twins": twin_counts(ctx, h) if p["twin_levels"] else None,  # bases at every level
+            **coherent,  # companion formats read at the shared anchor, rows dropped for a differing prefix
         },
     )

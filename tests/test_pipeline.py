@@ -2013,7 +2013,7 @@ def _one_level_harvest(per_level: int = 30, shared: int = 0) -> tuple[pipeline.C
     for j in range(shared):
         tpl[2 * j + 1] = tpl[2 * j]  # one record, two items (levels 2j % 6 and (2j + 1) % 6)
     items = [Item(id=f"c{j}", task="confidence", template=tpl[j], text="x", levels={"measured": float(v)},
-                  level_key="measured", meta={"source": f"s{j % 2}"}) for j, v in enumerate(q)]  # fmt: skip
+                  level_key="measured", meta={"source": f"s{j % 2}", "prop": None}) for j, v in enumerate(q)]  # fmt: skip
     rows = [prompts.Row(f"r{j}", it.id, it.template, "decision", float(v), [1], -1)
             for j, (it, v) in enumerate(zip(items, q, strict=True))]  # fmt: skip
     ctx = pipeline.Ctx(None, None, QWEN, {it.id: it for it in items},
