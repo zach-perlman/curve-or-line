@@ -65,6 +65,8 @@ def test_job_specs_parse_and_name_their_scripts():
             approved = [n for _, n in notes[2:4] + notes[5:]]  # notes[4]: the model change (Zach's decision)
             assert all(n.startswith("before any run") and n.endswith("by Zach, 2026-12-12") for n in approved)
             assert notes[4][1].startswith("before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B")
+        elif spec.exp == "exp01_known_curves":  # the months grid fix, written before any months data
+            assert all("before any months data" in d.note for d in spec.deviations)
         else:
             assert spec.deviations == []
         assert spec.sesoi or spec.exp == "exp00_sanity"  # a sanity check has thresholds (decision_rule), no SESOI
