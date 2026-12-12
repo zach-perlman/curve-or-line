@@ -18,6 +18,8 @@ starting work (AGENTS.md). Keep it under 40 lines: merge related lines, and drop
 
 - 2026-12-12: Give every leg of a choice rule the same controls, not just the slope leg; ev_follow passed under the stop_only control on Qwen3.6-27B's budget design comparison run, because the share reacted to the stated scan size B, which dV moves with.
 
+- 2026-12-12: Pre-register a gate's direction only where the direction itself rules out a named confound, and say which; Gate B required the EV model's rising direction, and Qwen3.8-27B's competing check fell steeply with r under both counters with flat controls, a budget-specific dial the rule could not pass until it was made sign-agnostic after seeing exploratory data.
+
 - 2026-12-12: Calibrate every leg of a check against the same measured noise floor, edited conditions as well as clean rows; the cache check's edited |dKL| kept a fixed 5e-5 while the clean gate used the floor, so both Qwen 27B models failed far below their own rounding floor although the cache is exact in fp32.
 
 ## Code

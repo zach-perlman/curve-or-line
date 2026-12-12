@@ -1,6 +1,6 @@
 # Phase 1 (docs/PIPELINE.md, "Phases"); Gemma's sanity and cache check run here, its Gate B in gate_b_gemma.yaml.
 # Session 1, day 1 on the H200 (docs/RUNBOOK.md, "Session 1, day 1"): sanity on every session model, the cache check on both big
-# models, the budget design comparison (budget_design_compare) then Gate B (the behaviour gate, exp03) on Qwen3.8-27B,
+# models, Gate B (the behaviour gate, exp03, on the competing check) on Qwen3.8-27B,
 # and the day-1 quick jobs (the budget previews, the months curve check, the budget steering preview, confidence bins),
 # side by side, unattended. Gemma's Gate B runs only if Qwen's misses branch 1 (the design under the
 # live cue; configs/plans/gate_b_gemma.yaml); the refusal bins look (refusal_bins) is an optional phase-2 job (a comment in refusal.yaml).
@@ -17,8 +17,9 @@ jobs:
   - jobs/exp00_sanity/qwen38_27b.yaml       # big lane, as soon as Qwen3.8-27B is down
   - {check_cache: qwen3.8-27b, gpu_gb: 80}   # ~7-9 GPU-min (estimate); every Qwen exp12 job (budget_steer_preview today) waits for it
   - jobs/explore/preview_*_qwen38.yaml      # quick: small budget harvests (decision token, question); geometry on the CPU
-  - jobs/explore/budget_design_compare_qwen38.yaml   # ~0.25-0.45 GPU-h: the budget design comparison Gate B reads (design_from)
-  - jobs/exp03_budget_gate/qwen38.yaml      # Gate B on Qwen3.8-27B on budget_design_compare's design (waits for it): the day's main job
+  # jobs/explore/budget_design_compare_qwen38.yaml: ran on 2026-12-12; Gate B no longer reads it (design_from: compete),
+  # and its spec's new deviation changed its sha256, so --skip-done would rerun it: left out of the plan
+  - jobs/exp03_budget_gate/qwen38.yaml      # Gate B on Qwen3.8-27B on the competing check (design_from: compete): the day's main job
   - jobs/explore/months_curve_check_qwen38.yaml   # quick: months, one steering sweep
   - jobs/explore/budget_steer_preview_qwen38.yaml   # quick: budget steering sweep at held-out r (after the preview geometry)
   - jobs/explore/confidence_bins_qwen38.yaml   # quick: confidence bin occupancy (vLLM)

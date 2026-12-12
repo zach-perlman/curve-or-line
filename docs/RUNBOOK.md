@@ -46,10 +46,10 @@ cost"; every number there is an estimate until `done.json` says otherwise.
 3. `bash scripts/box.sh run testmodel "make test-model"`, then `status col-testmodel-<MMDD-HHMM>` until `EXIT 0`.
 4. `bash scripts/box.sh lanes configs/plans/day1.yaml`; every few minutes `bash scripts/box.sh status
    col-lanes-day1-<MMDD-HHMM>`; the plan is done when the log ends `EXIT 0`. It runs sanity on every session model,
-   both cache checks (Gemma's after a model swap), the budget design comparison (budget_design_compare) then Qwen's Gate B, and the quick jobs (budget previews, months curve check, budget steering preview, confidence bins): explore specs that
-   write to `runs/explore/` and feed the exploration memo. budget_design_compare alone feeds a gate: Gate B waits for it and reads its
-   design (`params.design_from`); if budget_design_compare fails, Gate B is skipped: write the design name into Gate B's `design_from`
-   in a dated deviation (scan_submit, the pre-registered primary) and rerun Gate B alone.
+   both cache checks (Gemma's after a model swap), Qwen's Gate B, and the quick jobs (budget previews, months curve check, budget steering preview, confidence bins): explore specs that
+   write to `runs/explore/` and feed the exploration memo. Gate B names its design (`params.design_from:
+   compete`, Zach's deviation of 2026-12-12), so it waits for no explore run; budget_design_compare already ran on
+   Qwen3.8-27B on 2026-12-12 and is left out of day1.yaml (its spec's 2026-12-12 deviation changed its sha256, so `--skip-done` would rerun it).
 5. Read budget_design_compare, then Qwen's Gate B (an estimated 2.30-3.40 GPU-h) on the box or after `bash scripts/box.sh pull` ("Reading day 1",
    steps 3-4; `pull` can run any number of times). If it misses branch 1, run `bash scripts/box.sh lanes
    configs/plans/gate_b_gemma.yaml` (Gemma's exp03) once day1.yaml has ended.
@@ -70,18 +70,22 @@ The refusal_bins look is optional, in phase 2 (refusal.yaml's header).
    check"); its measured ms per row x condition replace the cost estimates.
 3. **budget_design_compare**, the budget design comparison (the rule: [SPEC](SPEC.md), "Gate B rule"). In
    `runs/explore/exp03_budget_gate/<stamp>_budget_design_compare_qwen38/summary.json` read `design_choice` (design,
-   passed, the legs per design and cue: controls, ev_follow, mid_range) and per design and cue `designs.<design>.cues
+   passed, the legs per design and cue: controls (on the side of the cue's own slope), ev_follow (threshold designs
+   only), mid_range, same_direction (used_only's direction is live's); `legs.<design>.direction`) and per design and
+   cue `designs.<design>.cues
    .<cue>`: `by_r` beside `rational_by_r` and `agreement` (corr, mean gap), `vs_controls`, `ev_follow` (`coef`: the
    log-odds dV coefficient, an EV agent's beta; `vs_controls.<none|stop_only>`: `coef_control` and `diff`, which
    must lie above 0, as `ok` says; `own_ok` the coefficient alone; `linear` and `linear_rational` beside it), `mid_share` (r levels with a
    mean share in [0.1, 0.9]; `mid_share_rows` per base), `samples` (do sampled replies call the tool the share
-   favours?); `samples.jsonl` has the replies. Gate B already ran on the chosen design; to overrule it, append a dated
-   deviation naming a design in `design_from` and rerun Gate B.
+   favours?); `samples.jsonl` has the replies. Gate B names its design (`design_from: compete`), so this run informs,
+   never feeds, it; `uv run python scripts/exp03_budget_gate.py --rejudge <run dir>` re-applies the current legs to a
+   saved summary.json (CPU).
 4. **Gate B** (the rule: [SPEC](SPEC.md), "Gate B rule"). In
    `results/exp03_budget_gate/<stamp>_budget_gate_qwen38/summary.json` read `recommended_primary` (cue and readout),
-   `outcome` (the branch), per readout `readouts.<cue>.<readout>` (slope, slope_k, rk_diff and rk_ok (f), slope_raw,
-   trend_ok, reversal, gaps, vs_controls, framings, by_template, graded), `design` and `designs` (the design's readout
-   beside its rational curve, descriptive), `grid.corr_r_k`, and `dial_power` (X / SE per readout; under 2.9 the dial
+   `outcome` (the branch), per readout `readouts.<cue>.<readout>` (direction (+1 or -1: the side every leg is judged
+   on) beside expected_sign (+1), same_direction_as_live (used_only, stated design shares), slope, slope_k, rk_diff
+   and rk_ok (f), slope_raw, trend_ok, reversal, gaps, vs_controls, framings, by_template, graded), `design` (compete,
+   source "spec") and `designs` (p_verify_compete beside its rational curve, descriptive; `ev_follow` n/a), `grid.corr_r_k`, and `dial_power` (X / SE per readout; under 2.9 the dial
    test may lack power at that readout). Branch 1 (the design's share readout under the live cue): Qwen leads budgets and Gemma's Gate B
    waits for phase 2. Another branch: run `gate_b_gemma.yaml`; the lead is decided as in
    "Gates". "none": that model's budget steering stops.
