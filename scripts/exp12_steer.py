@@ -135,11 +135,13 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
     chosen = io.read_json(pdir / "chosen_layer.json")
     if int(p["layer"]) != int(chosen["layer"]):
         raise ValueError(f"params.layer {p['layer']} differs from {pdir}/chosen_layer.json layer {chosen['layer']}")
-    want = pipeline.rotated_levels(Path(chosen["harvest"]), p["split"]["heldout"])
-    frozen = (chosen.get("split") or {}).get("heldout_levels", pipeline.rotated_levels(Path(chosen["harvest"]), None))
-    if [float(x) for x in frozen] != want:
-        raise ValueError(f"params.split.heldout gives held-out levels {want}, but {pdir}/chosen_layer.json froze "
-                         f"{frozen}: a confirm keeps its pick's rotation")  # fmt: skip
+    fz, rot = chosen.get("split") or {}, (p.get("split") or {}).get("heldout")
+    if rot is not None or fz.get("heldout_override") is not None:  # else both the harvest's own
+        want = pipeline.rotated_levels(Path(chosen["harvest"]), rot)
+        frozen = fz.get("heldout_levels") or pipeline.rotated_levels(Path(chosen["harvest"]), None)
+        if [float(x) for x in frozen] != want:
+            raise ValueError(f"params.split.heldout gives held-out levels {want}, but {pdir}/chosen_layer.json froze "
+                             f"{frozen}: a confirm keeps its pick's rotation")  # fmt: skip
     if p["n_eval"] is None and chosen.get("n_eval") is None:
         raise ValueError(f"params.n_eval is null but {pdir}/chosen_layer.json froze no n_eval")
     if isinstance(p["prompt_rungs"], dict) and "from" in p["prompt_rungs"]:
@@ -178,11 +180,13 @@ def pick_inputs(p: dict) -> dict[str, Path]:
             f"{gdir}/candidates.json was computed on harvest {named}, but params.harvest resolves to {hdir}: point "
             "params.harvest and params.geometry at runs that belong together"
         )
-    want = pipeline.rotated_levels(hdir, p["split"]["heldout"])
-    got = (cand.get("split") or {}).get("heldout_levels", pipeline.rotated_levels(hdir, None))
-    if [float(x) for x in got] != want:
-        raise ValueError(f"{gdir} chose its candidate layers with held-out levels {got}, this pick holds out {want} "
-                         "(params.split.heldout): point params.geometry at the exp11 run of the same rotation")  # fmt: skip
+    cs, rot = cand.get("split") or {}, (p.get("split") or {}).get("heldout")
+    if rot is not None or cs.get("heldout_override") is not None:  # else both the harvest's own
+        want = pipeline.rotated_levels(hdir, rot)
+        got = cs.get("heldout_levels") or pipeline.rotated_levels(hdir, None)
+        if [float(x) for x in got] != want:
+            raise ValueError(f"{gdir} chose its candidate layers with held-out levels {got}, this pick holds out {want} "
+                             "(params.split.heldout): point params.geometry at the exp11 run of the same rotation")  # fmt: skip
     return {"harvest": hdir, "geometry": gdir}
 
 
