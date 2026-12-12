@@ -319,7 +319,12 @@ def test_exp13_reads_the_roles_and_leads_its_gate_note_with_the_coherent_verdict
     assert coh is not None and set(coh["frozen"]) == {A, R, *MODS} and coh["frozen"][A]["sesoi"] == sesoi
     assert E13.coherent_inputs({**s12, "roles": None}, w["res"], w["table"], sesoi, strict=True) is None
     solo = {k: v for k, v in w["res"].items() if k != "companions"}
-    assert E13.coherent_inputs(s12, solo, w["table"], sesoi, strict=True) is None
+    with pytest.raises(ValueError, match="read none"):  # roles name companions the steer run did not read
+        E13.coherent_inputs(s12, solo, w["table"], sesoi, strict=True)
+    assert E13.coherent_inputs(s12, solo, w["table"], sesoi, strict=False) is None
+    one = {**s12, "roles": {"report": None, "action": A, "modulator": [], "descriptive": []}}
+    single = E13.coherent_inputs(one, solo, w["table"], sesoi, strict=True)  # a single-readout rung: no companions
+    assert single is not None and set(single["frozen"]) == {A}
     gone = {**s12, "roles": {**w["roles"], "descriptive": ["conf_stated"]}}
     with pytest.raises(ValueError, match="conf_stated"):
         E13.coherent_inputs(gone, w["res"], w["table"], sesoi, strict=True)

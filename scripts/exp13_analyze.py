@@ -280,8 +280,8 @@ def dial_report(
 def coherent_inputs(
     s12: dict[str, Any], res: dict[str, Any], table: dict, sesoi: float, *, strict: bool
 ) -> dict[str, Any] | None:
-    """The coherent setting's inputs (contract C2), or None for a run that reads the action alone (no companions in the
-    steer run, or no roles frozen by its pick): roles {report, action, modulator [], descriptive []} (the steer
+    """The coherent setting's inputs (contract C2), or None for a run that reads the action alone (no roles frozen by
+    its pick; explore: roles naming companions the steer run did not read): roles {report, action, modulator [], descriptive []} (the steer
     summary's, else the pick's chosen_layer.json) and per readout the frozen margins and in-between test
     (analysis.frozen_view: the action's from the top-level margin at `sesoi`, each companion's from margin.by_readout).
     Confirmatory (`strict`): roles naming a readout the steer run did not read, or without frozen margins or a
@@ -290,7 +290,12 @@ def coherent_inputs(
     chosen = io.read_json(pick) if pick is not None and pick.exists() else {}
     roles = s12.get("roles") or chosen.get("roles")
     comps = analysis.companions(res)
-    if not roles or not comps:
+    if not roles:
+        return None
+    named = [k for k in analysis.role_keys(roles) if k != roles.get("action")]
+    if named and not comps:  # roles name companions the steer run did not read
+        if strict:
+            raise ValueError(f"the pick's roles name companions {named} but the steer run read none (contract C2)")
         return None
     mg = s12.get("margin") or chosen.get("margin") or {}
     by = mg.get("by_readout") or (chosen.get("margin") or {}).get("by_readout") or {}

@@ -1719,8 +1719,13 @@ SINGLE = "single readout: sets the {role}"  # a single-readout rung (the screen 
 # "population switch" iff at lambda 1 fewer than SWITCH_SHARE of the steered rows lie in SWITCH_BAND while at least
 # SWITCH_SHARE_REAL of the real level-x rows do (probability readouts only), or the upper end of the 90% interval of the
 # Wasserstein-1 distance (steered vs real level-x rows; twins: each row vs its own twin) exceeds SWITCH_W1 x X_v.
+# Calibration (CPU worlds, 20 seeds, 12 Dec 2026; tests/test_known_truth.py test_switch_rule_calibration_over_20_seeds):
+# with SWITCH_SHARE 0.30 the coherent world read a switch on 11 of 80 gating views (the projection edit gives every
+# steered row the same code value, which narrows the steered distribution, and a level whose mean sits near a band
+# edge loses band share); RECOMMENDED there: SWITCH_SHARE 0.20 with SWITCH_SHARE_REAL 0.30 and SWITCH_W1 2.0 (at most
+# 1 of 80 false switches per no-switch world, every full switch caught). Not adopted: Zach picks.
 SWITCH_BAND = (0.2, 0.8)  # PROPOSED
-SWITCH_SHARE = 0.30  # PROPOSED: the steered rows' share in the band must fall below this ...
+SWITCH_SHARE = 0.30  # PROPOSED (calibration recommends 0.20): the steered rows' share in the band must fall below ...
 SWITCH_SHARE_REAL = 0.30  # PROPOSED: ... while the real level-x rows' share is at least this (the design: one 30%)
 SWITCH_W1 = 2.0  # PROPOSED (x the view's margin X_v at the level)
 COHERENT_RULE = (
