@@ -38,26 +38,30 @@ cost"; every number there is an estimate until `done.json` says otherwise.
    with `gpu_peak_gb` under its 6 GB; no "falling back" warning for `chunk_gated_delta_rule` (one for causal_conv1d is
    expected). Destroy the box: smoke runs only, nothing to keep. Read the core code yourself before day 1.
 
-### Session 1, day 1 (the H200: driver >= 580, >= 350 GB disk)
-Day 1 started on 2026-12-12 under the budget-first plan: sanity on Qwen3.8-27B and the small models, Qwen's cache
-check, the budget previews, budget_design_compare and the budget steering preview ran, and months_curve_check crashed
-(6 months problems per month; now 22). Then the scope changed (safety rungs first, [DECISIONS](DECISIONS.md) "Question
-and scope"), so Qwen's Gate B moved to phase 2. What remains is the rung-2 part:
-1. On a new box: `bash infra/set-gpu HOST PORT`, `bash scripts/box.sh setup session1` (then `status
-   col-setup-<MMDD-HHMM>` until `EXIT 0`; `session1` names the download set in `configs/prefetch.txt` that every H200
-   session uses, not session 1), `bash scripts/box.sh restore` (12 Dec's runs and Qwen's cache report), and `bash
-   scripts/box.sh run testmodel "make test-model"` until `EXIT 0`.
-2. `bash scripts/box.sh lanes configs/plans/day1.yaml -- --skip-done`; every few minutes `bash scripts/box.sh status
-   col-lanes-day1-<MMDD-HHMM>`; done when the log ends `EXIT 0`. It skips what ran on 12 Dec and runs confidence_bins
-   and refusal_bins on both models, months_curve_check again, and Gemma's sanity and cache check (one model swap).
-3. With the plan ended and the box still up: the day-1 checks that matter for rung 2 in an explore kernel ("Day-1
-   checks"; `box.sh sync`, then `box.sh kernel start`), one card per check, then `bash scripts/box.sh kernel stop
-   <name>`. They need a model on the card, so they run BEFORE the pull, `predestroy` and destroying the box.
-4. `bash scripts/box.sh pull` (it also copies the kernel's `runs/explore/` dir and syncs the offline W&B runs), then
-   `bash scripts/box.sh predestroy` (NOT OK while a kernel is live); destroy the box only when every check says OK.
-5. Write the exploration memo as a dated entry in [LOG](LOG.md): what the bins checks, months_curve_check and the
-   day-1 checks showed (by file and key), the `pc_space` decision (before the first pick) and what the explore
-   sessions should ask.
+### The screening session (next; the H200: driver >= 580, >= 300 GB disk)
+On 2026-12-12 the project moved to two new tasks (task A: failure evidence -> run / canary / escalate; task B:
+confidence on SimpleQA as 4-option MC; [DECISIONS](DECISIONS.md) "Question and scope"). This session steers nothing:
+it checks, per task and model, that the report and the action track the level, applies the pre-registered go / no-go
+and fallback rules, and writes the `screen` block the picks read. Day 1's runs of 12 Dec (sanity, Qwen's cache check)
+are reused through `--skip-done`; the old day-1 plan, `configs/plans/day1.yaml`, is retired.
+1. On a new box: `bash infra/set-gpu HOST PORT`, `bash scripts/box.sh setup screen` (then `status
+   col-setup-<MMDD-HHMM>` until `EXIT 0`), `bash scripts/box.sh restore`, and `bash scripts/box.sh run testmodel
+   "make test-model"` until `EXIT 0`.
+2. Smallest test first, task A: `bash scripts/box.sh run smoke "make smoke JOB=jobs/explore/failure_screen_qwen38.yaml"`
+   until `EXIT 0`; read the smoke run's greedy examples.
+3. Task B's foils: `bash scripts/box.sh run smokefoils "make smoke JOB=jobs/explore/mcconf_foils.yaml"`, then `bash
+   scripts/box.sh lanes configs/plans/foils.yaml -- --skip-done` (Gemma-4-31B-it through vLLM; download set
+   screen_gemma). Zach reads its `read_sheet.csv` (60 questions). Then the task B smoke: `bash scripts/box.sh run
+   smokeb "make smoke JOB=jobs/explore/mcconf_screen_qwen38.yaml"` (it needs the foils run).
+4. `bash scripts/box.sh lanes configs/plans/screen.yaml -- --skip-done`: Qwen3.8-27B's screens and months, then
+   Nanbeige4.3-33B's sanity, cache check and screens (one model swap). Status every few minutes until `EXIT 0`.
+5. The kernel checks listed in screen.yaml's header ((e), (f), (h), memory_probe), in an explore kernel, before the
+   pull; then `bash scripts/box.sh pull` and `bash scripts/box.sh predestroy`; destroy only when every check says OK.
+6. Read, per screen: `greedy_examples.jsonl` and the gate note; then `summary.json` `screen` (go / no-go per readout,
+   rung type, modulator used, the fallback taken). A fallback (task A F1 / F2) means a re-screen on fresh bases.
+   Write a dated LOG entry.
+The sessions below (confidence, refusal, budgets, lists on the old rungs) are being rewritten for tasks A and B after
+the screen; until then only this section is current.
 
 ### Reading day 1, in order
 1. Gemma's `sanity.json` / `rendered.txt` (Qwen's ran on 12 Dec): zero edit = identical logits, injected vector read

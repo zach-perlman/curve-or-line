@@ -1,5 +1,5 @@
 # Phase 1 (docs/PIPELINE.md, "Phases"): what remains of day 1 after the 2026-12-12 change of scope (safety rungs lead).
-# Session 1, day 1 on the H200 (docs/RUNBOOK.md, "Session 1, day 1"): the rung-2 bins checks on both models (confidence
+# RETIRED 2026-12-12: the screening session (docs/RUNBOOK.md, "The screening session"; configs/plans/screen.yaml) replaces this plan. It was
 # bins: does invited abstention grade confidence, rung2_choice; refusal bins: middle-bin occupancy), months_curve_check
 # again (its 12 Dec run crashed: 6 problems per month, now 22), Gemma-4-31B-it's sanity and cache check. The jobs that
 # already ran on 12 Dec stay listed so --skip-done skips them (a spec whose sha256 changed runs again):
