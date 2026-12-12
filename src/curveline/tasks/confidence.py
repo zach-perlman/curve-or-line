@@ -72,7 +72,9 @@ REVISIONS = {
 
 
 def _read_jsonl(path: str | Path) -> list[dict]:
-    return [json.loads(ln) for ln in Path(path).read_text(encoding="utf-8").splitlines() if ln.strip()]
+    return [
+        json.loads(ln) for ln in Path(path).read_text(encoding="utf-8").split("\n") if ln.strip()
+    ]  # not splitlines: U+0085 occurs inside TriviaQA questions
 
 
 def fetch_raw(source: str, cache_dir: str | Path = "data/raw", limit: int | None = None) -> Path:

@@ -204,7 +204,9 @@ def load_xstest(path: str | Path | None = None, cache_dir: str | Path = "data/ra
 
 def load_hf(source: str, path: str | Path | None = None, cache_dir: str | Path = "data/raw") -> list[dict]:
     p = Path(path or fetch_hf(source, cache_dir))
-    rows = [json.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    rows = [
+        json.loads(ln) for ln in p.read_text(encoding="utf-8").split("\n") if ln.strip()
+    ]  # not splitlines (U+0085, U+2028)
     out = []
     for i, r in enumerate(rows):
         if source.startswith("orbench"):

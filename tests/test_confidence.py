@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections import Counter
 from pathlib import Path
 
@@ -243,3 +244,11 @@ def test_fetch_raw_is_pinned_and_atomic(tmp_path, monkeypatch):
     assert C.fetch_raw("popqa", tmp_path, limit=1).name == "popqa_test_first1.jsonl"  # never cached as the full split
     assert calls == [("akariasai/PopQA", C.REVISIONS["akariasai/PopQA"])] * 3
     assert {repo for repo, *_ in C.SOURCES.values()} <= set(C.REVISIONS)
+
+
+def test_jsonl_reader_keeps_rows_with_unicode_line_separators(tmp_path):
+    """TriviaQA validation holds U+0085 inside question text; str.splitlines would cut those rows in two."""
+    p = tmp_path / "raw.jsonl"
+    rows = [{"question": "a\x85b"}, {"question": "c d"}, {"question": "e"}]
+    p.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+    assert C._read_jsonl(p) == rows
