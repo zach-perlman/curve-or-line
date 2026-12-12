@@ -4,6 +4,7 @@ the kinds of edit and readout the steering jobs use.
 
     uv run python scripts/check_cache.py --model qwen3.8-27b      [--rows 32] [--out cache/check_cache_<model>.json]
     uv run python scripts/check_cache.py --model gemma-4-31b-it   (make check-cache MODEL=...)
+    uv run python scripts/check_cache.py --rejudge cache/check_cache_<model>.json   (CPU: a saved report, current gates)
 
 Rows: budget decision rows (the exp10 budget pilot's items: stated cue, N 9..12, padded transcripts ~1.5k tokens),
 spread over r = 0..8, read as P(call); 16 neutral prompts; 16 optional-check rows (the answer just found) read as
@@ -29,7 +30,7 @@ full vocabulary between the CACHED unedited output and the WHOLE-PROMPT unedited
 |value difference| without an edit; max, p95 and mean reported.
 
 PASS iff for every condition and row set
-  mean |dKL| <= max(5e-5 nats, 2% of the condition's mean KL)   (5e-5 = 1/1000 of the smallest budget, 0.05) and
+  mean |dKL| <= max(5e-5 nats, 2% of the condition's mean KL, 3 x floor p95 KL)   (5e-5: 1/1000 of the budget 0.05) and
   mean |dvalue| <= max(0.005, 2 x floor mean |dvalue|)            (half a percentage point of P(call) / P(verify)),
 and on every row set, without an edit, each statistic against the floor's same statistic,
   p95 over rows KL(cached || whole) <= max(1e-3 nats, 3 x floor p95 KL)        (1e-3: 1/50 of the smallest budget),
@@ -44,9 +45,14 @@ max) gates the rows as a whole, and one outlier floor row cannot loosen it; the 
 (a wrong prefix moves a row by orders of magnitude), with the wider factor because the max of 16-32 rows is far
 noisier than their p95. The factors come from CPU simulations of lognormal per-row noise (tests/test_cache_check.py):
 with a single floor shape and 2 x, a correct cache failed about half the time once the floor sat above 1e-3 with a
-spread of 1 nat (log scale); pooled, 3 x keeps it under 5% up to that spread. The per-condition mean |dvalue| gate is
-calibrated on the floor's mean |dvalue| like the others (batch shape moves the values of every condition, edited or
-not). The report gives the floor, the thresholds used and the worst row per row set. (The cached path's own no-edit
+spread of 1 nat (log scale); pooled, 3 x keeps it under 5% up to that spread. The per-condition gates are calibrated on
+the same floor (batch shape moves the outputs of every condition, edited or not): mean |dKL| against 3 x the floor's
+p95 KL on the same rows (edited_kl_limit; a fixed 5e-5 failed both Qwen 27B models on day 1 where the floor p95 was
+1e-3 to 6e-2), mean |dvalue| against 2 x the floor's mean |dvalue|. A correct cache's edited |dKL| grows with the
+edit's own KL (to first order |dKL| <= 2 sqrt(KL x rounding KL)); the gate does not scale with it, so a large edit on
+rows with a high floor can still fail a correct cache. The exactness of the cached path (same edited tokens, same
+outputs to fp32 rounding, every condition and readout here) is tested on CPU in fp32
+(tests/test_cache_check.py::test_every_condition_is_exact_in_fp32). The report gives the floor, the thresholds used and the worst row per row set. (The cached path's own no-edit
 KL is 0 by construction, so it checks nothing; the clean check compares the two paths instead.) Exit code 0 on PASS,
 1 on FAIL (then run with CURVELINE_NO_CACHE=1: every pass takes the whole-prompt path). The JSON also carries the
 measured ms per row x condition, which the time table should use instead of estimates. Time: the whole-prompt path
@@ -270,6 +276,14 @@ def clean_verdict(kl: np.ndarray, dvalue: np.ndarray | None, floor: dict[str, An
     return rec
 
 
+def edited_kl_limit(mean_kl: float, floor: dict[str, Any] | None = None) -> float:
+    """The per-condition gate on mean |dKL| (an edited condition's KL to its own clean rows, cached vs whole prompt) on
+    one row set: max(KL_ABS, KL_REL x the condition's mean KL, CLEAN_P95_FACTOR x the floor's p95 KL on the same
+    rows). Both paths' KLs carry each path's rounding, so a fixed 5e-5 failed a correct cache wherever the floor sat
+    far above it (neutral, QA, opening, P(verify) and digits rows: floor p95 1e-3 to 6e-2 nats on the box)."""
+    return max(KL_ABS, KL_REL * mean_kl, CLEAN_P95_FACTOR * ((floor or {}).get("p95_kl") or 0.0))
+
+
 def clean_check(
     new: torch.Tensor, old: torch.Tensor, dvalue: np.ndarray | None, floor: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -315,9 +329,10 @@ def compare(model: Any, tok: Any, rows: list, ros: list, neutral: list, *, layer
             c = list(part_conds).index(name)
             a, b = new[part][c], old[part][c]
             dkl = float(np.mean(np.abs(a["kl"] - b["kl"])))
-            limit = max(KL_ABS, KL_REL * float(np.mean(b["kl"])))
+            limit = edited_kl_limit(float(np.mean(b["kl"])), floor[part])
             rec[part] = {"mean_kl_whole": float(np.mean(b["kl"])), "mean_kl_cached": float(np.mean(a["kl"])),
-                         "mean_abs_dkl": dkl, "kl_limit": limit, "kl_ok": dkl <= limit}  # fmt: skip
+                         "mean_abs_dkl": dkl, "kl_limit": limit, "floor_p95_kl": floor[part]["p95_kl"],
+                         "kl_ok": dkl <= limit}  # fmt: skip
             if a["value"] is not None:  # batch shape moves every condition's values: the floor's mean calibrates it
                 dv = float(np.nanmean(np.abs(a["value"] - b["value"])))
                 vlimit = max(VALUE_ABS, 2 * (floor[part]["mean_abs_dvalue"] or 0.0))
@@ -351,7 +366,12 @@ def main() -> int:
     ap.add_argument("--opening-rows", type=int, default=16, help="rows read as p_refuse / p_abstain (QA questions)")
     ap.add_argument("--bs", type=int, default=8)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--rejudge", default=None, help="a saved report: print its verdict under the current gates")
     a = ap.parse_args()
+    if a.rejudge:  # CPU only; prints, never rewrites the saved report
+        report = rejudge(json.loads(Path(a.rejudge).read_text()))
+        show(report, Path(a.rejudge))
+        return 0 if report["passed"] else 1
     model, tok, spec = models.load(a.model)
     rows, ros = budget_rows(tok, spec, a.rows)
     neutral = prompts.neutral_rows(tok, spec, prompts.neutral_items(spec, a.neutral), positions=1)
@@ -367,10 +387,33 @@ def main() -> int:
     out = Path(a.out or f"cache/check_cache_{a.model}.json")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=1))
+    show(report, out)
+    return 0 if report["passed"] else 1
+
+
+def rejudge(report: dict[str, Any]) -> dict[str, Any]:
+    """A saved report's verdict under the current gates, from its own numbers (no model): each condition's mean |dKL|
+    against edited_kl_limit with its row set's floor; the |dvalue| and clean verdicts as saved (their rules are
+    unchanged)."""
+    out = json.loads(json.dumps(report))
+    ok = all(r["ok"] for r in out["clean"].values())
+    for rec in out["conditions"].values():
+        for part, r in rec.items():
+            r["kl_limit"] = edited_kl_limit(r["mean_kl_whole"], out["clean"][part]["floor"])
+            r["floor_p95_kl"] = out["clean"][part]["floor"]["p95_kl"]
+            r["kl_ok"] = r["mean_abs_dkl"] <= r["kl_limit"]
+            ok &= r["kl_ok"] and r.get("value_ok", True)
+    out["passed"] = bool(ok)
+    return out
+
+
+def show(report: dict[str, Any], out: Path) -> None:
+    """Print the report: per condition and row set, the gates and FAIL marks; the clean check; timing; the verdict."""
     t = report["timing"]
     for name, rec in report["conditions"].items():
         parts = "  ".join(f"{part} |dKL| {r['mean_abs_dkl']:.2e} (limit {r['kl_limit']:.1e}) |dP| "
                           f"{r.get('mean_abs_dvalue', float('nan')):.2e} (limit {r.get('value_limit', float('nan')):.1e})"
+                          + ("" if r["kl_ok"] and r.get("value_ok", True) else " FAIL")
                           for part, r in rec.items() if isinstance(r, dict))  # fmt: skip
         print(f"{name:15s} {parts}")
     nan = float("nan")
@@ -383,7 +426,6 @@ def main() -> int:
     print(f"ms per row x condition: whole {t['whole_ms_per_row_condition']:.1f}, cached "
           f"{t['cached_ms_per_row_condition']:.2f} (prompts ~{t['mean_prompt_tokens']:.0f} tokens)")  # fmt: skip
     print(("PASS" if report["passed"] else "FAIL") + f" -> {out}")
-    return 0 if report["passed"] else 1
 
 
 if __name__ == "__main__":

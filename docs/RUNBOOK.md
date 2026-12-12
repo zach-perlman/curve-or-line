@@ -479,8 +479,14 @@ second-pass P(verify) and two-digit readouts, and short left-padded rows.
   8 and 16, per-row KL and |dvalue| pooled over the three shapes. bf16 rounding alone can exceed 1e-3 nats.
 - **Clean gate** (rows without an edit, cached vs whole prompt): p95 KL <= max(1e-3 nats, 3 x the floor's p95 KL), plus
   a one-row backstop, max KL <= max(1e-2 nats, 10 x the floor's max KL); |dvalue| the same with 0.02 and 0.07.
-- **Every condition**: mean |dKL| <= max(5e-5, 2% of its mean KL) and mean |dvalue| <= max(0.005, 2 x the floor's mean
-  |dvalue|).
+- **Every condition**: mean |dKL| <= max(5e-5, 2% of its mean KL, 3 x the same rows' floor p95 KL) and mean |dvalue|
+  <= max(0.005, 2 x the floor's mean |dvalue|). A correct cache's |dKL| on an edited row grows with the edit's own KL
+  (to first order |dKL| <= 2 sqrt(edit KL x rounding KL)), and this gate does not scale with it: a large edit on rows
+  with a high floor can still fail a correct cache (Qwen3.6-27B's scope_affine_1 on day 1).
+- **Exactness** is tested on CPU, not on the box: in fp32 on the tiny Qwen 3.5 model, every condition and readout
+  above edits the same tokens on both paths and agrees to fp32 rounding (`test_every_condition_is_exact_in_fp32`).
+- `python scripts/check_cache.py --rejudge cache/check_cache_<model>.json` prints a saved report's verdict under the
+  current gates (CPU, no model; the saved file is not rewritten).
 - In CPU simulation (`tests/test_cache_check.py`, lognormal per-row noise) a correct cache fails at most ~3% of the time
   for every noise spread sigma <= 1: an estimate, not measured on a model.
 - The report has PASS or FAIL, the floor, the thresholds, max, p95, the worst row per row set and the measured ms per
