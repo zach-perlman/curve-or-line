@@ -2304,7 +2304,8 @@ def readout_direction(model: Any, ro: readouts.Readout) -> dict[str, Any]:
     """The readout's own (read) direction in the residual stream: the unembedding contrast of its first label's tokens
     (mean row of W_U) against its other labels' (or, for a one-label readout, against the vocabulary mean row), raw and
     times the final norm's gain (final_norm_gain: the direction a residual change must take to move that logit
-    contrast). Second-pass readouts (p_check's verify path) use their first token only."""
+    contrast). Second-pass readouts use their first-read candidates only: p_check its call start, p_refuse and
+    p_abstain their standalone openings (no "I": its paths need the second forward)."""
     import torch
 
     W = model.get_output_embeddings().weight
