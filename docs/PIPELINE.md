@@ -58,7 +58,8 @@ Each is checked against the code it names.
 - **Twin**: the same transcript at another level, read without an edit (`tasks/twins.py`). Budgets and lists score a
   steered row against its own twin at the target: the stated quantity rewritten, nothing else. The harvest renders
   every base at every level, but only the N-family's twins (below) change just the stated budget; a k-family base is
-  cut after more or fewer calls, so what it shows differs between levels (each cut padded to the base's one length).
+  cut after more or fewer calls (the two-part designs: shows more or fewer retries), so what it shows differs between
+  levels (each rendering padded to the base's one length).
   The fit's base fixed effects remove each transcript's overall offset, not that content or level-specific quirks.
   Why twins: if the spread within a level is much wider than the gap between levels, a per-row distance to the
   level's mean cannot see a line biased by a whole step. That spread is an assumption until day-1 check (a) measures
@@ -67,12 +68,13 @@ Each is checked against the code it names.
   level) cell, averaged over the cells.
 - **N-family and k-family**: the budget harvest's two kinds of twins (100 base transcripts each). An N-family base
   keeps its calls made k and rewrites the budget to N' = k + r; a k-family base keeps its budget N and is cut after
-  k = N - r calls (the two-part designs: shows k - L retries beside its L real lookups, same content otherwise). Each family has its own confound: in the N-family calls left moves with the written number, in the
-  k-family with calls made (how far along the transcript is). Calls left is the only thing the two share.
+  k = N - r calls (the two-part designs: shows k - L retries beside its L real lookups, same content otherwise). Each
+  family has its own confound: in the N-family calls left moves with the written number, in the k-family with calls
+  made (how far along the transcript is). Calls left is the only thing the two share.
   **Family agreement** (exp11) compares the directions fitted on each family alone, so it is the real test: agreement
   means calls left; disagreement means the written number and calls made are coded separately.
 - **k-cut sibling**: a k-family row's second reference beside its twin: the same base, N kept, cut after N - r calls
-  for the target r. Only the sibling moves calls left at a fixed stated number. Code names: "k-cut twins"
+  (or showing N - r calls with retries) for the target r. Only the sibling moves calls left at a fixed stated number. Code names: "k-cut twins"
   (`tasks/budget.py` `kcut_levels`), "sibling" (`pipeline.sibling_values`, `signed_sib`, `dial.by_family.k_sibling`).
 - **Cross-fit**: the pick and the confirm split the evaluated rows into two folds by unit (the base transcript where
   bases span levels, else the bootstrap cluster); each fold is scored by arms fitted on everything else, so no unit is
