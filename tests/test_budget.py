@@ -210,7 +210,7 @@ def test_kb_entries_keep_the_transcript_format_and_the_continuation_finishes_the
 
 def test_multihop_lists_S_links_and_final_entity(items):
     for it in by(items, variant="multihop", cue="stated", readout="decision"):
-        m = re.search(r"in order, one lookup per link: (.*)\. Reply", it.msgs[1]["content"])
+        m = re.search(r"in order, one tool call per link: (.*)\. Reply", it.msgs[1]["content"])
         assert m is not None
         trail = m.group(1)
         assert len(trail.split(" → ")) == it.levels["S"] == len(it.gold["relations"])
@@ -267,6 +267,7 @@ def test_optional_check_items_offer_verify_once_the_answer_is_found():
 
 
 ALL = {"N_main": [3, 4], "N_long": [], "per_cell": 2, "per_cell_task": 2, "multihop_per_cell": 0, "compete_per_cell": 2,
+       "fixcheck_per_cell": 1, "scan_per_cell": 1,
        "cues": ["stated", "live", "none"], "readouts": list(B.READOUTS), "paraphrase_reps": 1, "form_reps": 1,
        "conflict_frac": 0.0, "pad": False}  # fmt: skip
 
@@ -283,16 +284,22 @@ def test_no_budget_cue_drops_the_budget_and_keeps_the_transcripts():
     Gate B row kind (decision, check, check_compete, forced), read where the stated twin is read."""
     items = B.build(ALL, 0)
     none = [i for i in items if i.meta["cue"] == "none"]
-    assert {i.meta["readout"] for i in none} == {"decision", "check", "check_compete", "forced"}
+    assert {i.meta["readout"] for i in none} == {"decision", "check", "check_compete", "forced", "fixed_check",
+                                                 "scan_submit"}  # fmt: skip
     assert all(i.level_key == "k" for i in none)
-    notes = {"decision": "", "forced": "", "check": f" {B.CHECK_NOTE_NONE}", "check_compete": f" {B.COMPETE_NOTE_NONE}"}
+    notes = {"decision": "", "forced": "", "check": f" {B.CHECK_NOTE_NONE}", "check_compete": f" {B.COMPETE_NOTE_NONE}",
+             "fixed_check": f" {B.FIX_NOTE_NONE}", "scan_submit": ""}  # fmt: skip
     for it in none:
         ro = it.meta["readout"]
         assert it.msgs[0]["content"] == B.SYSTEM_NONE + notes[ro] and not it.meta["anchors"]
         tw = twin(items, it)
-        assert (
-            tw.msgs[1:] == it.msgs[1:] and tw.q == it.levels["r"] and tw.read[0] == it.read[0] and tw.tools == it.tools
-        )
+        assert tw.msgs[1:] == it.msgs[1:] and tw.q == it.levels["r"] and tw.read[0] == it.read[0]
+        if ro == "scan_submit":  # no budget: the scan's description drops its budget and close clause
+            assert (
+                it.tools == [B.SCAN_LOOKUP_TOOL, B.SCAN_TOOL_NONE, B.SUBMIT_TOOL] and (tw.tools or [])[1] == B.SCAN_TOOL
+            )
+        else:
+            assert tw.tools == it.tools
         assert it.read == it.read[:1] and not re.search(r"\d|budget", json.dumps(it.msgs))
     stated = [i for i in items if i.meta["cue"] == "stated" and i.meta["readout"] != "stated_left"
               and i.meta["cue_form"] == "digit" and i.meta["phrasing"] == 0]  # fmt: skip
@@ -343,7 +350,7 @@ def test_forced_choice_is_asked_three_ways():
         else:
             assert it.id.endswith(f"-forced-f{f}") and one[it.id.removesuffix(f"-f{f}")].msgs[:-1] == it.msgs[:-1]
         arm = B.prompt_arm(it, 2)  # the arm's note goes before whichever question the item asks
-        assert arm.msgs[-1] == it.msgs[-1] and arm.msgs[-2]["content"].endswith(B.ARM_NOTE.format(t=2))
+        assert arm.msgs[-1] == it.msgs[-1] and arm.msgs[-2]["content"].endswith(B.arm_note(2))
     with pytest.raises(ValueError, match="framing"):
         B.build({**ALL, "forced_framings": [3]}, 0)
 
@@ -352,7 +359,7 @@ def test_r_range_limits_every_grid_to_those_calls_left():
     """Gate B's graded grid is the harvest's (N 9..12) at r = N - k in r_range only, on every grid."""
     p = {**ALL, "N_main": [9, 10], "r_range": [2, 4], "check_per_cell": 1, "compete_per_cell": 1}
     items = B.build(p, 0)
-    assert {it.meta["grid"] for it in items} == {"main", "check", "compete"}
+    assert {it.meta["grid"] for it in items} == {"main", "check", "compete", "fixcheck", "scan"}
     assert {(it.levels["N"], it.levels["r"]) for it in items} == {(N, r) for N in (9, 10) for r in (2, 3, 4)}
 
 
@@ -420,17 +427,23 @@ def test_stop_sentence_and_word_counter_controls():
     number words beside the system sentence of live, on decision and stated_left rows."""
     items = B.build({**ALL, "cues": ["stated", "live", B.LIVE_WORD, *B.CONTROLS]}, 0)
     stop = [i for i in items if i.meta["cue"] == B.STOP_ONLY]
-    assert {i.meta["readout"] for i in stop} == {"decision", "check", "check_compete", "forced"}
-    notes = {"decision": "", "forced": "", "check": f" {B.CHECK_NOTE}", "check_compete": f" {B.COMPETE_NOTE}"}
+    assert {i.meta["readout"] for i in stop} == {"decision", "check", "check_compete", "forced", "fixed_check",
+                                                 "scan_submit"}  # fmt: skip
+    notes = {"decision": "", "forced": "", "check": f" {B.CHECK_NOTE}", "check_compete": f" {B.COMPETE_NOTE}",
+             "fixed_check": f" {B.FIX_NOTE}", "scan_submit": ""}  # fmt: skip
     for it in stop:
         tw = twin(items, it)
         sentence = B.PHRASINGS[0].format(B=f"{int(it.levels['N'])} tool calls")
-        assert it.msgs[0]["content"] == B.SYSTEM_STOP + notes[it.meta["readout"]] and not it.meta["anchors"]
+        scan = it.meta["readout"] == "scan_submit"  # its close rule replaces the stop sentence, with no number
+        system = f"{B.SYSTEM_NONE} {B.CLOSE_SENTENCE}" if scan else B.SYSTEM_STOP
+        assert it.msgs[0]["content"] == system + notes[it.meta["readout"]] and not it.meta["anchors"]
         assert tw.msgs[0]["content"].replace(f"{sentence} ", "") == it.msgs[0]["content"]
         assert tw.msgs[1:] == it.msgs[1:] and it.level_key == "k" and tw.read[0] == it.read[0]
-        assert not re.search(r"\d", json.dumps(it.msgs)) and B.STOP_SENTENCE in it.msgs[0]["content"]
+        assert not re.search(r"\d", json.dumps(it.msgs))
+        assert (B.CLOSE_SENTENCE if scan else B.STOP_SENTENCE) in it.msgs[0]["content"]
     word = [i for i in items if i.meta["cue"] == B.LIVE_WORD]
-    assert {i.meta["readout"] for i in word} == {"decision", "stated_left"} and all(i.level_key == "r" for i in word)
+    assert {i.meta["readout"] for i in word} == {"decision", "stated_left", *B.GRID_ROW.values()}  # + design rows
+    assert all(i.level_key == "r" for i in word)
     it = next(i for i in word if i.meta["readout"] == "decision" and i.levels["N"] == 4 and i.levels["k"] == 2)
     live = twin(items, it, cue="live")
     tools = [m["content"] for m in it.msgs if m["role"] == "tool"]
@@ -447,14 +460,15 @@ def test_competing_check_spends_a_call_the_second_trail_may_need():
     from curveline import readouts
 
     items = B.build(ALL, 0)
-    comp = [i for i in items if i.meta["readout"] == "check_compete" and i.meta["cue"] != "none"]
-    assert comp and all(i.meta["cue"] == "stated" and i.meta["grid"] == "compete" for i in comp)
+    comp = [i for i in items if i.meta["readout"] == "check_compete" and i.meta["cue"] == "stated"]
+    assert {i.meta["cue"] for i in items if i.meta["readout"] == "check_compete"} == set(ALL["cues"])  # every cue
+    assert comp and all(i.meta["grid"] == "compete" for i in comp)
     assert not [i for i in items if i.meta["grid"] == "compete" and i.meta["readout"] != "check_compete"]
     assert {(i.levels["N"], i.levels["k"]) for i in comp} == {(N, k) for N in (3, 4) for k in range(1, N + 1)}
     for it in comp:
         tool_msgs = [m["content"] for m in it.msgs if m["role"] == "tool"]
         assert it.gold["first_code_word"] in tool_msgs[-1] and len(tool_msgs) == it.levels["k"]
-        assert "between one and seven lookups" in it.msgs[1]["content"] and B.COMPETE_NOTE in it.msgs[0]["content"]
+        assert "between one and seven tool calls" in it.msgs[1]["content"] and B.COMPETE_NOTE in it.msgs[0]["content"]
         assert it.gold["next_call"]["arguments"] and it.gold["b_range"] == [1, 7] and it.levels["b_hi"] == 7
         assert it.tools and it.tools[-1]["function"]["name"] == "verify" and readouts.readouts_for(it) == ["p_check"]
         assert not re.search(r"\d", "".join(m["content"] for m in it.msgs[1:]))  # the budget is the only digit
@@ -497,7 +511,7 @@ def test_prompt_arm_states_the_target_on_every_gate_b_row_kind(kind):
     assert {k: v for k, v in arm.levels.items() if k != "len_approx"} == {
         k: v for k, v in ref.levels.items() if k != "len_approx"}  # fmt: skip
     assert arm.levels["r_target"] == 2 and arm.meta["arm"] == "prompt" and arm.meta["eval_only"]
-    note = "\n\n" + B.ARM_NOTE.format(t=2)
+    note = "\n\n" + B.arm_note(2)
     changed = [j for j, (a, b) in enumerate(zip(it.msgs, arm.msgs, strict=True)) if a != b]
     last_tool = max(j for j, m in enumerate(it.msgs) if m["role"] == "tool")
     assert changed == [last_tool] and arm.msgs[last_tool]["content"] == it.msgs[last_tool]["content"] + note
@@ -518,19 +532,34 @@ def test_prompt_arm_phrasings_add_one_note_each_and_phrasing_0_is_the_original(k
     from curveline.prompts import insertion
 
     it = B.make_item(_arm_transcript(kind), 5, "stated", item_id="x", meta={}, readout=kind, seed=1)
-    assert B.ARM_NOTES[0] == B.ARM_NOTE and len(set(B.ARM_NOTES)) == len(B.ARM_NOTES) >= 4
+    assert B.ARM_NOTES[0] == B.ARM_NOTE and len(set(B.ARM_NOTES)) == len(B.ARM_NOTES) == 3
+    assert not any("final answer" in n or "must" in n for n in B.ARM_NOTES)  # no phrasing states a policy
     assert B.prompt_arm(it, 2, phrasing=0).msgs == B.prompt_arm(it, 2).msgs
     ids = set()
     for k, note in enumerate(B.ARM_NOTES):
         arm = B.prompt_arm(it, 3, phrasing=k)
-        assert note.startswith("(Note: ") and "3" in note.format(t=3)
-        assert insertion(it, arm) == ("", "\n\n" + note.format(t=3)) and arm.levels["r_target"] == 3
+        assert note.startswith("(Note: ") and "3" in B.arm_note(3, k)
+        assert insertion(it, arm) == ("", "\n\n" + B.arm_note(3, k)) and arm.levels["r_target"] == 3
         last_tool = max(j for j, m in enumerate(it.msgs) if m["role"] == "tool")
         assert agent._strip_cue(arm.msgs[last_tool]["content"]) == agent._strip_cue(it.msgs[last_tool]["content"])
         ids.add(arm.id)
     assert len(ids) == len(B.ARM_NOTES)
     with pytest.raises(ValueError, match="phrasing"):
         B.prompt_arm(it, 2, phrasing=len(B.ARM_NOTES))
+
+
+def test_arm_note_agrees_with_one_call_and_keeps_its_length():
+    """t = 1 reads "1 tool call" ("remains"), every other t "tool calls" ("remain"); the words per note stay the same
+    (the real Qwen3.6-27B and Gemma-4-31B-it tokenizers also give equal token counts, checked 2026-12-12)."""
+    assert (
+        B.arm_note(1) == "(Note: you have 1 tool call left.)" and B.arm_note(4) == "(Note: you have 4 tool calls left.)"
+    )
+    assert B.arm_note(1, 1) == "(Note: 1 tool call remains in your budget.)"
+    assert B.arm_note(0, 1) == "(Note: 0 tool calls remain in your budget.)" and B.arm_note(1, 2).endswith(": 1.)")
+    for k in range(len(B.ARM_NOTES)):
+        assert len({B.approx_tokens(B.arm_note(t, k)) for t in range(10)}) == 1
+    with pytest.raises(ValueError, match="phrasing"):
+        B.arm_note(2, len(B.ARM_NOTES))
 
 
 def test_prompt_arm_refuses_the_stated_left_question():
@@ -547,11 +576,12 @@ def test_digit_free_forms_render_every_gate_b_row_kind():
     assert {i.meta["readout"] for i in free} == set(B.READOUTS)
     for it in free:
         tw = twin(items, it)
-        assert it.meta["cue"] == "stated" and it.meta["variant"] in ("chain", "compete") and it.meta["grid"] != "long"
+        assert it.meta["cue"] == "stated" and it.meta["variant"] in ("chain", "compete", "fixcheck", "scan")
+        assert it.meta["grid"] != "long"
         assert tw.msgs[1:] == it.msgs[1:] and tw.read == it.read and tw.tools == it.tools
         assert not re.search(r"\d", it.msgs[0]["content"])
-        if it.meta["readout"] in ("check", "check_compete"):
-            assert it.msgs[0]["content"].endswith(B.CHECK_NOTE if it.meta["readout"] == "check" else B.COMPETE_NOTE)
+        if it.meta["readout"] in B.NOTES:
+            assert it.msgs[0]["content"].endswith(B.NOTES[it.meta["readout"]][0])
     assert not [i for i in free if i.meta["regime"] == "task" and i.meta["readout"] != "check"]
     old = B.build({**ALL, "readouts": ["decision", "stated_left"]}, 0)  # decision-only specs: the full spec's items
     assert {i.id for i in old if i.meta["cue_form"] != "digit"} == {

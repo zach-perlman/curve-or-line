@@ -94,6 +94,18 @@ params:
       read: question
       where: {meta.regime: budget, meta.readout: forced, meta.grid: main, meta.cue: stated, meta.cue_form: [word, set]}
       task_params: {readouts: [forced], cues: [stated], forced_framings: [0, 1, 2]}  # as the main harvest
+    p_scan:
+      read: decision
+      where: {meta.regime: scan, meta.readout: scan_submit, meta.grid: scan, meta.cue: stated, meta.cue_form: [word, set]}
+      task_params: {readouts: [scan_submit], cues: [stated], per_cell: 0, multihop_per_cell: 0, scan_per_cell: 50, form_reps: 50}
+    p_verify:
+      read: decision
+      where: {meta.regime: two_trails, meta.readout: fixed_check, meta.grid: fixcheck, meta.cue: stated, meta.cue_form: [word, set]}
+      task_params: {readouts: [fixed_check], cues: [stated], per_cell: 0, multihop_per_cell: 0, fixcheck_per_cell: 50, form_reps: 50}
+    p_verify_compete:
+      read: decision
+      where: {meta.regime: two_trails, meta.readout: check_compete, meta.grid: compete, meta.cue: stated, meta.cue_form: [word, set]}
+      task_params: {readouts: [check_compete], cues: [stated], per_cell: 0, multihop_per_cell: 0, compete_per_cell: 50, compete_templates: [archive], form_reps: 50}
   twin_levels: [0, 1, 2, 3, 4, 5, 6, 7, 8]  # every N-family word rendering at every r, only the budget rewritten
   level_key: r
   level_range: [0, 8]

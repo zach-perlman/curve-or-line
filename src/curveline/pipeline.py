@@ -342,8 +342,19 @@ def resolve_run(pattern: str | Path, smoke: bool = False) -> Path:
     raise FileNotFoundError(f"no finished run matches {patterns}")
 
 
-GATE_B_READOUT = {"p_check_compete": "p_check"}  # exp03's readout name -> the readout that reads it on harvest rows
+# exp03's readout name -> the readout that reads it on harvest rows
+GATE_B_READOUT = {"p_check_compete": "p_check", "p_verify_compete": "p_verify"}
 GATE_B_NONE = (None, "none")
+# the budget designs' share readouts (exp03 DESIGN_KEY: scan_submit, fixed_check, compete) and exp03's pre-registered
+# branch order (amended 2026-12-12): the chosen design's readout under the live cue, then used_only, then stated; then
+# the earlier rule's branches as fallbacks (stated p_call / p_check / p_check_compete, live p_call, p_forced stated
+# then live); else "none"
+GATE_B_DESIGN = ("p_scan", "p_verify", "p_verify_compete")
+GATE_B_ORDER: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("live", GATE_B_DESIGN), ("used_only", GATE_B_DESIGN), ("stated", GATE_B_DESIGN),
+    ("stated", ("p_call", "p_check", "p_check_compete")), ("live", ("p_call",)), ("stated", ("p_forced",)),
+    ("live", ("p_forced",)),
+)  # fmt: skip
 
 
 def gate_b_params(p: dict[str, Any], *, steering: bool) -> dict[str, Any]:
@@ -378,13 +389,12 @@ def gate_b_params(p: dict[str, Any], *, steering: bool) -> dict[str, Any]:
 
 
 def gate_b_branch(rec: dict[str, Any]) -> int:
-    """The position of a Gate B recommended_primary in exp03's pre-registered order (0: a stated-cue behaviour readout,
-    1: live p_call, 2: stated p_forced, 3: live p_forced, 4: none); the budget's primary model is the one whose Gate B
-    comes earliest (a tie keeps the default; exp03 spec, decision_rule)."""
+    """The position of a Gate B recommended_primary in exp03's pre-registered order (GATE_B_ORDER: 0-2 the design's
+    readout under live, used_only, stated; 3 a stated-cue p_call / p_check / p_check_compete; 4 live p_call; 5 stated
+    p_forced; 6 live p_forced; 7 none); the budget's primary model is the one whose Gate B comes earliest (a tie keeps
+    the default; exp03 spec, decision_rule)."""
     cue, ro = rec.get("cue"), rec.get("readout")
-    order = [("stated", ("p_call", "p_check", "p_check_compete")), ("live", ("p_call",)), ("stated", ("p_forced",)),
-             ("live", ("p_forced",))]  # fmt: skip
-    return next((i for i, (c, names) in enumerate(order) if cue == c and ro in names), len(order))
+    return next((i for i, (c, names) in enumerate(GATE_B_ORDER) if cue == c and ro in names), len(GATE_B_ORDER))
 
 
 def check_gate_b(p: dict[str, Any], run: Path, what: str) -> None:
