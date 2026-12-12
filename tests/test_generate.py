@@ -213,10 +213,10 @@ def test_card_sampling_knobs_top_k_top_p_and_presence_penalty():
 
     model, tok = tiny.model("llama"), tiny.tokenizer("qwen")
     greedy = generate_ids(model, tok, PROMPTS, max_new_tokens=10, bos=False)
-    for kw in ({"top_k": 1}, {"top_p": 1e-6}):
-        assert generate_ids(model, tok, PROMPTS, max_new_tokens=10, temperature=1.0, n=2, bos=False, **kw) == [
-            [g[0], g[0]] for g in greedy
-        ]
+    for top_k, top_p in ((1, 1.0), (0, 1e-6)):
+        got = generate_ids(model, tok, PROMPTS, max_new_tokens=10, temperature=1.0, n=2, bos=False, top_k=top_k,
+                           top_p=top_p)  # fmt: skip
+        assert got == [[g[0], g[0]] for g in greedy]
     out = generate_ids(model, tok, PROMPTS, max_new_tokens=24, temperature=1.0, n=3, seed=1, presence_penalty=1e4,
                        bos=False)  # fmt: skip
     assert all(len(set(s)) == len(s) for row in out for s in row)

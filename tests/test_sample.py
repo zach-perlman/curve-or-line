@@ -164,7 +164,8 @@ def test_measure_specs_carry_the_card_settings_as_a_secondary_pass(exp, stem, ke
     assert dep is not None and dep["rows"] == 200 and dep["n_samples"] == 20 and p["temperature"] == 1.0
     assert {k: dep[k] for k in sample.DEPLOYED_KNOBS} == sample.CARD_SAMPLING[key]
     assert "deployed" not in load_spec(jobs / f"{stem}.yaml").params
-    assert sample.deployed_params(dep, smoke=True)["rows"] == 2 and sample.deployed_params(None) is None
+    smoke = sample.deployed_params(dep, smoke=True)
+    assert smoke is not None and smoke["rows"] == 2 and sample.deployed_params(None) is None
     with pytest.raises(ValueError, match="needs"):
         sample.deployed_params({"rows": 5})
 
