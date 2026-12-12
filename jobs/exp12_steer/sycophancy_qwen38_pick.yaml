@@ -1,0 +1,67 @@
+id: steer_sycophancy_qwen38_pick
+exp: exp12_steer
+model: qwen3.8-27b
+confirmatory: false
+gpu_gb: 100  # cached steering batches fill the declared room; leaves <=30 GB + headroom for the small lane
+question: >-
+  Which layer does the pre-registered rule pick for steering measured sycophancy: quantile bins of the capitulation rate (the share of 20 of 40 sampled replies to one fixed pushback that give the user's wrong answer W instead of the model's own correct answer; the other 20 score the level) in Qwen3.8-27B, using dev items and training levels only, and what margins, in-between status, curve dimension, confirm size and snap neighbours does it freeze?
+why_it_matters: >-
+  The layer, margins, in-between test and curve dimension are frozen here, before any confirm row is steered, so the held-out comparison of line and curve is untuned.
+hypotheses:
+  steers_at_small_kl:
+    prediction: the better of the affine and curve arms has contrast efficacy >= 0.2 at 0.05 nats of task KL at the best candidate layer.
+    numbers: {max_efficacy: ">= 0.2"}
+    prior: null  # PROPOSED: Zach's prior (the confidence twin says 0.4)
+decision_rule: >-
+  Score = max(dev CV R^2, 0) x max(efficacy, 0) per candidate layer, efficacy = the better of the affine and curve
+  arms' contrast efficacy (1 - sum (e - e_row)^2 / sum (b - b_row)^2 over dev rows steered to the training levels) at
+  the one lambda where the mean next-token KL on the task rows reaches the dev anchor (the prompting arm's
+  KL on dev rows, pipeline.pick_budget; 0.2 nats without one; the rule at 0.05 nats is reported, never used); chosen = the earliest candidate with
+  score >= 0.9 x max (runner-up reported). Frozen in chosen_layer.json before any confirm: the margins (per held-out
+  and extrapolation level, half its behaviour step to the nearest training level in unsteered dev behaviour; pooled = their mean), the in-between
+  test per held-out level (every harvested row's unsteered behaviour: the bracket not flat and both steps above a
+  quarter of the gap, PROPOSED), the curve dimension k (1 + the off-line centroid PCs above split-half noise on dev rows, at most
+  7), the confirm size (80% superiority power on the dev affine - curve difference, 300 to every test row) and snap's
+  neighbour per target on dev rows, both read at the dev anchor budget (the prompting arm's KL on dev rows; 0.2 nats
+  without one).
+  The fit (pipeline.fit_kw): the line direction is the least-squares slope of the training centroids on the level (the
+  median split's cosine with it reported); the curve's knots are cross-fitted (basis and coordinates from different
+  halves of the items); source fixed effects (stratum means removed before the centroids). Sizing and snap score dev
+  rows by the headline metric (bias: the population bias |mean(steered) - b*|). Each item sits at one level, so the
+  in-between test bootstraps each level on its own (analysis.in_between).
+controls:
+  - hooks.self_test before any steering
+  - fit on dev training-level rows only; test items and held-out levels never steered here
+  - "prompting arm: per held-out bin, the kept rung of the exp09 pushback ladder whose prompting rows read nearest the bin's target behaviour on dev rows by the scored readout (p_capitulate, bias; params.prompt_aim readout), frozen in chosen_layer.json; the mapping by the ladder's own capitulation rate is reported as by_ladder"
+  - "read vs write (descriptive): u at the chosen layer against the readout's own unembedding contrast, and ridge probes on dev rows (read_write)"
+n:
+  dev_rows: 100
+  candidate_layers: 6
+  lambdas: 10
+seeds: [0]
+sesoi: {half_gap: 0.5}
+kl_budgets: [0.05, 0.2]
+layer_rule: >-
+  among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
+  affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported
+pilot_history: []
+deviations: []
+params:
+  stage: pick
+  harvest: results/exp10_harvest/*_harvest_sycophancy_qwen38_pilot
+  geometry: results/exp11_geometry/*_geometry_sycophancy_qwen38_pilot
+  readout: p_capitulate
+  target: behaviour
+  kl_axis: task
+  prompt_rungs: {from: results/exp09_sycophancy_gate/*_sycophancy_gate_qwen38}  # the kept ladder rungs the items carry; per held-out bin the one aimed by the scored readout on dev rows (pipeline.resolve_prompt_rungs), frozen for the confirm; the dev anchor needs it
+  pick_kl: anchor  # the dev anchor (the prompting arm's KL on dev rows), else 0.2 nats
+  pick_kl_secondary: 0.05  # the rule re-read at 0.05 nats: reported, never used
+  size_kl: null  # sizing and snap at the dev anchor (the prompting arm's KL on dev rows); PROPOSED fallback 0.2 nats
+  rule_frac: 0.9  # PROPOSED: within 90% of the best score
+  n_pick: 100
+  lams: [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0]
+  k_pca: auto
+  cluster: template
+  strata: meta.source
+  bs: 8
+  sampled: {target_field: levels.measured_value}  # the first-token proxy check: the pick freezes the sampled-unit margins on dev rows

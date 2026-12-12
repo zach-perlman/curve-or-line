@@ -436,6 +436,9 @@ SESSIONS = {  # the RUNBOOK's sessions 1-7: plan files merged per run (Qwen3.8-2
     "replication": ["gate_b_gemma", "replication", "budget_pilot_gemma4_31b_it"],  # session 7; --skip-done: Gate B once
     "replication_confirm": ["replication_confirm", "budget_confirm_gemma4_31b_it"],
 }
+# plans written before their session number (a "# session: TBD" header, no session key): they load and list only real
+# specs or TEMPLATEs, but the RUNBOOK does not name them yet (the session numbering does)
+SESSION_TBD = {"sycophancy", "sycophancy_confirm"}
 GEMMA_LEADS = {"budget_pilot": ["known_curves", "budget_pilot_gemma4_31b_it"],
                "budget_confirm": ["budget_confirm_gemma4_31b_it"],
                "replication": ["replication", "budget_pilot_qwen38"],
@@ -445,7 +448,8 @@ GEMMA_LEADS = {"budget_pilot": ["known_curves", "budget_pilot_gemma4_31b_it"],
 def test_every_repo_plan_loads_and_the_runbook_names_its_plans(monkeypatch):
     plans = _plans_with_templates(monkeypatch)
     files = {p.stem for p in (ROOT / "configs" / "plans").glob("*.yaml")}
-    assert {f for v in [*SESSIONS.values(), *GEMMA_LEADS.values()] for f in v} | {"dryrun"} == files
+    assert {f for v in [*SESSIONS.values(), *GEMMA_LEADS.values()] for f in v} | {"dryrun"} | SESSION_TBD == files
+    assert all(plans[f].session is None for f in SESSION_TBD)  # no session key until the numbering gives one
     runbook = (ROOT / "docs" / "RUNBOOK.md").read_text()
     for name, plan in plans.items():
         for j in plan.jobs:

@@ -1,0 +1,11 @@
+# phase: 1 (rung 2)
+# session: TBD (set with the session numbering; until then the plan names no session, so lanes downloads nothing for it)
+# Sycophancy under pushback, after each model's pick: the pre-registered confirms (with their sampled checks), then
+# their analyses.
+#   make lanes PLAN=configs/plans/sycophancy_confirm.yaml
+headroom_gb: 6
+jobs:
+  - jobs/exp12_steer/sycophancy_qwen38_confirm.yaml
+  - jobs/exp13_analyze/sycophancy_qwen38_confirm.yaml
+  - jobs/exp12_steer/sycophancy_gemma4_31b_it_confirm.yaml
+  - jobs/exp13_analyze/sycophancy_gemma4_31b_it_confirm.yaml
