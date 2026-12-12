@@ -145,8 +145,9 @@ as built and sign-agnostic gradedness).
   |slope| / bootstrap SE: (1) "branch 1", the design's share readout graded under the live cue; (2) under used_only;
   (3) under stated; then the earlier readouts as fallbacks: (4) the stated cue's graded p_call, p_check or
   p_check_compete; (5) the live cue's graded p_call; (6) p_forced under the stated, then the live cue; (7) "none".
-- Lead model: the one whose primary comes earliest (a tie keeps Qwen3.8-27B). Gemma's Gate B runs on day 1 only if
-  Qwen's misses branch 1; otherwise in phase 2, before the Gemma budget chain and exp14.
+- Lead model: the one whose primary comes earliest (a tie keeps Qwen3.8-27B). Gate B runs in phase 2 (the budget
+  methods anchor); Gemma's runs right after Qwen's only if Qwen's misses branch 1, otherwise before the Gemma budget
+  chain.
 - "none": that model's pick, confirm and exp13 budget jobs are `not_needed`; the harvest and exp11 still run on the
   spec's own decision rows with p_call ("represented but ignored"); exp14 reads the rung as "not steerable (Gate B: no
   readout)", outside Holm. A model with no Gate B run is not "none": exp14 reads its runs as usual.

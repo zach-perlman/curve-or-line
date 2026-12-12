@@ -1,6 +1,6 @@
 # The pipeline on one page
 
-What we measure, how, and in what order. Nothing has run on a real model yet. Exact rules: [SPEC](SPEC.md), "Design
+What we measure, how, and in what order. Only explore runs so far (day 1); no confirmatory run. Exact rules: [SPEC](SPEC.md), "Design
 rules"; commands and costs: [RUNBOOK](RUNBOOK.md).
 
 ## The idea, bottom-up
@@ -29,8 +29,9 @@ Each is checked against the code it names.
   left 0..6): held out 1, 4; extrapolation 6. Confidence and refusal: bins of measured behaviour (confidence: modal
   share, the modal committed answer's count over 20 samples with abstentions in the denominator; refusal: the guard's
   refusal rate), bins 1 and 4 of six held out.
-- **Rung**: one graded quantity studied: rung 0 the known curves (months, line position), the countdown rungs
-  (budgets, lists), rung 2 (confidence, refusal); length and ABC tunes parked (code kept, never run). A **ladder
+- **Rung**: one graded quantity studied. The headline (safety) rungs: rung 2 (confidence, refusal) and sycophancy
+  under pushback; the countdown rungs: budgets (the methods anchor) and lists; rung 0 the known curves (months, line
+  position: positive controls); length and ABC tunes parked (code kept, never run). A **ladder
   rung** is one prompt of exp07 / exp08's prompt ladder, which gives the prompting arm its targets.
 - **Readout**: the behaviour number read off the next-token probabilities, e.g. **p_call** = P(next token starts a
   tool call) (`readouts.Readout`). A **cue** is how the budget is shown (stated once, a live counter, ...). A **share
@@ -41,7 +42,8 @@ Each is checked against the code it names.
   word ("one record in m" may be wrong) at the cost of a call a second trail may need, reply counted only if both are
   right; **compete**: the same check as built (a verbatim word, no all-or-nothing scoring). The **rational curve** is
   the expected-value policy averaged over the items' B or m (`budget.population_curve`); the **threshold variable** is
-  B or m. Gate B runs on one design, chosen by explore **budget_design_compare**.
+  B or m. Gate B runs on one design, named in its spec (the competing check; explore **budget_design_compare**
+  compared them).
 - **Retry**: a lookup that returns nothing and still costs a call; budget k-family twins of the two-part designs add
   retries instead of cutting the transcript (`budget.with_retries`).
 - **Arm**: one way of editing the activation, or not (table below). **Lambda**: how far an arm moves it (0 none,
@@ -105,66 +107,67 @@ Each is checked against the code it names.
 - **Job spec**: one YAML per run under `jobs/`, committed before the run (the **pre-registration**); a value marked
   PROPOSED awaits Zach's sign-off. A **plan** (`configs/plans/`) lists the jobs of one GPU session (a session runs one
   plan, several merged, or a pilot plan then its confirm plan); the **lanes** runner runs them side by side on one GPU
-  in three lanes: big (the 27-31B models, one at a time), small, cpu. **Sessions** are numbered 1-7 in run order.
+  in three lanes: big (the 27-31B models, one at a time), small, cpu. **Sessions** are numbered 1-9 in run order.
 - **Explore spec / explore kernel**: an `explore: true` spec runs from any tree into `runs/explore/`; an explore
   kernel is a live Python session on the box with a model loaded (`box.sh kernel`). Both inform the design, never a
   claim.
 
 ## The flow
 ```
-1 sanity          exp00  GPU  each model loads, edits and renders right           (fail: skip that model)
+1 sanity          exp00     GPU  each model loads, edits and renders right        (fail: skip that model)
      v
-  design compare  exp03  GPU  explore budget_design_compare: which budget design tracks calls left (Gate B reads it)
+  bins check      explore   GPU  day 1: do the middle bins fill, and which confidence readout (rung2_choice)
      v
-2 behaviour gate  exp03  GPU  Gate B: which readout and which lead model           ("none": no budget steering)
-     v                        (other rungs: lists exp04, confidence exp07, refusal exp08)
-3 harvest         exp10  GPU  activations and unsteered readouts at every level
+2 behaviour step  exp07/08  GPU  measure: sample every item, bin it by behaviour; a prompt ladder for prompting
+     v                           (sycophancy: its own step; budgets, phase 2: Gate B, exp03; lists exp04)
+3 harvest         exp10     GPU  activations and unsteered readouts at every level
      v
-4 geometry        exp11  CPU  line or curve through the level averages? candidate layers
+4 geometry        exp11     CPU  line or curve through the level averages? candidate layers
      v
-5 pick            exp12  GPU  dev rows: layer, margins, curve size, confirm size -> chosen_layer.json
-     v                        Gate C: Zach writes and commits the confirm spec (the design is frozen)
-6 confirm steer   exp12  GPU  test rows: every arm x lambda x held-out level, with damage
+5 pick            exp12     GPU  dev rows: layer, margins, curve size, confirm size -> chosen_layer.json
+     v                           Gate C: Zach writes and commits the confirm spec (the design is frozen)
+6 confirm steer   exp12     GPU  test rows: every arm x lambda x held-out level, with damage
      v
-7 analyse         exp13  CPU  the dial, then line vs curve per held-out level (one per rung x model)
+7 analyse         exp13     CPU  the dial, then line vs curve per held-out level (one per rung x model)
      v
-8 summary         exp14  CPU  Holm across rungs x models x rotations; Gate D
+8 summary         exp14     CPU  Holm across rungs x models x rotations; Gate D (end of each phase)
 ```
-Stages 3-7 run once per rung and model (`scripts/expNN_*.py`, specs `jobs/expNN_*/<id>.yaml`; GPU times in the
+Stages 2-7 run once per rung and model (`scripts/expNN_*.py`, specs `jobs/expNN_*/<id>.yaml`; GPU times in the
 RUNBOOK's cost table); for budgets stages 4-7 run once per rotation (A and B) on one harvest.
 
 1. **Sanity** (`exp00_sanity`, then `make check-cache`): a zero edit changes nothing, an injected vector reads back,
    known facts are right, thinking is off (`sanity.json`, `rendered.txt`). The cache check compares the prompt cache
    (one read of a long prompt, reused for every edit) with whole-prompt passes; a failure makes that model's steering
    slower.
-2. **Behaviour gate** (Gate B, `exp03_budget_gate`): does unsteered behaviour move with calls left? Agent transcripts
-   at N 9..12, r 1..8 under six cues -> `summary.json` `recommended_primary` (cue and readout), each readout's slope
-   and gaps, and `dial_power` (is the dial test likely to have power at that readout?). It runs on one budget design,
-   named in `params.design_from`: the competing check as built (Zach, 2026-12-12); the design's share readout under the
-   live cue is tried first, then used_only, then stated, then the older readouts. Gradedness counts in either
-   direction (each readout judged on the side of its own slope).
+2. **Behaviour step**: does unsteered behaviour vary enough to bin, and what does the prompting arm say? Confidence
+   (exp07) and refusal (exp08) run a measure run: 40 samples per item at T = 1.0, the even 20 bin it (confidence:
+   modal share; refusal: the guard's refusal rate), the odd 20 score it; then a prompt ladder gives the prompting arm
+   its targets, and exp08 writes the hand-label sheet. Day 1's bins checks come first: confidence_bins's
+   `rung2_choice` says whether the free-form p_abstain stays confidence's readout, or the binary format
+   (`task_params.formats: [binary]`) or refusal takes rung 2; refusal_bins shows whether refusal's middle bins fill.
+   Sycophancy under pushback has its own step ([SPEC](SPEC.md)). Lists: exp04 (which lists the model writes out
+   exactly).
 
-   **Why a design, and why scan or submit.** Per item, an expected-value agent's policy is always a threshold in r, so
-   a graded readout is only rational when the items' thresholds are spread. In the budget-binding chain the rational
-   P(call) is a switch at r = 0 (calls are free until the end and the answer is always available), so P(call) graded
-   on r = 1..8 would be a quirk; the competing check as built is flat too (verifying a verbatim word never pays on
-   r = 1..7). Scan or submit is an atomic, irreversible gamble: a scan of one to B calls that closes the session if it
-   runs out. Scan iff r > B / 2, with B spread over two..fifteen, so the population curve ramps almost linearly over
-   r = 1..8 (0.04 .. 1.0) with every held-out level inside, and the share must follow each item's exact value
-   difference (scan_value(r, B)), which a "bigger number, more action" quirk cannot mimic, beyond what it does with no budget shown
-   (`ev_follow`). What the design comparison found on Qwen3.8-27B (exploratory, 16 bases per design and r): no design
-   passed as written. Scan or submit tracked r the right way but near the ceiling (its controls too), so its dial would
-   be weak; the fixed check failed `ev_follow`; and the competing check, rational or not, fell steeply with r under
-   the live and used_only counters with flat controls (that run's `designs.compete.cues.<cue>.by_r`): the model
-   verifies more when fewer calls are left, plausibly "if the second trail will not fit, spend the calls
-   double-checking". A falling readout that beats both controls cannot be the "bigger number, more action" quirk the
-   rising direction was there to rule out, so Gate B runs on the competing check and judges every readout on the side
-   of its own slope. The sign was picked after seeing that exploratory run; Gate B's fresh bases (100 per r) decide. The choice
-   feeds every later budget stage (`params.readout_from`). Other rungs fill this slot: lists exp04 (which lists the
-   model writes out exactly), confidence exp07 and refusal exp08 (a measure run that bins items by sampled behaviour,
-   and a prompt ladder for the prompting arm; exp08 also writes the hand-label sheet). Before confidence's harvest,
-   confidence_bins's `rung2_choice` says whether the free-form p_abstain stays its readout, or the binary format
-   (`task_params.formats: [binary]`) or refusal takes rung 2.
+   For budgets (phase 2) this slot is **Gate B** (`exp03_budget_gate`): agent transcripts at N 9..12, r 1..8 under six
+   cues -> `summary.json` `recommended_primary` (cue and readout), each readout's slope and gaps, and `dial_power`. It
+   runs on one budget design, named in `params.design_from`: the competing check as built (Zach, 2026-12-12); the
+   design's share readout under the live cue is tried first, then used_only, then stated, then the older readouts.
+   Gradedness counts in either direction (each readout judged on the side of its own slope). The choice feeds every
+   later budget stage (`params.readout_from`).
+
+   **Why a design, and why the competing check (budgets, the methods anchor).** Per item, an expected-value agent's
+   policy is a threshold in r, so a graded readout is rational only when the items' thresholds are spread; in the
+   budget-binding chain the rational P(call) is a switch at r = 0. Scan or submit (a scan of one to B calls that closes
+   the session if it runs out; scan iff r > B / 2, B spread over two..fifteen) makes the population curve ramp over
+   r = 1..8, and `ev_follow` checks the share follows each item's exact value difference. On Qwen3.8-27B's exploratory
+   design comparison (16 bases per design and r) no design passed as first written: scan or submit tracked r near the
+   ceiling (its controls too), the fixed check failed `ev_follow`, and the competing check fell steeply with r under
+   the live and used_only counters with flat controls (`designs.compete.cues.<cue>.by_r`), plausibly "if the second
+   trail will not fit, spend the calls double-checking". A falling readout that beats both controls cannot be the
+   "bigger number, more action" quirk the rising direction was there to rule out, so Gate B runs on the competing
+   check, every readout judged on the side of its own slope. The sign was picked after seeing that run; Gate B's fresh
+   bases (100 per r) decide. Budgets stay in the project for their exact twins, the cleanest line-vs-curve
+   measurement, even though they needed this scaffolding to show a behaviour at all.
 3. **Harvest** (`exp10_harvest`): every base rendered at every level of its twin family -> `acts_L*.npz`,
    `items.jsonl`, `readouts.npz`, the splits. Budgets add two guard harvests: digit-free (the budget in words) and
    no-budget (no budget stated).
@@ -233,23 +236,27 @@ Not arms, but in every confirm: the patch test (gates "curve better"), discreten
 (leave-one-level-out, descriptive) and the sampled check.
 
 ## Phases
-- **Phase 1: budgets and confidence on Qwen3.8-27B**: the dry run, then sessions 1-4 (day 1, budget pilot, budget
-  confirm, confidence).
-- **Phase 2: the rest**: sessions 5-7 (refusal, lists, Gemma replication), ending with exp14 and Gate D. Length and
-  ABC stay parked.
+- **Phase 1: the safety rungs on both models** (Qwen3.8-27B primary, Gemma-4-31B-it replication): sessions 1-5 (the
+  rest of day 1, confidence with Gate A, refusal, sycophancy, the Gemma replication), ending with exp14 and Gate D over
+  the runs present.
+- **Phase 2: the budget methods anchor, then lists, if time allows**: sessions 6-9 (Gate B and the budget pilot, the
+  budget confirm, lists on both models, the budget replica), ending with exp14 again. Length and ABC stay parked.
 - Plans and order: [RUNBOOK](RUNBOOK.md) "Sessions at a glance". If Gate B makes Gemma the budget lead, the two budget
-  chains swap phases. Each plan's first line names its phase, its second its session.
+  chains swap sessions within phase 2. Each plan's first line names its phase, its second its session.
 
 ## Risks
 | Risk | Response |
 | --- | --- |
-| Stated budgets are ignored (prior work says likely) | Gate B reads a design whose rational policy is graded (budget_design_compare), live counter first, then used_only and stated, then the older readouts and a forced choice in three framings. If all fail: "none"; the harvest and geometry still run ("represented but ignored") and confidence leads |
-| The direction codes the stated number, not calls left | Two twin families, family agreement (exp11) and the k-cut sibling dial |
 | Abstention or refusal is a switch, not a dial | "No in-between target" and "switch-like" are reportable results; discreteness and the per-item switch test show it |
+| Invited abstention is too rare or too flat to grade confidence | Day 1's confidence_bins rule picks the free-form readout, else the binary format (day-1 check (i)), else refusal leads rung 2 |
+| Refusal's middle bins are thin | Day 1's refusal_bins shows the occupancy on both models before the refusal harvest; Zach looks before session 3 |
+| The sycophancy rung is not ready by session 4 | Session 5's confidence and refusal parts run first; Gemma's sycophancy follows its Qwen pilot |
 | The metric cannot see a miss | Known-bad arms (snap, misaimed) must fail; worlds whose answer is known run in the tests |
 | The first-token readout is not what the model does | The sampled check decides where they disagree; steered generation for budgets |
-| The dial test lacks power | Gate B's `dial_power` and the pick's power flags warn before the confirm |
+| The dial test lacks power | The pick's power flags (and Gate B's `dial_power` for budgets) warn before the confirm |
 | The cache check fails | It is gated against a measured rounding floor; on a real FAIL, whole-prompt passes (slower: RUNBOOK cost note) |
 | Gemma's template opens a thought block where ours does not expect it | exp00 sanity checks the template's own thinking-off marker |
+| Stated budgets are ignored (phase 2) | Gate B reads the competing check, live counter first, then used_only and stated, then the older readouts and a forced choice in three framings. If all fail: "none"; the harvest and geometry still run ("represented but ignored") |
+| The budget direction codes the stated number, not calls left (phase 2) | Two twin families, family agreement (exp11) and the k-cut sibling dial |
 | The box dies mid-session | On-demand rental; pull after every session; run dirs are never overwritten |
-| Hours run short | A rung past 1.5x its estimated hours stops and is written up; budgets alone are enough for a first write-up |
+| Hours run short | A rung past 1.5x its estimated hours stops and is written up; phase 1 alone is enough for a first write-up, and phase 2 is optional |
