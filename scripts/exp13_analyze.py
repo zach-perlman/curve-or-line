@@ -99,6 +99,16 @@ largest TOST p over the gating cells) for exp14's Holm. At lambda 1 and at the p
 note and summary.json decision lead with the COHERENT verdict. A run without roles or companions reads A alone, as
 before.
 
+Tasks A and B (FINAL_PROMPTS A.3 / B.3; analysis.TASK_LEGS_RULE), each where the steer run has the arm or arrays:
+V1 (twin_patch / set_patch: a two-quantities, no-dial or profile-miss reading stands only if the patch hits every view
+behind it, else "edit too local for <view>"), V3 (task A's three-way action: shares, twin_shares; "distribution miss"),
+C10 (outconf must not hit: "not specific to confidence"), S5 (numeral must not hit: the claim reads "number in
+context"), V2 (ablate: each gating view's necessity label on every coherent or split claim, descriptive), S3 (the
+screen's irrelevant-evidence control, summary.json `screen` irrelevant.passed of params.screen_from, else of the roles'
+screen run: "failure-token density" in every claim) and S4 (params.report_se_gate, task B: 2; a report short of power
+leaves the rung single-readout on the action). The claim line (dial.coherent.claim.text, summary decision.claim) carries
+the relabels, the necessity labels and the flags.
+
 Writes summary.json, frontier.html/.json, explorer.html, gate_note.md.
 """
 
@@ -122,6 +132,12 @@ DEFAULTS: dict[str, Any] = {
     # models. Accepted so the approved specs that name it still parse.
     "family": [["affine_vs_curve", "anchor"]],
     "dial_min_rows": analysis.DIAL_MIN_ROWS,  # rows a source level needs for its own TOST in dial (a)
+    # the screen run whose summary.json `screen` orders claim relabels (task A's S3); None: the roles' screen run
+    # (pipeline.resolve_roles roles.screen.run, from the pick's params.screen_from)
+    "screen_from": None,
+    # task B (B.3 S4): the report gates only if X_R(h) >= this x its confirm-run SE at every held-out level
+    # (analysis.REPORT_SE_GATE = 2); None: no power gate (every other rung)
+    "report_se_gate": None,
 }
 FAMILY_ARMS = {k: analysis.COMPARISONS[k] for k in analysis.GATED}
 
@@ -265,7 +281,8 @@ def dial_report(
     views = None
     if coherent is not None:
         hv = analysis.held_views(held, coherent["roles"], kw["table"], analysis.metric_of(held), period=kw["period"])
-        ckw = {"min_rows": min_rows, "strict": strict, "n_boot": kw["n_boot"], "seed": kw["seed"]}
+        ckw = {"min_rows": min_rows, "strict": strict, "n_boot": kw["n_boot"], "seed": kw["seed"],
+               "relabels": coherent.get("relabels"), "report_se": coherent.get("report_se")}  # fmt: skip
         views = {"full": analysis.coherent(hv, coherent["roles"], coherent["frozen"], lam=1.0, **ckw),
                  "matched": {ax: analysis.coherent(hv, coherent["roles"], coherent["frozen"], lam=None, budget=b[budget],
                                                    axis=ax, **ckw) for ax, b in budgets_ax.items() if budget in b}}  # fmt: skip
@@ -279,21 +296,43 @@ def dial_report(
                                       discreteness=disc, dial=dial, full=a["by_budget"].get("full_strength"))  # fmt: skip
 
 
+def screen_claims(pattern: str | None, *, strict: bool, smoke: bool = False) -> tuple[list[dict[str, Any]], dict]:
+    """The claim relabels a screen run orders (analysis.screen_relabels on its summary.json `screen`: task A's S3,
+    irrelevant.passed False -> "failure-token density" in every claim) and what was read. No screen named: none (noted).
+    Confirmatory (`strict`): a named screen run that is missing or has no `screen` block raises."""
+    if not pattern:
+        return [], {"run": None, "note": "no screen run named (params.screen_from, roles.screen.run): S3 not read"}
+    try:
+        run = pipeline.resolve_run(pattern, smoke=smoke)
+        scr = io.read_json(run / "summary.json").get("screen")
+        if scr is None:
+            raise ValueError(f"{run}/summary.json has no `screen` block (contract C3)")
+    except (FileNotFoundError, ValueError) as e:
+        if strict:
+            raise
+        return [], {"run": str(pattern), "note": f"screen not read: {e}"}
+    rel = analysis.screen_relabels(scr)
+    return rel, {"run": str(run), "irrelevant": scr.get("irrelevant"), "relabels": [r["label"] for r in rel]}
+
+
 def coherent_inputs(
-    s12: dict[str, Any], res: dict[str, Any], table: dict, sesoi: float, *, strict: bool
-) -> dict[str, Any] | None:
+    s12: dict[str, Any], res: dict[str, Any], table: dict, sesoi: float, *, strict: bool,
+    screen_from: str | None = None, report_se: float | None = None, smoke: bool = False,
+) -> dict[str, Any] | None:  # fmt: skip
     """The coherent setting's inputs (contract C2), or None for a run that reads the action alone (no roles frozen by
     its pick; explore: roles naming companions the steer run did not read): roles {report, action, modulator [], descriptive []} (the steer
     summary's, else the pick's chosen_layer.json) and per readout the frozen margins and in-between test
     (analysis.frozen_view: the action's from the top-level margin at `sesoi`, each companion's from margin.by_readout).
     Confirmatory (`strict`): roles naming a readout the steer run did not read, or without frozen margins or a
-    by_readout table, raise; explore runs drop that readout (noted)."""
+    by_readout table, raise; explore runs drop that readout (noted). Also the claim relabels of the screen
+    (screen_claims: `screen_from`, else the roles' screen run) and the report's power gate (`report_se`, B.3 S4)."""
     pick = Path(s12["pick"]) / "chosen_layer.json" if s12.get("pick") else None
     chosen = io.read_json(pick) if pick is not None and pick.exists() else {}
     roles = s12.get("roles") or chosen.get("roles")
     comps = analysis.companions(res)
     if not roles:
         return None
+    relabels, screen = screen_claims(screen_from or (roles.get("screen") or {}).get("run"), strict=strict, smoke=smoke)
     named = [k for k in analysis.role_keys(roles) if k != roles.get("action")]
     if named and not comps:  # roles name companions the steer run did not read
         if strict:
@@ -323,7 +362,50 @@ def coherent_inputs(
             roles[role] = [x for x in roles[role] if x != k]
         if roles["report"] == k:
             roles["report"] = None
-    return {"roles": roles, "frozen": frozen, "notes": notes}
+    return {"roles": roles, "frozen": frozen, "notes": notes, "relabels": relabels, "screen": screen,
+            "report_se": report_se}  # fmt: skip
+
+
+def task_leg_lines(c: dict[str, Any]) -> list[tuple[str, str]]:
+    """The gate note's lines for tasks A and B's legs (analysis.TASK_LEGS_RULE), each only where the run has it: the
+    claim relabels (S3 screen, S5 numeral), the report's power gate (S4), V1 (the patch per view and level), V3 (the
+    action's option shares), the foreign known-bad arms (numeral, outconf: must not hit) and V2's necessity labels."""
+    per, out = c.get("per_level") or {}, []
+    rel = (c.get("claim") or {}).get("relabels") or []
+    if rel:
+        out.append(("CLAIM RELABELS (dial.coherent.claim.relabels; A.3 S3 from the screen, S5 from the numeral arm): "
+                    "every claim line reads the quantity so",
+                    "; ".join(f"{r['label']} ({r['source']}: {r['why']})" for r in rel)))  # fmt: skip
+    g = c.get("report_gate")
+    if g:
+        out.append((f"REPORT POWER GATE (dial.coherent.report_gate; B.3 S4: {g.get('rule', g.get('note'))})",
+                    f"gates {g['gates']}" + ("" if g["gates"] else ": single-readout on the action, R descriptive")
+                    + f"; per level {g.get('per_level')}"))  # fmt: skip
+    if any((r.get("locality") or {}).get("arm") for r in per.values()):
+        arm = next(r["locality"]["arm"] for r in per.values() if (r.get("locality") or {}).get("arm"))
+        out.append((f"V1 LOCALITY ({arm}; dial.coherent.per_level.<h>.locality): a two-quantities / no-dial / "
+                    "profile-miss reading stands only if the patch hits every view behind it (90% CI inside +-X_v(h))",
+                    "; ".join(f"level {h}: " + ", ".join(f"{k} {v.get('answer')} (mean {v.get('mean')}, X "
+                                                          f"{v.get('margin')}{', ' + v['flag'] if v.get('flag') else ''})"
+                                                          for k, v in r["locality"]["per_view"].items())
+                              for h, r in per.items())))  # fmt: skip
+    dms = {h: r["distribution_match"] for h, r in per.items() if r.get("distribution_match")}
+    if dms:
+        out.append(("V3 DISTRIBUTION MATCH (dial.coherent.per_level.<h>.distribution_match; A.3 V3): the action hits "
+                    "only if the upper 90% bound of mean TV(steered, own twin) <= T_adj(h)",
+                    "; ".join(f"level {h}: {d.get('answer')} (TV {d.get('tv')}, 90% CI {d.get('ci90')}, T_adj "
+                              f"{d.get('t_adj')}{'; ' + d['note'] if d.get('note') else ''})" for h, d in dms.items())))  # fmt: skip
+    fr = {h: r["foreign"] for h, r in per.items() if r.get("foreign")}
+    if fr:
+        out.append(("FOREIGN KNOWN-BAD ARMS (dial.coherent.per_level.<h>.foreign; must not hit): numeral (S5: a hit "
+                    "relabels the claim 'number in context'), outconf (C10: a hit is not specific to confidence)",
+                    "; ".join(f"level {h}: {v}" for h, v in fr.items())))  # fmt: skip
+    nec = c.get("necessity") or {}
+    if nec:
+        out.append(("V2 NECESSITY (dial.coherent.necessity; descriptive, never flips a verdict): rho_v = "
+                    "slope_v(ablated) / slope_v(real), 95% CI",
+                    "; ".join(f"{k}: rho {v.get('rho')} {v.get('ci95')} -> {v.get('label')}" for k, v in nec.items())))  # fmt: skip
+    return out
 
 
 def coherent_lines(dial: dict[str, Any]) -> list[tuple[str, str]]:
@@ -339,7 +421,8 @@ def coherent_lines(dial: dict[str, Any]) -> list[tuple[str, str]]:
         views = ", ".join(f"{k}: {a}" for k, a in r["answers"].items())
         sw = "; ".join(f"{k} band {(v.get('band') or {}).get('fires')} W1 {(v.get('w1') or {}).get('hi90')} vs "
                        f"{(v.get('w1') or {}).get('threshold')}" for k, v in r["switch"].items() if "w1" in v)  # fmt: skip
-        return (f"level {h}: {r['verdict']} (p {r['p']:.3g}; {views}; population switch {r['population_switch']} "
+        said = (r.get("claim") or {}).get("text", r["verdict"])
+        return (f"level {h}: {said} (p {r['p']:.3g}; {views}; population switch {r['population_switch']} "
                 f"[{sw}]; profile {r['profile']['answer']})")  # fmt: skip
 
     mt = c.get("matched") or {}
@@ -347,10 +430,11 @@ def coherent_lines(dial: dict[str, Any]) -> list[tuple[str, str]]:
         ("COHERENT (dial.coherent), full strength (lambda 1): does one edit set L in the report, the action and every "
          f"kept modulator, with no population switch? Roles {c['roles']}; per view its own margin and in-between test, "
          f"miss intervals Bonferroni over {c['n_cells']} gating cells; switch thresholds {c['thresholds']}",
-         f"{c['verdict']}; p_coherent {'n/a' if p is None else f'{p:.3g}'}; "
+         f"{(c.get('claim') or {}).get('text', c['verdict'])}; p_coherent {'n/a' if p is None else f'{p:.3g}'}; "
          + "; ".join(level(h, r) for h, r in c["per_level"].items())),
         ("COHERENT at matched damage, every axis (dial.coherent.matched; standing where the axes agree)",
          f"{mt.get('verdict')}; by axis {mt.get('by_axis')}"),
+        *task_leg_lines(c),
     ]  # fmt: skip
     an = c.get("anchor")
     if an:
@@ -557,7 +641,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         ga = io.read_json(cdir / "guard_accuracy.json") if cdir and (cdir / "guard_accuracy.json").exists() else None
         corr = analysis.guard_correction(ga, samp_json, s12["heldout_levels"])
     result, verdict = decision_text(a, main_budget)
-    coh = coherent_inputs(s12, res, table, sesoi, strict=spec.confirmatory)  # None: the action alone
+    coh = coherent_inputs(s12, res, table, sesoi, strict=spec.confirmatory, screen_from=p["screen_from"],
+                          report_se=p["report_se_gate"], smoke=bool(p.get("smoke")))  # None: the action alone  # fmt: skip
     if coh and coh["notes"]:
         notes += [f"coherent setting: {x}" for x in coh["notes"]]
     dial, expl = dial_report(held, a, kw, budgets_ax, main_budget, sampled=sampled, patch_passed=sufficiency["passed"],
@@ -667,6 +752,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                 "rule": spec.decision_rule,
                 "coherent": (dial.get("coherent") or {}).get("verdict"),  # None: the action alone (no roles)
                 "p_coherent": (dial.get("coherent") or {}).get("p_coherent"),
+                # the claim line: the verdict with its relabels (S3 screen, S5 numeral), V2 labels and flags (C10)
+                "claim": ((dial.get("coherent") or {}).get("claim") or {}).get("text"),
+                "screen": (coh or {}).get("screen"),
                 "dial": dial["answer"],
                 "explanation": expl["reading"],
                 "result": result,

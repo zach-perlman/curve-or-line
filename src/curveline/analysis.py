@@ -26,7 +26,22 @@ SOURCE_ARMS = ("affine@source", "curve@source")
 # the coherent setting's anchor-only edits (pipeline.ANCHOR_ARMS: the edit at the shared anchor token alone,
 # Scope(span=1)); descriptive: a split that vanishes under them is flagged (coherent(anchor=True))
 ANCHOR_ARMS = ("affine@anchor", "oracle@anchor")
-ARMS = ("unsteered", "prompting", *LAMBDA_ARMS, *EXTRA_ARMS, *SCOPE_ARMS, *SOURCE_ARMS, *ANCHOR_ARMS)
+# Tasks A and B (FINAL_PROMPTS A.3 / B.3, 2026-12-12), read by coherent():
+# - patch (ceiling and locality reference; V1): the full residual from the anchor on replaced by the same base's real
+#   row at the target (twin_patch, task A) or by the same item's set-M row (set_patch, task B); one point per target,
+#   scored against each row's own patch goal (PATCH_GOAL);
+# - ablate (necessity; V2, descriptive): u mean-ablated from the anchor on in the unsteered rows;
+# - numeral, outconf (known-bad foreign directions at the line's KL; must not hit): numeral (task A's summary format)
+#   along u_num, outconf (task B, C10) along the output-confidence axis u_oc
+PATCH_ARMS = ("twin_patch", "set_patch")
+NECESSITY_ARMS = ("ablate",)
+FOREIGN_ARMS = ("numeral", "outconf")
+POINT_ARMS = ("prompting", "unsteered", *PATCH_ARMS, *NECESSITY_ARMS)  # one condition per target, no lambda grid
+ARM_ROLES = {**dict.fromkeys(PATCH_ARMS, "ceiling / locality reference (V1)"),
+             "ablate": "necessity (V2, descriptive)",
+             **dict.fromkeys(FOREIGN_ARMS, "known-bad foreign direction: must not hit")}  # fmt: skip
+ARMS = ("unsteered", "prompting", *LAMBDA_ARMS, *EXTRA_ARMS, *SCOPE_ARMS, *SOURCE_ARMS, *ANCHOR_ARMS, *PATCH_ARMS,
+        *NECESSITY_ARMS, *FOREIGN_ARMS)  # fmt: skip
 PRIMARY = ("affine_vs_curve",)  # the headline, one edit form (projection): the line vs the curve (exp14's Holm)
 GATED = ("affine_vs_curve", "affine@scope_vs_curve@scope", "affine@source_vs_curve@source")  # pairs behind the gates
 BOUND = {"affine_vs_curve": "oracle", "affine@scope_vs_curve@scope": "oracle@scope",
@@ -510,7 +525,8 @@ def at_budget(res: dict[str, Any], arm: str, budget: float, axis: str = "neutral
     two lambdas (> 0) whose mean KL brackets the budget. Below the smallest lambda's KL a target is "unreached": nan,
     never interpolated toward the unsteered point (`unreached` lists those targets; comparisons give no verdict).
     Past the largest lambda's KL: the largest lambda ("capped"). Prompting has one point per target, used whatever
-    its KL ("within" or "over" the budget, "unknown" when it has no finite KL on `axis`); unsteered is lambda 0.
+    its KL ("within" or "over" the budget, "unknown" when it has no finite KL on `axis`); unsteered is lambda 0; the
+    other POINT_ARMS (patch, ablate) are read at their one point like prompting (a ceiling, not damage-matched).
     `axis`: "collateral" (exp13's primary), "task" (the readout position on the task rows) or "neutral" (_kl_axis).
     `reached`: every target interpolated or within."""
     targets = sorted(set(res["target"].tolist()))
@@ -520,7 +536,7 @@ def at_budget(res: dict[str, Any], arm: str, budget: float, axis: str = "neutral
     errs, vals, accs, lam_at, status = [], [], [], {}, {}
     more: dict[str, list[np.ndarray]] = {k: [] for k in extra}
     for h in targets:
-        if arm in ("prompting", "unsteered"):
+        if arm in POINT_ARMS:
             cs = np.flatnonzero((res["target"] == h) & (res["arm"] == arm))
             if len(cs) == 0:
                 return {}
@@ -529,7 +545,8 @@ def at_budget(res: dict[str, Any], arm: str, budget: float, axis: str = "neutral
             accs.append(acc_all[cs[0]])
             for k in extra:
                 more[k].append(res[k][cs[0]])
-            lam_at[h] = None if arm == "prompting" else 0.0
+            lam = float(res["lam"][cs[0]])
+            lam_at[h] = 0.0 if arm == "unsteered" else lam if arm != "prompting" and math.isfinite(lam) else None
             kl = _kl_axis(res, cs[0], axis)
             status[h] = "unknown" if not math.isfinite(kl) else "within" if kl <= budget else "over"
             continue
@@ -1314,9 +1331,9 @@ def best_part(ms: dict[str, dict[str, Any]]) -> dict[str, Any]:
 
 def at_lam(res: dict[str, Any], arm: str, lam: float = 1.0) -> dict[str, Any]:
     """`arm` at one lambda at every target (full strength, lambda 1, KL unmatched), in at_budget's layout with status
-    "full"; prompting and unsteered as at_budget; {} when the arm has no condition at `lam` at some target (a random
-    direction whose calibration dropped lambda 1)."""
-    if arm in ("prompting", "unsteered"):
+    "full"; prompting, unsteered and the other POINT_ARMS as at_budget (their one point); {} when the arm has no
+    condition at `lam` at some target (a random direction whose calibration dropped lambda 1)."""
+    if arm in POINT_ARMS:
         v = at_budget(res, arm, 0.0, "task")
         return {**v, "status": {h: "full" for h in v["status"]}, "reached": True} if v else v
     targets = sorted(set(res["target"].tolist()))
@@ -1448,6 +1465,7 @@ def on_target(
         pv = stats.tost_pvalues(draws, margin, x, c)
         per[f"{q:g}"] = {"answer": ans, "mean": float(x.mean()), "ci90": [lo, hi], "ci_miss": [flo, fhi],
                          "n": int(sel.sum()), "n_clusters": hit["n_clusters"], "method": hit["method"],
+                         "se": float(np.std(draws, ddof=1)) if len(draws) > 1 else math.nan,
                          "p": pv["p"], "p_lower": pv["p_lower"], "p_upper": pv["p_upper"]}  # fmt: skip
     tested = [r["answer"] for r in per.values() if r["answer"] in (HIT, MISS, UNDETERMINED)]
     answer = MISS if MISS in tested else HIT if tested and all(a == HIT for a in tested) else UNDETERMINED
@@ -1506,12 +1524,14 @@ def dial_hits(
     (a 50-cell count left the guard without power in the coherent worlds); `view` labels the readout the block reads
     (None: the action, params.readout). Each level's `p` is the line's TOST p there (on_target: the largest over its
     tested source levels; None when the line was not tested), the pooled `p` the largest over the levels (1 for a level
-    without one)."""
+    without one). The foreign known-bad arms (FOREIGN_ARMS: numeral, outconf; tasks A and B) get the same hit test
+    against the same goals, reported per level in `foreign` ({arm: answer}); they never change the dial's answer
+    (coherent() reads them: a numeral hit relabels the claim, an outconf hit makes the view's hit not specific)."""
     if "affine" not in m:
         return {"answer": "undetermined", "note": "no affine arm at this budget", "per_level": {}, "view": view,
                 "p": None}  # fmt: skip
     targets = sorted(m["affine"]["status"])
-    arms = [a for a in ("affine", "unsteered", "oracle", *KNOWN_BAD) if a in m]
+    arms = [a for a in ("affine", "unsteered", "oracle", *KNOWN_BAD, *FOREIGN_ARMS) if a in m]
     per: dict[str, Any] = {}
     for h in targets:
         X = (margins or {}).get(h, sesoi)
@@ -1528,6 +1548,7 @@ def dial_hits(
         line, floor = row["affine"]["answer"], (row.get("unsteered") or {}).get("answer")
         bad = {a: (row.get(a) or {}).get("answer") for a in KNOWN_BAD}
         row["known_bad"] = bad
+        row["foreign"] = {a: (row.get(a) or {}).get("answer") for a in FOREIGN_ARMS if a in m}  # must not hit
         row["left_out"] = left = row["affine"].get("left_out", [])
         hit_src = [q for q, r in row["affine"].get("per_source", {}).items() if r["answer"] == HIT]
         off = {q: ((row.get("unsteered") or {}).get("per_source", {}).get(q) or {}).get("answer") for q in hit_src}
@@ -1708,7 +1729,9 @@ def combine_dial(dials: dict[str, dict[str, Any]]) -> dict[str, Any]:
 # [C, n], value0@k [n], mass@k [C, n], budget twin@k [T, n], heldout_real@k [m] with heldout_real_level and
 # heldout_real_cluster [m], shared by every readout); readout_view swaps them in, so every view is read at the same
 # conditions (KL from A's rows).
-VIEW_ARRAYS = ("value", "value0", "error", "twin", "sibling", "heldout_real", "mass")  # readout_view swaps these
+# readout_view swaps these (a companion never inherits A's): also task B's set-M donor values (donor [T, n] at
+# donor_target) and task A's three-way action shares (shares [C, n, J], twin_shares [T, n, J] at twin_shares_target)
+VIEW_ARRAYS = ("value", "value0", "error", "twin", "sibling", "heldout_real", "mass", "donor", "shares", "twin_shares")
 COHERENT = "sets L (coherent)"
 PROFILE_MISS = "rate match without the policy (profile miss)"
 POPULATION_SWITCH = "population switch"
@@ -1717,6 +1740,27 @@ ACTION_ONLY = "two quantities: sets the action, not the report (output knob)"
 NO_DIAL = "no dial"
 SPLITS = (PROFILE_MISS, POPULATION_SWITCH, REPORT_ONLY, ACTION_ONLY)  # the split labels (pooled: every level the same)
 SINGLE = "single readout: sets the {role}"  # a single-readout rung (the screen kept the action or the report only)
+# Tasks A and B's verdict legs (FINAL_PROMPTS A.3 / B.3, approved 2026-12-12; coherent()):
+# V1: a two-quantities, no-dial or profile-miss reading stands only if the patch (PATCH_ARMS) hits the views behind it
+EDIT_TOO_LOCAL = "edit too local for {views}"
+LOCALITY_UNDETERMINED = "undetermined: locality ({arm} neither hits nor misses {views})"
+PATCH_GOAL = {"twin_patch": "twin", "set_patch": "donor"}  # each patched row's goal: its twin / its set-M donor
+PATCH_MIN_PAIRS = 60  # B.3 V1: fewer set_patch pairs with the donor in bin h -> pooled over the held-out bins
+# V3 (task A's three-way action): A hits only if its per-row option shares also match its twins' (TV)
+DISTRIBUTION_MISS = "distribution miss: the action's mean lands, its per-row option shares do not (V3)"
+V3_MISS = "the action's mean hits; its per-row option shares miss its twins' (V3)"  # A's effective answer
+V3_UNDETERMINED = "undetermined: the action's per-row option shares not shown to match its twins' (V3)"
+# C10 (task B): the output-confidence direction must not hit; a hit makes that view's hit "not specific"
+NOT_SPECIFIC = "not specific to confidence: the output-confidence direction hits {views} too (C10)"
+# claim relabels (every claim line carries them): A.3 S3 from the screen, A.3 S5 from the numeral arm
+FAILURE_TOKEN_DENSITY = "failure-token density"
+NUMBER_IN_CONTEXT = "number in context"
+# V2 (descriptive, never flips a verdict): rho_v = slope_v(ablated) / slope_v(real), labels at these PROPOSED bounds
+NECESSARY = "u at the anchor is necessary for {view}"  # upper 95% bound <= NECESSITY_HI
+REREADS = "{view} re-reads the evidence past the anchor"  # lower 95% bound >= NECESSITY_LO
+PARTLY = "u at the anchor is partly necessary for {view}"  # else
+NECESSITY_HI, NECESSITY_LO = 0.5, 0.8  # PROPOSED (FINAL_PROMPTS A.3 V2)
+REPORT_SE_GATE = 2.0  # B.3 S4: the report gates only if X_R(h) >= this x SE_R(h) at every held-out level (task B)
 # The all-or-nothing rule's thresholds, CALIBRATED in the CPU worlds and adopted (Zach, 2026-12-12; the design's
 # sign-off 4 left them PROPOSED until then): a level that hits reads "population switch" iff at lambda 1 fewer than
 # SWITCH_SHARE of the steered rows lie in SWITCH_BAND while at least SWITCH_SHARE_REAL of the real level-x rows do
@@ -1745,6 +1789,24 @@ COHERENT_RULE = (
     f"'{NO_DIAL}' (the explanation block, on A); else 'undetermined: <view>'. Pooled: coherent iff every held-out "
     "level is; a split label iff every level reads the same one. p_coherent = the largest TOST p over every gating "
     "cell (intersection-union, no correction)"
+)
+TASK_LEGS_RULE = (
+    "tasks A and B (FINAL_PROMPTS A.3 / B.3), where the run has the arm or array: V1, a two-quantities, no-dial or "
+    "profile-miss reading at h stands only if the patch (twin_patch, A; set_patch, B: the full residual from the "
+    "anchor on replaced, each row scored against its own twin / set-M donor, one cluster-bootstrap mean pooled over "
+    "the source levels, 90% CI inside +-X_v(h)) hits every view behind it, else "
+    f"'{EDIT_TOO_LOCAL.format(views='<view>')}' where the patch misses (Bonferroni interval outside), else "
+    "'undetermined: locality'; V3 (A's three-way action), A hits only if also the upper 90% bound of mean_i "
+    "TV(pi_steered,i, pi_twin,i(h)) <= T_adj(h) = mean_i of the twins' mean TV to the adjacent real levels, "
+    f"'{DISTRIBUTION_MISS}' where its lower bound exceeds T_adj (skipped for a binary action); C10 (B), the "
+    "output-confidence arm must not hit: a hit on R or A makes that hit not specific and the level cannot read "
+    f"coherent ('{NOT_SPECIFIC.format(views='<view>')}'); S5 (A, summary format), a numeral-arm hit on R or A "
+    f"relabels the claim '{NUMBER_IN_CONTEXT}'; S3 (A, from the screen), a failed irrelevant-evidence control relabels "
+    f"every claim '{FAILURE_TOKEN_DENSITY}'; S4 (B), the report gates only if X_R(h) >= {REPORT_SE_GATE:g} x its "
+    "confirm-run SE at every held-out level, else the rung is single-readout on the action; V2 (descriptive), every "
+    "claim carries each gating view's necessity label (u mean-ablated from the anchor on: rho_v = slope_v(ablated) / "
+    f"slope_v(real), base FE, upper 95% bound <= {NECESSITY_HI:g} necessary, lower >= {NECESSITY_LO:g} re-reads the "
+    "evidence, else partly; never flips a verdict)"
 )
 
 
@@ -1967,9 +2029,13 @@ def _coherent_verdict(
     roles: dict[str, Any], ans: dict[str, Any], prof: dict[str, Any], switch: bool | None, sw_none: list[str]
 ) -> tuple[str, list[str]]:
     """The verdict table at one level (COHERENT_RULE), with why. A single-readout rung (no report or no action in the
-    roles) reads SINGLE on a hit of its one view, with the same profile and switch legs."""
+    roles) reads SINGLE on a hit of its one view, with the same profile and switch legs. An action whose mean hits but
+    whose per-row option shares miss its twins' (V3: its answer V3_MISS) reads DISTRIBUTION_MISS, whatever R reads (R's
+    answer in why); V3_UNDETERMINED is neither a hit nor a miss (undetermined)."""
     R, A = roles.get("report"), roles.get("action")
     why: list[str] = []
+    if A and ans.get(A) == V3_MISS:
+        return DISTRIBUTION_MISS, [f"{A}: {V3_MISS}", *([f"{R}: {ans.get(R)}"] if R else [])]
     one = [k for k in (R, A) if k]
     if len(one) == 1:
         k = one[0]
@@ -2042,6 +2108,269 @@ def _gating_cells(arms: dict[str, dict], frozen: dict[str, Any], targets: Sequen
     return _cells(arms["affine"], keep, min_rows, "signed") if "affine" in arms else 0
 
 
+def patch_goal(view: dict[str, Any], arm: str) -> np.ndarray | None:
+    """Each (condition, row)'s goal under a patch arm (PATCH_GOAL), [C, n]: twin_patch, the row's own twin at the
+    condition's target (view twin [T, n] at twin_target: the same base's real row there); set_patch, its set-M donor's
+    own value (view donor [T, n] at donor_target, nan where the row's donor is not in that bin; twin as the fallback).
+    nan off the arm's conditions; None when the view has neither array."""
+    name = PATCH_GOAL[arm]
+    if view.get(name) is None and arm == "set_patch":
+        name = "twin"
+    if view.get(name) is None or view.get(f"{name}_target") is None:
+        return None
+    at = {float(t): i for i, t in enumerate(np.asarray(view[f"{name}_target"], float))}
+    src, tg = np.asarray(view[name], float), np.asarray(view["target"], float)
+    out = np.full(np.shape(view["value"]), math.nan)
+    for c in np.flatnonzero(np.asarray(view["arm"]) == arm):
+        i = at.get(float(tg[c]))
+        if i is not None:
+            out[c] = src[i]
+    return out
+
+
+def patch_hit(
+    view: dict[str, Any], arm: str, h: float, margin: float, *, pooled_margin: float, n_cells: int, min_rows: int,
+    n_boot: int, seed: int,
+) -> dict[str, Any]:  # fmt: skip
+    """V1's hit test of a patch arm on one readout view at held-out level h (A.3 S6 / B.3 S7): the mean signed deviation
+    of the patched rows from their own goal (patch_goal), one cluster bootstrap pooled over the source levels (on_target
+    with one source): "hit" iff its 90% interval lies inside +-margin (X_v(h)), "miss" iff its interval at 1 - 0.10 /
+    n_cells lies wholly outside, else undetermined. The patch is read at its one point whatever the strength (a
+    ceiling, never damage-matched). set_patch: the pairs whose donor lies in bin h; with fewer than PATCH_MIN_PAIRS,
+    every held-out bin's pairs pooled at `pooled_margin`, flagged."""
+    goal = patch_goal(view, arm)
+    if goal is None:
+        return {"answer": None, "note": f"no {PATCH_GOAL[arm]} readouts in this view: {arm} cannot be scored"}
+    signed = np.asarray(view["value"], float) - goal
+    e = at_lam({**view, "goal": goal, "signed": signed, "error": np.abs(signed)}, arm, 1.0)
+    if not e:
+        return {"answer": None, "note": f"{arm} has no condition at some held-out level"}
+    e["level"] = np.zeros(len(e["target"]))  # one mean over the source levels (the rule's statistic)
+    n_h = int(np.isfinite(e["signed"][e["target"] == h]).sum())
+    flag, X = None, margin
+    if arm == "set_patch" and n_h < PATCH_MIN_PAIRS:
+        e = {**e, "target": np.full(len(e["target"]), h)}
+        flag = f"pooled over the held-out bins: {n_h} < {PATCH_MIN_PAIRS} pairs with their donor in bin {h:g}"
+        X = pooled_margin
+    r = on_target(e, h, X, n_boot=n_boot, seed=seed, min_rows=min_rows, n_cells=n_cells)
+    one = next(iter((r.get("per_source") or {}).values()), {})
+    return {"answer": r.get("answer"), "margin": X, "n": one.get("n", 0), "mean": one.get("mean"),
+            "ci90": one.get("ci90"), "ci_miss": one.get("ci_miss"), "p": r.get("p"),
+            **({"flag": flag} if flag else {}), **({"note": one["answer"]} if one.get("answer", "").startswith("left")
+                                                    else {})}  # fmt: skip
+
+
+def locality(
+    held: dict[str, dict[str, Any]], views: Sequence[str], h: float, frozen: dict[str, dict[str, Any]], *,
+    n_cells: int, min_rows: int, n_boot: int, seed: int,
+) -> dict[str, Any]:  # fmt: skip
+    """V1 at level h: patch_hit of the run's patch arm (PATCH_ARMS, the first present) on each view; `missed` and
+    `undetermined` list the views it misses / neither hits nor misses. {"arm": None} without a patch arm (V1 is then
+    not applied: the run predates it or its task has no patch)."""
+    present = set(np.asarray(next(iter(held.values()))["arm"]).tolist()) if held else set()
+    arm = next((a for a in PATCH_ARMS if a in present), None)
+    if arm is None:
+        return {"arm": None, "note": "no twin_patch / set_patch arm in the run: V1 not applied"}
+    per = {k: patch_hit(held[k], arm, h, float((frozen[k].get("margins") or {}).get(h, frozen[k]["sesoi"])),
+                        pooled_margin=float(frozen[k]["sesoi"]), n_cells=n_cells, min_rows=min_rows, n_boot=n_boot,
+                        seed=seed) for k in views}  # fmt: skip
+    return {"arm": arm, "role": ARM_ROLES[arm], "per_view": per,
+            "missed": [k for k, r in per.items() if r["answer"] == MISS],
+            "undetermined": [k for k, r in per.items() if r["answer"] not in (HIT, MISS)]}  # fmt: skip
+
+
+def _locality_views(verdict: str, R: str | None, A: str | None, prof: dict[str, Any]) -> list[str]:
+    """The views V1 must see the patch hit for a reading to stand: both R and A behind a two-quantities or no-dial
+    reading (the one view of a single-readout rung), the missed modulator legs behind a profile miss; [] otherwise."""
+    if verdict in (REPORT_ONLY, ACTION_ONLY, NO_DIAL):
+        return [k for k in (R, A) if k]
+    if verdict == PROFILE_MISS:
+        return [k for k, x in prof["legs"].items() if x["answer"] == MISS]
+    return []
+
+
+def _line_conditions(
+    view: dict[str, Any], arm: str, h: float, *, lam: float | None, budget: float | None, axis: str
+) -> tuple[int, int, float] | None:
+    """The conditions (lo, hi, weight on hi) of `arm` at target h that at_lam (lam) or at_budget (budget on axis) read;
+    None when unreached."""
+    if lam is not None:
+        cs = np.flatnonzero((np.asarray(view["arm"]) == arm) & (np.asarray(view["target"], float) == h)
+                            & np.isclose(np.asarray(view["lam"], float), lam))  # fmt: skip
+        return (int(cs[0]), int(cs[0]), 1.0) if len(cs) else None
+    grid = _grid(view, arm, h)
+    if not grid or budget is None:
+        return None
+    st, lo, hi, w = bracket([_kl_axis(view, c, axis) for c in grid], budget)
+    return None if st == "unreached" else (grid[lo], grid[hi], w)
+
+
+def _tv(p: np.ndarray, q: np.ndarray) -> np.ndarray:
+    """Total-variation distance per row between option-share rows p, q [n, J], each renormalised to sum 1."""
+    p = p / np.sum(p, -1, keepdims=True)
+    q = q / np.sum(q, -1, keepdims=True)
+    return 0.5 * np.abs(p - q).sum(-1)
+
+
+def distribution_match(
+    view: dict[str, Any], h: float, *, lam: float | None, budget: float | None = None, axis: str = "task",
+    line: str = "affine", n_boot: int, seed: int,
+) -> dict[str, Any]:  # fmt: skip
+    """A.3 V3 at held-out level h on the action view (three-way action only): the line's per-row option shares pi (view
+    shares [C, n, J], renormalised) against each row's own twin's at h (twin_shares [T, n, J] at twin_shares_target),
+    TV per row; T_adj(h) = mean_i 1/2 [TV(pi_i(h), pi_i(h-)) + TV(pi_i(h), pi_i(h+))] over the same rows' twins at the
+    adjacent real levels h- < h < h+ (the nearest in twin_shares_target). "hit" iff the upper 90% bound of mean_i TV
+    (95th percentile of cluster-bootstrap draws) <= T_adj, "miss" iff its lower bound (5th) > T_adj, else
+    "undetermined"; `p` = the bootstrap share of draws >= T_adj (the leg's one-sided p). Skipped (answer None) for a
+    binary action (J < 3: the leg is redundant) or a view without the arrays (the leg does not apply)."""
+    sh, tw, tt = view.get("shares"), view.get("twin_shares"), view.get("twin_shares_target")
+    if sh is None or tw is None or tt is None:
+        return {"answer": None, "applies": False, "note": "no option shares (shares, twin_shares): V3 does not apply"}
+    sh, tw = np.asarray(sh, float), np.asarray(tw, float)
+    if sh.shape[-1] < 3:
+        return {"answer": None, "applies": False, "note": "binary action: V3 is redundant and skipped (A.3 V3)"}
+    cs = _line_conditions(view, line, h, lam=lam, budget=budget, axis=axis)
+    tl = [float(t) for t in np.asarray(tt, float)]
+    lower, upper = [t for t in tl if t < h], [t for t in tl if t > h]
+    if cs is None or h not in tl or not lower or not upper:
+        why = "the line leaves this level unreached" if cs is None else "no twin shares at h and both its neighbours"
+        return {"answer": None, "applies": True, "note": why}
+    a, b, w = cs
+    ps = (1 - w) * sh[a] + w * sh[b]
+    pt, pl, pu = (tw[tl.index(t)] for t in (h, max(lower), min(upper)))
+    tv, adj = _tv(ps, pt), 0.5 * (_tv(pt, pl) + _tv(pt, pu))
+    ok = np.isfinite(tv) & np.isfinite(adj)
+    if ok.sum() < 2:
+        return {"answer": None, "applies": True, "note": "fewer than two rows with finite shares"}
+    t_adj, cl = float(adj[ok].mean()), np.asarray(view["cluster"])[ok]
+    draws = stats.cluster_bootstrap(tv[ok], cl, np.mean, n_boot, seed)
+    lo, hi = (float(x) for x in np.quantile(draws, [0.05, 0.95]))
+    ans = HIT if hi <= t_adj else MISS if lo > t_adj else UNDETERMINED
+    return {"answer": ans, "applies": True, "tv": float(tv[ok].mean()), "ci90": [lo, hi], "t_adj": t_adj,
+            "p": float(np.mean(draws >= t_adj)), "n": int(ok.sum()), "neighbours": [max(lower), min(upper)],
+            "rule": "upper 90% bound of mean_i TV(steered_i, twin_i(h)) <= T_adj(h) (A.3 V3)"}  # fmt: skip
+
+
+def _fe_slopes(rows: np.ndarray, fe: bool) -> np.ndarray:
+    """[slope of column 1 on column 0, slope of column 2 on column 0] (rows [level, real, ablated, group]); with `fe`
+    the within-group (fixed-effects) slope, demeaning each group (groups at one level drop out), else pooled OLS."""
+    x, y = rows[:, 0], rows[:, 1:3]
+    if fe:
+        _, g = np.unique(rows[:, 3], return_inverse=True)
+        n = np.bincount(g)
+        x = x - (np.bincount(g, weights=x) / n)[g]
+        y = y - np.stack([np.bincount(g, weights=y[:, j]) / n for j in range(2)], 1)[g]
+    else:
+        x, y = x - x.mean(), y - y.mean(0)
+    sxx = float((x * x).sum())
+    return (x[:, None] * y).sum(0) / sxx if sxx > 0 else np.full(2, math.nan)
+
+
+def necessity(view: dict[str, Any], label: str, *, n_boot: int, seed: int) -> dict[str, Any] | None:
+    """A.3 / B.3 V2 on one readout view (descriptive; never flips a verdict): the ablate arm's rows (u mean-ablated from
+    the anchor on in the unsteered rows; its conditions' values averaged, identical across targets) against the real
+    rows (value0): rho = slope(ablated) / slope(real) in the rows' level, base fixed effects (clusters spanning two or
+    more levels; none: pooled OLS, noted), a cluster bootstrap of the ratio (both slopes on the same resample): upper
+    95% bound <= NECESSITY_HI -> NECESSARY, lower >= NECESSITY_LO -> REREADS, else PARTLY (`label` names the view).
+    None without an ablate arm."""
+    cs = np.flatnonzero(np.asarray(view["arm"]) == "ablate")
+    if not len(cs):
+        return None
+    v = np.asarray(view["value"], float)[cs]
+    fin = np.isfinite(v)
+    abl = np.where(fin.any(0), np.where(fin, v, 0.0).sum(0) / np.maximum(fin.sum(0), 1), math.nan)
+    real, lv, cl = np.asarray(view["value0"], float), np.asarray(view["level"], float), np.asarray(view["cluster"])
+    ok = np.isfinite(abl) & np.isfinite(real) & np.isfinite(lv)
+    if ok.sum() < 3:
+        return {"rho": None, "label": None, "note": "fewer than three rows with an ablated and a real value"}
+    gid = np.unique(cl[ok], return_inverse=True)[1].ravel().astype(float)
+    rows = np.stack([lv[ok], real[ok], abl[ok], gid], 1)
+    fe = any(len(np.unique(rows[gid == g, 0])) > 1 for g in np.unique(gid))
+
+    def ratio(r: np.ndarray) -> float:
+        s = _fe_slopes(r, fe)
+        return float(s[1] / s[0]) if s[0] != 0 and np.isfinite(s).all() else math.nan
+
+    s = _fe_slopes(rows, fe)
+    draws = stats.cluster_bootstrap(rows, cl[ok], ratio, n_boot, seed)
+    draws = draws[np.isfinite(draws)]
+    lo, hi = (float(q) for q in np.quantile(draws, [0.025, 0.975])) if len(draws) > 1 else (math.nan, math.nan)
+    has_ci = math.isfinite(hi)
+    tag = (NECESSARY if hi <= NECESSITY_HI else REREADS if lo >= NECESSITY_LO else PARTLY) if has_ci else None
+    return {"rho": ratio(rows), "ci95": [lo, hi], "slope_real": float(s[0]), "slope_ablated": float(s[1]),
+            "label": None if tag is None else tag.format(view=label), "n": int(ok.sum()), "base_fe": fe,
+            "role": "descriptive (V2): never flips a verdict", "thresholds": {"necessary": NECESSITY_HI,
+            "rereads": NECESSITY_LO, "status": "PROPOSED"}}  # fmt: skip
+
+
+def report_gate(
+    view: dict[str, Any], frozen_v: dict[str, Any], *, factor: float, min_rows: int, n_boot: int, seed: int
+) -> dict[str, Any]:
+    """B.3 S4 on the confirm: the report gates only if X_R(h) >= factor x SE_R(h) at every held-out level whose
+    in-between test does not fail, SE_R(h) = the confirm-run SE of the line's mean signed deviation in R at lambda 1,
+    the largest over its tested (h, source) cells (on_target's per-source bootstrap SE: the cells the dial tests).
+    `gates` False (no level tested, or one short) -> the rung is single-readout on the action, R descriptive."""
+    line = arms_at(view, None, lam=1.0).get("affine")
+    if not line:
+        return {"gates": False, "factor": factor, "note": "no line rows in the report view at lambda 1"}
+    ib, per = frozen_v.get("in_between"), {}
+    for h in sorted(line["status"]):
+        if ib is not None and ib.get(h) is False:
+            per[f"{h:g}"] = {"skipped": "no in-between target"}
+            continue
+        X = float((frozen_v.get("margins") or {}).get(h, frozen_v["sesoi"]))
+        r = on_target(line, h, X, n_boot=n_boot, seed=seed, min_rows=min_rows)
+        ses = [float(s["se"]) for s in (r.get("per_source") or {}).values() if math.isfinite(s.get("se", math.nan))]
+        se = max(ses) if ses else None
+        per[f"{h:g}"] = {"margin": X, "se": se, "n_cells": len(ses), "ok": se is not None and factor * se <= X}
+    tested = [r["ok"] for r in per.values() if "ok" in r]
+    return {"gates": bool(tested) and all(tested), "factor": factor, "per_level": per,
+            "rule": f"X_R(h) >= {factor:g} x SE_R(h) at every held-out level (B.3 S4), else single-readout (A)"}  # fmt: skip
+
+
+def screen_relabels(screen: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The claim relabels a screen orders (summary.json `screen`, contract C3): A.3 S3, `irrelevant` {passed: False}
+    (the irrelevant-evidence control's upper 95% bound of rho_irr >= 1/3 for R or A) -> FAILURE_TOKEN_DENSITY in
+    every claim; a `relabel` string as given. [] without a screen or with the control passed."""
+    out: list[dict[str, Any]] = []
+    irr = (screen or {}).get("irrelevant") or {}
+    if irr.get("passed") is False:
+        out.append({"label": FAILURE_TOKEN_DENSITY, "source": "screen S3",
+                    "why": "the irrelevant-evidence control failed (A.3 S3)",
+                    **({"rho_upper": irr["rho_upper"]} if "rho_upper" in irr else {})})  # fmt: skip
+    rel = (screen or {}).get("relabel")
+    if isinstance(rel, str) and rel and rel not in [r["label"] for r in out]:
+        out.append({"label": rel, "source": "screen", "why": "screen relabel"})
+    return out
+
+
+NUMERAL_RELABEL = {"label": NUMBER_IN_CONTEXT, "source": "numeral arm (S5)",
+                   "why": "the numeral arm hits R or A at a held-out level (A.3 S5)"}  # fmt: skip
+
+
+def _carries_necessity(verdict: str) -> bool:
+    """A coherent or split claim (also a single-readout or V3 / C10 reading): V2's labels go with it."""
+    return verdict in (COHERENT, *SPLITS, DISTRIBUTION_MISS) or verdict.startswith(("single readout", "not specific"))
+
+
+def claim_of(
+    verdict: str, relabels: Sequence[dict[str, Any]], necessity: dict[str, str | None], flags: Sequence[str]
+) -> dict[str, Any]:
+    """A claim line: the verdict, the quantity it is about (L, or the relabels: S3's from the screen, S5's numeral),
+    V2's necessity label of each gating view on a coherent or split claim, and the flags (C10)."""
+    names = list(dict.fromkeys(r["label"] for r in relabels))
+    text = verdict
+    if names:
+        text += f" [L read as {' / '.join(names)}: {'; '.join(dict.fromkeys(r['source'] for r in relabels))}]"
+    labels = {k: x for k, x in necessity.items() if x}
+    if labels and _carries_necessity(verdict):
+        text += " [necessity, V2 (descriptive): " + "; ".join(labels.values()) + "]"
+    if flags:
+        text += " [" + "; ".join(flags) + "]"
+    return {"verdict": verdict, "quantity": " / ".join(names) if names else "L", "relabels": list(relabels),
+            "necessity": labels, "flags": list(flags), "text": text}  # fmt: skip
+
+
 def coherent(
     held: dict[str, dict[str, Any]],
     roles: dict[str, Any],
@@ -2056,6 +2385,8 @@ def coherent(
     seed: int,
     thresholds: dict[str, Any] | None = None,
     anchor: bool = False,
+    relabels: Sequence[dict[str, Any]] | None = None,
+    report_se: float | None = None,
 ) -> dict[str, Any]:
     """The coherent-setting criterion (COHERENT_RULE) at one strength: lambda `lam` (dial (a), full strength) or, with
     lam None, at `budget` on `axis` (a@matched). `held`: held_views (a headlined view per readout); `roles`: {report,
@@ -2067,8 +2398,24 @@ def coherent(
     cells); pooled: pooled_coherent and p_coherent (coherent_p). `thresholds` overrides the all-or-nothing rule's
     calibrated constants ({band, share, share_real, w1_factor}; the calibration worlds pass candidates). `anchor`
     (descriptive): the anchor-only edits (ANCHOR_ARMS) read as the line and the oracle; {"verdict": None, "note"} when
-    the run has no affine@anchor arm."""
+    the run has no affine@anchor arm.
+    Tasks A and B's legs (TASK_LEGS_RULE), each only where the run has its arm or arrays (older runs read as before):
+    `report_se` (B.3 S4, REPORT_SE_GATE for task B): report_gate first; a report short of power leaves the rung
+    single-readout on the action (R descriptive; `report_gate` records it). Per level: V3 on A (distribution_match; A's
+    effective answer V3_MISS / V3_UNDETERMINED where it fails; its p joins A's), the foreign arms (dial_hits' foreign:
+    outconf hitting R or A -> NOT_SPECIFIC where the level would read coherent or single-readout, else a flag; numeral
+    -> the claim relabelled NUMBER_IN_CONTEXT), V1 (locality: EDIT_TOO_LOCAL / LOCALITY_UNDETERMINED replace a
+    two-quantities, no-dial or profile-miss reading the patch does not back), and the claim (claim_of: `relabels`, the
+    screen's S3 relabels, screen_relabels; V2's necessity labels per gating view, `necessity`)."""
     R, A = (None if roles.get(x) is None else str(roles[x]) for x in ("report", "action"))
+    gate = None
+    if report_se is not None and R and A:  # B.3 S4: a report short of power leaves the rung single-readout (A)
+        if R not in held or R not in frozen:
+            raise ValueError(f"the report {R!r} has no view or frozen margins")
+        gate = report_gate(held[R], frozen[R], factor=float(report_se), min_rows=min_rows, n_boot=n_boot, seed=seed)
+        if not gate["gates"]:
+            roles = {**roles, "report": None, "descriptive": [*(roles.get("descriptive") or []), R]}
+            R = None
     mods = [str(k) for k in roles.get("modulator") or []]
     gating = [k for k in (R, A) if k] + mods
     if not gating:
@@ -2098,11 +2445,24 @@ def coherent(
     dials = {k: dial(m[k], sesoi=float(frozen[k]["sesoi"]), margins=frozen[k].get("margins"),
                      in_between=frozen[k].get("in_between"), min_rows=min_rows, strict=strict, n_boot=n_boot,
                      seed=seed, n_cells=n_cells if k in gating else None, view=k) for k in [*gating, *desc]}  # fmt: skip
+    nec = {k: x for k in gating if (x := necessity(held[k], k, n_boot=n_boot, seed=seed)) is not None}  # V2
+    nec_labels = {k: x.get("label") for k, x in nec.items()}
+    relabels = list(relabels or [])
+    patch_cells = len(gating) * max(len(targets), 1)  # V1's Bonferroni count: the patch's (view, level) cells
     per: dict[str, Any] = {}
     for i, h in enumerate(targets):
         hk = f"{h:g}"
         rows = {k: ((dials[k].get("hits_target") or {}).get("per_level") or {}).get(hk, {}) for k in gating}
         ans = {k: r.get("answer") for k, r in rows.items()}
+        eff = dict(ans)  # the answers the verdict table reads (V3 on A)
+        foreign = {k: dict(rows[k].get("foreign") or {}) for k in gating if rows[k].get("foreign")}
+        outconf = [k for k in (R, A) if k and foreign.get(k, {}).get("outconf") == HIT]  # C10: must not hit
+        numeral = [k for k in (R, A) if k and foreign.get(k, {}).get("numeral") == HIT]  # S5: must not hit
+        dm = None
+        if A and is_hits(ans.get(A)):  # V3: A hits only if its per-row option shares also match its twins'
+            dm = distribution_match(held[A], h, lam=lam, budget=budget, axis=axis, n_boot=n_boot, seed=seed + 11 * i,
+                                    line="affine@anchor" if anchor else "affine")  # fmt: skip
+            eff[A] = {MISS: V3_MISS, UNDETERMINED: V3_UNDETERMINED}.get(str(dm.get("answer")), ans[A])
         sw: dict[str, Any] = {}
         for k in sw_views:
             X = float((frozen[k].get("margins") or {}).get(h, frozen[k]["sesoi"]))
@@ -2118,11 +2478,33 @@ def coherent(
                 s = _subset_pairs(v, h)
                 means[k] = (float(np.nanmean(s["value"])), float(np.nanmean(s["goal"])))
         prof = profile({k: rows[k] for k in mods}, means)
-        verdict, why = _coherent_verdict(roles, ans, prof, switch, sw_none)
+        verdict, why = _coherent_verdict(roles, eff, prof, switch, sw_none)
+        loc = locality(held, gating, h, frozen, n_cells=patch_cells, min_rows=min_rows, n_boot=n_boot, seed=seed)
+        need = _locality_views(verdict, R, A, prof)  # V1: the views behind the reading the patch must hit
+        if need and loc["arm"]:
+            missed = [k for k in need if loc["per_view"][k]["answer"] == MISS]
+            unsure = [k for k in need if loc["per_view"][k]["answer"] != HIT and k not in missed]
+            if missed or unsure:
+                why = [*why, f"V1: {verdict} needs {loc['arm']} to hit {', '.join(need)}; it misses "
+                       f"{missed or 'none'}, undetermined {unsure or 'none'}"]  # fmt: skip
+                verdict = (EDIT_TOO_LOCAL.format(views=", ".join(missed)) if missed
+                           else LOCALITY_UNDETERMINED.format(arm=loc["arm"], views=", ".join(unsure)))  # fmt: skip
+        flags = [f"{k}'s hit is not specific to confidence: the output-confidence direction hits it too (C10)"
+                 for k in outconf if is_hits(ans.get(k))]  # fmt: skip
+        if outconf and (verdict == COHERENT or verdict.startswith(SINGLE.split("{")[0])):
+            why = [*why, f"C10: {verdict} cannot stand, outconf hits {', '.join(outconf)}"]
+            verdict = NOT_SPECIFIC.format(views=", ".join(outconf))
         entered = [k for k in gating if k not in mods or prof["legs"][k]["answer"] != "skipped"]
-        p = max((1.0 if rows[k].get("p") is None else float(rows[k]["p"]) for k in entered), default=1.0)
+        pv = {k: rows[k].get("p") for k in entered}
+        if dm and dm.get("p") is not None and A in pv:  # V3 is a leg of A's hit (intersection-union)
+            pv[A] = max(1.0 if pv[A] is None else float(pv[A]), float(dm["p"]))
+        p = max((1.0 if x is None else float(x) for x in pv.values()), default=1.0)
+        claim = claim_of(verdict, [*relabels, *([NUMERAL_RELABEL] if numeral else [])], nec_labels, flags)
         per[hk] = {"verdict": verdict, "why": why, "answers": ans, "switch": sw, "population_switch": switch,
-                   "profile": prof, "p": p, "p_by_view": {k: rows[k].get("p") for k in entered}}  # fmt: skip
+                   "profile": prof, "p": p, "p_by_view": pv, "claim": claim, "locality": loc,
+                   **({"effective_answers": eff} if eff != ans else {}),
+                   **({"distribution_match": dm} if dm is not None else {}),
+                   **({"foreign": foreign} if foreign else {})}  # fmt: skip
     verdict = pooled_coherent([r["verdict"] for r in per.values()])
     strength = (f"lambda {lam:g} (full strength, KL unmatched; the same on every axis)" if lam is not None
                 else f"matched damage: {budget} nats on the {axis} axis")  # fmt: skip
@@ -2130,11 +2512,16 @@ def coherent(
         strength += "; the anchor-only edits (affine@anchor, oracle@anchor) as the line and the oracle, descriptive"
     role_of = {**{k: "modulator" for k in mods}, **({R: "report"} if R else {}), **({A: "action"} if A else {}),
                **{k: "descriptive" for k in desc}}  # fmt: skip
+    numeral_any = any(NUMERAL_RELABEL in r["claim"]["relabels"] for r in per.values())  # a numeral hit at some level
+    pooled_flags = list(dict.fromkeys(f for r in per.values() for f in r["claim"]["flags"]))
     return {"verdict": verdict, "p_coherent": coherent_p(per), "per_level": per,
+            "claim": claim_of(verdict, [*relabels, *([NUMERAL_RELABEL] if numeral_any else [])], nec_labels,
+                              pooled_flags),
             "roles": {"report": R, "action": A, "modulator": mods, "descriptive": desc}, "gating": gating,
             "views": {k: {"role": role_of[k], "probability": _probability(held[k]), "dial": dials[k]}
                       for k in [*gating, *desc]},
-            "n_cells": n_cells, "strength": strength, "rule": COHERENT_RULE,
+            "necessity": nec, "report_gate": gate, "relabels": relabels,
+            "n_cells": n_cells, "strength": strength, "rule": COHERENT_RULE, "task_legs": TASK_LEGS_RULE,
             "thresholds": {"band": list(SWITCH_BAND), "share": SWITCH_SHARE, "share_real": SWITCH_SHARE_REAL,
                            "w1_factor": SWITCH_W1, **(thresholds or {}), "status": SWITCH_STATUS}}  # fmt: skip
 
@@ -2200,7 +2587,8 @@ def dial_split(
         if views.get("anchor"):
             out["coherent"]["anchor"] = anchor_reading(cf, views["anchor"])
         p = cf.get("p_coherent")
-        out["answer"] = (f"COHERENT: {cf.get('verdict')} (p_coherent {'n/a' if p is None else f'{p:.3g}'}) [full "
+        said = (cf.get("claim") or {}).get("text", cf.get("verdict"))  # the claim line: relabels, V2, flags
+        out["answer"] = (f"COHERENT: {said} (p_coherent {'n/a' if p is None else f'{p:.3g}'}) [full "
                          f"strength]; matched damage: {mv}; action alone: {out['answer']}")  # fmt: skip
     return out
 
@@ -2349,7 +2737,8 @@ def frontier(res: dict[str, Any], axis: str = "neutral", n_boot: int = 1000, see
 # steer_eval / headline / confirm arrays that are NOT per condition (per row, per twin target, scalars): subset keeps
 # them whole even when the row count happens to equal the condition count
 NOT_PER_CONDITION = ("template", "row", "level", "value0", "cluster", "stratum", "by", "qa_row", "twin",
-                     "twin_target", "sibling", "sibling_target", "family", "layer", "companions")  # fmt: skip
+                     "twin_target", "sibling", "sibling_target", "family", "layer", "companions", "donor",
+                     "donor_target", "twin_shares", "twin_shares_target", "share_labels")  # fmt: skip
 PER_ROW_PREFIXES = (
     "heldout_real",
 )  # heldout_real, heldout_real@k, heldout_real_level / _cluster / _row / _stratum [m]
