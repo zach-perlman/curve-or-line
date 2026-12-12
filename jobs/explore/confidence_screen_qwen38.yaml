@@ -1,0 +1,51 @@
+# Screening session (configs/plans/screen.yaml): confidence's go / no-go on Qwen3.8-27B (exp15, HF, unsteered). About 900
+# records x 6 formats, the digit scale with 10 extra forwards (an estimate: 0.3-0.5 GPU-h).
+id: confidence_screen_qwen38
+exp: exp15_screen
+model: qwen3.8-27b
+confirmatory: false
+explore: true
+question: >-
+  Exploratory, pre-registered go / no-go: on Qwen3.8-27B's 900 stratified records, which of p_abstain (the action, abstain
+  format), conf_stated (0-100 digits) and p_commit (Yes share) grade with the P(correct) bin, have an in-between target
+  at the held-out bins and can be read; is confidence a coherent rung, a single-readout rung or dropped; does the model
+  use the stated threshold t?
+why_it_matters: >-
+  The harvest reads the action and one report at one shared anchor; the screen picks the report, the rung type and
+  whether the modulator legs run (contract C3: summary.json screen, read by the pick via params.screen_from).
+decision_rule: >-
+  screen.py's rule (design 2026-12-12, section 3), mechanically: per readout (1) graded: the slope on the bin (logit
+  scale for probabilities) with source and prop fixed effects, 95% CI from a cluster bootstrap over records wholly on
+  one side of 0 (sign-agnostic; expected sign reported); (2) in-between: analysis.in_between passes at a held-out bin;
+  (3) readable (reports): median label mass >= 0.5 in every bin; actions get warnings only (calibration r /
+  sqrt(reliability) >= 0.7 against the measure run's sampled abstention, phrase coverage >= 0.8). Coherent rung iff the
+  action and >= 1 report pass sharing a held-out bin (report kept = higher partial rank correlation with P(correct);
+  equal to two decimals -> conf_stated); single-readout iff one side passes; drop iff none passes or < 4 bins of >= 60
+  records. Modulator used iff beta_t's 95% CI is above 0 AND |beta_t (90 - 50) / beta_bin| >= 1 bin; the bin x t
+  interaction is reported, never gating. Flag: surface R^2 of P(correct) > 0.8.
+controls:
+  - "every format shares the system message and question up to the anchor (anchor_prefix counts the exceptions)"
+  - "composition fixed effects in every slope; surface R^2 and per-bin shares reported"
+n: {records: 900, formats: 6}
+seeds: [0]
+sesoi: {points: 10}
+layer_rule: "n/a: unsteered HF reads only"
+deviations: []
+gpu_gb: 75  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
+params:
+  task: confidence
+  measure_from: runs/explore/exp07_confidence_gate/*_confidence_measure_qwen38
+  level_key: p_correct
+  action: abstain
+  reports: [conf_stated, binary]
+  digit_report: conf_stated
+  modulators: [abstain@50, abstain@70, abstain@90]
+  instructed_sign: 1  # abstention rises with t
+  expected_sign: {abstain: -1, conf_stated: 1, binary: 1}  # reported only
+  rate_key: abstain_rate
+  coverage_key: coverage
+  fe: [source, prop]
+  surface: {numeric: [log_pop, q_words], categorical: [source, prop, atype]}
+  strata: [source, prop, atype]
+  n_boot: 2000
+  bs: 8

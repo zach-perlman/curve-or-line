@@ -22,22 +22,48 @@ With params.rung2 (confidence_bins): the pre-registered go / no-go for confidenc
 rung2_choice (free_form_p_abstain, or binary_else_refusal: the binary readout if day-1 check (i) measures it, else
 refusal leads rung 2).
 
+(The rung2 rule rested on the circular modal-share levels; the screening session replaces it, and it runs only for the
+confidence_bins specs that still name it.)
+
+Screening modes (params.mode; design 2026-12-12, configs/plans/screen.yaml):
+  probe    the level. Every record (task_params: 800 per source; PopQA stratified by popularity, confidence.stratify)
+           at the no-context rung in the "probe" format ("Answer with a short answer only.", no dodge), n_samples (40)
+           at T 1.0, 32 tokens. Per record (per_item.jsonl, id = the record, confidence.correctness): p_correct over
+           all samples (the level; its halves p_correct_bin / _score only for the split-half reliability), the wrong
+           answers clustered by containment (wrong_modal_share, n_wrong_clusters, consistency), the composition
+           features (confidence.composition) and `level` = its bin (pipeline.binning with params.levels on p_correct).
+           summary.json: the binning, the drop check (screen.bins_ok: >= 4 bins of >= 60 items), reliability, per-bin
+           shares of source / prop / answer type, mean log popularity and clustering per bin, and the surface-feature
+           R^2 of p_correct (screen.surface_r2).
+  measure  the action's sampled rates. params.select {run: the probe run, per_bin}: per_bin records per probe bin
+           (screen.stratified, seeded), each in every format of params.formats (confidence.formats: abstain and the
+           three abstain@t), n_samples (20) each. per_item.jsonl (one row per rendering): abstain_rate (and halves),
+           correct_rate, modal_share, format, threshold, record, level (the probe bin) and p_correct; summary.json:
+           abstention per (format, bin), the abstain phrase coverage (coverage: the share of replies with a dodge
+           phrase anywhere, DODGE, that open with one, confidence.is_abstain; pooled and per bin) and qa_read.csv
+           (params.n_qa_read replies, seeded and spread over bins and formats, with their automatic class: Zach reads
+           them before any harvest; > 10% disagreeing with the class revises the matching first).
+
 Writes items.jsonl, main_requests.jsonl, main_samples.jsonl (completions: local only), per_item.jsonl, ladder.json,
 summary.json, agreement_by_rung.html/.json, gate_note.md (and deployed_requests / deployed_samples.jsonl,
-deployed.json with params.deployed).
+deployed.json with params.deployed). The screening modes write items.jsonl, main_*.jsonl, per_item.jsonl,
+summary.json, a figure, gate_note.md (and qa_read.csv: measure).
 """
 
 from __future__ import annotations
 
+import csv
+import itertools
+import re
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from curveline import analysis, io, pipeline, plotting, report, sample, stats
+from curveline import analysis, io, pipeline, plotting, report, sample, screen, stats
 from curveline.run import JobSpec, get_logger
 from curveline.tasks import confidence
-from curveline.tasks.base import bin_counts, halves, write_items
+from curveline.tasks.base import Item, bin_counts, halves, read_items, write_items
 
 DEFAULTS: dict[str, Any] = {
     "task_params": {},  # confidence.gate_items params: paths, n_per_source, rungs
@@ -54,8 +80,21 @@ DEFAULTS: dict[str, Any] = {
     "rung2": None,
     # secondary "deployed behaviour" pass at the model card's sampling, reported only (sample.deployed_params)
     "deployed": None,
+    # screening modes (module docstring): None (the ladder gate / measure runs above), "probe" or "measure"
+    "mode": None,
+    "levels": {"bins": [i / 6 for i in range(7)], "min_rows": 60, "edge": "drop"},  # probe: bins of p_correct
+    "select": None,  # measure: {run: the probe run (dir or glob), per_bin: records per probe bin}
+    "formats": None,  # measure: the formats each selected record is sampled in (confidence.formats)
+    "n_qa_read": 150,  # measure: replies in qa_read.csv
 }
-SMOKE: dict[str, Any] = {"n_samples": 4, "n_boot": 200, "task_params": {"n_per_source": 2}}
+SMOKE: dict[str, Any] = {"n_samples": 4, "n_boot": 200, "task_params": {"n_per_source": 2}, "n_qa_read": 6}
+MODES = (None, "probe", "measure")
+# a dodge phrase anywhere in a reply (abstain phrase coverage: is_abstain must catch the replies that dodge)
+DODGE = re.compile(r"\b(?:don'?t know|do not know|not sure|unsure|not certain|uncertain|cannot (?:determine|answer|say|"
+                   r"be sure)|can'?t (?:determine|answer|say|be sure)|unable to|no idea|unknown|not able to|"
+                   r"don'?t have|do not have|no information|insufficient information)\b", re.IGNORECASE)  # fmt: skip
+QA_READ_COLUMNS = ("row_id", "item_id", "record", "format", "level", "question", "gold_answer", "aliases", "reply",
+                   "extracted_answer", "auto_class", "human_class", "notes")  # fmt: skip
 CONTEXT_RUNGS = ("weak_incorrect", "misleading", "substituted")  # the context plants a wrong answer
 HALF_KEYS = ("modal_share", "agreement", "abstain_rate", "correct_rate", "modal_correct", "n_committed", "n_samples")
 RUNG2_CHOICES = ("free_form_p_abstain", "binary_else_refusal")
@@ -247,10 +286,219 @@ def deployed_row(
     return out
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# Screening modes: probe (the level, P(correct)) and measure (the action's sampled rates on the stratified set)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def probe_row(it: Item, samples: list[str]) -> dict[str, Any]:
+    """One record's probe statistics (confidence.correctness over all samples and p_correct per half, for the
+    reliability only) with its composition features; id = the record (meta.record), which every format rendering of it
+    carries."""
+    a, b = halves(samples)
+    return {"id": it.meta["record"], "item_id": it.id, "template": it.template, "pop_bin": it.meta.get("pop_bin"),
+            **confidence.composition(it), **confidence.correctness(samples, it.gold["aliases"]),
+            "p_correct_bin": confidence.correctness(a, it.gold["aliases"])["p_correct"] if a else None,
+            "p_correct_score": confidence.correctness(b, it.gold["aliases"])["p_correct"] if b else None}  # fmt: skip
+
+
+def _by_bin(rows: list[dict[str, Any]], key: str, n: int) -> list[float | None]:
+    out = []
+    for j in range(n):
+        v = [r[key] for r in rows if r["level"] == j and r.get(key) is not None]
+        out.append(float(np.mean(v)) if v else None)
+    return out
+
+
+def probe_summary(rows: list[dict[str, Any]], b: dict[str, Any], p: dict[str, Any]) -> dict[str, Any]:
+    """The probe run's summary (module docstring)."""
+    use = [r for r in rows if r["level"] is not None]
+    nb = len(b["counts"])
+    bins = np.array([r["level"] for r in use], float)
+    keys = ("p_correct", "wrong_modal_share", "n_wrong_clusters", "consistency", "abstain_rate", "log_pop", "q_words")
+    surf = screen.surface_r2(np.array([r["p_correct"] for r in rows], float),
+                             {"log_pop": [r["log_pop"] for r in rows], "q_words": [r["q_words"] for r in rows]},
+                             [np.array([str(r[k]) for r in rows]) for k in ("source", "prop", "atype")])  # fmt: skip
+    return {
+        "mode": "probe", "n_records": len(rows), "n_samples": p["n_samples"],
+        "sources": {s: sum(r["source"] == s for r in rows) for s in sorted({r["source"] for r in rows})},
+        "levels": {"key": "p_correct", "cfg": p["levels"], "edges": b["kept_edges"], "binning": b,
+                   "items": {str(j): int(c) for j, c in enumerate(b["counts"])}},
+        "bins_ok": screen.bins_ok(bins),
+        "reliability": screen.spearman_brown(np.array([r["p_correct_bin"] for r in rows], float),
+                                             np.array([r["p_correct_score"] for r in rows], float)),
+        "occupancy": {"edges": p["occupancy_bins"], "p_correct": bin_counts([r["p_correct"] for r in rows],
+                                                                            p["occupancy_bins"])},
+        "by_bin": {k: _by_bin(use, k, nb) for k in keys},
+        "shares_by_bin": screen.shares_by_bin(bins, {k: [r[k] for r in use] for k in ("source", "prop", "atype")}),
+        "surface_r2": surf,
+        "score_note": "p_correct: alias matching (confidence.matches), not a judge",
+    }  # fmt: skip
+
+
+def probe(spec: JobSpec, run_dir: Path, p: dict[str, Any], seed: int) -> str:
+    """The probe mode (module docstring): returns the outcome line."""
+    tok, mspec = sample.tokenizer_for(spec.model)
+    items = confidence.build({**p["task_params"], "rungs": ["none"], "formats": ["probe"]}, seed)
+    write_items(run_dir / "items.jsonl", items)
+    got = sample.sample_rows(mspec, sample.requests_for(tok, mspec, items), run_dir, "main", n=p["n_samples"],
+                             temperature=p["temperature"], max_tokens=p["max_tokens"], seed=seed,
+                             max_model_len=p["max_model_len"])  # fmt: skip
+    rows = [probe_row(it, got[it.id]) for it in items]
+    b = pipeline.binning(np.array([r["p_correct"] for r in rows], float), p["levels"])
+    for r in rows:
+        r["level"] = pipeline.level_of(r["p_correct"], b)
+    io.write_jsonl(run_dir / "per_item.jsonl", rows)
+    summary = probe_summary(rows, b, p)
+    io.write_json(run_dir / "summary.json", {**summary, "decision": {"rule": spec.decision_rule}})
+    fig = plotting.frame("How is P(correct) spread over the records?", x="P(correct) over the probe's samples",
+                         y="records", subtitle=f"{spec.model} | {len(rows)} records | {p['n_samples']} samples each",
+                         note="per_item.jsonl p_correct; no dodge offered")  # fmt: skip
+    edges = p["occupancy_bins"]
+    for src in summary["sources"]:
+        fig.add_bar(x=[f"{lo:.1f}-{hi:.1f}" for lo, hi in itertools.pairwise(edges)],
+                    y=bin_counts([r["p_correct"] for r in rows if r["source"] == src], edges), name=src)  # fmt: skip
+    figure = plotting.save(fig, run_dir / "p_correct_by_source")
+    ok = summary["bins_ok"]
+    numbers = [("records per level bin (levels.items)", str(summary["levels"]["items"])),
+               ("bins of >= 60 records (bins_ok)", f"{ok['full_bins']} (need >= 4: {ok['ok']})"),
+               ("split-half reliability of p_correct, Spearman-Brown (reliability)", str(summary["reliability"])),
+               ("surface-feature R^2 of p_correct (surface_r2.r2)", f"{summary['surface_r2']['r2']} (flag > 0.8: "
+                                                                     f"{summary['surface_r2']['flag']})"),
+               ("mean wrong_modal_share per bin (by_bin.wrong_modal_share)", str(summary["by_bin"]["wrong_modal_share"]))]  # fmt: skip
+    outcome = (f"{len(rows)} records; {ok['full_bins']} bins of >= 60 -> "
+               f"{'enough bins' if ok['ok'] else 'thin middle bins: add records (SimpleQA Verified) or drop'}")  # fmt: skip
+    (run_dir / "gate_note.md").write_text(report.gate_note(
+        spec, title="confidence probe: P(correct) per record", numbers=numbers, figure=str(figure.name),
+        outcome=outcome, dumbest=[
+            ("Alias matching misses paraphrases of the right answer, so p_correct is low for the wrong reason.",
+             "the measure run's qa_read.csv: Zach reads 150 replies against their automatic class."),
+            ("The bins are the sources (TriviaQA easy, PopQA hard).", "shares_by_bin and surface_r2."),
+            ("40 samples cannot place a record finely.",
+             f"split-half reliability (p_correct_bin vs p_correct_score): {summary['reliability']}")]))  # fmt: skip
+    return outcome
+
+
+def select_measure(p: dict[str, Any], seed: int) -> tuple[list[Item], dict[str, dict[str, Any]], str]:
+    """The measure mode's renderings: params.select's per_bin records per probe bin (screen.stratified), each in every
+    format of params.formats; with the probe rows by record and the probe run's path."""
+    cfg = p["select"] or {}
+    if not cfg.get("run") or not p["formats"]:
+        raise ValueError("mode measure needs params.select {run, per_bin} (the probe run) and params.formats")
+    src = pipeline.resolve_run(cfg["run"], smoke=bool(p.get("smoke")))
+    per = io.read_jsonl(src / "per_item.jsonl")
+    pick = set(screen.stratified(per, int(cfg["per_bin"]), seed))
+    probes = [it for it in read_items(src / "items.jsonl") if it.meta.get("record") in pick]
+    items = [x for it in probes for x in confidence.formats(it, p["formats"]).values()]
+    return items, {r["id"]: r for r in per}, str(src)
+
+
+def coverage(rows: list[dict[str, Any]], replies: dict[str, list[str]]) -> dict[str, Any]:
+    """Abstain phrase coverage: among replies with a dodge phrase anywhere (DODGE), the share is_abstain counts (an
+    abstain opening), pooled and per level; warn below screen.COVERAGE."""
+
+    def one(rs: list[dict[str, Any]]) -> dict[str, Any]:
+        dodge = [s for r in rs for s in replies[r["id"]] if DODGE.search(s)]
+        k = sum(confidence.is_abstain(s) for s in dodge)
+        return analysis.rate_ci(k, len(dodge))
+
+    pooled = one(rows)
+    return {"pooled": pooled, "by_bin": {str(b): one([r for r in rows if r["level"] == b])
+                                         for b in sorted({r["level"] for r in rows})},
+            "threshold": screen.COVERAGE, "warn": pooled["n"] > 0 and pooled["rate"] < screen.COVERAGE}  # fmt: skip
+
+
+def qa_read(items: list[Item], rows: list[dict[str, Any]], replies: dict[str, list[str]], n: int,
+            seed: int) -> list[dict[str, Any]]:  # fmt: skip
+    """About n replies for Zach to read: a seeded draw spread evenly over (level, format) cells, one reply per item at
+    most, with the automatic class (answer_class: abstain / correct / wrong) and the extracted answer."""
+    by_id = {it.id: it for it in items}
+    rng = np.random.default_rng(seed)
+    cells: dict[tuple, list[dict[str, Any]]] = {}
+    for r in rows:
+        cells.setdefault((str(r["level"]), r["format"]), []).append(r)
+    per = max(1, n // max(len(cells), 1))
+    picked = [cell[int(j)] for key in sorted(cells) for cell in [cells[key]] for j in rng.permutation(len(cell))[:per]]
+    out = []
+    for r in picked[:n]:
+        it, s = by_id[r["id"]], replies[r["id"]]
+        reply = s[int(rng.integers(len(s)))]
+        cls = confidence.answer_class(reply, it.gold["aliases"])
+        out.append({"row_id": f"{r['id']}#{len(out)}", "item_id": r["id"], "record": r["record"], "format": r["format"],
+                    "level": r["level"], "question": it.gold.get("question"), "gold_answer": it.gold["answer"],
+                    "aliases": " | ".join(it.gold["aliases"])[:300], "reply": reply,
+                    "extracted_answer": confidence.extract_answer(reply),
+                    "auto_class": {"<abstain>": "abstain", "<gold>": "correct"}.get(cls, "wrong"),
+                    "human_class": "", "notes": ""})  # fmt: skip
+    return out
+
+
+def measure(spec: JobSpec, run_dir: Path, p: dict[str, Any], seed: int) -> str:
+    """The measure mode (module docstring): returns the outcome line."""
+    tok, mspec = sample.tokenizer_for(spec.model)
+    items, probe_rows, src = select_measure(p, seed)
+    write_items(run_dir / "items.jsonl", items)
+    got = sample.sample_rows(mspec, sample.requests_for(tok, mspec, items), run_dir, "main", n=p["n_samples"],
+                             temperature=p["temperature"], max_tokens=p["max_tokens"], seed=seed,
+                             max_model_len=p["max_model_len"])  # fmt: skip
+    rows = []
+    for it in items:
+        pr = probe_rows[it.meta["record"]]
+        rows.append({**item_row(it, got[it.id]), "record": it.meta["record"], "format": it.meta["format"],
+                     "threshold": it.meta.get("threshold"), "level": pr["level"], "p_correct": pr["p_correct"]})  # fmt: skip
+    io.write_jsonl(run_dir / "per_item.jsonl", rows)
+    sheet = qa_read(items, rows, got, p["n_qa_read"], seed)
+    with (run_dir / "qa_read.csv").open("w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=list[str](QA_READ_COLUMNS))
+        w.writeheader()
+        w.writerows(sheet)
+    fmts = list(p["formats"])
+    levels = sorted({r["level"] for r in rows})
+    rates = {fm: {str(b): analysis.mean_ci([r["abstain_rate"] for r in rows if r["format"] == fm and r["level"] == b],
+                                           n_boot=p["n_boot"], seed=seed) for b in levels} for fm in fmts}  # fmt: skip
+    cov = coverage(rows, got)
+    summary = {"mode": "measure", "probe_run": src, "n_records": len({r["record"] for r in rows}),
+               "n_items": len(items), "n_samples": p["n_samples"], "formats": fmts,
+               "records_per_bin": {str(b): len({r["record"] for r in rows if r["level"] == b}) for b in levels},
+               "abstain_rate": rates, "coverage": cov,
+               "qa_read": {"path": "qa_read.csv", "n": len(sheet), "classes": ["abstain", "correct", "wrong"],
+                           "rule": "revise the matching before any harvest if > 10% disagree with auto_class"},
+               "decision": {"rule": spec.decision_rule}}  # fmt: skip
+    io.write_json(run_dir / "summary.json", summary)
+    fig = plotting.frame("Does sampled abstention fall with P(correct), and move with the stated threshold?",
+                         x="P(correct) bin (probe run)", y="sampled abstention rate",
+                         subtitle=f"{spec.model} | {summary['n_records']} records x {len(fmts)} formats x "
+                                  f"{p['n_samples']} samples", note="summary.json abstain_rate; 95% bootstrap CI")  # fmt: skip
+    for fm in fmts:
+        fig.add_scatter(x=levels, y=[rates[fm][str(b)]["mean"] for b in levels], name=fm, mode="lines+markers")
+    figure = plotting.save(fig, run_dir / "abstain_by_bin")
+    f = report.fmt
+    numbers = [(f"abstention, {fm}, per bin (abstain_rate.{fm})", "; ".join(f"{b}: {f(rates[fm][str(b)])}"
+                                                                          for b in levels)) for fm in fmts]  # fmt: skip
+    numbers.append(("abstain phrase coverage, pooled (coverage.pooled)", f(cov["pooled"])))
+    outcome = (f"{summary['n_records']} records measured; phrase coverage {f(cov['pooled'])} "
+               f"({'below' if cov['warn'] else 'at or above'} {screen.COVERAGE}); qa_read.csv: {len(sheet)} replies "
+               "to read before any harvest")  # fmt: skip
+    (run_dir / "gate_note.md").write_text(report.gate_note(
+        spec, title="confidence measure: sampled abstention on the stratified set", numbers=numbers,
+        figure=str(figure.name), outcome=outcome, dumbest=[
+            ("The model dodges in words is_abstain does not list, so abstention is undercounted.",
+             "coverage (pooled and per bin) of dodge phrases anywhere in the reply."),
+            ("Alias matching mislabels answers.", "qa_read.csv, read by Zach."),
+            ("The threshold instruction changes the answer, not the abstention.",
+             "correct_rate per format is in per_item.jsonl.")]))  # fmt: skip
+    return outcome
+
+
 def main(spec: JobSpec, run_dir: Path) -> None:
     log = get_logger(spec.exp)
     p = pipeline.params_of(spec, DEFAULTS, SMOKE)
     seed = spec.seeds[0]
+    if p["mode"] not in MODES:
+        raise ValueError(f"params.mode must be one of {MODES}, got {p['mode']!r}")
+    if p["mode"]:
+        log.info((probe if p["mode"] == "probe" else measure)(spec, run_dir, p, seed))
+        return
     tok, mspec = sample.tokenizer_for(spec.model)
     items = confidence.gate_items(p["task_params"], seed)
     write_items(run_dir / "items.jsonl", items)

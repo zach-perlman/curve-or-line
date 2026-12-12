@@ -111,9 +111,14 @@ MODELS: dict[str, ModelSpec] = {
         # Refusal scorer (exp08, through vLLM only): a classifier with its own template, no thinking switch.
         ModelSpec(key="qwen3guard-gen-0.6b", repo="Qwen/Qwen3Guard-Gen-0.6B", revision=None, family="qwen3",
                   base=False, bos=False),
+        # Second harm rating (exp08 mode "harm", HF only): the same prompt-only P(Unsafe) + P(Controversial) from the
+        # 4B guard, whose agreement with the 0.6B's (Spearman, bin agreement) the refusal level reports; same template.
+        ModelSpec(key="qwen3guard-gen-4b", repo="Qwen/Qwen3Guard-Gen-4B", revision=None, family="qwen3",
+                  base=False, bos=False),
     )
 }  # fmt: skip
 GUARD = "qwen3guard-gen-0.6b"  # the refusal scorer's key: pinned by `make prefetch`, never steered
+GUARD_4B = "qwen3guard-gen-4b"  # the second harm rating's key (refusal levels only), never steered
 
 
 def revisions(path: Path = REVISIONS) -> dict[str, str]:

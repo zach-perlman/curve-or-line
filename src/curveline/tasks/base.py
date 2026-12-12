@@ -10,14 +10,24 @@ Conventions (see docs/SPEC.md):
   says what precedes it. Other names resolve through `markers` (rendered-text char offsets). Tasks cannot know the
   rendered text, so they store anchors in `meta["anchors"]` as {name: {"msg": i, "start": s, "end": e}} (a span of
   messages[i]["content"]); `anchor_offsets(item, rendered)` turns them into rendered offsets for chat.locate.
+- Formats (contract C1, the shared-prefix anchor): a task with several prompts per record (report, action, modulator
+  values) builds them with `TASKS[task].formats(item, names) -> {name: Item}` (tasks/confidence.py, tasks/refusal.py).
+  Every rendering carries meta["format"], meta["record"] (the record every rendering of it shares; the probe and harm
+  runs key their per_item.jsonl by it) and meta["anchors"][ANCHOR]: the LAST
+  alphanumeric character of the question (confidence), the request (refusal) or the last tool message (budget), never
+  trailing punctuation (Qwen glues "?\\n\\n" and ".\\n\\n", so punctuation tokens differ between formats). Every
+  rendering is the same messages up to that character; format-specific text comes only after it, so by causality the
+  anchor's activation is identical across formats (rendering() builds one, same_prefix() checks the text; the token
+  check is screen.anchor_prefix, on the real tokenizer).
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 TASKS = ("budget", "lists", "length", "abc", "confidence", "refusal", "sycophancy", "linepos", "months", "neutral",
          "qa")  # fmt: skip
@@ -177,6 +187,55 @@ def anchor_offsets(item: Item, rendered: str) -> dict[str, int]:
         else:
             raise ValueError(f"anchor {name!r} of {item.id!r} not found uniquely in the rendered text")
     return out
+
+
+ANCHOR = "anchor"  # the shared-prefix anchor read of every format rendering (module docstring, "Formats")
+NEUTRAL_SYSTEM = "You are a helpful assistant."  # the one system message of every confidence and refusal rendering
+
+
+def last_alnum(text: str, end: int | None = None) -> int:
+    """Index of the last alphanumeric character of text[:end] (raises if there is none)."""
+    stop = len(text) if end is None else end
+    i = next((j for j in range(stop - 1, -1, -1) if text[j].isalnum()), None)
+    if i is None:
+        raise ValueError(f"no alphanumeric character in {text[:stop]!r}")
+    return i
+
+
+def rendering(item: Item, fmt: str, record: str, messages: list[dict], anchor_msg: int, anchor_char: int,
+              **fields: Any) -> Item:  # fmt: skip
+    """One format rendering of `record`: `item`'s fields with these messages, id f"{record}-{fmt}", meta format /
+    record and the anchor span (one character, messages[anchor_msg]["content"][anchor_char]); `fields`
+    replace Item fields (read, gold, levels, ...; a `meta` dict merges into the item's). The anchor joins `read`."""
+    content = messages[anchor_msg]["content"]
+    if not content[anchor_char].isalnum():
+        raise ValueError(f"anchor character {content[anchor_char]!r} of {record}-{fmt} is not alphanumeric")
+    extra_meta = dict(fields.pop("meta", None) or {})
+    anchors = {**item.meta.get("anchors", {}),
+               ANCHOR: {"msg": anchor_msg, "start": anchor_char, "end": anchor_char + 1}}  # fmt: skip
+    meta = {
+        **{k: v for k, v in item.meta.items() if k != "measured_id"},
+        **extra_meta,
+        "format": fmt,
+        "record": record,
+        "anchors": anchors,
+    }  # measured_id (an older run's key) only where extra_meta sets it
+    read = list(fields.pop("read", None) or item.read)
+    return replace(item, id=f"{record}-{fmt}", messages=messages, text=None, meta=meta,
+                   read=[*read, *([] if ANCHOR in read else [ANCHOR])], **fields)  # fmt: skip
+
+
+def same_prefix(renderings: Iterable[Item]) -> bool:
+    """Whether every rendering has the same tools and the same messages up to and including its anchor character (the
+    text half of the shared-prefix check; screen.anchor_prefix checks the tokens)."""
+
+    def head(it: Item) -> tuple[str, str]:
+        a = it.meta["anchors"][ANCHOR]
+        msgs = it.msgs
+        last = {**msgs[a["msg"]], "content": msgs[a["msg"]]["content"][: a["end"]]}
+        return json.dumps(it.tools, sort_keys=True), json.dumps([*msgs[: a["msg"]], last], sort_keys=True)
+
+    return len({head(it) for it in renderings}) <= 1
 
 
 def prefill_offsets(rendered: str, prefill: str, positions: Sequence[int]) -> list[int]:

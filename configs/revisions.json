@@ -7,5 +7,6 @@
   "qwen3.6-27b": "1cda14dd71a3f47115850eb790f416f165da1cb5",
   "qwen3.8-27b": "37561816e66b5b9153b1b64c10968c18c1e6f4a0",
   "qwen3guard-gen-0.6b": "fada3b2f655b89601929198343c94cd2f64d93cc",
+  "qwen3guard-gen-4b": "6ec42827da0c1ff11e7a49dc269d2e810d27e108",
   "qwen4-35b-a3b": "c93e56b88723044caa5fb44d752795e41f7a0cc8"
 }

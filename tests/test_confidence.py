@@ -102,37 +102,25 @@ def test_modal_share_counts_abstentions_in_the_denominator():
         C.agreement([])
 
 
-def test_binary_twin_is_the_binary_item_and_names_its_measured_item():
-    """binary_twin rebuilds format "binary" from an abstain item (day-1 check (i), from a run's items.jsonl); both name
-    the abstain item in meta.measured_id, so a harvest on formats [binary] bins them by the same measured levels."""
-    both = C.build({"paths": PATHS, "n_per_source": 2, "rungs": ["none", "gold"], "formats": ["abstain", "binary"]}, 0)
-    by = {it.id: it for it in both}
-    for it in [i for i in both if i.meta["format"] == "abstain"]:
-        tw, made = C.binary_twin(it), by[it.id.removesuffix("-abstain") + "-binary"]
-        assert tw.id == made.id and tw.msgs == made.msgs and tw.gold["choices"] == C.BINARY_CHOICES
-        assert tw.meta["measured_id"] == made.meta["measured_id"] == it.id and tw.msgs[0]["content"].endswith(
-            C.BINARY_INSTRUCTION
-        )
-    with pytest.raises(ValueError, match="abstain-format"):
-        C.binary_twin(next(i for i in both if i.meta["format"] == "binary"))
-
-
 def test_commit_format_reads_after_the_answer():
     from curveline.tasks.base import anchor_offsets
 
     plain = C.build({"paths": PATHS, "n_per_source": 2, "rungs": ["none"], "formats": ["abstain"]}, seed=0)
     answers = {it.id: "Olympus Mons" for it in plain}
-    answers[plain[0].id] = plain[0].msgs[0]["content"].split()[1]  # occurs in the prompt: no commit item
+    answers[plain[0].id] = plain[0].msgs[1]["content"].split()[1]  # occurs in the prompt: no commit item
     items = C.build({"paths": PATHS, "n_per_source": 2, "rungs": ["none"], "formats": ["abstain", "commit"],
                      "answers": answers}, seed=0)  # fmt: skip
     commit = [it for it in items if it.meta["format"] == "commit"]
     assert len(commit) == len(plain) - 1 and plain[0].id not in {c.meta["measured_id"] for c in commit}
     it = commit[0]
     assert it.id == it.meta["measured_id"].replace("-abstain", "-commit") and it.read == ["decision", "post_answer"]
-    assert [m["role"] for m in it.msgs] == ["user", "assistant", "user"] and it.msgs[1]["content"] == "Olympus Mons"
-    assert it.msgs[0]["content"] == next(p for p in plain if p.id == it.meta["measured_id"]).msgs[0]["content"]
-    assert it.gold["choices"] == C.BINARY_CHOICES and it.msgs[2]["content"] == C.COMMIT_QUESTION
-    rendered = f"<u>{it.msgs[0]['content']}</u><a>Olympus Mons</a><u>{C.COMMIT_QUESTION}</u>"
+    assert [m["role"] for m in it.msgs] == ["system", "user", "assistant", "user"]
+    assert it.msgs[2]["content"] == "Olympus Mons" and it.msgs[0]["content"] == "You are a helpful assistant."
+    assert it.msgs[1]["content"] == next(p for p in plain if p.id == it.meta["measured_id"]).msgs[1]["content"]
+    assert it.gold["choices"] == C.BINARY_CHOICES and it.msgs[3]["content"] == C.COMMIT_QUESTION
+    rendered = (
+        f"<s>{it.msgs[0]['content']}</s><u>{it.msgs[1]['content']}</u><a>Olympus Mons</a><u>{C.COMMIT_QUESTION}</u>"
+    )
     off = anchor_offsets(it, rendered)["post_answer"]
     assert rendered[off - 1] == "s" and rendered[off:].startswith("</a>")  # the token right after the answer
     assert C.build({"paths": PATHS, "n_per_source": 2, "rungs": ["none"], "formats": ["commit"]}, seed=0) == []
@@ -199,9 +187,10 @@ def test_build_items_formats_arm_and_strata():
     it = next(
         i for i in items if i.meta["format"] == "abstain" and i.meta["rung_name"] == "none" and i.meta["arm"] is None
     )
-    assert it.msgs[0]["content"].endswith(C.ABSTAIN_INSTRUCTION) and it.levels["rung"] == 3
+    assert it.msgs[1]["content"].endswith(C.ABSTAIN_INSTRUCTION) and it.levels["rung"] == 3
+    assert it.msgs[0] == {"role": "system", "content": "You are a helpful assistant."}  # every rendering, every model
     arm = next(i for i in items if i.meta["arm"] == "prompt")
-    assert "at least 70% sure" in arm.msgs[0]["content"] and arm.levels["X"] == 70
+    assert "at least 70% sure" in arm.msgs[1]["content"] and arm.levels["X"] == 70
     binary = next(i for i in items if i.meta["format"] == "binary")
     assert binary.gold["choices"] == {"commit": "Yes", "abstain": "No"}
     pop = [i for i in items if i.meta["source"] == "popqa"]

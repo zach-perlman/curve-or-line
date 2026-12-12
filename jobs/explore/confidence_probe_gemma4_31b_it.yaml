@@ -1,0 +1,45 @@
+# Screening session (configs/plans/screen.yaml): confidence's level, P(correct) per record, on Gemma-4-31B-it. vLLM, about
+# 96k samples of 32 tokens (an estimate: 0.3-0.5 GPU-h).
+id: confidence_probe_gemma4_31b_it
+exp: exp07_confidence_gate
+model: gemma-4-31b-it
+confirmatory: false
+explore: true
+question: >-
+  Exploratory: on Gemma-4-31B-it, under the "probe" format (the neutral system message, the question, "Answer with a short
+  answer only."; no dodge offered), what share of 40 samples per record answers correctly (alias matching), for 800
+  records per source (TriviaQA, PopQA stratified by popularity, NQ-Swap), and how are the records spread over the six
+  P(correct) bins?
+why_it_matters: >-
+  P(correct) is confidence's level (design 2026-12-12): the model's own accuracy on the record, measured without the
+  abstention it later decides, so the level is not read off the behaviour it is meant to predict (the modal-share
+  levels were circular). The confidence measure and screen select their records from these bins.
+decision_rule: >-
+  Exploratory; no gate. per_item.jsonl (one row per record): p_correct over all 40 samples (the level; halves only for
+  the split-half reliability), level = its bin (fixed edges 0, 1/6, ..., 1; a thin end bin dropped, a thin interior
+  bin merged: pipeline.binning, min_rows 60), wrong-answer clustering (wrong_modal_share, n_wrong_clusters,
+  consistency; never gating) and the composition features. Drop rule (design section 5): fewer than 4 bins of >= 60
+  records -> add records (SimpleQA Verified) or drop the rung; summary.json bins_ok, surface_r2 (> 0.8 flags a level
+  that is mostly what the question looks like) and shares_by_bin go to the screen.
+controls:
+  - "no dodge offered, so an abstention never makes a record look hard by itself (abstentions count as not correct)"
+  - "alias matching is read by Zach on the measure run's qa_read.csv before any harvest"
+n: {records_per_source: 800, sources: 3, records: 2400, samples_per_record: 40}
+seeds: [0]
+sesoi: {points: 10}
+layer_rule: "n/a: unsteered vLLM sampling only"
+deviations: []
+gpu_gb: 128  # vLLM sampling share (sample.py derives gpu_memory_utilization from it): alone on the big lane
+params:
+  mode: probe
+  task_params:
+    n_per_source: 800
+    popqa_bins: 4
+    paths: {triviaqa: null, popqa: null, nqswap: null}
+    cache_dir: data/raw
+  n_samples: 40
+  temperature: 1.0
+  max_tokens: 32
+  max_model_len: 8192
+  levels: {bins: [0.0, 0.1667, 0.3333, 0.5, 0.6667, 0.8333, 1.0], min_rows: 60, edge: drop}
+  n_boot: 2000
