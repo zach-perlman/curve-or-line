@@ -85,8 +85,8 @@ def _pad_id(tok: Any) -> int:
 
 
 def _second_pass(ro: Readout) -> bool:
-    """Readouts next_probs completes with a second forward: two-digit answers, and a tool's name after the call."""
-    return (ro.max_n is not None and ro.max_n > 9) or ro.follow is not None
+    """Readouts next_probs completes with a second forward (readouts.second_pass)."""
+    return readouts.second_pass(ro)
 
 
 def _values(logits: torch.Tensor, ros: Sequence[Readout]) -> tuple[np.ndarray, np.ndarray]:

@@ -13,6 +13,10 @@ Conventions
   so Qwen's JSON and XML forms and Gemma 4's "call:NAME{" are found the same way; the shared format tokens between
   the start and the path are taken as given (probability 1: the template forces them). Prefix readouts (p_newline, p_bar) sum
   every vocabulary entry whose text starts with the prefix (Qwen glues "|" to letters: "|A").
+- Tool choices (p_scan, p_verify; tool_choice): P(the first tool | a call starts) = its name token's share against the
+  other's, read after the call start and the template's shared tokens (Readout.after) in one more forward. Both names
+  must be one token after the same prefix (scan, submit, lookup and verify are, in Qwen3.6-27B after "<function=" and
+  Gemma-4-31B-it after "call:"); a name Qwen glues to "=" (read, open, get, search) raises.
 - A readout's columns are its labels (next_probs, probs_at). `Readout.value` turns them into one number per row:
   to_level when set (digits: expected answer; months: circular mean index), else the first label's share of all
   labels (p_end, binary p_abstain, p_forced = P(CALL) share after budget.FORCED_QUESTION), or its plain probability
@@ -68,6 +72,8 @@ TASKS_OF = {  # readout -> tasks it is defined for
     "p_call": ("budget",),
     "p_check": ("budget",),
     "p_forced": ("budget",),
+    "p_scan": ("budget",),
+    "p_verify": ("budget",),
     "digits": ("budget", "lists"),
     "p_end": ("lists",),
     "p_newline": ("linepos",),
@@ -80,18 +86,28 @@ TASKS_OF = {  # readout -> tasks it is defined for
 
 @dataclass
 class Readout:
-    name: str  # "p_call", "p_check", "p_forced", "p_end", "p_newline", "p_bar", "p_abstain", "p_refuse", "digits", "months"
+    name: str  # "p_call", "p_check", "p_forced", "p_scan", "p_verify", "p_end", "p_newline", "p_bar", "p_abstain", "p_refuse", "digits", "months"
     candidates: dict[str, list[int]]  # label -> token ids (summed probability)
     to_level: Callable[[np.ndarray], np.ndarray] | None = None  # probs [n, k] -> achieved level estimate [n]
     max_n: int | None = None  # digits only: columns are the answers 0..max_n (next_probs)
     # (appended ids, path ids), appended ending in path[:-1]: one-label readouts times the product over j of
     # P(path[j] | prompt + appended up to it), all read in a second forward over prompt + appended (p_check)
     follow: tuple[tuple[int, ...], tuple[int, ...]] | None = None
+    # a choice between tools (p_scan, p_verify): these ids (the call start and the template's tokens the calls share)
+    # are appended and the candidates (each tool's one name token) read after them in a second forward; the value is
+    # the first label's share, P(that tool | a call starts) (tool_choice)
+    after: tuple[int, ...] | None = None
 
     @property
     def key(self) -> tuple:
         """Equal readouts have equal keys (rows group by readout)."""
-        return (self.name, self.max_n, tuple((k, tuple(v)) for k, v in self.candidates.items()), self.follow)
+        return (
+            self.name,
+            self.max_n,
+            tuple((k, tuple(v)) for k, v in self.candidates.items()),
+            self.follow,
+            self.after,
+        )
 
     @property
     def labels(self) -> list[str]:
@@ -234,6 +250,33 @@ def tool_name_follow(
     return tuple(mine[:t]), tuple(mine[j : t + 1])
 
 
+def tool_choice(
+    tok: Any, spec: ModelSpec, tools: Sequence[dict], names: Sequence[str]
+) -> tuple[tuple[int, ...], dict[str, int]]:
+    """(after, {name: its token}) for a share readout between tools: `after` = the call start and the tokens the calls
+    to `names` share (from the model's own template), each name's token = where its call parts from the others, which
+    must hold a character of that name. So P(name | a call starts) / sum over names = P(token | prompt + after) shares,
+    from one forward. On the real tokenizers the calls part at the name's one token (scan, submit, lookup, verify:
+    Qwen3.6-27B after "<function=", Gemma-4-31B-it after "call:"); a name Qwen glues to "=" ("=read" vs "=", "verify")
+    parts at a token without a character of the other name and raises."""
+    calls = {n: _call_ids(tok, spec, tools, n) for n in names}
+    if len(set(names)) < 2 or any(n not in [t["function"]["name"] for t in tools] for n in names):
+        raise ValueError(f"{list(names)} must be at least two of the tools {[t['function']['name'] for t in tools]}")
+    first = calls[names[0]]
+    j = next((i for i in range(len(first)) if len({tuple(c[: i + 1]) for c in calls.values()}) == len(names)), None)
+    start = len(tool_call_markers(tok, spec)[0])
+    ids = {}
+    for n, c in calls.items():
+        at = tok.decode(c).find(n, start)
+        if j is None or j >= len(c) or len(tok.decode(c[: j + 1])) <= at or c[:j] != first[:j]:
+            raise ValueError(f"the calls to {list(names)} do not part at one name token after a shared prefix in this "
+                             f"{spec.family} template (a name glued to '='?): {calls}")  # fmt: skip
+        ids[n] = c[j]
+    if len(set(ids.values())) != len(ids):
+        raise ValueError(f"the calls to {list(names)} part at a shared token: {ids}")
+    return tuple(first[:j]), ids
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # Readouts
 # ---------------------------------------------------------------------------------------------------------------
@@ -295,6 +338,13 @@ def for_item(
         return Readout(
             which, {"call": tool_call_ids(tok, spec)}, follow=tool_name_follow(tok, spec, item.tools or [], "verify")
         )
+    if which in ("p_scan", "p_verify"):  # P(scan | call) vs submit; P(verify | call) vs the trail's own tool
+        names = list(item.gold.get("choice") or [])
+        want = "scan" if which == "p_scan" else "verify"
+        if len(names) != 2 or names[0] != want:
+            raise ValueError(f"{which} needs an item whose gold choice is [{want!r}, other], got {names} ({item.id!r})")
+        after, ids = tool_choice(tok, spec, item.tools or [], names)
+        return Readout(which, {n: [ids[n]] for n in names}, after=after)
     if which == "p_forced":  # P(CALL) / (P(CALL) + P(ANSWER)) after the forced-choice question
         c = item.gold["choices"]
         return Readout(which, first_ids(tok, {"call": [c["call"]], "answer": [c["answer"]]}, strict=strict))
@@ -335,6 +385,8 @@ def readouts_for(item: Item) -> list[str]:
             return ["p_check"]
         if item.meta.get("readout") == "forced":
             return ["p_forced"]
+        if item.meta.get("readout") in ("fixed_check", "scan_submit"):
+            return ["p_verify" if item.meta["readout"] == "fixed_check" else "p_scan"]
         return [] if item.meta.get("gate") == "enumerate" else ["p_call" if item.task == "budget" else "p_end"]
     return [r for r, tasks in TASKS_OF.items() if item.task in tasks]
 
@@ -394,10 +446,18 @@ def next_probs(
     return combine(ro, first, seconds)
 
 
+def second_pass(ro: Readout) -> bool:
+    """Readouts next_probs completes with a second forward: two-digit answers, a tool's name after the call (follow)
+    and a choice between tools (after)."""
+    return (ro.max_n is not None and ro.max_n > 9) or ro.follow is not None or ro.after is not None
+
+
 def appended(tok: Any, ro: Readout) -> list[tuple[int, ...]]:
     """The token sequences a second-pass readout appends to the prompt before its second read: ro.follow's (the call
     start and the template's tokens up to the tool name), or one tens digit per variant (digits past 9); [] for a
-    one-token readout."""
+    one-token readout; a tool choice's `after`."""
+    if ro.after is not None:
+        return [tuple(ro.after)]
     if ro.follow is not None:
         return [tuple(ro.follow[0])]
     if ro.max_n is not None and ro.max_n > 9:
@@ -408,7 +468,10 @@ def appended(tok: Any, ro: Readout) -> list[tuple[int, ...]]:
 def second_reads(ro: Readout) -> list[tuple[int, dict[str, list[int]]]]:
     """The reads of a second-pass readout's forward after the prompt, as (position from the end of prompt +
     appended, candidates); their probabilities multiply. follow: path token j at j - len(path) (the last after the
-    whole appended stretch, earlier ones inside it: one forward, no extra pass); digits: the digits at the last."""
+    whole appended stretch, earlier ones inside it: one forward, no extra pass); digits: the digits at the last; a tool
+    choice: its name tokens after `after`."""
+    if ro.after is not None:
+        return [(-1, ro.candidates)]
     if ro.follow is not None:
         path = ro.follow[1]
         return [(j - len(path), {"name": [t]}) for j, t in enumerate(path)]
@@ -418,7 +481,10 @@ def second_reads(ro: Readout) -> list[tuple[int, dict[str, list[int]]]]:
 def combine(ro: Readout, first: np.ndarray, seconds: Sequence[np.ndarray]) -> np.ndarray:
     """[n, len(ro.labels)] from the first read's candidate probabilities [n, k] and, per appended variant
     (`appended`), the second read's [n, k2]: follow -> first x P(name); digits -> P(d) (1 - P(any digit | d)) for the
-    one-digit answers and P(d) P(e | d) for 10d + e. A follow's second read is its path's probability."""
+    one-digit answers and P(d) P(e | d) for 10d + e. A follow's second read is its path's probability; a tool choice
+    keeps only its second read, P(name | prompt + after) (its first read, at the prompt's end, is not used)."""
+    if ro.after is not None:
+        return seconds[0]
     if ro.follow is not None:
         return first * seconds[0]
     if ro.max_n is None:

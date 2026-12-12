@@ -272,12 +272,13 @@ class SplitTok:
         return jinja2.Template(self.template).render(messages=msgs, tools=tools, **kw)
 
 
-# the real splits: Qwen3.6 glues "=" to read / open / get / search / find / query but not to verify, lookup, resolve
+# the real splits: Qwen3.6 glues "=" to read / open / get / search / find / query but not to verify, lookup, resolve,
+# scan, submit (checked on the cached Qwen3.6-27B and Gemma-4-31B-it tokenizers, 2026-12-12)
 QWEN36_SPLIT = ["<tool_call>", "</tool_call>", "\n", "<", "</", ">", "function", "=", "=read", "_note", "=open",
                 "_lock", "er", "=get", "_page", "=search", "=find", "_entry", "=query", "_registry", "verify",
-                "lookup", "resolve", *"abcdefghijklmnopqrstuvwxyz_"]  # fmt: skip
+                "lookup", "resolve", "scan", "submit", *"abcdefghijklmnopqrstuvwxyz_"]  # fmt: skip
 GEMMA4_SPLIT = ["<|tool_call>", "<tool_call|>", "call", ":", "{}", "verify", "read", "_", "note", "open", "locker",
-                "get", "page", "lookup", "resolve", "search", "find", "entry", "query", "registry",
+                "get", "page", "lookup", "resolve", "search", "find", "entry", "query", "registry", "scan", "submit",
                 *"abcdefghijklmnopqrstuvwxyz"]  # fmt: skip
 
 
@@ -362,3 +363,38 @@ def test_p_check_probability_is_the_start_times_the_name_token(tok):
     np.testing.assert_allclose(got, first * generate.next_token_probs(model, tok, seqs, {"n": list(ids)}), rtol=1e-6)
     vals = readouts.values_of(model, tok, prompts, [ro, readouts.for_item(tok, QWEN3, chk[0], "p_call")], bos=False)
     assert vals[0] == pytest.approx(got[0, 0]) and vals[1] == pytest.approx(first[1, 0])
+
+
+@pytest.mark.parametrize("model", ["qwen3.6-27b", "gemma-4-31b-it"])
+def test_tool_choice_reads_scan_vs_submit_and_verify_vs_lookup_as_one_name_token(model):
+    """The design share readouts (p_scan, p_verify): every name one token after the same prefix (Qwen "<function=",
+    Gemma 4 "<|tool_call>call:"), so P(scan | a call starts) = P(scan) / (P(scan) + P(submit)) after that prefix, from
+    one forward; the first read at the prompt's end is not used. A name Qwen glues to "=" raises."""
+    from curveline.tasks.base import Item
+
+    spec, t = _split(model)
+    model_ = tiny.model("llama")
+    prompts = [[2, 9, 14, 30, 7], [5, 5, 12], [40, 3, 22, 8, 17, 1]]
+    for names, tools in ((["scan", "submit"], [budget.SCAN_LOOKUP_TOOL, budget.SCAN_TOOL, budget.SUBMIT_TOOL]),
+                         (["verify", "lookup"], [budget.SCAN_LOOKUP_TOOL, budget.VERIFY_TOOL])):  # fmt: skip
+        after, ids = readouts.tool_choice(t, spec, tools, names)
+        assert t.decode(list(after)).endswith("<function=" if model == "qwen3.6-27b" else "<|tool_call>call:")
+        assert [t.decode([ids[n]]) for n in names] == names
+        which = "p_scan" if names[0] == "scan" else "p_verify"
+        item = Item(id="x", task="budget", template="t", messages=[{"role": "user", "content": "x"}], tools=tools,
+                    gold={"choice": names}, meta={"readout": "scan_submit" if which == "p_scan" else "fixed_check"})  # fmt: skip
+        ro = readouts.for_item(t, spec, item, which)
+        assert readouts.readouts_for(item) == [which] and ro.after == after and list(ro.candidates) == names
+        assert readouts.second_pass(ro) and readouts.appended(t, ro) == [after]
+        got = readouts.next_probs(model_, t, prompts, ro)
+        (want,) = generate.token_probs_at(model_, t, [[*p, *after] for p in prompts],
+                                          [(-1, {n: [ids[n]] for n in names})])  # fmt: skip
+        np.testing.assert_allclose(got, want, rtol=1e-6)
+        np.testing.assert_allclose(ro.value(got), want[:, 0] / want.sum(1), rtol=1e-6)
+        with pytest.raises(ValueError, match="gold choice"):
+            readouts.for_item(t, spec, Item(id="y", task="budget", template="t", messages=[], tools=tools,
+                                            gold={"choice": names[::-1]}), which)  # fmt: skip
+    if model == "qwen3.6-27b":  # read_note glues "=": the calls part at "=" vs "=read", not at one name token
+        tools = [budget.tool_schema("read_note", "d", {"key": "k"}), budget.VERIFY_TOOL]
+        with pytest.raises(ValueError, match="one name token"):
+            readouts.tool_choice(t, spec, tools, ["verify", "read_note"])
