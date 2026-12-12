@@ -933,7 +933,7 @@ def test_the_budget_harvest_follows_gate_b(tmp_path, fake_models, cue, readout, 
     rows = io.read_jsonl(h / "rows.jsonl")
     assert rows and all(items[r["item"]].meta["readout"] == kind and items[r["item"]].meta["cue"] == cue for r in rows)
     hs = io.read_json(h / "summary.json")
-    mass = {"p_forced_mass": 0} if name == "p_forced" else {}  # a share readout records its label mass
+    mass = {f"{name}_mass": 0} if name in ("p_forced", "p_verify", "p_scan") else {}  # share readouts record label mass
     assert hs["gate_b"]["readout"] == name and hs["nan_readouts"] == {name: 0, **mass}
     if name == "p_forced":  # every base transcript in all three framings; the level mean is over framings
         bases = Counter(items[r["item"]].meta["base"] for r in rows)  # x 6 smoke levels (twins, per_level null)

@@ -1055,7 +1055,10 @@ def test_natural_variation_prompting_arm_is_the_ladder_rung_of_the_target_bin():
                                  ladder_rungs=["gold", "weak_correct"])[0]  # fmt: skip
     assert len(plain) == 1 and plain[0].msgs == it.msgs and set(it.gold["ladder"]) == {"gold", "weak_correct"}
     arm = confidence.prompt_arm(it, "gold")
-    assert "Austen" in arm.msgs[0]["content"] and arm.meta["eval_only"] and arm.levels == it.levels
+    assert arm.msgs[0]["content"] == "You are a helpful assistant."  # the neutral system message on every item
+    assert (
+        "Austen" in " ".join(m["content"] for m in arm.msgs[1:]) and arm.meta["eval_only"] and arm.levels == it.levels
+    )
     assert confidence.prompt_arm(it, "none").msgs == it.msgs  # the fixed prompt's own rung
     with pytest.raises(ValueError, match="no 'weak_incorrect' prompt"):
         confidence.prompt_arm(it, "weak_incorrect")

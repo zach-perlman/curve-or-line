@@ -71,9 +71,9 @@ def test_job_specs_parse_and_name_their_scripts():
             assert spec.deviations == []
         assert spec.sesoi or spec.exp == "exp00_sanity"  # a sanity check has thresholds (decision_rule), no SESOI
     keys = {load_spec(p).model for p in (ROOT / "jobs" / "exp00_sanity").glob("*.yaml")}
-    # the refusal scorer is sampled through vLLM only; Qwen3.6-27B (day-1 comparison) and Qwen4-35B-A3B (the next model)
+    # the refusal scorers are never sanity-checked (sampled through vLLM / read for harm levels only); Qwen3.6-27B (day-1 comparison) and Qwen4-35B-A3B (the next model)
     # are registered but in no plan
-    assert keys == set(models.MODELS) - {models.GUARD, "qwen3.6-27b", "qwen4-35b-a3b"}
+    assert keys == set(models.MODELS) - {models.GUARD, models.GUARD_4B, "qwen3.6-27b", "qwen4-35b-a3b"}
 
 
 @pytest.mark.parametrize("job", ["exp00_sanity/qwen35_08b_cpu.yaml", "exp00_sanity/gemma4_31b_it.yaml",
