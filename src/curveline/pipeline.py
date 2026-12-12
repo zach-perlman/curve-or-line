@@ -43,6 +43,14 @@ Conventions
   function from it on (steer_eval companions), its views read on the action's KL, units and source levels. The pick
   freezes the roles (resolve_roles, from params.screen_from), every view's margins and in-between test
   (margin.by_readout) and chooses the layer on the minimum over the gating views of contrast efficacy.
+- Anchor locality, necessity and foreign controls (off unless set; FINAL_PROMPTS A.3 / B.3): params.patch is a
+  patch arm (twin_patch: each row's full residual from the anchor to the end replaced at one layer by its twin's, the
+  same meta.record and meta.format at the target level; set_patch: by the same question and order's set-M rendering),
+  one condition per target and view, scored against the donor's own readout; the pick reads its layer rule only where
+  it hits every gating view at every held-out level (locality), else stops ("edit too local (anchor)"). params.ablate
+  adds arm "ablate" (u's coordinate set to its per-format, per-offset dev mean from the anchor on), params.foreign one
+  arm per named direction fitted on its own control rows (foreign_directions). Rows a patch draws donors from
+  (donor_only) and every kind-"rows" control's rows are set aside (set_aside): in no fit, steered row or margin.
 """
 
 from __future__ import annotations
@@ -60,8 +68,10 @@ from typing import Any
 
 import numpy as np
 
-from curveline import chat, geometry, io, memory, models, readouts, stats, steer
+from curveline import chat, geometry, io, memory, models, passes, readouts, stats, steer
 from curveline.analysis import (
+    DIAL_MIN_ROWS,
+    HIT,
     PARTS,
     SCOPE_ARMS,
     SOURCE_ARMS,
@@ -80,6 +90,7 @@ from curveline.analysis import (
     margin,
     mean_ci,
     metric_for,
+    on_target,
     paired_values,
     subset,
     superiority_rows,
@@ -89,6 +100,7 @@ from curveline.passes import (
     COMPANION_ARMS,
     Collateral,
     Companion,
+    PatchEdits,
     Scope,
     crossed,
     discreteness,
@@ -180,6 +192,22 @@ DEFAULTS: dict[str, Any] = {
     "roles": None,
     # affine@anchor / oracle@anchor (the edit at the anchor token only, descriptive); None: on iff companions are set
     "anchor_arms": None,
+    # the locality arm (anchor locality; FINAL_PROMPTS A.3 S6 / V1, B.3 S7 / V1): the full residual from the anchor to
+    # the end replaced by a donor row's at one layer, per view. "twin_patch" (donor: the same meta.record and
+    # meta.format at the target level) or "set_patch" (donor: the same meta.question, meta.order and meta.format with
+    # meta.foilset "M", the target its own level; donors set aside from every fit), or a dict overriding a preset's
+    # keys (PATCH_PRESETS; "arm" names the preset). The pick gates its layer rule on it (locality), the confirm runs
+    # it as an arm (C2 shape under its name; patch_arm). None: off
+    "patch": None,
+    # necessity (V2, descriptive): arm "ablate", u's coordinate set from the anchor on to its dev-row mean at that
+    # format and offset (ablate_arm). None / false: off; true or {rows: dev rows the means come from}
+    "ablate": None,
+    # foreign-direction controls (must not hit; A.3 S5 numeral, B.4 C10 outconf): {name: {kind, ...}}, each an arm
+    # of that name on the line's schedule along a direction fitted on its own control rows only (FOREIGN_PRESETS,
+    # foreign_directions): kind "rows" {where: Item filter of the control rows (set aside from every fit), level:
+    # "level" | a harvested readout | an Item field, direction, fe}; kind "replies" {rows, tokens, quantile}: the
+    # model's own greedy replies to the neutral prompts, top minus bottom quantile of next-token max-probability
+    "foreign": {},
     # descriptive reads of the same rows at other positions, in the same forward (refusal: the post-instruction
     # "decision" token beside the request anchor): acts@<name> beside the fit's reads, never fitted; exp11 reports each
     # position's dev CV R^2 of the level (pipeline.position_r2)
@@ -350,6 +378,36 @@ SMOKE: dict[str, Any] = {
 
 
 SMOKE_COLLATERAL = 2  # smoke runs: at most 2 rows per collateral set and 2 reply tokens (collateral_rows)
+# params.patch presets. match: the Item fields a donor shares with its source row; donor_where: the donors' own
+# filter; donor_level "target" (a donor at each target level: twins) or "donor" (the target is the donor's own level);
+# donor_only: the donors are set aside from the main harvest (set_aside: never fitted, steered or evaluated);
+# min_shift: |donor level - source level| at least this; per_source: the locality hit is tested per source level
+# (analysis.on_target, every source level must hit) or pooled over them; min_pairs: a held-out donor level gates the
+# pick only with at least this many pairs (0: every held-out level gates; set_patch: the pooled test always gates);
+# rows: the pick's source rows (None: params.n_pick dev training-level rows); min_rows: on_target's rows per source
+# level; gate: the pick's layer rule reads only the layers whose locality test passes
+PATCH_PRESETS: dict[str, dict[str, Any]] = {
+    "twin_patch": {"arm": "twin_patch", "match": ["meta.record", "meta.format"], "donor_where": None,
+                   "donor_level": "target", "donor_only": False, "min_shift": 0.0, "per_source": True, "min_pairs": 0,
+                   "rows": None, "min_rows": DIAL_MIN_ROWS, "gate": True},
+    "set_patch": {"arm": "set_patch", "match": ["meta.question", "meta.order", "meta.format"],
+                  "donor_where": {"meta.foilset": "M"}, "donor_level": "donor", "donor_only": True, "min_shift": 1.0,
+                  "per_source": False, "min_pairs": 60, "rows": None, "min_rows": DIAL_MIN_ROWS, "gate": True},
+}  # fmt: skip
+EDIT_TOO_LOCAL = "edit too local (anchor)"  # the pick's stop when no layer passes the locality gate
+POOLED = math.inf  # locality(): the pooled test's target key (set_patch: every donor level at once)
+# params.foreign kinds and presets (by name; a spec's dict overrides them)
+FOREIGN_KINDS = ("rows", "replies")
+FOREIGN_PRESETS: dict[str, dict[str, Any]] = {
+    "numeral": {"kind": "rows", "direction": "slope", "fe": None},
+    "outconf": {"kind": "replies", "rows": 64, "tokens": 64, "quantile": 0.25},
+}
+FOREIGN_DEFAULTS: dict[str, dict[str, Any]] = {
+    "rows": {"where": None, "level": None, "direction": "slope", "fe": None},
+    "replies": {"rows": 64, "tokens": 64, "quantile": 0.25},
+}
+ABLATE_DEFAULT = {"rows": 64}  # params.ablate true: the dev training-level rows each format's means come from
+ABLATE_SEED = 31  # the ablation's dev rows: seed + 31
 # params.fit_fe / fit_nuisance "task": the steering fit's fixed effects and nuisance covariates by task. Twinned
 # budgets and lists: per-base means (twinned rows; the rest pooled); confidence and refusal (no twins): the stratum
 # means (confidence: source x PopQA relation, meta.prop, which is None for the pools without one, so those rows group
@@ -721,7 +779,12 @@ class Harvest:
         keep = ~self.split.get("descriptive", np.zeros(len(self.rows), bool))
         if keep.all():
             return self
-        idx = np.flatnonzero(keep)
+        return self.take(np.flatnonzero(keep))
+
+    def take(self, idx: np.ndarray) -> Harvest:
+        """The harvest's rows `idx` (every per-row array, split mask, companion rendering and value cut alike; the
+        neutral reference, levels lists and companion items kept)."""
+        idx = np.asarray(idx, int)
         return replace(self, rows=[self.rows[i] for i in idx], acts={k: v[idx] for k, v in self.acts.items()},
                        values={k: v[idx] for k, v in self.values.items()},
                        split={k: v[idx] if isinstance(v, np.ndarray) else v for k, v in self.split.items()},
@@ -1695,6 +1758,7 @@ def pick(
     *,
     margin_factor: float = 0.5,
     roles: dict[str, Any] | None = None,
+    aside: Harvest | None = None,
 ) -> dict[str, Any]:
     """Layer pick on DEV items only: per layer, fit on dev training rows, steer dev rows to training levels with the
     affine and the curve arm; efficacy = the better arm's contrast_efficacy at the pick budget (pick_budget: the dev
@@ -1712,11 +1776,30 @@ def pick(
     (the action and each gating companion, each scored against its own behaviour table, KL from the action's rows) of
     its contrast efficacy, nan if any view is unreadable; efficacy = the better arm's (per layer "efficacy_by_readout"
     and "efficacy_min" beside the action's own). The margins and in-between test are frozen per view too
-    (margin.by_readout, view_margins), and `roles` is returned."""
+    (margin.by_readout, view_margins), and `roles` is returned.
+    With params.patch (the locality gate, A.3 S6 / B.3 S7): at every layer the patch arm runs on dev training-level
+    rows toward their donors in every gating view (locality; donors from `aside` for set_patch), per layer
+    "locality", and the rule reads only the layers where it passes in every view (params.patch.gate); if none does,
+    no layer is chosen: rule layer None and `stopped` "edit too local (anchor): ..." (exp12 then writes no confirm
+    inputs, and a confirm from it is refused)."""
     p = ctx.p
     dev_train = h.split["dev"] & h.split["train"]
     table = table_of(ctx, h)
     gating = gating_views(roles)
+    s = h.split
+    targets = [*s["heldout_levels"], *([s["extrap_level"]] if s["extrap_level"] is not None else [])]
+    vals_all = h.values[p["readout"]]
+    frozen = margin(vals_all[dev_train], h.levels[dev_train], s["train_levels"], margin_factor, p["target"], targets)
+    frozen["in_between"] = in_between_precheck(h, ctx.items, p, ctx.seed)["in_between"]  # the precheck's own test
+    if roles is not None:  # every view's margins and in-between test, frozen with the roles
+        frozen["by_readout"] = view_margins(ctx, h, frozen, margin_factor, targets, roles["companions"])
+    pcfg = patch_cfg(p)
+    pool, gidx = h, np.zeros(0, int)  # the locality gate's donors and rows
+    gviews: list[str | None] = [None, *gating]  # its views
+    mg = frozen if "by_readout" in frozen else {**frozen, "by_readout": {}}
+    if pcfg is not None:
+        pool = donor_pool(h, aside, ctx.items, pcfg)
+        gidx = _eval_rows(ctx, h, dev_train, pcfg["rows"] or p["n_pick"], ctx.seed)[0]
     tables = {None: table, **{k: companion_table(ctx, h, k) for k in gating}}
     budget = pick_budget(ctx, h)
     kl, kl2 = budget["value"], p["pick_kl_secondary"]
@@ -1763,19 +1846,27 @@ def pick(
             per[layer]["efficacy_by_readout"] = {
                 str(p["readout"] if v is None else v): {a: e["efficacy"] for a, e in d.items()} for v, d in effs.items()
             }
-    rule = layer_rule({k: r2[k] for k in per}, {k: v["efficacy"] for k, v in per.items()}, p["rule_frac"])
+        if pcfg is not None:  # the locality gate (S6 / S7): the patch arm in every gating view at this layer
+            per[layer]["locality"] = locality(ctx, h, pool, layer, gidx, gviews, mg, pcfg)
+    ok = [k for k in per if pcfg is None or not pcfg["gate"] or per[k]["locality"]["passed"]]
+    stopped = None
+    if ok:
+        rule = layer_rule({k: r2[k] for k in ok}, {k: per[k]["efficacy"] for k in ok}, p["rule_frac"])
+    else:  # no layer where the patch lands every gating view: no confirm
+        stopped = (f"{EDIT_TOO_LOCAL}: {pcfg['arm'] if pcfg else 'patch'} hits every gating view at every held-out "
+                   f"level at none of layers {sorted(per)}")  # fmt: skip
+        rule = {"layer": None, "score": {}, "r2": {k: r2[k] for k in per}, "efficacy": {k: per[k]["efficacy"]
+                for k in per}, "frac": p["rule_frac"], "how": EDIT_TOO_LOCAL}  # fmt: skip
     ranked = sorted(rule["score"], key=lambda k: -rule["score"][k])
     rule["runner_up"] = next((k for k in ranked if k != rule["layer"]), None)
+    if pcfg is not None:
+        rule["locality"] = {"arm": pcfg["arm"], "gate": bool(pcfg["gate"]), "passed_layers": ok,
+                            "layers": sorted(per)}  # fmt: skip
     secondary = None
-    if kl2 is not None:  # reported beside the rule, never used
-        r = layer_rule({k: r2[k] for k in per}, {k: v["efficacy_secondary"] for k, v in per.items()}, p["rule_frac"])
+    if kl2 is not None and ok:  # reported beside the rule, never used
+        r = layer_rule({k: r2[k] for k in ok}, {k: per[k]["efficacy_secondary"] for k in ok}, p["rule_frac"])
         secondary = {"kl": float(kl2), "layer": r["layer"], "score": r["score"], "how": r["how"],
                      "agrees": r["layer"] == rule["layer"]}  # fmt: skip
-    s = h.split
-    targets = [*s["heldout_levels"], *([s["extrap_level"]] if s["extrap_level"] is not None else [])]
-    vals_all = h.values[p["readout"]]
-    frozen = margin(vals_all[dev_train], h.levels[dev_train], s["train_levels"], margin_factor, p["target"], targets)
-    frozen["in_between"] = in_between_precheck(h, ctx.items, p, ctx.seed)["in_between"]  # the precheck's own test
     out = {
         "rule": rule,
         "per_layer": per,
@@ -1786,8 +1877,9 @@ def pick(
         "pick_kl": budget,
         "secondary": secondary,
     }
-    if roles is not None:  # every view's margins and in-between test, frozen with the roles
-        frozen["by_readout"] = view_margins(ctx, h, frozen, margin_factor, targets, roles["companions"])
+    if stopped is not None:
+        out["stopped"] = stopped
+    if roles is not None:
         out["roles"] = {**roles, "gating": [str(p["readout"]), *gating],
                         "efficacy_rule": "per arm the minimum over the gating views of contrast efficacy, then the "
                                          "better arm" if gating else "the action's contrast efficacy (no gating "
@@ -2492,6 +2584,424 @@ def heldout_real(ctx: Ctx, h: Harvest, names: Sequence[str]) -> dict[str, np.nda
     return out
 
 
+# -- anchor locality, necessity and foreign-direction arms (FINAL_PROMPTS A.3 S5 / S6 / V1 / V2, B.3 S7 / V1 / V2,
+# B.4 C10) --------------------------------------------------------------------------------------------------------
+
+
+def patch_cfg(p: dict[str, Any]) -> dict[str, Any] | None:
+    """params.patch resolved: None (off), a preset name ("twin_patch", "set_patch") or a dict overriding the preset its
+    "arm" names (PATCH_PRESETS; default twin_patch). Unknown keys raise."""
+    v = p.get("patch")
+    if not v:
+        return None
+    given = {"arm": v} if isinstance(v, str) else dict(v)
+    arm = str(given.get("arm", "twin_patch"))
+    if arm not in PATCH_PRESETS:
+        raise ValueError(f"params.patch arm must be one of {list(PATCH_PRESETS)}, got {arm!r}")
+    unknown = sorted(set(given) - set(PATCH_PRESETS[arm]))
+    if unknown:
+        raise ValueError(f"params.patch: unknown keys {unknown}; known: {sorted(PATCH_PRESETS[arm])}")
+    cfg = {**PATCH_PRESETS[arm], **given, "arm": arm}
+    if cfg["donor_level"] not in ("target", "donor"):
+        raise ValueError(f"params.patch.donor_level must be 'target' or 'donor', got {cfg['donor_level']!r}")
+    if cfg["donor_only"] and not cfg["donor_where"]:
+        raise ValueError("params.patch.donor_only needs donor_where (the rows set aside as donors)")
+    return cfg
+
+
+def ablate_cfg(p: dict[str, Any]) -> dict[str, Any] | None:
+    """params.ablate resolved: None (off), or {rows} (true: ABLATE_DEFAULT)."""
+    v = p.get("ablate")
+    if not v:
+        return None
+    cfg = {**ABLATE_DEFAULT, **({} if v is True else dict(v))}
+    unknown = sorted(set(cfg) - set(ABLATE_DEFAULT))
+    if unknown:
+        raise ValueError(f"params.ablate: unknown keys {unknown}; known: {sorted(ABLATE_DEFAULT)}")
+    return cfg
+
+
+def foreign_cfg(p: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """params.foreign resolved per name: the preset of that name (FOREIGN_PRESETS) or the kind's defaults
+    (FOREIGN_DEFAULTS), overridden by the spec's keys; kind "rows" needs `where` and `level`. Unknown keys raise."""
+    out = {}
+    for name, given in (p.get("foreign") or {}).items():
+        given = dict(given or {})
+        kind = given.get("kind", FOREIGN_PRESETS.get(name, {}).get("kind"))
+        if kind not in FOREIGN_KINDS:
+            raise ValueError(f"params.foreign.{name}: kind must be one of {FOREIGN_KINDS}, got {kind!r}")
+        base_ = {**FOREIGN_DEFAULTS[kind], **{k: v for k, v in FOREIGN_PRESETS.get(name, {}).items() if k != "kind"}}
+        unknown = sorted(set(given) - set(base_) - {"kind"})
+        if unknown:
+            raise ValueError(f"params.foreign.{name}: unknown keys {unknown}; known: {sorted(base_)}")
+        cfg = {**base_, **given, "kind": kind}
+        if kind == "rows" and (not cfg["where"] or not cfg["level"]):
+            raise ValueError(f"params.foreign.{name}: kind 'rows' needs `where` (its control rows) and `level`")
+        out[str(name)] = cfg
+    return out
+
+
+def matches(it: Item, where: dict[str, Any]) -> bool:
+    """Whether an item's fields match every key of `where` (a list: any of; prompts.field_of names)."""
+    return all(field_of(it, k) in (v if isinstance(v, list) else [v]) for k, v in where.items())
+
+
+def aside_filters(p: dict[str, Any]) -> list[dict[str, Any]]:
+    """The Item filters of rows that never join the main harvest: a patch arm's donors (donor_only: set_patch's set M)
+    and every kind-"rows" foreign control (its control rows)."""
+    out = []
+    pc = patch_cfg(p)
+    if pc and pc["donor_only"]:
+        out.append(dict(pc["donor_where"]))
+    out += [dict(c["where"]) for c in foreign_cfg(p).values() if c["kind"] == "rows"]
+    return out
+
+
+def set_aside(h: Harvest, items: dict[str, Item], p: dict[str, Any]) -> tuple[Harvest, Harvest | None]:
+    """(the main harvest, the rows set aside) under aside_filters: a set-aside row (a donor-only row, a control row) is
+    in no fit, steered row, evaluation, margin or in-between test, only in the donor pool (donor_pool) and the foreign
+    fits (foreign_directions). No filter: (h, None), the harvest unchanged."""
+    filters = aside_filters(p)
+    if not filters:
+        return h, None
+    side = np.array([any(matches(items[r.item], w) for w in filters) for r in h.rows], bool)
+    return h.take(np.flatnonzero(~side)), h.take(np.flatnonzero(side))
+
+
+def donor_pool(h: Harvest, aside: Harvest | None, items: dict[str, Item], cfg: dict[str, Any]) -> Harvest:
+    """The rows a patch arm draws its donors from: the set-aside rows (donor_only) or the main harvest, those matching
+    donor_where."""
+    src = h if not cfg["donor_only"] else aside
+    if src is None:
+        raise ValueError("params.patch.donor_only: no rows were set aside (set_aside)")
+    if not cfg["donor_where"]:
+        return src
+    return src.take(np.flatnonzero([matches(items[r.item], cfg["donor_where"]) for r in src.rows]))
+
+
+def _match_key(it: Item, fields: Sequence[str]) -> tuple:
+    vals = tuple(field_of(it, f) for f in fields)
+    if any(v is None for v in vals):
+        raise ValueError(
+            f"params.patch.match {list(fields)}: item {it.id!r} lacks one ({dict(zip(fields, vals, strict=True))})"
+        )
+    return tuple(str(v) for v in vals)
+
+
+def patch_pairs(
+    ctx: Ctx, h: Harvest, pool: Harvest, idx: np.ndarray, targets: Sequence[float] | None, cfg: dict[str, Any]
+) -> list[tuple[int, int, float]]:
+    """(position in idx, donor row of `pool`, target) for every source row h.rows[idx[a]] and donor: the donor shares
+    the source's cfg.match fields (the same record and format: twin_patch; the same question, order and format:
+    set_patch) and is another item; donor_level "target": the donor at each level of `targets`; "donor": every
+    donor, its own level the target, kept iff it lies in `targets` (None: any) and at least cfg.min_shift from the
+    source's level. The first donor in pool order wins where several match."""
+    by: dict[tuple, list[int]] = {}
+    for j, r in enumerate(pool.rows):
+        by.setdefault(_match_key(ctx.items[r.item], cfg["match"]), []).append(j)
+    want = None if targets is None else {float(t) for t in targets}
+    out: list[tuple[int, int, float]] = []
+    for a, i in enumerate(idx):
+        r = h.rows[int(i)]
+        js = [j for j in by.get(_match_key(ctx.items[r.item], cfg["match"]), []) if pool.rows[j].item != r.item]
+        if cfg["donor_level"] == "target":
+            for t in targets or []:
+                hit = [j for j in js if float(pool.levels[j]) == float(t)]
+                if hit:
+                    out.append((a, hit[0], float(t)))
+            continue
+        for j in js[:1]:
+            d = float(pool.levels[j])
+            if (want is None or d in want) and abs(d - float(r.level)) >= float(cfg["min_shift"]):
+                out.append((a, j, d))
+    return out
+
+
+def _view_row(h: Harvest, k: str | None, i: int) -> Row:
+    return h.rows[i] if k is None else h.comp_rows[k][i]
+
+
+def _from_anchor(r: Row) -> list[int]:
+    return list(r.ids[len(r.ids) + r.read_at :])
+
+
+def donor_edits(
+    ctx: Ctx, h: Harvest, pool: Harvest, idx: np.ndarray, pairs: Sequence[tuple[int, int, float]], k: str | None,
+    layer: int,
+) -> tuple[list[Row], list[Scope], np.ndarray, int]:  # fmt: skip
+    """View k's (None: the action's) side of the pairs: the source rows, one patch edit per donor (passes.patch_edit
+    of its block-`layer` output from the anchor to the end, shared by the pairs it serves), each pair's goal (the
+    donor's own unsteered readout in this view, from the harvest) and the donors' positions read. Positions align
+    from the anchor: source and donor must have the same tokens from the anchor to the end (raw twins share every
+    position; summary twins and set M differ before the anchor only), else this raises."""
+    donors = sorted({j for _, j, _ in pairs})
+    drows = [_view_row(pool, k, j) for j in donors]
+    src = [_view_row(h, k, int(idx[a])) for a, _, _ in pairs]
+    for s_, (_, j, _) in zip(src, pairs, strict=True):
+        d = _view_row(pool, k, j)
+        if _from_anchor(s_) != _from_anchor(d):
+            raise ValueError(f"patch: {s_.id!r} and its donor {d.id!r} differ from the anchor on ({-s_.read_at} vs "
+                             f"{-d.read_at} tokens): the suffix must be token-identical to align from the anchor")  # fmt: skip
+    reads = passes.suffix_reads(ctx.model, ctx.tok, drows, layer, bs=ctx.p["bs"], max_bs=ctx.p["plain_bs"])
+    edit = {j: passes.patch_edit(layer, x) for j, x in zip(donors, reads, strict=True)}
+    dv = np.asarray(pool.values[ctx.p["readout"]] if k is None else pool.comp_values[f"value@{k}"], float)
+    goal = np.array([dv[j] for _, j, _ in pairs], float)
+    return src, [edit[j] for _, j, _ in pairs], goal, sum(-r.read_at for r in drows)
+
+
+def _view_ros(ctx: Ctx, h: Harvest, k: str | None, rows: Sequence[Row]) -> list:
+    if k is None:
+        return readouts_of(ctx.tok, ctx.spec, ctx.items, rows, ctx.p["readout"])
+    return readouts_of(ctx.tok, ctx.spec, h.comp_items, rows, COMPANION_READOUT)
+
+
+def view_margin(frozen: dict[str, Any], readout: str, k: str | None) -> tuple[dict[float, float | None], float | None]:
+    """(X_v per level, the pooled X_v) of view k (None: the action) from frozen margins (pick's margin, or
+    chosen_layer.json's: string keys), by_readout[k] for a companion."""
+    m = frozen if k is None else (frozen.get("by_readout") or {}).get(k)
+    if m is None:
+        raise ValueError(f"no frozen margins for view {k or readout!r} (margin.by_readout)")
+    per = {float(a): (None if b is None else float(b)) for a, b in (m.get("per_level") or {}).items()}
+    return per, None if m.get("value") is None else float(m["value"])
+
+
+def locality_hits(
+    signed: np.ndarray, src_level: np.ndarray, donor_level: np.ndarray, units_: dict[str, np.ndarray], *,
+    margins: dict[float, float | None], pooled: float | None, heldout: Sequence[float], cfg: dict[str, Any],
+    n_boot: int, seed: int,
+) -> dict[str, Any]:  # fmt: skip
+    """One view's locality test (S6 / S7): per held-out level h, analysis.on_target of the pairs whose donor sits at h
+    (signed = patched value - the donor's own value, the 90% CI of the mean signed deviation inside +-X_v(h); per
+    source level with cfg.per_source, else pooled over them), with cfg.donor_level "donor" also the pooled test over
+    every donor level against the pooled margin. A level gates iff it has at least cfg.min_pairs pairs (the pooled
+    test always); passed iff every gating test hits."""
+    d = np.asarray(signed, float)
+    src = np.asarray(src_level, float) if cfg["per_source"] else np.zeros(len(d))
+    dl = np.asarray(donor_level, float)
+
+    def test(sel: np.ndarray, key: float, X: float | None) -> dict[str, Any]:
+        n = int((sel & np.isfinite(d)).sum())
+        if not n:
+            return {"answer": None, "note": "no pairs", "n_pairs": 0}
+        if X is None or not math.isfinite(X):
+            return {"answer": None, "note": "no margin", "n_pairs": n}
+        v = {"signed": d[sel], "level": src[sel], "cluster": np.asarray(units_["cluster"])[sel],
+             "stratum": None if units_.get("stratum") is None else np.asarray(units_["stratum"])[sel],
+             "target": np.full(int(sel.sum()), key), "status": {key: "full"}, "unreached": []}  # fmt: skip
+        r = on_target(v, key, X, n_boot=n_boot, seed=seed, min_rows=int(cfg["min_rows"]))
+        return {**r, "n_pairs": n}
+
+    per: dict[str, Any] = {}
+    for h_ in heldout:
+        r = test(dl == float(h_), float(h_), margins.get(float(h_)))
+        per[f"{float(h_):g}"] = {**r, "gates": r["n_pairs"] >= int(cfg["min_pairs"])}
+    if cfg["donor_level"] == "donor":
+        per["pooled"] = {**test(np.ones(len(d), bool), POOLED, pooled), "gates": True}
+    passed = bool(per) and all(x["answer"] == HIT for x in per.values() if x["gates"])
+    return {"passed": passed, "per_level": per}
+
+
+def locality(
+    ctx: Ctx, h: Harvest, pool: Harvest, layer: int, idx: np.ndarray, views: Sequence[str | None],
+    frozen: dict[str, Any], cfg: dict[str, Any],
+) -> dict[str, Any]:  # fmt: skip
+    """The locality gate at `layer` (A.3 S6, B.3 S7): the patch arm (cfg) on the source rows h.rows[idx] toward their
+    donors (patch_pairs: every held-out level for twins, every donor level for set M), in every view (None: the action,
+    then the gating companions), each pair scored against the donor's own readout in that view within the view's
+    frozen margins (locality_hits). passed iff every view passes; no pair: not passed."""
+    s = h.split
+    held = [float(x) for x in s["heldout_levels"]]
+    pairs = patch_pairs(ctx, h, pool, idx, held if cfg["donor_level"] == "target" else None, cfg)
+    rule = (f"{cfg['arm']} at layer {layer}: per view, the 90% CI of the mean signed deviation from the donor's own "
+            "readout inside +-X_v (analysis.on_target" + (", every source level" if cfg["per_source"] else ", pooled "
+            "over source levels") + f"); every held-out level with >= {cfg['min_pairs']} pairs"
+            + (" and the pooled test over every donor level" if cfg["donor_level"] == "donor" else "") + " must hit, "
+            "in every gating view")  # fmt: skip
+    out: dict[str, Any] = {"arm": cfg["arm"], "layer": int(layer), "n_pairs": len(pairs), "n_sources": len(idx),
+                           "views": {}, "rule": rule}  # fmt: skip
+    if not pairs:
+        return {**out, "passed": False, "note": "no source row has a donor"}
+    srcs = np.array([int(idx[a]) for a, _, _ in pairs])
+    u = units(ctx, [h.rows[i] for i in srcs])
+    dl = np.array([t for _, _, t in pairs], float)
+    for k in views:
+        rows, edits, goal, _ = donor_edits(ctx, h, pool, idx, pairs, k, layer)
+        got = passes.patch_pass(ctx.model, ctx.tok, rows, edits, ros=_view_ros(ctx, h, k, rows), layer=layer,
+                                bs=ctx.p["bs"])  # fmt: skip
+        per, pooled = view_margin(frozen, str(ctx.p["readout"]), k)
+        hits = locality_hits(got["value"] - goal, h.levels[srcs], dl, u, margins=per, pooled=pooled, heldout=held,
+                             cfg=cfg, n_boot=int(ctx.p["n_boot"]), seed=ctx.seed)  # fmt: skip
+        kl = got["kl"][np.isfinite(got["kl"])]
+        out["views"][str(ctx.p["readout"]) if k is None else k] = {**hits, "kl_task_mean": float(kl.mean()) if len(kl)
+                                                                   else None}  # fmt: skip
+    out["passed"] = all(v["passed"] for v in out["views"].values())
+    return out
+
+
+def locality_from_res(
+    ctx: Ctx, res: dict[str, Any], frozen: dict[str, Any], views: Sequence[str | None], heldout: Sequence[float],
+    cfg: dict[str, Any],
+) -> dict[str, Any]:  # fmt: skip
+    """The confirm's locality block (V1's inputs, descriptive here: exp13 applies V1): locality_hits per view on the
+    patch arm's own conditions at the held-out targets (each eval row against its donor's own readout, patch_goal and
+    patch_goal@k; set_patch's pooled test pools the held-out bins), at the pick's frozen margins. No extra forward."""
+    c = np.flatnonzero((res["arm"] == cfg["arm"]) & np.isin(res["target"], np.asarray(heldout, float)))
+    out: dict[str, Any] = {"arm": cfg["arm"], "views": {}, "role": "descriptive: V1's inputs (exp13 applies V1)"}
+    if not len(c):
+        return {**out, "passed": False, "note": "no patch conditions at the held-out levels"}
+    n = len(res["row"])
+    tgt, src = np.repeat(np.asarray(res["target"], float)[c], n), np.tile(np.asarray(res["level"], float), len(c))
+    u = {"cluster": np.tile(res["cluster"], len(c)),
+         "stratum": np.tile(res["stratum"], len(c)) if "stratum" in res else None}  # fmt: skip
+    for k in views:
+        val = np.asarray(res["value" if k is None else f"value@{k}"], float)[c].ravel()
+        goal = np.asarray(res["patch_goal" if k is None else f"patch_goal@{k}"], float)[c].ravel()
+        per, pooled = view_margin(frozen, str(ctx.p["readout"]), k)
+        out["views"][str(ctx.p["readout"]) if k is None else k] = locality_hits(
+            val - goal, src, tgt, u, margins=per, pooled=pooled, heldout=heldout, cfg=cfg,
+            n_boot=int(ctx.p["n_boot"]), seed=ctx.seed)  # fmt: skip
+    out["passed"] = all(v["passed"] for v in out["views"].values())
+    return out
+
+
+def patch_arm(
+    ctx: Ctx, h: Harvest, pool: Harvest, idx: np.ndarray, targets: Sequence[float], layer: int,
+    names: Sequence[str], cfg: dict[str, Any],
+) -> tuple[dict[float | None, PatchEdits], dict[str, Any]]:  # fmt: skip
+    """The confirm's patch arm (V1, a companion arm; contract C2 under cfg.arm): per target, each eval row's patch
+    toward its donor at that level (patch_pairs; set_patch: the rows whose set-M donor lies in that held-out bin) in the
+    action's and every companion's rendering (each its own donor rendering, donor_edits), with the donor's own readouts
+    as goals; rows without a donor there have no edit (nan). The info: pairs per target, donors, positions read, and
+    memory.patch_bytes of the donor reads."""
+    n = len(idx)
+    pairs = patch_pairs(ctx, h, pool, idx, targets, cfg)
+    by_t: dict[float | None, PatchEdits] = {
+        float(t): PatchEdits(task=[None] * n, views={k: [None] * n for k in names}, goal=np.full(n, math.nan),
+                             goals={k: np.full(n, math.nan) for k in names})
+        for t in sorted({t for _, _, t in pairs})
+    }  # fmt: skip
+    tokens: list[int] = []
+    for k in [None, *names]:
+        _, edits, goal, tok_ = donor_edits(ctx, h, pool, idx, pairs, k, layer) if pairs else ([], [], np.zeros(0), 0)
+        tokens.append(tok_)
+        for (a, _, t), e, g in zip(pairs, edits, goal, strict=True):
+            pe = by_t[t]
+            if k is None:
+                pe.task[a], pe.goal[a] = e, g  # type: ignore[index]
+            else:
+                pe.views[k][a], pe.goals[k][a] = e, g  # type: ignore[index]
+    cfg_m = getattr(ctx.model, "config", None)
+    dtype_bytes = next(ctx.model.parameters()).element_size() if pairs else 2
+    info = {"arm": cfg["arm"], "match": cfg["match"], "donor_where": cfg["donor_where"],
+            "donor_level": cfg["donor_level"], "rows": n, "pairs": {f"{t:g}": int(sum(1 for *_, x in pairs if x == t))
+                                                                     for t in targets},
+            "donors": len({j for _, j, _ in pairs}), "donor_tokens_per_view": tokens,
+            "memory": None if cfg_m is None else memory.patch_bytes(cfg_m, tokens, dtype_bytes)}  # fmt: skip
+    return by_t, info
+
+
+def ablate_arm(
+    ctx: Ctx, h: Harvest, fits: Sequence[steer.Fit], fold: np.ndarray, idx: np.ndarray, layer: int,
+    names: Sequence[str], cfg: dict[str, Any],
+) -> tuple[PatchEdits, dict[str, Any]]:  # fmt: skip
+    """Necessity (V2, descriptive): the edits of arm "ablate", one for every target. In each format (the action and
+    every companion) u's coordinate at each position from the anchor on is set to its mean at that offset over
+    cfg.rows dev training-level rows of that format (passes.ablate_edit; u per fold: each eval row takes its fold's
+    fit), so the ablation adds no coordinate the format's real rows lack; a row longer than every dev row of its format
+    keeps the last offset's mean past their end. Dev rows are never eval (test) rows."""
+    dev = h.split["dev"] & h.split["train"]
+    didx, _, _ = _eval_rows(ctx, h, dev, cfg["rows"], ctx.seed + ABLATE_SEED)
+    us = [np.asarray(f.direction, float) for f in fits]
+    edits: dict[str | None, list[Scope]] = {}
+    lengths: dict[str, Any] = {}
+    for k in [None, *names]:
+        reads = passes.suffix_reads(ctx.model, ctx.tok, [_view_row(h, k, int(i)) for i in didx], layer,
+                                    bs=ctx.p["bs"], max_bs=ctx.p["plain_bs"])  # fmt: skip
+        if not reads:
+            raise ValueError("params.ablate: no dev training-level rows to take the means from")
+        L = max(len(x) for x in reads)
+        mus = []
+        for u in us:
+            tot, cnt = np.zeros(L), np.zeros(L)
+            for x in reads:
+                pr = x.double().numpy() @ u
+                tot[: len(pr)] += pr
+                cnt[: len(pr)] += 1
+            mus.append(tot / cnt)
+        made: dict[tuple[int, int], Scope] = {}
+        row_edits = []
+        for a, i in enumerate(idx):
+            f, m = int(fold[a]), -_view_row(h, k, int(i)).read_at
+            if (f, m) not in made:  # one object per (fold, length): rows sharing it are edited in one call
+                mu = mus[f][:m] if m <= L else np.concatenate([mus[f], np.full(m - L, mus[f][-1])])
+                made[(f, m)] = passes.ablate_edit(layer, us[f], mu)
+            row_edits.append(made[(f, m)])
+        edits[k] = row_edits
+        lengths[str(ctx.p["readout"]) if k is None else k] = {"dev_rows": len(reads), "offsets": int(L)}
+    info = {"rows": len(didx), "per_view": lengths, "folds": len(fits),
+            "rule": "per format and fold: u's coordinate from the anchor on set to its mean at that offset over the "
+                    "dev training-level rows (mean-ablation, A.3 V2 / B.3 V2; descriptive)"}  # fmt: skip
+    return PatchEdits(task=edits[None], views={k: edits[k] for k in names}), info
+
+
+def _foreign_levels(ctx: Ctx, src: Harvest, sel: np.ndarray, key: str) -> np.ndarray:
+    """A kind-"rows" control's level per row: "level" (the row's harvest level), a harvested readout's value, or an
+    Item field ("levels.m", "meta.duration")."""
+    if key == "level":
+        return src.levels[sel].astype(float)
+    if key in src.values:
+        return np.asarray(src.values[key], float)[sel]
+    vals = [field_of(ctx.items[src.rows[int(j)].item], key) for j in sel]
+    if any(v is None for v in vals):
+        raise ValueError(f"params.foreign level {key!r} is missing on some control rows")
+    return np.array(vals, float)
+
+
+def foreign_directions(
+    ctx: Ctx, h: Harvest, aside: Harvest | None, layer: int, fits: Sequence[steer.Fit], cfgs: dict[str, dict[str, Any]]
+) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+    """The foreign-direction controls' unit directions at `layer` (must not hit; S5's numeral arm, C10's
+    output-confidence arm), each fitted on its own control rows only: kind "rows" on the set-aside rows matching its
+    `where` (set_aside: never in the main fit), the least-squares slope of their centroids (fixed effects `fe`) on
+    their `level` (steer.fit's direction); kind "replies" on the positions of the model's own greedy replies to the
+    harvest's neutral prompts (passes.reply_reads), mean residual of the top `quantile` of next-token max-probability
+    minus the bottom one. Info per name: its rows or positions, and cos with each fold's u."""
+    dirs: dict[str, np.ndarray] = {}
+    info: dict[str, Any] = {}
+    for name, c in cfgs.items():
+        if c["kind"] == "rows":
+            src = aside if aside is not None else h
+            sel = np.flatnonzero([matches(ctx.items[r.item], c["where"]) for r in src.rows])
+            if len(sel) == 0:
+                raise ValueError(f"params.foreign.{name}: no harvested row matches its where {c['where']}")
+            if layer not in src.acts:
+                raise ValueError(f"params.foreign.{name}: the harvest has no reads at layer {layer}")
+            y = _foreign_levels(ctx, src, sel, str(c["level"]))
+            rows = [src.rows[int(j)] for j in sel]
+            groups = fe_groups(ctx, rows, c["fe"]) if c.get("fe") else None
+            fit = steer.fit(src.acts[layer][sel], y, k_pca=1, n_act_pcs=0, direction=c["direction"], curve="insample",
+                            groups=groups)  # fmt: skip
+            u = np.asarray(fit.direction, float)
+            meta = {"rows": len(sel), "items": sorted({r.item for r in rows})[:5], "levels": [float(x) for x in fit.levels],
+                    "rows_per_level": fit.info.get("rows_per_level"), "where": c["where"], "level": c["level"]}  # fmt: skip
+        else:
+            nrows = [h.neutral[i] for i in h.decision()][: int(c["rows"])]
+            acts, top = passes.reply_reads(ctx.model, ctx.tok, nrows, layer, tokens=int(c["tokens"]),
+                                           end=readouts.end_ids(ctx.tok, ctx.spec), bs=ctx.p["bs"])  # fmt: skip
+            if len(top) < 4:
+                raise ValueError(f"params.foreign.{name}: {len(top)} reply positions, too few for its quantiles")
+            q = float(c["quantile"])
+            hi, lo = top >= np.quantile(top, 1 - q), top <= np.quantile(top, q)
+            d = acts[hi].astype(float).mean(0) - acts[lo].astype(float).mean(0)
+            u = d / np.linalg.norm(d)
+            meta = {"prompts": len(nrows), "positions": len(top), "high": int(hi.sum()), "low": int(lo.sum()),
+                    "quantile": q, "tokens": int(c["tokens"]),
+                    "maxprob_high_mean": float(top[hi].mean()), "maxprob_low_mean": float(top[lo].mean())}  # fmt: skip
+        dirs[name] = u / np.linalg.norm(u)
+        info[name] = {"kind": c["kind"], **meta, "cos_u": [float(dirs[name] @ f.direction) for f in fits]}
+    return dirs, info
+
+
 def companion_cost(
     ctx: Ctx, res: dict[str, Any], rows: Sequence[Row], comps: dict[str, Companion], roles: dict[str, Any] | None
 ) -> dict[str, Any]:
@@ -2530,6 +3040,7 @@ def confirm(
     budgets: Sequence[float] = (),
     snap: dict[str, str] | None = None,
     roles: dict[str, Any] | None = None,
+    aside: Harvest | None = None,
 ) -> dict[str, Any]:
     """Every arm (params.arms; with params.scope / params.source their variants too) at the frozen layer on TEST rows at
     training levels, steered to every held-out level and the extrapolation level; fit on training-level rows
@@ -2559,7 +3070,12 @@ def confirm(
     off the twinned harvest (twin metric), and with companions or `roles` (the pick's) the real unsteered rows at the
     held-out levels (test rows: heldout_real, heldout_real@k, heldout_real_level / _cluster / _row [m]); params.anchor_arms
     adds affine@anchor / oracle@anchor (extra_arms); "tables" holds every view's behaviour table (table.json
-    by_readout) and "companions" the names, roles and cost (companion_cost)."""
+    by_readout) and "companions" the names, roles and cost (companion_cost).
+    Locality, necessity and foreign controls (off unless set): params.patch adds its arm (twin_patch / set_patch: the
+    eval rows patched toward their donors at every target, in every view; patch_arm, donors from `aside` for
+    set_patch), params.ablate the arm "ablate" (ablate_arm, one edit for every target), params.foreign one arm per
+    name along its own direction (foreign_directions, fitted on its control rows only: `aside`), on the companions
+    too; "patch_arms" holds their info (pairs, donors and memory; the ablation's dev rows; each direction's fit)."""
     p = ctx.p
     s = h.split
     ctx.fallbacks.clear()  # the confirm's own (the descriptive passes after it note theirs apart)
@@ -2612,6 +3128,20 @@ def confirm(
     names = list(p["companions"] or [])
     comps = companion_set(ctx, h, idx, names)
     coll = collateral_rows(ctx, rows, neutral, qa)
+    patches: dict[str, dict[float | None, PatchEdits]] = {}
+    arms_info: dict[str, Any] = {}
+    pcfg = patch_cfg(p)
+    if pcfg is not None:  # the locality arm as a companion arm (V1)
+        dpool = donor_pool(h, aside, ctx.items, pcfg)
+        patches[pcfg["arm"]], arms_info["patch"] = patch_arm(ctx, h, dpool, idx, targets, layer, names, pcfg)
+    acfg = ablate_cfg(p)
+    if acfg is not None:  # necessity (V2): one edit for every target
+        pe, arms_info["ablate"] = ablate_arm(ctx, h, fits, fold, idx, layer, names, acfg)
+        patches["ablate"] = {None: pe}
+    fcfg = foreign_cfg(p)
+    fdirs: dict[str, np.ndarray] = {}
+    if fcfg:
+        fdirs, arms_info["foreign"] = foreign_directions(ctx, h, aside, layer, fits, fcfg)
     res = steer_eval(
         ctx.model,
         ctx.tok,
@@ -2645,6 +3175,8 @@ def confirm(
         bs=p["bs"],
         plain_bs=p["plain_bs"],
         companions=comps,
+        **({"patches": patches} if patches else {}),
+        **({"foreign": fdirs, "companion_arms": (*COMPANION_ARMS, *fdirs)} if fdirs else {}),
     )
     res.update(u)
     metric = metric_name(ctx)
@@ -2723,6 +3255,7 @@ def confirm(
         "tables": {str(p["readout"]): table, **{k: c.table for k, c in (comps or {}).items()}},  # per view
         "companions": None if comps is None else companion_cost(ctx, res, rows, comps, roles),
         "anchor_arms": list(ANCHOR_ARMS) if anc else [],
+        "patch_arms": arms_info or None,  # params.patch / ablate / foreign: their pairs, rows and fits
         "siblings": sib_info,  # budget: the k-family's k-cut siblings read off the harvest
         "collateral": None if coll is None else collateral_cost(collateral_cfg(ctx) or {}, coll, len(res["arm"])),
         "targets": targets,

@@ -106,6 +106,21 @@ passes.COMPANION_ARMS), value0@k [n], twin@k [T, n] (twin metric), heldout_real(
 (test rows at the held-out levels) and the arms affine@anchor / oracle@anchor (params.anchor_arms; on with
 companions); table.json by_readout (every view's behaviour table); summary.json roles, companions (names and cost).
 
+Anchor locality, necessity and foreign controls (FINAL_PROMPTS A.3 S5 / S6 / V1 / V2, B.3 S7 / V1 / V2, B.4 C10; off
+unless set). params.patch (twin_patch / set_patch): the pick runs the patch on dev training-level rows toward their
+donors at every layer it considers, in the action and every gating view (pipeline.locality: the 90% CI of the mean
+signed deviation from the donor's own readout inside the view's frozen margin, per source level for twins; set_patch
+also pooled over donor levels), and its layer rule reads only the layers where every view hits at every held-out level
+(pick.json per_layer locality; chosen_layer.json locality); none: chosen_layer.json layer None and `stopped` "edit
+too local (anchor): ..." (stop_local), and a confirm from it is refused. The confirm runs the patch as an arm in every
+view (frontier.npz arm twin_patch / set_patch, patch_goal and patch_goal@k [C, n]: the donor's own readout) and writes
+locality.json (V1's inputs at the chosen layer, descriptive). params.ablate adds arm "ablate" (necessity, V2);
+params.foreign one arm per name (numeral, outconf: the line's schedule along a direction fitted on its own control rows
+only, its lambdas also bracketing the line's KL at lambda 1 per target). summary.json patch_arms: their pairs, donors,
+memory estimate (memory.patch_bytes), ablation rows and foreign fits. Donor-only rows (set_patch's set M) and
+kind-"rows" control rows are set aside from the harvest before the precheck, the pick and the confirm
+(pipeline.set_aside), as in exp11.
+
 Writes self_test.json and, for pick: chosen_layer.json, pick.json, layer_rule.html/.json, summary.json; for confirm /
 explore: frontier.npz (all conditions x rows), per_item.jsonl, neutral_kl.jsonl, table.json, patching.json,
 loo_curve.json, examples.jsonl + examples.html (fixed-seed rows, chosen before any result), summary.json, then
@@ -147,7 +162,8 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
     own params.companions must equal them, params.screen_from and params.roles are refused."""
     stopped = pick_stopped(p)
     if stopped:
-        raise ValueError(f"the pick run stopped before steering, so no confirm runs: {stopped}")
+        when = "" if stopped.startswith(pipeline.EDIT_TOO_LOCAL) else " before steering"  # the locality gate: after
+        raise ValueError(f"the pick run stopped{when}, so no confirm runs: {stopped}")
     if p["layer"] is None:
         raise ValueError("params.layer is not set: copy the pick run's chosen_layer.json layer into the spec")
     if p["harvest"] or p["geometry"]:
@@ -235,13 +251,17 @@ def pick_inputs(p: dict) -> dict[str, Path]:
     return {"harvest": hdir, "geometry": gdir}
 
 
-def finite_readouts(res: dict) -> dict:
-    """Share of rows with a finite readout per condition ("arm|lam|target") and the minimum over conditions."""
+def finite_readouts(res: dict, by_design: tuple[str, ...] = ()) -> dict:
+    """Share of rows with a finite readout per condition ("arm|lam|target") and the minimum over conditions;
+    `by_design`: arms whose rows without an edit read nan on purpose (a patch arm's rows without a donor at a target),
+    left out of the minimum (their shares are still listed)."""
     share = {
         f"{a}|{lam:g}|{t:g}": float(np.isfinite(v).mean())
         for a, lam, t, v in zip(res["arm"], res["lam"], res["target"], res["value"], strict=True)
     }
-    return {"min": min(share.values()), "per_condition": share}
+    kept = [v for k, v in share.items() if k.split("|", 1)[0] not in by_design]
+    return {"min": min(kept, default=math.nan), "per_condition": share,
+            **({"by_design": list(by_design)} if by_design else {})}  # fmt: skip
 
 
 def stop_pick(
@@ -278,6 +298,36 @@ def stop_pick(
     get_logger("exp12_steer").warning(f"pick stopped before steering: {pre['note']}")
 
 
+def stop_local(
+    spec: JobSpec, p: dict, hdir: Path, gdir: Path, h: pipeline.Harvest, out: dict, pre: dict | None, run_dir: Path
+) -> None:
+    """The pick stops after steering: the locality gate (params.patch; pipeline.locality, A.3 S6 / B.3 S7) passed at
+    no layer. chosen_layer.json with layer None and `stopped` ("edit too local (anchor): ..."; confirm_inputs refuses a
+    confirm from it), the locality per layer, the frozen margins and roles; pick.json, summary.json and gate_note.md."""
+    loc = {str(k): v["locality"] for k, v in out["per_layer"].items()}
+    rec = {"stage": "pick", "readout": p["readout"], "stopped": out["stopped"], "layer": None, "harvest": str(hdir),
+           "geometry": str(gdir), "split": pipeline.split_record(h.split), "margin": out["margin"], "precheck": pre,
+           "locality": loc, "rule": out["rule"], **({"roles": out["roles"]} if "roles" in out else {})}  # fmt: skip
+    io.write_json(run_dir / "chosen_layer.json", rec)
+    io.write_json(run_dir / "pick.json", out)
+    io.write_json(run_dir / "summary.json", {**rec, "chosen_layer": None, "per_layer": out["per_layer"],
+                                             "fallbacks": []})  # fmt: skip
+    numbers = [(f"locality at layer {k} (locality.{k}.views.<view>.per_level)",
+                ", ".join(f"{view}: {'pass' if v['passed'] else 'miss'}" for view, v in x["views"].items())
+                or str(x.get("note"))) for k, x in loc.items()]  # fmt: skip
+    io.atomic_write_text(run_dir / "gate_note.md", report.gate_note(
+        spec, title=f"{spec.id}: {pipeline.EDIT_TOO_LOCAL}", numbers=numbers, figure="none (no layer chosen)",
+        outcome=f"STOPPED: {out['stopped']}. No layer is chosen and no confirm runs; a decision-position variant is "
+                "exploratory only.",
+        dumbest=[("The donors are not the rows they should be (wrong record, format or level).",
+                  "pick.json per_layer.<layer>.locality: n_pairs; the harvest's meta.record / meta.format per row."),
+                 ("The margins are too tight for the dev rows' noise (too few pairs per source level).",
+                  "locality.<layer>.views.<view>.per_level.<h>.per_source: n, ci90 against the margin."),
+                 ("The patched rows' readouts were read on the wrong format.",
+                  "the view names in locality against roles.gating; the donor's own value (patch goal).")]))  # fmt: skip
+    get_logger("exp12_steer").warning(f"pick stopped after steering: {out['stopped']}")
+
+
 def run_pick(
     ctx: pipeline.Ctx,
     hdir: Path,
@@ -289,12 +339,17 @@ def run_pick(
 ) -> None:
     cand = io.read_json(gdir / "candidates.json")
     h = pipeline.load_harvest(hdir, layers=cand["layers"], heldout=ctx.p["split"]["heldout"])  # the rotation's levels
+    h, aside = pipeline.set_aside(h, ctx.items, ctx.p)  # donor-only and control rows: never in the pick's fits
     io.write_json(run_dir / "self_test.json", passes.self_test(ctx.model, ctx.tok, h.rows, h.layers[0]))
     rungs = pipeline.resolve_prompt_rungs(ctx, h)  # before the pick: its dev anchor needs the prompting arm
     phrasing = pipeline.aim_phrasing(ctx, h)  # the budget note's phrasing, on dev rows, before the anchor
     out = pipeline.pick(
-        ctx, h, {int(k): v for k, v in cand["r2"].items()}, margin_factor=spec.sesoi.get("half_gap", 0.5), roles=roles
-    )
+        ctx, h, {int(k): v for k, v in cand["r2"].items()}, margin_factor=spec.sesoi.get("half_gap", 0.5), roles=roles,
+        aside=aside,
+    )  # fmt: skip
+    if out.get("stopped"):  # the locality gate: no layer where the patch lands every gating view
+        stop_local(spec, ctx.p, hdir, gdir, h, out, pre, run_dir)
+        return
     rule = out["rule"]
     anchor = out["pick_kl"]["dev_anchor"]  # computed once, by the pick budget
     if ctx.p["size_kl"] is not None:
@@ -317,6 +372,10 @@ def run_pick(
     agree = cand.get("family_agreement")  # budget: exp11's cos(u_N, u_k) and its reading
     agree_at = pipeline.agreement_at(agree, rule["layer"])
     agree_summary = None if agree is None else {"chosen": agree_at, "per_layer": agree["layers"], "rule": agree["rule"]}
+    chosen_locality: dict = {}
+    if "locality" in rule:
+        at = out["per_layer"][rule["layer"]]["locality"]
+        chosen_locality = {"locality": {**at, "passed_layers": rule["locality"]["passed_layers"]}}
     io.write_json(
         run_dir / "chosen_layer.json",
         {
@@ -347,6 +406,8 @@ def run_pick(
             "read_write": rw,  # cos(u, the readout's unembedding contrast; ridge probes), descriptive
             # the coherent setting: {action, report, modulator, descriptive, companions, gating, screen} (C2, C3)
             **({"roles": out["roles"]} if "roles" in out else {}),
+            # params.patch: the locality gate at the chosen layer (per view and held-out level) and the passing layers
+            **chosen_locality,
         },
     )
     io.write_json(run_dir / "pick.json", out)
@@ -413,6 +474,7 @@ def run_confirm(
     have = set(io.read_json(hdir / "harvest.json")["layers"])
     h = pipeline.load_harvest(hdir, layers=sorted(ly for ly in {layer, *scope} if ly in have),
                               heldout=p["split"]["heldout"])  # the pick's rotation (checked: confirm_inputs)  # fmt: skip
+    h, aside = pipeline.set_aside(h, ctx.items, p)  # donor-only and control rows: donors and foreign fits only
     pipeline.resolve_prompt_rungs(ctx, h)  # the pick's mapping (confirm); explore may resolve a rule here
     if p["prompt_phrasing"] == "pick":  # explore only (a confirm takes the pick's): chosen here on dev rows
         pipeline.aim_phrasing(ctx, h)
@@ -432,8 +494,14 @@ def run_confirm(
         inputs["margin"] = fr
         floor = pipeline.patch_floor(p, fr["value"])
     out = pipeline.confirm(ctx, h, layer, task, floor=floor, budgets=budgets, snap=inputs["snap"],
-                           roles=inputs.get("roles"))  # fmt: skip
+                           roles=inputs.get("roles"), aside=aside)  # fmt: skip
     res, rows = out["res"], out["rows"]
+    pcfg = pipeline.patch_cfg(p)
+    loc = None
+    if pcfg is not None:  # V1's inputs at the chosen layer, from the patch arm's own conditions (descriptive)
+        views = [None, *pipeline.gating_views(inputs.get("roles"))]
+        loc = pipeline.locality_from_res(ctx, res, inputs["margin"], views, out["heldout_levels"], pcfg)
+        io.write_json(run_dir / "locality.json", loc)
     pipeline.save_eval(run_dir / "frontier.npz", res)
     table = out["table"] if out["companions"] is None else {**out["table"], "by_readout": out["tables"]}
     io.write_json(run_dir / "table.json", table)
@@ -505,6 +573,10 @@ def run_confirm(
     )
     T = len(out["targets"])
     u = out["units"]
+    arms_block: dict[str, Any] = {}
+    if out.get("patch_arms"):
+        brief = None if loc is None else {"passed": loc["passed"], "arm": loc["arm"], "file": "locality.json"}
+        arms_block = {"patch_arms": out["patch_arms"], "locality": brief}
     summary = {
         "stage": p["stage"],
         "readout": p["readout"],
@@ -556,7 +628,7 @@ def run_confirm(
         "prompt_rungs": p["prompt_rungs"],
         "prompt_phrasing": p["prompt_phrasing"],  # the prompting arm's phrasing (budget ARM_NOTES; else None)
         "qa_items": len(res["qa_row"]),
-        "finite_readouts": finite_readouts(res),
+        "finite_readouts": finite_readouts(res, (pcfg["arm"],) if pcfg is not None else ()),
         "patching": out["patching"],
         "discreteness": {"status": "pending"},
         "fit": pipeline.fit_summary(out["fit"]),  # direction rule and cosine, knots, excursions, halves
@@ -565,6 +637,9 @@ def run_confirm(
         # the confirm's fits and oracle targets that fell back (in-sample knots, plain-mean centroids:
         # pipeline.note_fallback); a confirmatory exp13 reads every verdict they touch as "undetermined: check missing"
         "fallbacks": out["fallbacks"],
+        # params.patch / ablate / foreign (anchor locality, necessity, foreign controls): their pairs, donors, memory,
+        # dev rows and fits (out patch_arms), and the patch arm's locality per view at the held-out levels
+        **arms_block,
         # the coherent setting (C2): the pick's roles, the companions run and their cost, the anchor-only arms
         **(
             {"roles": inputs.get("roles"), "companions": out["companions"], "anchor_arms": out["anchor_arms"]}
@@ -728,6 +803,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                       outcome="STOPPED: the screening session dropped this rung (no readout passed its go / no-go, or "
                               "too few bins); no layer is chosen and no confirm runs.")  # fmt: skip
             return
+        h0, _ = pipeline.set_aside(h0, {it.id: it for it in items}, p)  # donor-only and control rows out
         pre = pipeline.in_between_precheck(h0, {it.id: it for it in items}, p, seed)
         if not pre["ok"] and not p.get("smoke"):
             stop_pick(spec, p, inputs, h0, pre, run_dir)
