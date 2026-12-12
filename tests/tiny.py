@@ -101,7 +101,7 @@ def tokenizer(kind: str) -> Any:
     """A fast tokenizer with offsets: kind "qwen" (no BOS), "gemma4" (BOS, template writes it; "gemma4_thought" also
     emits the empty thought; "gemma4_hub" has the real template's turn and tool logic and Gemma 4's tool tokens;
     "gemma4_nobos" knows its BOS but, like the Hub Gemma 4 tokenizer, adds none with add_special_tokens) or "gemma2"
-    (BOS, no system role)."""
+    (BOS, no system role; "gemma2_base" has no chat template at all, like google/gemma-2-9b)."""
     from tokenizers import Tokenizer, processors
     from transformers import PreTrainedTokenizerFast
 
@@ -131,7 +131,7 @@ def tokenizer(kind: str) -> Any:
         tok.add_special_tokens({"additional_special_tokens": GEMMA4_TOOL_TOKENS})  # pyright: ignore[reportArgumentType]
         tok.chat_template = GEMMA4_HUB.read_text()
         return tok
-    tok.chat_template = templates[kind]
+    tok.chat_template = None if kind == "gemma2_base" else templates[kind]
     return tok
 
 

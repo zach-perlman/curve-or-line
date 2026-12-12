@@ -17,7 +17,8 @@ Conventions
   items are raw (linepos, abc, months "raw"; prompts.neutral_items and pipeline.qa_rows convert chat prompts), rendered
   as item.text with no template and no chat_kwargs; Qwen base checkpoints get no BOS (spec.bos False, as Simplex's
   use_bos: false for Qwen3-8B-Base). A chat item given to a base model still goes through its template (exp00 records
-  what that looks like); no experiment feeds one.
+  what that looks like); no experiment feeds one. Some base tokenizers ship no template at all (Gemma-2-9B:
+  has_template False): there exp00 marks chat items n/a, and only raw items can be rendered.
 - Token positions are indices into encode(...)'s list, BOS included.
 """
 
@@ -44,6 +45,11 @@ def merge_system(messages: list[dict]) -> list[dict]:
         raise ValueError(f"a system message must be followed by a user turn, got {[m['role'] for m in messages]}")
     first = {**rest[0], "content": f"{system['content']}\n\n{rest[0]['content']}"}
     return [first, *rest[1:]]
+
+
+def has_template(tok: Any) -> bool:
+    """Whether the tokenizer ships a chat template (Gemma-2-9B base does not; the Qwen base checkpoints do)."""
+    return getattr(tok, "chat_template", None) is not None
 
 
 def _template(tok: Any, spec: ModelSpec, item: Item, add_generation_prompt: bool) -> str:

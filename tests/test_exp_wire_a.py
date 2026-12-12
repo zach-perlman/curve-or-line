@@ -16,13 +16,14 @@ import numpy as np
 import pytest
 import tiny
 
-from curveline import io, models
+from curveline import chat, io, models, prompts
 from curveline.run import load_main, load_spec, proposed_keys
 from curveline.tasks import budget, neutral
 
 ROOT = Path(__file__).resolve().parents[1]
+# Gemma 2: "gemma2_base", no chat template, as google/gemma-2-9b ships none
 TINY = {"qwen3_5": ("llama", "qwen"), "qwen3": ("llama", "qwen"), "gemma4": ("gemma4", "gemma4_thought"),
-        "gemma2": ("gemma2", "gemma2")}  # fmt: skip
+        "gemma2": ("gemma2", "gemma2_base")}  # fmt: skip
 
 
 @pytest.fixture
@@ -74,9 +75,16 @@ def test_exp00_sanity(job, tmp_path, fake_load):
     run_dir = run(job, tmp_path)
     s = io.read_json(run_dir / "summary.json")
     assert s["self_test"]["passed"] == s["self_test"]["n"] == 3
-    assert s["known_fact_top1"]["n"] == 8 and s["rendered_ok"]["k"] >= 6
+    assert s["known_fact_top1"]["n"] == 8
     sanity = io.read_json(run_dir / "sanity.json")
     assert "=== budget_decision" in (run_dir / "rendered.txt").read_text()
+    if "gemma2" in job:  # a base tokenizer without a chat template: raw items render, chat items are n/a
+        raw = {"linepos", "abc", "months_raw"}
+        assert set(s["rendered_ok"]["not_applicable"]) == set(sanity["items"]) - raw
+        assert s["rendered_ok"]["k"] == s["rendered_ok"]["n"] == 3 and s["thinking_off_marker"]["passed"] is None
+        assert all("error" not in sanity["items"][t] and sanity["items"][t]["n_tokens"] > 0 for t in raw)
+    else:
+        assert s["rendered_ok"]["k"] >= 6 and s["rendered_ok"]["not_applicable"] == []
     if "gemma4" in job:
         assert (
             sanity["describe"]["layer_scalars"] and s["thinking_off_marker"]["k"] == s["thinking_off_marker"]["n"] > 0
@@ -110,6 +118,27 @@ def test_exp00_thinking_check_reads_the_template_and_can_fail():
     assert exp00.thinking_marker(tiny.tokenizer("gemma4_thought"), gemma4, item) is True
     assert exp00.thinking_marker(tiny.tokenizer("qwen"), models.MODELS["qwen3.6-27b"], item) is True
     assert exp00.thinking_marker(tiny.tokenizer("gemma2"), models.MODELS["gemma-2-9b"], item) is None
+
+
+def test_exp00_base_tokenizer_without_chat_template():
+    """google/gemma-2-9b ships no chat template: the self-test prompts are the neutral user texts as raw text with one
+    BOS, chat items are n/a (not an apply_chat_template error), and raw items render as they are."""
+    spec = importlib.util.spec_from_file_location("exp00_sanity", ROOT / "scripts" / "exp00_sanity.py")
+    assert spec is not None and spec.loader is not None
+    exp00 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(exp00)
+    tok, gemma2 = tiny.tokenizer("gemma2_base"), models.MODELS["gemma-2-9b"]
+    assert tok.chat_template is None and not chat.has_template(tok) and chat.has_template(tiny.tokenizer("gemma2"))
+    with pytest.raises(ValueError, match="chat_template"):
+        chat.render(tok, gemma2, neutral.build()[0])  # what exp00 hit on the H200
+    for it, raw in zip(prompts.neutral_items(gemma2)[:3], neutral.build()[:3], strict=True):
+        ids = chat.encode(tok, gemma2, chat.render(tok, gemma2, it))
+        assert ids[0] == tok.bos_token_id and ids.count(tok.bos_token_id) == 1
+        assert tok.decode(ids[1:]) == raw.msgs[0]["content"]
+    items = exp00.sample_items()
+    assert exp00.not_applicable(tok, gemma2, items["budget_decision"])
+    assert exp00.not_applicable(tok, gemma2, items["months_raw"]) is None
+    assert exp00.not_applicable(tiny.tokenizer("qwen"), models.MODELS["qwen3-8b-base"], items["neutral"]) is None
 
 
 @pytest.mark.parametrize("job", ["budget_qwen36", "lists_qwen36", "length_qwen35_9b", "abc_qwen35_9b_base"])
