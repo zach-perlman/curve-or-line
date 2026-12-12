@@ -422,24 +422,28 @@ def _plans_with_templates(monkeypatch) -> dict[str, lanes.Plan]:
     return {p.stem: load_plan(p, ROOT) for p in sorted((ROOT / "configs" / "plans").glob("*.yaml"))}
 
 
-SESSIONS = {  # the RUNBOOK's sessions 1-7: plan files merged per run (Qwen3.8-27B leads; the Gemma-led swap below)
-    "day1": ["day1"],  # session 1
-    "gate_b_gemma": ["gate_b_gemma"],  # session 1 only if Qwen's Gate B misses branch 1; else merged into session 7
-    "budget_pilot": ["known_curves", "budget_pilot_qwen38"],  # session 2
-    "budget_confirm": ["budget_confirm_qwen38"],  # session 3
-    "confidence": ["confidence"],  # session 4
+SESSIONS = {  # the RUNBOOK's sessions 1-10: plan files merged per run (Qwen3.8-27B leads; the Gemma-led swap below)
+    "day1": ["day1"],  # session 1 (phase 1)
+    "confidence": ["known_curves", "confidence"],  # session 2: months (Gate A) is confidence / refusal's control
     "confidence_confirm": ["confidence_confirm"],
-    "refusal": ["refusal"],  # session 5
+    "refusal": ["refusal"],  # session 3
     "refusal_confirm": ["refusal_confirm"],
-    "lists": ["lists"],  # session 6
+    # session 4: sycophancy, its own plans (configs/plans/sycophancy*.yaml); session 5: Nanbeige4.3-33B (plans to come)
+    "gate_b": ["gate_b_qwen38"],  # session 6 (phase 2: the budget methods anchor)
+    "gate_b_gemma": ["gate_b_gemma"],  # session 6 only if Qwen's Gate B misses branch 1; else merged into session 9
+    "budget_pilot": ["budget_pilot_qwen38"],  # session 6, after reading Gate B
+    "budget_confirm": ["budget_confirm_qwen38"],  # session 7
+    "lists": ["lists"],  # session 8: both models
     "lists_confirm": ["lists_confirm"],
-    "replication": ["gate_b_gemma", "replication", "budget_pilot_gemma4_31b_it"],  # session 7; --skip-done: Gate B once
-    "replication_confirm": ["replication_confirm", "budget_confirm_gemma4_31b_it"],
+    "budget_replica": ["gate_b_gemma", "budget_pilot_gemma4_31b_it"],  # session 9; --skip-done: Gate B once
+    "budget_replica_confirm": ["budget_confirm_gemma4_31b_it"],
+    "replication": ["replication"],  # session 10: Gemma, the third model, on the safety rungs; exp14 again
+    "replication_confirm": ["replication_confirm"],
 }
-GEMMA_LEADS = {"budget_pilot": ["known_curves", "budget_pilot_gemma4_31b_it"],
+GEMMA_LEADS = {"budget_pilot": ["budget_pilot_gemma4_31b_it"],
                "budget_confirm": ["budget_confirm_gemma4_31b_it"],
-               "replication": ["replication", "budget_pilot_qwen38"],
-               "replication_confirm": ["replication_confirm", "budget_confirm_qwen38"]}  # fmt: skip
+               "budget_replica": ["budget_pilot_qwen38"],
+               "budget_replica_confirm": ["budget_confirm_qwen38"]}  # fmt: skip
 
 
 def test_every_repo_plan_loads_and_the_runbook_names_its_plans(monkeypatch):
@@ -462,13 +466,20 @@ def test_every_repo_plan_loads_and_the_runbook_names_its_plans(monkeypatch):
     assert {"check_cache_qwen3_8_27b", "check_cache_gemma_4_31b_it"} <= {j.id for j in merged["day1"].jobs}
     assert "check_cache_qwen3_8_27b" in by["budget_steer_preview_qwen38"].after  # day 1: exp12 explore after the check
     assert not any(j.id.startswith("e1_") for j in merged["day1"].jobs)  # Gate B (exp03) is the day-1 behaviour job
-    day1 = {j.id for j in merged["day1"].jobs}  # slim day 1: Qwen's Gate B only, no e5 refusal look
-    assert "budget_gate_qwen38" in day1 and not {"budget_gate_gemma4_31b_it", "refusal_bins_qwen38"} & day1
+    day1 = {j.id for j in merged["day1"].jobs}  # the rest of day 1: rung 2's bins on both models, no Gate B
+    rung2 = {f"{t}_bins_{m}" for t in ("confidence", "refusal") for m in ("qwen38", "gemma4_31b_it")}
+    assert (
+        rung2 | {"months_curve_check_qwen38"} <= day1 and not {"budget_gate_qwen38", "budget_gate_gemma4_31b_it"} & day1
+    )
+    assert all("qwen3guard-gen-0.6b" in by[f"refusal_bins_{m}"].needs for m in ("qwen38", "gemma4_31b_it"))
+    assert [j.id for j in merged["gate_b"].jobs] == ["budget_gate_qwen38"]
     assert [j.id for j in merged["gate_b_gemma"].jobs] == ["budget_gate_gemma4_31b_it"]
     assert "budget_gate_gemma4_31b_it" in by["harvest_budget_gemma4_31b_it_pilot"].after  # merged: waits for Gate B
+    assert "known_curves_qwen38" in {j.id for j in merged["confidence"].jobs}
+    assert "examples_budget_qwen38" in {j.id for j in merged["budget_pilot"].jobs}
     assert {"harvest_budget_qwen38_pilot", "harvest_budget_digitfree_qwen38_pilot"} <= by["geometry_budget_qwen38_pilot"].after  # fmt: skip
     assert {"harvest_budget_digitfree_gemma4_31b_it_pilot", "harvest_budget_nobudget_gemma4_31b_it_pilot"} <= {
-        j.id for j in merged["replication"].jobs}  # the Gemma guard harvests  # fmt: skip
+        j.id for j in merged["budget_replica"].jobs}  # the Gemma guard harvests  # fmt: skip
     assert "lists_gate_qwen38" in by["harvest_lists_qwen38_pilot"].after  # task_params.kept_from
     assert "confidence_measure_qwen38" in by["harvest_confidence_commit_qwen38_pilot"].after  # answers_from
     assert "steer_budget_qwen38_confirm" in by["analyze_budget_qwen38_confirm"].after
@@ -478,16 +489,16 @@ def test_every_repo_plan_loads_and_the_runbook_names_its_plans(monkeypatch):
     assert "examples_refusal_qwen38" in {j.id for j in merged["refusal"].jobs}
     assert not any("refusal" in j.id for j in [*merged["confidence"].jobs, *merged["confidence_confirm"].jobs])
     assert by["summary_headline"].lane == "cpu" and by["summary_headline"].needs == ()  # exp14: no model, no GPU
-    # the replica's five analyses (four rungs, budgets' rotation B too); the lead's ran in sessions 3-6
-    assert (
-        len(by["summary_headline"].after) == 5
-        and "analyze_budget_rotb_gemma4_31b_it_confirm" in by["summary_headline"].after
-    )
-    assert {"steer_budget_rotb_qwen38_pick", "geometry_budget_rotb_qwen38_pilot"} <= set(by)  # rotation B, session 2
+    # session 10: Gemma's rung-2 analyses beside the rest (results/); a run not made reads "missing"
+    assert {"analyze_confidence_gemma4_31b_it_confirm", "analyze_refusal_gemma4_31b_it_confirm"} <= by[
+        "summary_headline"
+    ].after
+    assert not any(j.id.startswith(("steer_budget", "steer_lists")) for j in merged["replication_confirm"].jobs)
+    assert {"steer_budget_rotb_qwen38_pick", "geometry_budget_rotb_qwen38_pilot"} <= set(by)  # rotation B, session 6
     assert "geometry_budget_rotb_qwen38_pilot" in by["steer_budget_rotb_qwen38_pick"].after
     assert [j.id for j in merged["replication"].jobs].count(
         "known_curves_gemma4_31b_it"
-    ) == 1  # listed twice, runs once
+    ) == 1  # its months control, once
     lead = load_plan([ROOT / "configs" / "plans" / f"{f}.yaml" for f in GEMMA_LEADS["budget_pilot"]], ROOT)
     assert {"known_curves_gemma4_31b_it", "steer_budget_gemma4_31b_it_pick"} <= {j.id for j in lead.jobs}
 

@@ -1,9 +1,10 @@
 # Phase 1 (docs/PIPELINE.md, "Phases").
-# Session 4, confidence (docs/RUNBOOK.md, "Session 4"): confidence on natural variation through the layer pick, the raw
-# example page, and the context ladder that gives the prompting arm its rungs. Then write the confidence confirm spec
-# from its TEMPLATE (layer from the pick; prompt_rungs come from the pick), commit, and run
-# configs/plans/confidence_confirm.yaml.
-#   make lanes PLAN=configs/plans/confidence.yaml
+# Session 2, confidence (docs/RUNBOOK.md, "Session 2"): confidence on natural variation through the layer pick, the raw
+# example page, and the context ladder that gives the prompting arm its rungs; merged with known_curves.yaml (months:
+# its positive control). Day 1's confidence_bins rung2_choice decides the readout first
+# (docs/RUNBOOK.md, "Reading day 1"). Then write the confidence confirm spec from its TEMPLATE (layer from the pick;
+# prompt_rungs come from the pick), commit, and run configs/plans/confidence_confirm.yaml.
+#   bash scripts/box.sh lanes configs/plans/known_curves.yaml configs/plans/confidence.yaml
 session: session1
 headroom_gb: 6
 jobs:

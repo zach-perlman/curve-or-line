@@ -18,7 +18,9 @@ sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2, 0.5]
 layer_rule: >-
   among the band's layers, the earliest within 90% of the max of R^2 x the better arm's efficacy (exploratory)
-deviations: []
+deviations:
+  - date: 2026-12-12
+    note: "months item grid widened (agent, 2026-12-12): the day-1 run crashed in the pick (_draw_halves: need >= 2 items per level; 6 problems per month left 2 in dev and 1 per cross-fit fold fit). tasks/months.py now builds offsets 1..11 after and before, 22 problems per month (7 in dev, >= 3 per fold fit). n_eval stays 100, so the steering sweep costs the same; the harvest and geometry read about 3.7x more rows."
 params:
   layers: [20, 24, 28, 32, 36, 40, 44]
   workers: 12

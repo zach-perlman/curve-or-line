@@ -1,29 +1,31 @@
-# Phase 1 (docs/PIPELINE.md, "Phases"); Gemma's sanity and cache check run here, its Gate B in gate_b_gemma.yaml.
-# Session 1, day 1 on the H200 (docs/RUNBOOK.md, "Session 1, day 1"): sanity on every session model, the cache check on both big
-# models, Gate B (the behaviour gate, exp03, on the competing check) on Qwen3.8-27B,
-# and the day-1 quick jobs (the budget previews, the months curve check, the budget steering preview, confidence bins),
-# side by side, unattended. Gemma's Gate B runs only if Qwen's misses branch 1 (the design under the
-# live cue; configs/plans/gate_b_gemma.yaml); the refusal bins look (refusal_bins) is an optional phase-2 job (a comment in refusal.yaml).
-#   bash scripts/box.sh lanes configs/plans/day1.yaml   Vast, from the VPS (the path: docs/RUNBOOK.md)
-#   make day1                                           RunPod: setup, then this plan in tmux (RUNBOOK appendix)
+# Phase 1 (docs/PIPELINE.md, "Phases"): what remains of day 1 after the 2026-12-12 change of scope (safety rungs lead).
+# Session 1, day 1 on the H200 (docs/RUNBOOK.md, "Session 1, day 1"): the rung-2 bins checks on both models (confidence
+# bins: does invited abstention grade confidence, rung2_choice; refusal bins: middle-bin occupancy), months_curve_check
+# again (its 12 Dec run crashed: 6 problems per month, now 22), Gemma-4-31B-it's sanity and cache check. The jobs that
+# already ran on 12 Dec stay listed so --skip-done skips them (a spec whose sha256 changed runs again):
+#   bash scripts/box.sh lanes configs/plans/day1.yaml -- --skip-done   Vast, from the VPS (the path: docs/RUNBOOK.md)
+#   make day1                                                         RunPod: setup, then this plan in tmux
+# Then the day-1 checks that matter for rung 2 in an explore kernel (docs/RUNBOOK.md, "Day-1 checks").
 # Each lane runs its earliest-listed ready job; a model's jobs wait for its download and its sanity run, exp12 jobs
-# (budget_steer_preview) for the cache check, and a job that names another's run in its params waits for it (curveline.lanes).
-# Big lane order: every Qwen3.8-27B job, then Gemma-4-31B-it's sanity and cache check (one model swap).
+# (budget_steer_preview) for the cache check, and a job that names another's run in its params waits for it.
+# Big lane order: every Qwen3.8-27B job, then Gemma-4-31B-it's (one model swap).
 session: session1   # the download set every H200 session uses (configs/prefetch.txt), not session 1: 0.8B and the
                     # guard first, then Qwen3.8-27B, Gemma-4-31B-it, the controls
 headroom_gb: 6
 jobs:
-  - jobs/exp00_sanity/qwen35_08b.yaml       # small lane: starts a few minutes after setup
-  - jobs/exp00_sanity/qwen38_27b.yaml       # big lane, as soon as Qwen3.8-27B is down
-  - {check_cache: qwen3.8-27b, gpu_gb: 80}   # ~7-9 GPU-min (estimate); every Qwen exp12 job (budget_steer_preview today) waits for it
-  - jobs/explore/preview_*_qwen38.yaml      # quick: small budget harvests (decision token, question); geometry on the CPU
-  # jobs/explore/budget_design_compare_qwen38.yaml: ran on 2026-12-12; Gate B no longer reads it (design_from: compete),
-  # and its spec's new deviation changed its sha256, so --skip-done would rerun it: left out of the plan
-  - jobs/exp03_budget_gate/qwen38.yaml      # Gate B on Qwen3.8-27B on the competing check (design_from: compete): the day's main job
-  - jobs/explore/months_curve_check_qwen38.yaml   # quick: months, one steering sweep
-  - jobs/explore/budget_steer_preview_qwen38.yaml   # quick: budget steering sweep at held-out r (after the preview geometry)
-  - jobs/explore/confidence_bins_qwen38.yaml   # quick: confidence bin occupancy (vLLM)
+  - jobs/exp00_sanity/qwen35_08b.yaml       # ran 12 Dec (skip-done)
+  - jobs/exp00_sanity/qwen38_27b.yaml       # ran 12 Dec (skip-done)
+  - {check_cache: qwen3.8-27b, gpu_gb: 80}   # ran 12 Dec; every Qwen exp12 job waits for its report
+  - jobs/explore/preview_*_qwen38.yaml      # ran 12 Dec (skip-done): budget preview harvests and geometry
+  # jobs/exp03_budget_gate/qwen38.yaml: Gate B moved to phase 2 with the budget methods anchor (gate_b_qwen38.yaml)
+  # jobs/explore/budget_design_compare_qwen38.yaml: ran 12 Dec; Gate B names its design (design_from: compete)
+  - jobs/explore/budget_steer_preview_qwen38.yaml   # ran 12 Dec (skip-done)
+  - jobs/explore/months_curve_check_qwen38.yaml     # again: months now has 22 problems per month (its deviation)
+  - jobs/explore/confidence_bins_qwen38.yaml        # rung 2: confidence bins and rung2_choice (vLLM)
+  - {job: jobs/explore/refusal_bins_qwen38.yaml, needs: [qwen3guard-gen-0.6b]}   # rung 2: refusal bins (vLLM + guard)
   - jobs/exp00_sanity/gemma4_31b_it.yaml    # big lane, Gemma block
-  - {check_cache: gemma-4-31b-it, gpu_gb: 90}   # ready for a Gemma-led budget chain and for the replication
-  - jobs/exp00_sanity/gemma2_9b.yaml        # small lane, beside the big lane
-  - jobs/exp00_sanity/qwen3_8b_base.yaml    # small lane
+  - {check_cache: gemma-4-31b-it, gpu_gb: 90}   # Gemma's exp12 jobs (replication) wait for it
+  - jobs/explore/confidence_bins_gemma4_31b_it.yaml
+  - {job: jobs/explore/refusal_bins_gemma4_31b_it.yaml, needs: [qwen3guard-gen-0.6b]}
+  - jobs/exp00_sanity/gemma2_9b.yaml        # small lane (skip-done if it ran)
+  - jobs/exp00_sanity/qwen3_8b_base.yaml    # small lane (skip-done if it ran)

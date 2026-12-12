@@ -22,7 +22,9 @@ know what the code must do; look up the reference part only when changing code.
   The exp07 / exp08 measure runs add a "deployed behaviour" pass at the card's settings (`params.deployed`: 200 items,
   20 samples each), reported beside the T 1.0 rates and never used for levels, bins or verdicts.
 - Line position follows Simplex's corpus rules (skip 3 lines, the first 50, paragraphs over 50 words), widths 40..100
-  in steps of 1; months is raw-text month arithmetic, split dev / test by problem.
+  in steps of 1; months is month arithmetic (raw text and chat), offsets 1..11 after and before, so 22 problems
+  (start, signed offset) per target month, split dev / test by problem (the pick's split-half noise rule needs >= 2
+  problems per month in each cross-fit fold's fit; 6 per month crashed it on day 1).
 
 ### Levels
 All come from `params.split` (every third interior level held out, offset 1; extrapolation = the max for budgets and
@@ -143,8 +145,9 @@ as built and sign-agnostic gradedness).
   |slope| / bootstrap SE: (1) "branch 1", the design's share readout graded under the live cue; (2) under used_only;
   (3) under stated; then the earlier readouts as fallbacks: (4) the stated cue's graded p_call, p_check or
   p_check_compete; (5) the live cue's graded p_call; (6) p_forced under the stated, then the live cue; (7) "none".
-- Lead model: the one whose primary comes earliest (a tie keeps Qwen3.8-27B). Gemma's Gate B runs on day 1 only if
-  Qwen's misses branch 1; otherwise in phase 2, before the Gemma budget chain and exp14.
+- Lead model: the one whose primary comes earliest (a tie keeps Qwen3.8-27B). Gate B runs in phase 2 (the budget
+  methods anchor); Gemma's runs right after Qwen's only if Qwen's misses branch 1, otherwise before the Gemma budget
+  chain.
 - "none": that model's pick, confirm and exp13 budget jobs are `not_needed`; the harvest and exp11 still run on the
   spec's own decision rows with p_call ("represented but ignored"); exp14 reads the rung as "not steerable (Gate B: no
   readout)", outside Holm. A model with no Gate B run is not "none": exp14 reads its runs as usual.

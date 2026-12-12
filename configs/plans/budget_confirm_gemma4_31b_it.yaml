@@ -1,10 +1,9 @@
-# Phase 2 (docs/PIPELINE.md, "Phases"): the Gemma replication; phase 1 if Gate B makes Gemma the lead.
-# The pre-registered budget confirm on Gemma-4-31B-it, then its analysis: session 3 when Gemma leads; session 7 when
-# it is the replica (merged with replication_confirm.yaml). Needs both rotations' confirm specs (A: held out 2, 5;
-# B: held out 3, 6) written from their TEMPLATEs, committed; the Gemma-2-9B line-position run (known_curves.yaml: exp13's positive control) is descriptive and optional
-# for the preflight.
-# With Gate B "none" both are not_needed (when: gate_b).
-#   make lanes PLAN=configs/plans/budget_confirm_gemma4_31b_it.yaml
+# Phase 2 (docs/PIPELINE.md, "Phases"): the budget methods anchor, if time allows.
+# The pre-registered budget confirm on Gemma-4-31B-it, then its analysis: session 9 when it is the replica; session 7
+# when Gemma leads. Needs both rotations' confirm specs (A: held out 2, 5; B: held out 3, 6) written from their
+# TEMPLATEs, committed; the Gemma-2-9B line-position run (known_curves.yaml: exp13's positive control) is descriptive
+# and optional for the preflight. With Gate B "none" both are not_needed (when: gate_b).
+#   bash scripts/box.sh lanes configs/plans/budget_confirm_gemma4_31b_it.yaml
 session: session1
 headroom_gb: 6
 jobs:

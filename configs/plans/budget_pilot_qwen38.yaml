@@ -1,9 +1,10 @@
-# Phase 1 (docs/PIPELINE.md, "Phases"); phase 2 instead if Gate B makes Gemma-4-31B-it the budget lead.
-# The budget pilot on Qwen3.8-27B through the layer pick: session 2 when Qwen leads (merged with known_curves.yaml),
-# session 7 when it is the replica (merged with replication.yaml). Harvests and geometry always run; the pick only if
-# Gate B found a graded readout (when: gate_b: with Gate B "none" it is marked not_needed and budget steering stops,
-# while the harvests and geometry still run as the "represented but ignored" study). Two held-out rotations of the one
-# harvest, each with its own geometry and pick: A (held out 2, 5) and B (held out 3, 6; docs/SPEC.md, "Levels").
+# Phase 2 (docs/PIPELINE.md, "Phases"): the budget methods anchor, if time allows.
+# The budget pilot on Qwen3.8-27B through the layer pick: session 6 when Qwen leads (after gate_b_qwen38.yaml), session 9
+# when it is the replica. Harvests and geometry always run; the pick only if Gate B found a graded readout (when:
+# gate_b: with Gate B "none" it is marked not_needed and budget steering stops, while the harvests and geometry still
+# run as the "represented but ignored" study). Two held-out rotations of the one harvest, each with its own geometry
+# and pick: A (held out 2, 5) and B (held out 3, 6; docs/SPEC.md, "Levels"). Then Gate C for both budget confirms.
+#   bash scripts/box.sh lanes configs/plans/budget_pilot_qwen38.yaml
 session: session1
 headroom_gb: 6
 jobs:
@@ -15,3 +16,4 @@ jobs:
   - {job: jobs/exp12_steer/budget_qwen38_pick.yaml, when: gate_b}   # after the geometry and the cache check report
   - {job: jobs/exp12_steer/budget_rotb_qwen38_pick.yaml, when: gate_b}   # rotation B's pick, after its geometry
   - jobs/exp10_harvest/budget_digit_qwen38_pilot.yaml       # source-token arms (optional in the confirm)
+  - jobs/exp02_examples/budget_qwen38.yaml                 # raw budget examples

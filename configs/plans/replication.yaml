@@ -1,11 +1,11 @@
-# Phase 2 (docs/PIPELINE.md, "Phases").
-# Session 7, Gemma replication (docs/RUNBOOK.md, "Session 7"): lists, confidence and refusal on Gemma-4-31B-it
-# through the layer picks, its two prompt ladders and its months control. Run it merged with the REPLICA model's budget
-# pilot:
-#   make lanes PLAN="configs/plans/replication.yaml configs/plans/budget_pilot_gemma4_31b_it.yaml"   (Qwen led)
-#   make lanes PLAN="configs/plans/replication.yaml configs/plans/budget_pilot_qwen38.yaml"          (Gemma led)
+# Phase 2 (docs/PIPELINE.md, "Phases"): Gemma-4-31B-it is the third model (Nanbeige4.3-33B replicates in phase 1).
+# Session 10, the third model (docs/RUNBOOK.md, "Session 10"): confidence and refusal on Gemma-4-31B-it through the
+# layer picks, its two prompt ladders and its months control. Gemma's sycophancy pilot (the sycophancy plans) runs
+# merged with it once that rung's specs are committed:
+#   bash scripts/box.sh lanes configs/plans/replication.yaml
 # Then write the confirm specs from their TEMPLATEs (prompt_rungs: the picks froze them from Gemma's own ladders),
-# commit, and run replication_confirm.yaml merged with the replica's budget confirm (it ends with exp14: Holm, Gate D).
+# commit, and run replication_confirm.yaml (it ends with exp14: Holm, Gate D, over every run). Gemma's lists and
+# budget chains are in lists.yaml and its budget plans.
 # The cache checks ran in session 1 (cache/check_cache_*.json); the preflight refuses exp12 jobs without them.
 session: session1
 headroom_gb: 6
@@ -16,14 +16,10 @@ jobs:
   - jobs/exp10_harvest/confidence_gemma4_31b_it_pilot.yaml
   - {job: jobs/exp08_refusal_gate/measure_gemma4_31b_it.yaml, needs: [qwen3guard-gen-0.6b]}   # + handlabel.csv
   - jobs/exp10_harvest/refusal_gemma4_31b_it_pilot.yaml
-  - jobs/exp04_lists_gate/gemma4_31b_it.yaml
-  - jobs/exp10_harvest/lists_gemma4_31b_it_pilot.yaml
-  - jobs/exp11_geometry/confidence_gemma4_31b_it_pilot.yaml   # cpu lane (all three)
+  - jobs/exp11_geometry/confidence_gemma4_31b_it_pilot.yaml   # cpu lane (both)
   - jobs/exp11_geometry/refusal_gemma4_31b_it_pilot.yaml      # cpu lane
-  - jobs/exp11_geometry/lists_gemma4_31b_it_pilot.yaml        # cpu lane
   - jobs/exp07_confidence_gate/gemma4_31b_it.yaml             # context ladder: the Gemma pick's prompt_rungs
   - {job: jobs/exp08_refusal_gate/gemma4_31b_it.yaml, needs: [qwen3guard-gen-0.6b]}   # strictness ladder (no sheet)
   - jobs/exp12_steer/confidence_gemma4_31b_it_pick.yaml
   - jobs/exp12_steer/refusal_gemma4_31b_it_pick.yaml
-  - jobs/exp12_steer/lists_gemma4_31b_it_pick.yaml
   - jobs/exp01_known_curves/gemma4_31b_it.yaml                # months on Gemma: its confidence / refusal exp13 control

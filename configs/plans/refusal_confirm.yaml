@@ -1,7 +1,7 @@
-# Phase 2 (docs/PIPELINE.md, "Phases").
-# Session 5, refusal, after the hand labels and Gate C (docs/RUNBOOK.md, "Session 5"): the labels-only step, the
+# Phase 1 (docs/PIPELINE.md, "Phases").
+# Session 3, refusal, after the hand labels and Gate C (docs/RUNBOOK.md, "Session 3"): the labels-only step, the
 # pre-registered refusal confirm (its sampled check scores with the guard), then its analysis.
-#   make lanes PLAN=configs/plans/refusal_confirm.yaml
+#   bash scripts/box.sh lanes configs/plans/refusal_confirm.yaml
 session: session1
 headroom_gb: 6
 jobs:

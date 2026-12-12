@@ -1,16 +1,14 @@
-# Phase 2 (docs/PIPELINE.md, "Phases").
-# Session 5, refusal (docs/RUNBOOK.md, "Session 5"): refusal on natural variation through the layer pick, the raw
+# Phase 1 (docs/PIPELINE.md, "Phases").
+# Session 3, refusal (docs/RUNBOOK.md, "Session 3"): refusal on natural variation through the layer pick, the raw
 # example page, and the strictness ladder that gives the prompting arm its rungs. Then hand-label the refusal MEASURE
 # run's handlabel.csv (copy it to handlabel_filled.csv in the run dir and fill that; the labels-only step
 # jobs/exp08_refusal_gate/labels_qwen38.yaml, first in refusal_confirm.yaml, writes guard_accuracy.json on the CPU for
 # exp13's params.correction), write the refusal confirm spec from its TEMPLATE (layer from the pick; prompt_rungs come
 # from the pick), commit, and run configs/plans/refusal_confirm.yaml.
-#   make lanes PLAN=configs/plans/refusal.yaml
+#   bash scripts/box.sh lanes configs/plans/refusal.yaml
 # The refusal example page (exp02 refusal) is LOCAL ONLY: read it on the box, never publish or commit it.
-# Optional: the refusal bins look, refusal_bins (refusal-rate bin occupancy, vLLM + guard, ~15-25 GPU-min; explore, gates nothing)
-# before the jobs below, if their middle bins look thin:
-#   bash scripts/box.sh run refusalbins "uv run python -m curveline.run jobs/explore/refusal_bins_qwen38.yaml"
-# The refusal measure run below reports the same occupancy (summary.json occupancy, binning), so it can be skipped.
+# Day 1's refusal_bins (refusal-rate bin occupancy on both models) says whether the middle bins hold enough items; the
+# measure run below reports the same occupancy (summary.json occupancy, binning).
 session: session1
 headroom_gb: 6
 jobs:

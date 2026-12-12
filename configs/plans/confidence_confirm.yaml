@@ -1,7 +1,7 @@
 # Phase 1 (docs/PIPELINE.md, "Phases").
-# Session 4, confidence, after Gate C (docs/RUNBOOK.md, "Session 4"): the pre-registered confidence confirm (with its
+# Session 2, confidence, after Gate C (docs/RUNBOOK.md, "Session 2"): the pre-registered confidence confirm (with its
 # sampled check), then its analysis.
-#   make lanes PLAN=configs/plans/confidence_confirm.yaml
+#   bash scripts/box.sh lanes configs/plans/confidence_confirm.yaml
 session: session1
 headroom_gb: 6
 jobs:
