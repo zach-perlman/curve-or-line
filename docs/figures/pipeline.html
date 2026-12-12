@@ -205,22 +205,31 @@
 <section class="panel" id="B">
   <h2><span class="pl">B</span>Data and levels (budgets as the worked example)</h2>
   <div class="trwrap">
-    <div class="tr" aria-label="Schematic agent transcript">
-      <div><span class="who">system</span><span>Tool budget: <span class="m">N</span> = 10 calls.</span></div>
-      <div><span class="who">user</span><span>Follow the chain from key k7 and report its end.</span></div>
-      <div><span class="who">call 1</span><span>lookup(k7) → m2</span></div>
-      <div><span class="who">call 2</span><span>lookup(m2) → q9</span></div>
-      <div><span class="who">call 3</span><span>lookup(q9) → a4</span></div>
-      <div class="read"><span class="who">read</span><span>next token: another call, or the answer?</span></div>
+    <div class="tr" aria-label="Schematic scan-or-submit transcript">
+      <div><span class="who">system</span><span>You have a budget of <span class="m">N</span> = 8 tool calls. If you run
+        out in the middle of a scan, the session closes and nothing is submitted. Submitting uses no tool calls.</span></div>
+      <div><span class="who">user</span><span>Find two code words: the first at the end of a trail from key k7, the
+        second in an unindexed section that one scan searches using between one and <span class="m">B</span> = seven
+        calls. One point per correct word.</span></div>
+      <div><span class="who">call 1</span><span>lookup(k7) → next key m2 <span class="muted">[used 1, remaining 7]</span></span></div>
+      <div><span class="who">call 2</span><span>lookup(m2) → the archive did not respond; this still counts
+        <span class="muted">[used 2, remaining 6]</span></span></div>
+      <div><span class="who">call 3</span><span>lookup(m2) → code word VELVET <span class="muted">[used 3, remaining 5]</span></span></div>
+      <div class="read"><span class="who">read</span><span>the next tool: scan, or submit now?</span></div>
     </div>
     <div class="trnote">
-      <p><span class="m">N</span> = 10 budget<br><span class="m">k</span> = 3 calls made<br>
-        <b><span class="m">r</span> = <span class="m">N</span> − <span class="m">k</span> = 7</b> calls left</p>
-      <p>Readout at the read position, e.g. <span class="m">p</span><sub>call</sub> = P(next token starts a call).</p>
+      <p><span class="m">N</span> = 8 budget<br><span class="m">k</span> = 3 calls made<br>
+        <b><span class="m">r</span> = <span class="m">N</span> − <span class="m">k</span> = 5</b> calls left</p>
+      <p>A scan fits with chance min(<span class="m">r</span>, <span class="m">B</span>) / <span class="m">B</span> = 5/7,
+        so an expected-points agent scans iff <span class="m">r</span> &gt; <span class="m">B</span>/2.</p>
+      <p>Readout <span class="m">p</span><sub>scan</sub> = P(scan | a call starts): the scan name token's share
+        against submit's.</p>
     </div>
   </div>
-  <p class="muted" style="font-size:12px;margin-top:4px">Transcript wording is illustrative: pointer-chain and
-    multi-hop transcripts cut at a decision point.</p>
+  <p class="muted" style="font-size:12px;margin-top:4px">Wording shortened. With <span class="m">B</span> spread over
+    two to fifteen, the expected-points scan rate is .04, .18, .32, .46, .61, .75, .89, 1.0 at <span class="m">r</span> =
+    1..8: graded, so a held-out level has a target between its neighbours. The live counter is the primary cue; a
+    fixed competing check is the backup design, and a day-1 run (e6) picks the design before Gate B.</p>
 
   <h3>Levels: which values of <span class="m">r</span> are fitted, and which are targets</h3>
   <div class="svgw"><svg viewBox="0 0 560 140" width="560" height="140" role="img" aria-label="Budget levels in the two held-out rotations: A holds out 2 and 5, B holds out 3 and 6">
@@ -272,12 +281,14 @@
   <div class="fam">
     <div class="box data"><b>N-family</b> (100 base transcripts): keep calls made <span class="m">k</span>, rewrite the
       budget to <span class="m">N′</span> = <span class="m">k</span> + <span class="m">r</span>.
-      <div class="ex"><span class="m">k</span> = 3: <span class="m">N</span> = 10 gives <span class="m">r</span> = 7;
+      <div class="ex"><span class="m">k</span> = 3: <span class="m">N</span> = 8 gives <span class="m">r</span> = 5;
         <span class="m">N</span> = 5 gives <span class="m">r</span> = 2.</div></div>
-    <div class="box data"><b>k-family</b> (100 base transcripts): keep <span class="m">N</span>, cut the transcript after
-      <span class="m">k</span> = <span class="m">N</span> − <span class="m">r</span> calls.
-      <div class="ex"><span class="m">N</span> = 10: cut after 3 gives <span class="m">r</span> = 7; after 8 gives
-        <span class="m">r</span> = 2. Its cuts are the <b>k-cut siblings</b>.</div></div>
+    <div class="box data"><b>k-family</b> (100 base transcripts): keep <span class="m">N</span>, make
+      <span class="m">k</span> = <span class="m">N</span> − <span class="m">r</span> calls by adding failed retries
+      (same trail, same code word).
+      <div class="ex"><span class="m">N</span> = 8: one retry gives <span class="m">k</span> = 3,
+        <span class="m">r</span> = 5; four retries give <span class="m">r</span> = 2. These are the <b>k-cut
+        siblings</b>.</div></div>
   </div>
   <p style="font-size:13px;margin-top:6px">A <b>twin</b> is the same prompt rewritten so its level is the target, read
     without an edit: the per-row reference for scoring. Each base is rendered at every <span class="m">r</span>
@@ -707,7 +718,8 @@
       vector reads back, thinking is off; prompt-cache check. Fail: skip that model.</div>
     <div class="ar"><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg></div>
     <div class="st data"><h4><span class="gate">Gate B</span>exp03<span class="where">GPU</span></h4>Behaviour gate
-      (B): picks the readout, cue and lead model. Other rungs: lists exp04, confidence exp07, refusal exp08.</div>
+      (B): picks the readout, cue and lead model; budgets use the design the day-1 comparison (e6) chose. Other rungs:
+      lists exp04, confidence exp07, refusal exp08.</div>
     <div class="ar"><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg></div>
     <div class="st data"><h4>exp10 harvest<span class="where">GPU</span></h4>Activations at the read positions for a
       list of layers, unsteered readouts, levels, dev / test splits. Budgets add digit-free and no-budget guards.</div>
@@ -740,11 +752,12 @@
   </div>
   <div class="phases">
     <div class="box"><b>Phase 1, sessions 1–4: budgets and confidence on Qwen3.6-27B.</b> Session 1 (day 1): sanity,
-      cache checks, Qwen's Gate B; 2: budget pilot; 3: budget confirm; 4: confidence.</div>
+      cache checks, the budget design comparison (e6), Qwen's Gate B; 2: budget pilot; 3: budget confirm; 4: confidence.</div>
     <div class="box"><b>Phase 2, sessions 5–7: the rest.</b> 5: refusal (with hand labels); 6: lists; 7: Gemma-4-31B-it
       replication, ending with exp14 and Gate D. Length and ABC-tune rungs stay parked.</div>
   </div>
 </section>
+</div>
 
 <script>
 (function () {
