@@ -422,15 +422,13 @@ def _plans_with_templates(monkeypatch) -> dict[str, lanes.Plan]:
     return {p.stem: load_plan(p, ROOT) for p in sorted((ROOT / "configs" / "plans").glob("*.yaml"))}
 
 
-SESSIONS = {  # the RUNBOOK's sessions 1-9: plan files merged per run (Qwen3.8-27B leads; the Gemma-led swap below)
+SESSIONS = {  # the RUNBOOK's sessions 1-10: plan files merged per run (Qwen3.8-27B leads; the Gemma-led swap below)
     "day1": ["day1"],  # session 1 (phase 1)
     "confidence": ["known_curves", "confidence"],  # session 2: months (Gate A) is confidence / refusal's control
     "confidence_confirm": ["confidence_confirm"],
     "refusal": ["refusal"],  # session 3
     "refusal_confirm": ["refusal_confirm"],
-    # session 4: sycophancy, its own plans (configs/plans/sycophancy*.yaml)
-    "replication": ["replication"],  # session 5: Gemma's confidence and refusal; exp14 at its end
-    "replication_confirm": ["replication_confirm"],
+    # session 4: sycophancy, its own plans (configs/plans/sycophancy*.yaml); session 5: Nanbeige4.3-33B (plans to come)
     "gate_b": ["gate_b_qwen38"],  # session 6 (phase 2: the budget methods anchor)
     "gate_b_gemma": ["gate_b_gemma"],  # session 6 only if Qwen's Gate B misses branch 1; else merged into session 9
     "budget_pilot": ["budget_pilot_qwen38"],  # session 6, after reading Gate B
@@ -439,6 +437,8 @@ SESSIONS = {  # the RUNBOOK's sessions 1-9: plan files merged per run (Qwen3.8-2
     "lists_confirm": ["lists_confirm"],
     "budget_replica": ["gate_b_gemma", "budget_pilot_gemma4_31b_it"],  # session 9; --skip-done: Gate B once
     "budget_replica_confirm": ["budget_confirm_gemma4_31b_it"],
+    "replication": ["replication"],  # session 10: Gemma, the third model, on the safety rungs; exp14 again
+    "replication_confirm": ["replication_confirm"],
 }
 GEMMA_LEADS = {"budget_pilot": ["budget_pilot_gemma4_31b_it"],
                "budget_confirm": ["budget_confirm_gemma4_31b_it"],
@@ -489,7 +489,7 @@ def test_every_repo_plan_loads_and_the_runbook_names_its_plans(monkeypatch):
     assert "examples_refusal_qwen38" in {j.id for j in merged["refusal"].jobs}
     assert not any("refusal" in j.id for j in [*merged["confidence"].jobs, *merged["confidence_confirm"].jobs])
     assert by["summary_headline"].lane == "cpu" and by["summary_headline"].needs == ()  # exp14: no model, no GPU
-    # at the end of phase 1: Gemma's rung-2 analyses (Qwen's ran in sessions 2-4); budgets and lists read "missing"
+    # session 10: Gemma's rung-2 analyses beside the rest (results/); a run not made reads "missing"
     assert {"analyze_confidence_gemma4_31b_it_confirm", "analyze_refusal_gemma4_31b_it_confirm"} <= by[
         "summary_headline"
     ].after

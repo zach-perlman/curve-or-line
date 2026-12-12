@@ -1,7 +1,7 @@
 # Phase 2 (docs/PIPELINE.md, "Phases"): lower priority than the budget methods anchor.
 # Session 8, lists (docs/RUNBOOK.md, "Session 8"): list ends through the layer pick on Qwen3.8-27B, then on
-# Gemma-4-31B-it (its replication). Then write both lists confirm specs from their TEMPLATEs (layer from each pick),
-# commit, and run configs/plans/lists_confirm.yaml.
+# Gemma-4-31B-it (Nanbeige4.3-33B's lists specs to come). Then write both lists confirm specs from their TEMPLATEs
+# (layer from each pick), commit, and run configs/plans/lists_confirm.yaml.
 #   bash scripts/box.sh lanes configs/plans/lists.yaml
 session: session1
 headroom_gb: 6

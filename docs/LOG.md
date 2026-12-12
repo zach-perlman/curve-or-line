@@ -10,8 +10,9 @@ mistakes to [LESSONS](LESSONS.md).
   crashed in the pick's noise rule (`geometry._draw_halves`: "need >= 2 items per level"): 6 months problems per
   month left 1 per cross-fit fold's fit. Fixed by 22 problems per month (tasks/months.py; dated deviations on the five
   months specs); it reruns with the rest of day 1.
-- **Decided (Zach):** the safety rungs lead (confidence, refusal, sycophancy on both models: phase 1); budgets become
-  the methods anchor and, with lists, phase 2 ([DECISIONS](DECISIONS.md) "Question and scope"; plans and sessions:
+- **Decided (Zach):** the safety rungs lead (confidence, refusal, sycophancy on Qwen3.8-27B and the replication model
+  Nanbeige4.3-33B: phase 1); budgets become the methods anchor and, with lists and the third model Gemma-4-31B-it,
+  phase 2 ([DECISIONS](DECISIONS.md) "Question and scope"; plans and sessions:
   [RUNBOOK](RUNBOOK.md) "Sessions at a glance").
 - **Next:** the rest of day 1 (`configs/plans/day1.yaml`): rung-2 bins on both models, months_curve_check, Gemma's
   sanity and cache check, the day-1 checks for rung 2.

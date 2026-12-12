@@ -7,7 +7,8 @@ chosen **held-out, in-between** level? Where it can't, is the quantity curved (a
 it), or is it a switch? Tool-call budgets, whose exact twins make the cleanest line-vs-curve measurement, are the
 methods anchor.
 
-Solo project by Zach Perlman on Qwen3.8-27B, replicated on Gemma-4-31B-it. Status: code tested on CPU; day 1 on the
+Solo project by Zach Perlman on Qwen3.8-27B, replicated on Nanbeige4.3-33B (specs to come), with Gemma-4-31B-it as a
+third model. Status: code tested on CPU; day 1 on the
 H200 has run explore jobs only (2026-12-12); no confirmatory run yet.
 
 ## What each answer would mean

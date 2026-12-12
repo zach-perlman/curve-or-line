@@ -96,7 +96,7 @@ Each is checked against the code it names.
   the budget is "unreached" there. The **anchor** budget is the prompting arm's own KL on that axis.
 - **Gates**: stop-and-read points where a written rule decides whether the next step runs: **A** exp01 known curves
   (descriptive); **B** exp03 budget behaviour picks the readout and lead model; **C** the confirm spec committed
-  (design frozen); **D** exp14, does Gemma replicate Qwen per rung (budgets: per rotation).
+  (design frozen); **D** exp14, does the replication model replicate Qwen per rung (budgets: per rotation).
 - **Harvest** (exp10): activations at the read positions for a list of layers, unsteered readouts, levels and the
   splits. **Pick** (exp12, dev rows): freezes layer, margins X, k, confirm size, snap neighbours, the prompting
   arm's wording and the levels in `chosen_layer.json`. **Confirm** (exp12, test rows, `confirmatory: true`): every arm at the frozen
@@ -107,7 +107,7 @@ Each is checked against the code it names.
 - **Job spec**: one YAML per run under `jobs/`, committed before the run (the **pre-registration**); a value marked
   PROPOSED awaits Zach's sign-off. A **plan** (`configs/plans/`) lists the jobs of one GPU session (a session runs one
   plan, several merged, or a pilot plan then its confirm plan); the **lanes** runner runs them side by side on one GPU
-  in three lanes: big (the 27-31B models, one at a time), small, cpu. **Sessions** are numbered 1-9 in run order.
+  in three lanes: big (the 27-31B models, one at a time), small, cpu. **Sessions** are numbered 1-10 in run order.
 - **Explore spec / explore kernel**: an `explore: true` spec runs from any tree into `runs/explore/`; an explore
   kernel is a live Python session on the box with a model loaded (`box.sh kernel`). Both inform the design, never a
   claim.
@@ -236,11 +236,12 @@ Not arms, but in every confirm: the patch test (gates "curve better"), discreten
 (leave-one-level-out, descriptive) and the sampled check.
 
 ## Phases
-- **Phase 1: the safety rungs on both models** (Qwen3.8-27B primary, Gemma-4-31B-it replication): sessions 1-5 (the
-  rest of day 1, confidence with Gate A, refusal, sycophancy, the Gemma replication), ending with exp14 and Gate D over
-  the runs present.
-- **Phase 2: the budget methods anchor, then lists, if time allows**: sessions 6-9 (Gate B and the budget pilot, the
-  budget confirm, lists on both models, the budget replica), ending with exp14 again. Length and ABC stay parked.
+- **Phase 1: the safety rungs on two models** (Qwen3.8-27B primary, Nanbeige4.3-33B the replication; its specs to
+  come): sessions 1-5 (the rest of day 1, confidence with Gate A, refusal, sycophancy, the Nanbeige replication),
+  ending with exp14 and Gate D over the runs present.
+- **Phase 2: the budget methods anchor, lists and the third model, if time allows**: sessions 6-10 (Gate B and the
+  budget pilot, the budget confirm, lists, the budget replica, Gemma-4-31B-it on the safety rungs), ending with exp14
+  again. Length and ABC stay parked.
 - Plans and order: [RUNBOOK](RUNBOOK.md) "Sessions at a glance". If Gate B makes Gemma the budget lead, the two budget
   chains swap sessions within phase 2. Each plan's first line names its phase, its second its session.
 
@@ -250,7 +251,8 @@ Not arms, but in every confirm: the patch test (gates "curve better"), discreten
 | Abstention or refusal is a switch, not a dial | "No in-between target" and "switch-like" are reportable results; discreteness and the per-item switch test show it |
 | Invited abstention is too rare or too flat to grade confidence | Day 1's confidence_bins rule picks the free-form readout, else the binary format (day-1 check (i)), else refusal leads rung 2 |
 | Refusal's middle bins are thin | Day 1's refusal_bins shows the occupancy on both models before the refusal harvest; Zach looks before session 3 |
-| The sycophancy rung is not ready by session 4 | Session 5's confidence and refusal parts run first; Gemma's sycophancy follows its Qwen pilot |
+| The sycophancy rung is not ready by session 4 | Session 5's confidence and refusal parts run first; the replication's sycophancy follows its Qwen pilot |
+| Nanbeige4.3-33B's integration (registry, pins, spec twins, template checks) is late | Session 5 waits for it; Gemma's safety-rung plans (session 10) exist and can move up |
 | The metric cannot see a miss | Known-bad arms (snap, misaimed) must fail; worlds whose answer is known run in the tests |
 | The first-token readout is not what the model does | The sampled check decides where they disagree; steered generation for budgets |
 | The dial test lacks power | The pick's power flags (and Gate B's `dial_power` for budgets) warn before the confirm |

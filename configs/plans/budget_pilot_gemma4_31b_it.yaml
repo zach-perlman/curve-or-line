@@ -1,7 +1,7 @@
 # Phase 2 (docs/PIPELINE.md, "Phases"): the budget methods anchor, if time allows.
 # The budget pilot on Gemma-4-31B-it through the layer pick: session 9 when it is the replica (merged with
 # gate_b_gemma.yaml), session 6 when Gate B makes Gemma the lead. Harvests and geometry always run; the pick only if
-# Gate B found a graded readout (when: gate_b; "none" marks it not_needed). Its months control ran in session 5
+# Gate B found a graded readout (when: gate_b; "none" marks it not_needed). Its months control is in replication.yaml (session 10)
 # (skip-done). Two held-out rotations of the one harvest, each with its own geometry and pick: A (held out 2, 5) and
 # B (held out 3, 6; docs/SPEC.md, "Levels").
 session: session1
