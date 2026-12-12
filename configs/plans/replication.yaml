@@ -1,11 +1,11 @@
-# Phase 2 (docs/PIPELINE.md, "Phases"): Gemma-4-31B-it is the third model (Nanbeige4.3-33B replicates in phase 1).
-# Session 10, the third model (docs/RUNBOOK.md, "Session 10"): confidence and refusal on Gemma-4-31B-it through the
-# layer picks, its two prompt ladders and its months control. Gemma's sycophancy pilot (the sycophancy plans) runs
-# merged with it once that rung's specs are committed:
+# Phase 2 (docs/PIPELINE.md, "Phases"): Gemma-4-31B-it is the third model (Nanbeige4.3-33B replicates in phase 1,
+# replication_nanbeige.yaml).
+# Session 9, the third model (docs/RUNBOOK.md, "Session 9"): confidence and refusal on Gemma-4-31B-it through the
+# layer picks, its two prompt ladders and its months control:
 #   bash scripts/box.sh lanes configs/plans/replication.yaml
 # Then write the confirm specs from their TEMPLATEs (prompt_rungs: the picks froze them from Gemma's own ladders),
-# commit, and run replication_confirm.yaml (it ends with exp14: Holm, Gate D, over every run). Gemma's lists and
-# budget chains are in lists.yaml and its budget plans.
+# commit, and run replication_confirm.yaml (it ends with exp14: Holm, Gate D, over every run). Gemma's lists chain
+# is in lists.yaml; its budget plans are in no session.
 # The cache checks ran in session 1 (cache/check_cache_*.json); the preflight refuses exp12 jobs without them.
 session: session1
 headroom_gb: 6

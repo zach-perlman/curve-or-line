@@ -1,5 +1,5 @@
 # Phase 2 (docs/PIPELINE.md, "Phases"): the budget methods anchor, if time allows.
-# The budget pilot on Qwen3.8-27B through the layer pick: session 6 when Qwen leads (after gate_b_qwen38.yaml), session 9
+# The budget pilot on Qwen3.8-27B through the layer pick: session 5 when Qwen leads (after gate_b_qwen38.yaml), session 8
 # when it is the replica. Harvests and geometry always run; the pick only if Gate B found a graded readout (when:
 # gate_b: with Gate B "none" it is marked not_needed and budget steering stops, while the harvests and geometry still
 # run as the "represented but ignored" study). Two held-out rotations of the one harvest, each with its own geometry

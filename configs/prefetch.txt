@@ -3,12 +3,13 @@
 # - File order is download order (scripts/prefetch.py --session, curveline.lanes): what day 1 needs first comes first.
 # - infra/setup_box.sh sums a session's disk column for its free-space check.
 # - curveline.lanes puts models with >= 40 GB of GPU weights in its "big" lane (one at a time on the card).
-# session1 is the download set every H200 session uses (sessions 1-7 in docs/RUNBOOK.md; the name is not session 1);
+# session1 is the download set every H200 session uses (sessions 1-9 in docs/RUNBOOK.md; the name is not session 1);
 # dryrun is the cheap CUDA-13 rehearsal (make dryrun).
 qwen3.5-0.8b          1.7    1.7  dryrun session1
 qwen3guard-gen-0.6b   1.5    1.5  session1   # refusal scorer (vLLM only, inside exp08-style jobs)
 qwen3.8-27b          55.6   55.6  session1   # primary
-gemma-4-31b-it       62.5   62.5  session1   # replication; the vision tower loads with it
+nanbeige4.3-33b      66.2   66.2  session1   # replication (Gate D); dense, text only
+gemma-4-31b-it       62.5   62.5  session1   # third model (phase 2); the vision tower loads with it
 gemma-2-9b           37.0   18.5  session1   # stored in F32 on the Hub, loaded in bf16
 qwen3-8b-base        16.4   16.4  session1   # line-position control (replaces the chat Qwen3-8B)
 # Only the parked rungs use these (length on Qwen3.5-9B, ABC on the two base models): in no session.

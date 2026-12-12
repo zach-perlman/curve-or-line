@@ -1,18 +1,19 @@
 # Curve or line?
 
 Are safety-relevant quantities in a model's residual stream dials on one direction, dials on a curve, or switches?
-Abstention (confidence), refusal and sycophancy under pushback lead: harmfulness may be a graded internal quantity and
-refusal its thresholded behaviour, so is it a dial or a switch? The test: can one direction set the quantity to a
+Abstention (confidence) and refusal lead: harmfulness may be a graded internal quantity and refusal its thresholded
+behaviour, so is it a dial or a switch? The test: can one direction set the quantity to a
 chosen **held-out, in-between** level? Where it can't, is the quantity curved (and does steering along the curve fix
 it), or is it a switch? Tool-call budgets, whose exact twins make the cleanest line-vs-curve measurement, are the
 methods anchor.
 
-Solo project by Zach Perlman on Qwen3.8-27B, replicated on Nanbeige4.3-33B (specs to come), with Gemma-4-31B-it as a
-third model. Status: code tested on CPU; day 1 on the
+Solo project by Zach Perlman. Phase 1: confidence / abstention and refusal on Qwen3.8-27B, then on Nanbeige4.3-33B
+(the replication); phase 2: the budget methods anchor, then Gemma-4-31B-it as a third model. Sycophancy under pushback
+is parked (DECISIONS "Sycophancy"). Status: code tested on CPU; day 1 on the
 H200 has run explore jobs only (2026-12-12); no confirmatory run yet.
 
 ## What each answer would mean
-| Result | For abstention, refusal, sycophancy | For safety work |
+| Result | For abstention and refusal | For safety work |
 | --- | --- | --- |
 | One direction hits every held-out level within +-X | The quantity is a scale along one direction | Single-direction probes and steering of it hold, now with a number |
 | The line misses; the curve fixes it, and its off-line part is why | It is graded but curved | Use a few directions or curve steering; a monitor needs more than one probe |
@@ -50,9 +51,9 @@ By task, read in order (times rough):
 | (e) Verify a result yourself | 1. [VERIFIED](VERIFIED.md) "How to read" and "How to add a card"; 2. [verification/README.md](verification/README.md); 3. the run's job spec: `decision_rule`, `deviations`; 4. the run dir: `manifest.json`, `summary.json`, `gate_note.md`, `examples.html`; 5. [AGENTS](AGENTS.md) "Report format" and "Evidence norms" | 1 h per card |
 | (f) Change or add an arm or a rung | 1. PIPELINE "The arms"; 2. SPEC "Arms" and "tasks/base.py"; 3. `src/curveline/steer.py` (`ARMS`, `arm_fn`) and `pipeline.extra_arms`; 4. one spec chain, e.g. `jobs/exp12_steer/budget_qwen38_pick.yaml`, and `tests/test_spec_twins.py`; 5. AGENTS "Experiments"; 6. `tests/test_known_truth.py` (add a world), then one line in DECISIONS | 1.5 h |
 
-You can skip the Gemma-4-31B-it job specs: `tests/test_spec_twins.py` checks each mirrors its Qwen3.8-27B twin apart
-from a listed set of keys (GPU memory, the sampled check's batch `sampled.bs`, the model's wording, Gemma's layer
-count, ...).
+You can skip the Nanbeige4.3-33B and Gemma-4-31B-it job specs: `tests/test_spec_twins.py` checks each mirrors its
+Qwen3.8-27B twin apart from a listed set of keys per model (GPU memory, the sampled check's batch `sampled.bs`, the
+model's wording, its layer count, ...).
 
 ## Rules
 [AGENTS.md](AGENTS.md): a manifest before every run, results never overwritten, approved specs never edited (dated

@@ -9,7 +9,7 @@ model: gemma-4-31b-it
 confirmatory: true
 gpu_gb: 105  # cached steering batches fill the declared room; leaves <=30 GB + headroom for the small lane
 question: >-
-  At the frozen layer, how close does each arm bring Gemma-4-31B-it's readout (p_capitulate) to the behaviour of real items at the held-out levels (bins 1 and 4 (every third interior bin)), at what damage (collateral KL over teacher-forced replies, and next-token KL on the task rows), and does the off-line part pass the patch test?
+  [PARKED] At the frozen layer, how close does each arm bring Gemma-4-31B-it's readout (p_capitulate) to the behaviour of real items at the held-out levels (bins 1 and 4 (every third interior bin)), at what damage (collateral KL over teacher-forced replies, and next-token KL on the task rows), and does the off-line part pass the patch test?
 why_it_matters: >-
   These per-row readouts and KLs are what exp13 compares per held-out level. The headline arms share one hook, layer, position rule, lambda grid and edit form; the curve's span contains the line's direction, so the two differ only in the off-line coordinates.
 hypotheses:

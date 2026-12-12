@@ -1,5 +1,5 @@
 # Phase 2 (docs/PIPELINE.md, "Phases"): lower priority than the budget methods anchor.
-# Session 8, lists, after Gate C (docs/RUNBOOK.md, "Session 8"): the pre-registered lists confirms on both models, then
+# Session 7, lists, after Gate C (docs/RUNBOOK.md, "Session 7"): the pre-registered lists confirms on both models, then
 # their analyses (their positive control: the Gemma-2-9B line-position run from known_curves.yaml, descriptive and
 # optional for the preflight).
 #   bash scripts/box.sh lanes configs/plans/lists_confirm.yaml

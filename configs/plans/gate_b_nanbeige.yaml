@@ -1,0 +1,15 @@
+# Phase 2 (docs/PIPELINE.md, "Phases"): the budget methods anchor.
+# Gate B on Nanbeige4.3-33B. In session 5 run it only if Qwen's Gate B (gate_b_qwen38.yaml) misses branch 1 (its
+# recommended_primary is not the design's share readout under the live cue: pipeline.gate_b_branch 0). Then
+# Nanbeige4.3-33B could still come earlier in exp03's order and lead budgets; if Qwen hits branch 1, Nanbeige can at
+# best tie and Qwen leads (a tie keeps Qwen3.8-27B).
+#   bash scripts/box.sh lanes configs/plans/gate_b_nanbeige.yaml   after gate_b_qwen38.yaml has finished (one runner per tree)
+# If it did not run in session 5, it still must run before the Nanbeige budget pilot (its readout_from) and exp14's Gate
+# D for budgets: it is merged into session 8, the budget replica (docs/RUNBOOK.md, "Session 8"), which then waits for
+# it; --skip-done skips it there when session 5 already ran it.
+# Nanbeige's sanity run and cache check ran in session 4 (replication_nanbeige.yaml); restore them onto a fresh box
+# first (box.sh restore).
+session: session1
+headroom_gb: 6
+jobs:
+  - jobs/exp03_budget_gate/nanbeige43_33b.yaml   # Gate B on Nanbeige4.3-33B (frozen spec): with Qwen's, picks the lead

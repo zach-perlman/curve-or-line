@@ -1,5 +1,6 @@
-# Phase 2 (docs/PIPELINE.md, "Phases"): the budget methods anchor, if time allows.
-# The pre-registered budget confirm on Gemma-4-31B-it, then its analysis: session 9 when it is the replica; session 7
+# Phase 2 (docs/PIPELINE.md, "Phases"): the budget methods anchor, if time allows. In no session since 2026-12-12
+# (Nanbeige4.3-33B is the budget replica: budget_confirm_nanbeige43_33b.yaml); kept, as written below.
+# The pre-registered budget confirm on Gemma-4-31B-it, then its analysis: session 8 when it is the replica; session 6
 # when Gemma leads. Needs both rotations' confirm specs (A: held out 2, 5; B: held out 3, 6) written from their
 # TEMPLATEs, committed; the Gemma-2-9B line-position run (known_curves.yaml: exp13's positive control) is descriptive
 # and optional for the preflight. With Gate B "none" both are not_needed (when: gate_b).

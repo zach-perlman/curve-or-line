@@ -303,14 +303,20 @@ def test_exp02_rung2_examples_and_the_local_refusal_page(task, tmp_path, fake_lo
         assert all(set(r) == {"id", "template", "level", "readouts"} for r in kept) and kept[0]["readouts"]
 
 
-PARKED = ("exp05_length_gate/", "exp06_abc_gate/", "exp02_examples/length_", "exp02_examples/abc_")
+PARKED = ("exp05_length_gate/", "exp06_abc_gate/", "exp02_examples/length_", "exp02_examples/abc_",
+          "exp09_sycophancy_gate/", "exp10_harvest/sycophancy_", "exp11_geometry/sycophancy_", "exp12_steer/sycophancy_",
+          "exp13_analyze/sycophancy_", "explore/sycophancy_")  # fmt: skip
+PARKED_PLANS = ("sycophancy",)  # parked plans kept as written (no session): not part of the run order
 
 
 def test_parked_rungs_are_marked_and_out_of_the_run_order():
-    """Length (exp05) and ABC (exp06) are parked; their code stays."""
+    """Length (exp05), ABC (exp06) and sycophancy (exp09 and its chain; Zach, 2026-12-12) are parked; their code
+    stays, and sycophancy's plans too, in no session."""
     # the run order lives in configs/plans (plus the RUNBOOK's optional, plan-less jobs)
     order = (ROOT / "docs" / "RUNBOOK.md").read_text() + "".join(
-        p.read_text() for p in sorted((ROOT / "configs" / "plans").glob("*.yaml"))
+        p.read_text()
+        for p in sorted((ROOT / "configs" / "plans").glob("*.yaml"))
+        if not p.stem.startswith(PARKED_PLANS)
     )
     for path in sorted((ROOT / "jobs").rglob("*.yaml")):
         rel = str(path.relative_to(ROOT / "jobs"))

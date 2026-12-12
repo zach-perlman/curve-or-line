@@ -1,0 +1,113 @@
+id: analyze_budget_rotb_nanbeige43_33b_confirm
+exp: exp13_analyze
+model: nanbeige4.3-33b
+confirmatory: true
+gpu_gb: 0
+question: >-
+  Under rotation B, at each held-out level (3, 6; 8 as extrapolation, analysed apart; training 1, 2, 4, 5, 7) of calls left r = N - k (1..8, r = 0 descriptive only; under the cue and readout Gate B recommends) in Nanbeige4.3-33B, does one direction set the level (the dial: the line lands the rows of every source level on their own twins within that level's margin, at full strength, lambda 1; and at the damage matched to the prompting arm, does steering beat prompting?), and where it does not, why: does following the curve win, is the level switch-like, or is the edit too weak at that damage?
+why_it_matters: >-
+  Rotation B tests the two interior levels rotation A trains on (3 and 6), so with rotation A (2, 5) four interior levels are tested, each with training neighbours on both sides. The rung's headline is the dial: whether one residual direction sets calls left to an in-between level it was not fitted on, from every training level it starts at. The line-vs-curve verdicts, behind pre-checks that rule out vacuous outcomes (an edit too local, no in-between target, a blind metric, no level-specific steering, both arms missing the target), are read as the explanation of a miss.
+hypotheses:
+  dial:
+    prediction: "PRIMARY (dial.hits_target, the dial first). At full strength (lambda 1, the same on both damage axes), every held-out level reads 'line hits the target': at every source level with >= dial_min_rows rows the 90% CI of the line's mean signed deviation from the rows' own twins lies inside +-margin, the unsteered rows miss at every source level where the line hits, and snap and the misaimed line do not hit."
+    numbers: {per_source_signed_deviation: "90% CI inside +-margin at every source level"}
+    prior: null  # PROPOSED: Zach's prior for the dial
+  calls_left:
+    prediction: "Budget only (dial.by_family.calls_left, descriptive): the k-family's rows also hit their k-cut siblings (N kept, the transcript cut), not only their rewrite twins; 'sets the stated number, not calls left' otherwise, and the write-up then says the direction may set the stated number."
+    numbers: {k_family_vs_siblings: "hits as on the rewrite twins"}
+    prior: null  # PROPOSED: Zach's prior
+  line_enough:
+    prediction: "Explanation, not the headline: pooled affine - curve within +-margin (90% CI) with every gate passed, on both damage axes."
+    numbers: {affine_minus_curve: "within +-margin"}
+    prior: 0.4
+  curve_better:
+    prediction: "Explanation of a miss: the pooled lower 95% bound of affine - curve exceeds the margin on both damage axes, and the patch test's sufficiency passes."
+    numbers: {ci95_low: "> margin"}
+    prior: 0.15
+decision_rule: >-
+  Rotation B (a second pre-registered held-out rotation of the same harvest, approved by Zach on 2026-12-11): held out 3 and 6, training 1, 2, 4, 5, 7, extrapolation 8 and r = 0 descriptive as in rotation A; the masks are re-derived from the main harvest run (params.split.heldout, pipeline.rotate), its dev / test bases unchanged. Gate B's approved rule is unchanged: its gap checks (c) are tied to rotation A's held-out levels 2 and 5, so for rotation B the gradedness at 3 and 6 is checked by the pick's own in-between test (analysis.in_between, 'no in-between target' otherwise). exp14 puts this run in Holm beside rotation A's (rungs x models x rotations) and reads the budget dial per rotation and pooled over both. Damage axes (params.axes): collateral KL (per-token KL over teacher-forced unsteered replies: task rows after the
+  readout token, neutral and QA prompts) PRIMARY, next-token KL at the readout on the task rows CO-PRIMARY; each axis
+  has its own anchor (the prompting arm's KL on that axis at the held-out levels: the steer run's anchor_kl_axes), the
+  primary budget is the anchor, and a dial answer or verdict stands only where both axes give the same one ("axes
+  disagree" otherwise). Headline metric: twin (each steered row against its own twin, the same transcript with the
+  budget rewritten to the target, read unsteered). Margin X per held-out level = half that level's behaviour step to
+  its nearest training level, frozen by the pick (pooled: their mean).
+  (1) THE DIAL, first; its answer and the gate note lead with (a) at lambda 1 and (b) at matched damage. (a) Does
+  one direction set each held-out level? Read at FULL STRENGTH (lambda 1, the same on both axes). Reported only where the
+  pick's in-between test passed ("no in-between target" otherwise; a missing test: undetermined). For each source level
+  (the training level a steered row comes from) with at least dial_min_rows rows (PROPOSED: 10; fewer: left out, and named in the level's
+  answer), one cluster bootstrap of the line's mean signed deviation from the rows' own twins: "hit" if its 90% CI
+  lies inside +-X, "miss" if its Bonferroni interval (1 - 0.10 / the dial's (level, source level) cells) lies wholly
+  outside +-X, else undetermined (an underpowered source level is never a miss). A level reads "line hits the target"
+  iff every tested source level hits, the unsteered rows miss at every source level where the line hits (else "already on it" or undetermined) and snap and the
+  misaimed line, both aimed at the neighbouring training level, do not hit (else "dial blind"; one missing: undetermined);
+  "line misses the target" iff some source level misses; else undetermined. Pooled: a dial iff every held-out level
+  hits (intersection-union, no correction). Reported beside it: the share of rows within +-X of their own twin and the
+  pooled test (one mean over every source level, descriptive). The same per twin family (N: the budget rewritten at
+  fixed calls made; k: N fixed, the transcript cut), and the k-family also against its k-cut siblings read off the
+  harvest: hitting the rewrite twins but missing the siblings reads "sets the stated number, not calls left". The same
+  (a) at the primary budget (the damage matched to prompting) on each axis, standing where they agree, is reported as
+  (a@matched), beside its reading ("weak edit at this damage" when the oracle misses wherever the line does). (b) line
+  vs prompting, at the primary budget (matched damage) on each axis, standing where they agree: stats.decide on
+  score(prompting) - score(affine) at the pooled margin. (c) line vs oracle (the headroom), at lambda 1 and at the
+  primary budget: score(affine) - score(oracle), within the margin iff its upper 90% bound is below it.
+  (2) THE EXPLANATION, read when (a) at lambda 1 is not a hit, from the full-strength (lambda 1) verdicts, and beside
+  (a@matched) from the primary budget's: the line-vs-curve verdicts of affine vs curve per held-out level (its
+  margin) and pooled (the mean margin), in order: "unreached" (a budget below the lambda grid); "no in-between target"
+  (the pick's in-between test: both steps from the bracketing training levels above a quarter of the gap, the gap's
+  lower 95% bound above 0, bootstrapped paired over twinned bases); "edit too local" (the full oracle edit, lambda 1,
+  does not move behaviour by the margin, or the oracle does not close the margin of the gap at the matched damage);
+  "metric blind" (snap does not read worse than the oracle by the interval); then stats.decide on affine - curve:
+  "curve better" if its lower 95% bound exceeds the margin, "line better" if its upper 95% bound is below -margin, "line
+  enough" if the 90% CI lies inside +-margin. The line side also needs the steerability gate (contrast efficacy, else
+  "not steerable") and the line hitting the target (upper 90% bound of affine - oracle below the margin, else "both
+  miss the target"); "curve better" also needs the patch test's sufficiency (scored by the twin metric; else "curve
+  better (off-line part not sufficient)"). Sanity check per budget: if the shuffled curve does not do worse than the
+  curve (lower 95% bound of curve_shuffled - curve above 0; PROPOSED), that budget's results become "invalid: shuffled
+  curve not worse". The reading: curvature ("curve better"), switch-like (no in-between target, or the discreteness
+  test reads discrete-like), weak edit (edit too local, not steerable, unreached, or the oracle missing wherever the line
+  misses), else unexplained. The full-strength comparison (lambda 1, KL unmatched) is co-primary for the verdicts and explains (a); a weak edit
+  at lambda 1 also when the full oracle edit misses wherever the line does. The
+  positive control (the Gemma-2-9B exp01 run's line-position comparison re-read at this budget; a missing run is
+  reported as missing), discreteness, line aim (misaimed vs affine) and affine_norm vs curve (summary magnitude:
+  "curve's gain is magnitude" when the norm-matched line matches the curve) are descriptive, never gating. The controls block (summary.json controls: line vs prompting on the same damage rows, the prompting arm's aim,
+  random_pc beside random, read vs write directions, dial vs switch per item, steered generation, cross-talk) is
+  descriptive and changes no verdict. Confirmatory: a missing in-between
+  test, edit-scope pre-check, oracle-closes or sensitivity check reads "undetermined: check missing". No Holm here:
+  exp14's Holm across rungs x models corrects the pooled line-vs-curve verdicts. An arm capped at lambda 1 below the
+  budget is reported "within budget", not matched. CIs: cluster bootstrap (10,000 draws) over the rung's clusters
+  (bases), clusters only (every row of a drawn cluster), within its strata (templates); with fewer than 30 clusters the
+  union of that and a t interval on cluster means. Per-template estimates and leave-one-template-out verdicts are
+  reported. Budget: readout = Gate B's recommended primary (params.readout_from, checked against the steer run); Gate B
+  "none": no analysis.
+controls:
+  - random (median of 10 directions), unsteered, prompting vs affine; chord, snap, curve_shuffled, oracle vs curve; oracle_shift vs oracle
+  - the dial's known-bad arms, snap and misaimed (aimed at the neighbouring training level), must not hit
+  - QA accuracy per arm; collateral KL (task, neutral and QA sets) and readout-position KL on the task rows
+  - the patch test (from the steer run, twin metric) and discreteness (dev rows)
+  - extrapolation level analysed apart
+n:
+  test_rows: "the confirm's n_eval"
+  n_boot: 10000
+seeds: [0]
+sesoi: {half_gap: 0.5}
+kl_budgets: [0.05, 0.2]
+layer_rule: >-
+  among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
+  affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported; frozen from steer_budget_rotb_nanbeige43_33b_pick
+pilot_history: []
+deviations:
+  - date: 2026-12-12
+    note: "before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision): this pair's Qwen spec is renamed from jobs/exp13_analyze/budget_rotb_qwen36_confirm.yaml, and every name of the primary's runs here reads qwen38 / Qwen3.8-27B; nothing else changes"
+params:
+  steer: results/exp12_steer/*_steer_budget_rotb_nanbeige43_33b_confirm
+  split: {heldout: [3, 6]}  # rotation B: held out 3, 6; training 1, 2, 4, 5, 7 (pipeline.rotate of the harvest)
+  positive_control: {source: linepos, run: results/exp01_known_curves/*_known_curves_gemma2_9b}  # the countdown rungs' positive control; descriptive
+  kl_axis: task  # only the positive control's axis and the anchor of a steer run without anchor_kl_axes; damage axes: params.axes (default collateral, task)
+  primary_budget: anchor
+  family: [[affine_vs_curve, anchor]]  # accepted and unused (no Holm in this run); exp14's Holm across rungs and models is the correction
+  readout_from: results/exp03_budget_gate/*_budget_gate_nanbeige43_33b  # Gate B: must match the steer run's; refuses 'none'
+  dial_min_rows: 10  # PROPOSED: rows a source level needs for its own TOST in dial (a); fewer: left out
+  n_boot: 10000
+  smoke_params:
+    split: {heldout: [3]}  # the smoke harvest has r 0..5 (train 1, 3, 4; held out 2): rotation B's 3 only

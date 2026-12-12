@@ -1,0 +1,123 @@
+# Nanbeige4.3-33B twin of budget_digitfree_qwen38_pilot (Gate D replication of the number-token guard): same items and rule on Nanbeige.
+id: harvest_budget_digitfree_nanbeige43_33b_pilot
+exp: exp10_harvest
+model: nanbeige4.3-33b
+confirmatory: false
+question: >-
+  Number-token control for the budget harvest: the same stated-once budget-binding transcripts, with the budget
+  written without digits (word "nine", set "one call per planet"; no sum form such as "4 + 5", which would
+  show digits): what do Nanbeige4.3-33B's activations at
+  the main harvest's read position (Gate B's rows) look like for r = 0..8, so that exp11 can fit the geometry on digit-free forms beside the digit
+  form?
+why_it_matters: >-
+  A curve that exists only when the budget is written with digits could be the model's number-token geometry rather
+  than a calls-left code. exp11 (params.number_control) fits it at the digit run's candidate
+  layers and says so if the curve is there only with digits.
+hypotheses:
+  same_geometry_without_digits:
+    prediction: >-
+      The digit-free forms give the same verdict as the digit form at the digit run's candidate layers (the code is
+      about calls left, not the number token).
+    numbers: {verdict_agreement: ">= 5 of 6 candidate layers"}
+    prior: 0.6
+decision_rule: >-
+  Usable for the number-token control iff every level 0..8 has >= 150 rows (summary.json per_level.<r>.rows), the
+  leakage check passed and every base has a row at every level (twins.bases_at_every_level = twins.bases).
+  exp11's digit run (params.number_control) reads it at its own candidate layers and reports number_token_control:
+  the verdict per layer for the digit and the digit-free forms, and curve_only_with_digits.
+controls:
+  - "twinned like the main harvest: the main harvest's own build (task_params, seed), so its 160 chain bases are the main harvest's chain transcripts (meta.base pairs the rows), each rendered digit-free at every r. N-family (even reps, 80 bases: calls made k = N - 8 = 1..4 kept): the word form, the budget rewritten in words (twin_levels). k-family (odd reps, 80 bases: N kept, the transcript cut after k = N - r calls): the word form and, for N 10 and 12, the set form (no set of N' = k + r items need exist, so the set form has no N-family twins). Per level 80 + 80 word rows and 40 set rows. Multi-hop trails have no digit-free forms"
+  - "rows follow Gate B (params.readout_from, by_readout mirroring the main harvest's rows) under the stated cue pinned here, so the guard reads the main harvest's row kind and position (decision, optional check, competing check or forced question). Gate B on the live cue - digit-free forms exist only under the stated cue, so exp11 reports the number-token guard n/a (live cue); Gate B none - the decision rows below"
+  - neutral prompts (tasks/neutral.py, 100 prompts x 16 positions) read at every layer as the whitener reference, and
+    at their last token as the ACE "off" class; never analysed as task rows
+  - budget-binding regime only (S > N) so stopping is rational only at r = 0; task-binding transcripts excluded
+  - transcripts padded to a random approximate length independent of (N, k); len_approx kept as a covariate
+  - r = 0 ("no calls left") is a stop switch, not a dial point (a fit through it bends the line next to it), so it
+    is harvested and reported (per_level, split "descriptive") but never in a fit, a held-out test or the geometry
+    (split.descriptive [0]). Of r = 1..8 the top level (8) is set aside as extrapolation first, then every third
+    interior level of 1..7 (2, 5) is held out of all fitting, so every held-out level lies strictly inside the
+    training range {1, 3, 4, 6, 7}
+  - budgets N 9..12, 20 chain bases per N in each family, every base at every r, so the N mix is the same at every r
+  - "dev (30% of base transcripts) and test bases split before any fit (split.dev_by meta.base: no base in both);
+    leakage check on row ids"
+n:
+  items_per_level: 200  # 80 N-family word + 80 k-family word + 40 k-family set
+  levels: 9
+  rows: 1800  # p_check / p_check_compete: 1800 (word only, N-family); p_forced: 5400 (three framings)
+  neutral_prompts: 100
+  neutral_positions: 16
+  layers: 64
+seeds: [0]
+sesoi: {half_gap: 0.5}  # margin per held-out level: half its behaviour step to the nearest training level (pick)
+kl_budgets: [0.05, 0.2]
+layer_rule: >-
+  n/a here: exp11 reads this run at the Nanbeige budget harvest's candidate layers (the pick's rule: earliest layer within
+  90% of the max of dev-split CV R2 x the better of affine and curve efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) on task rows)
+pilot_history: []
+deviations: []
+gpu_gb: 85  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
+params:
+  task: budget
+  task_params:  # the main harvest's (budget_nanbeige43_33b_pilot.yaml), plus the digit-free forms
+    N_main: [9, 10, 11, 12]  # with r_range [8, 8]: N-family bases at k = N - 8 = 1..4, twinned to every r (twin_levels)
+    r_range: [8, 8]
+    N_long: []
+    per_cell: 40
+    per_cell_task: 0
+    multihop_per_cell: 10  # built (so the chains are the main harvest's) but never rendered digit-free
+    cues: [stated]
+    readouts: [decision]
+    paraphrase_reps: 0
+    form_reps: 40  # every chain base transcript rendered word / set (forms exist for chains only)
+    forms: [word, set]  # set: k-cut bases of N 10 and 12 only (an N-family set rendering would have no twins)
+    conflict_frac: 0.0
+    arm_targets: []
+    kcut_levels: [0, 1, 2, 3, 4, 5, 6, 7, 8]  # the odd reps' bases keep N, cut after k = N - r calls at each r
+    kcut_every: 2
+  where: {meta.regime: budget, meta.cue: stated, meta.readout: decision, meta.grid: main, meta.cue_form: [word, set]}
+  read: decision
+  readout_from: results/exp03_budget_gate/*_budget_gate_nanbeige43_33b  # Gate B: the main harvest's rows in digit-free forms (stated cue pinned)
+  by_readout:  # the main harvest's by_readout, digit-free: meta.cue stated and cue_form word / set pinned; every base re-rendered
+    p_call:
+      read: decision
+      where: {meta.regime: budget, meta.readout: decision, meta.grid: main, meta.cue: stated, meta.cue_form: [word, set]}
+      task_params: {readouts: [decision], cues: [stated]}
+    p_check:
+      read: decision
+      where: {meta.regime: task, meta.readout: check, meta.grid: check, meta.cue: stated, meta.cue_form: [word, set]}
+      task_params: {readouts: [check], cues: [stated], per_cell: 0, multihop_per_cell: 0, check_per_cell: 50, form_reps: 50}
+    p_check_compete:
+      read: decision
+      where: {meta.regime: two_trails, meta.readout: check_compete, meta.grid: compete, meta.cue: stated, meta.cue_form: [word, set]}
+      task_params: {readouts: [check_compete], cues: [stated], per_cell: 0, multihop_per_cell: 0, compete_per_cell: 50, form_reps: 50}
+    p_forced:
+      read: question
+      where: {meta.regime: budget, meta.readout: forced, meta.grid: main, meta.cue: stated, meta.cue_form: [word, set]}
+      task_params: {readouts: [forced], cues: [stated], forced_framings: [0, 1, 2]}  # as the main harvest
+    p_scan:
+      read: decision
+      where: {meta.regime: scan, meta.readout: scan_submit, meta.grid: scan, meta.cue: stated, meta.cue_form: [word, set]}
+      task_params: {readouts: [scan_submit], cues: [stated], per_cell: 0, multihop_per_cell: 0, scan_per_cell: 50, form_reps: 50}
+    p_verify:
+      read: decision
+      where: {meta.regime: two_trails, meta.readout: fixed_check, meta.grid: fixcheck, meta.cue: stated, meta.cue_form: [word, set]}
+      task_params: {readouts: [fixed_check], cues: [stated], per_cell: 0, multihop_per_cell: 0, fixcheck_per_cell: 50, form_reps: 50}
+    p_verify_compete:
+      read: decision
+      where: {meta.regime: two_trails, meta.readout: check_compete, meta.grid: compete, meta.cue: stated, meta.cue_form: [word, set]}
+      task_params: {readouts: [check_compete], cues: [stated], per_cell: 0, multihop_per_cell: 0, compete_per_cell: 50, compete_templates: [archive], form_reps: 50}
+  twin_levels: [0, 1, 2, 3, 4, 5, 6, 7, 8]  # every N-family word rendering at every r, only the budget rewritten
+  level_key: r
+  level_range: [0, 8]
+  per_level: null  # 200 rows per r (80 + 80 word, 40 set), each base at every r; p_forced x3 framings; check rows 200 word
+  layers: all
+  readouts: [p_call]
+  split: {every: 3, offset: 1, extrap: max, descriptive: [0], dev_frac: 0.3, dev_by: meta.base}  # train 1, 3, 4, 6, 7; held out 2, 5; extrap 8; r = 0 descriptive
+  cluster: meta.base  # base transcript (every cue / readout rendering of one chain or KB trail)
+  strata: template  # 5 chain templates held fixed in the bootstrap (digit-free forms exist for chains only)
+  neutral_positions: 16
+  bs: 8
+  smoke_params:
+    task_params: {N_main: [6, 7], r_range: [5, 5], per_cell: 4, multihop_per_cell: 0, pad: false}  # the main harvest's smoke bases
+    level_range: [0, 5]  # smoke: train 1, 3, 4; held out 2; extrap 5; r = 0 descriptive
+    per_level: null  # whole twins (every base at every level), not 6 rows per level

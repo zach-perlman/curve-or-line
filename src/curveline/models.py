@@ -48,7 +48,7 @@ class ModelSpec:
     key: str
     repo: str
     revision: str | None  # None until pinned by scripts/prefetch.py (configs/revisions.json)
-    family: str  # "qwen3_5" | "qwen3" | "gemma4" | "gemma2" | "llama"
+    family: str  # "qwen3_5" | "qwen3" | "nanbeige" | "gemma4" | "gemma2" | "llama"
     base: bool  # base checkpoint (raw text) vs chat
     dtype: str = "bfloat16"
     loader: str = "causal"  # "causal" | "multimodal"
@@ -81,7 +81,16 @@ MODELS: dict[str, ModelSpec] = {
         # Qwen4MoeForConditionalGeneration in the pinned vLLM 0.34, memory (113.6 GB of weights) unchecked.
         ModelSpec(key="qwen4-35b-a3b", repo="Qwen/Qwen4-35B-A3B", revision=None, family="qwen3_5", base=False,
                   chat_kwargs={"enable_thinking": False}, bos=False, hybrid=True),
-        # Replication: Gemma 4 31B, instruction-tuned and base.
+        # Replication (Gate D): Nanbeige4.3-33B, a dense LlamaForCausalLM (52 layers, d_model 7168, 56 query / 8 KV
+        # heads of 128, every layer full attention; no remote code) with a Qwen-style chat template, so its family
+        # "nanbeige" reads Qwen's turn and tool-call markers (readouts.END_OF_TURN, TOOL_CALL). Its BOS token is
+        # <|im_start|>, which opens every turn: bos=False (the template writes the first one; chat.encode would reject
+        # the later ones as a BOS inside the text). With no system message its template writes a default Chinese
+        # identity system prompt (with tools: a Chinese tool-use one), kept as the model's own rendering
+        # (docs/DECISIONS.md).
+        ModelSpec(key="nanbeige4.3-33b", repo="Nanbeige/Nanbeige4.3-33B", revision=None, family="nanbeige",
+                  base=False, chat_kwargs={"enable_thinking": False}, bos=False),
+        # Third model (phase 2): Gemma 4 31B, instruction-tuned and base.
         ModelSpec(key="gemma-4-31b-it", repo="google/gemma-4-31B-it", revision=None, family="gemma4", base=False,
                   loader="multimodal", chat_kwargs={"enable_thinking": False}, empty_thought=GEMMA4_EMPTY_THOUGHT),
         ModelSpec(key="gemma-4-31b", repo="google/gemma-4-31B", revision=None, family="gemma4", base=True,

@@ -198,7 +198,7 @@
     <tr><td><svg viewBox="0 0 64 40" width="64" height="40" aria-hidden="true"><path d="M4,32 H30 V8 H60" fill="none" stroke="#1c1c1c" stroke-width="2"/><circle cx="30" cy="20" r="4.5" fill="#fff" stroke="#1c1c1c" stroke-width="1.6"/></svg></td><td><b>A switch</b>: no in-between target, or step-like behaviour</td>
       <td>A switch, not a dial</td><td>Graded control isn't available; report the behaviour</td></tr>
   </table>
-  <p class="models"><b>Models.</b> Qwen3.8-27B primary; Gemma-4-31B-it replicates every rung (Gate D). Reasoning off
+  <p class="models"><b>Models.</b> Qwen3.8-27B primary; Nanbeige4.3-33B replicates it (Gate D); Gemma-4-31B-it third (phase 2). Reasoning off
     everywhere. One rented H200 per session.</p>
 </section>
 
@@ -743,7 +743,7 @@
       controls block (F, G, H) → summary.json and a gate note. Zach recomputes before anything counts.</div>
     <div class="ar"><svg class="harrow" viewBox="0 0 28 16" width="28" height="16" aria-hidden="true"><line x1="1" y1="8" x2="26" y2="8" stroke="#1c1c1c" stroke-width="1.4" marker-end="url(#ah-ink)"/></svg></div>
     <div class="st ver"><h4><span class="gate">Gate D</span>exp14<span class="where">CPU</span></h4>Holm across rungs ×
-      models × rotations, each verdict's p the max over the two damage axes. Gate D: does Gemma replicate Qwen per rung
+      models × rotations, each verdict's p the max over the two damage axes. Gate D: does Nanbeige replicate Qwen per rung
       and rotation? Also reports dial replication, and the budget dial pooled over both rotations.</div>
 
     <div class="bracket" style="grid-column: 5 / 16"></div>
@@ -751,12 +751,12 @@
       to exp13 once per rotation, on one harvest)</div>
   </div>
   <div class="phases">
-    <div class="box"><b>Phase 1, sessions 1–5: the safety rungs on Qwen3.8-27B and Nanbeige4.3-33B.</b> 1 (day 1): sanity, cache checks,
-      the confidence and refusal bins checks; 2: confidence (with Gate A, months); 3: refusal (with hand labels);
-      4: sycophancy under pushback; 5: Nanbeige4.3-33B replication, ending with exp14 and Gate D.</div>
-    <div class="box"><b>Phase 2, sessions 6–10: the budget methods anchor, lists, the third model, if time allows.</b> 6: Gate B and
-      budget pilot; 7: budget confirm; 8: lists; 9: the budget replica; 10: Gemma-4-31B-it on the safety rungs, exp14 again. Length and ABC-tune
-      rungs stay parked.</div>
+    <div class="box"><b>Phase 1, sessions 1–4: confidence / abstention and refusal on Qwen3.8-27B, then Nanbeige4.3-33B.</b>
+      1 (day 1): sanity, cache checks, the confidence and refusal bins checks; 2: confidence (with Gate A, months);
+      3: refusal (with hand labels); 4: Nanbeige4.3-33B replication, ending with exp14 and Gate D.</div>
+    <div class="box"><b>Phase 2, sessions 5–9: the budget methods anchor, lists, the third model, if time allows.</b> 5: Gate B and
+      budget pilot; 6: budget confirm; 7: lists; 8: the budget replica (Nanbeige); 9: Gemma-4-31B-it on the safety rungs, exp14
+      again. Sycophancy under pushback, length and ABC-tune rungs stay parked.</div>
   </div>
 </section>
 </div>

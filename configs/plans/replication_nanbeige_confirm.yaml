@@ -1,0 +1,14 @@
+# Phase 1 (docs/PIPELINE.md, "Phases"): ends with exp14 (Holm, Gate D) over the runs present.
+# Session 4, Nanbeige replication, after Gate C (docs/RUNBOOK.md, "Session 4"): the pre-registered Nanbeige4.3-33B
+# confirms of confidence and refusal, their analyses, then exp14 across rungs and models (Gate D: Nanbeige replicates
+# Qwen3.8-27B):
+#   bash scripts/box.sh lanes configs/plans/replication_nanbeige_confirm.yaml
+# exp14 also reads the other analyses (results/exp13_analyze/); a run not made reads "missing".
+session: session1
+headroom_gb: 6
+jobs:
+  - jobs/exp12_steer/confidence_nanbeige43_33b_confirm.yaml
+  - {job: jobs/exp12_steer/refusal_nanbeige43_33b_confirm.yaml, needs: [qwen3guard-gen-0.6b]}
+  - jobs/exp13_analyze/confidence_nanbeige43_33b_confirm.yaml    # cpu lane, as each confirm lands
+  - jobs/exp13_analyze/refusal_nanbeige43_33b_confirm.yaml
+  - jobs/exp14_summary/headline.yaml                             # cpu lane: Holm across rungs x models, Gate D

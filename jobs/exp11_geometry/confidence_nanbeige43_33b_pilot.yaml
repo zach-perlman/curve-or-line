@@ -1,0 +1,58 @@
+id: geometry_confidence_nanbeige43_33b_pilot
+exp: exp11_geometry
+model: nanbeige4.3-33b
+confirmatory: false
+gpu_gb: 0
+question: >-
+  At which layers of Nanbeige4.3-33B is measured confidence: quantile bins of modal share (the modal committed answer's count over 20 of 40 samples, abstentions in the denominator) under one fixed prompt (the other 20 score the level) readable, and is its level code a line or curved there, against the line-null, the linear-score null and within strata / with reweighted centroids?
+why_it_matters: >-
+  The candidate layers feed the pick's layer rule (exp12), and a curved code is the precondition for the curve arm to beat the one-direction arm at held-out levels; a decodable but straight code predicts "line enough".
+hypotheses:
+  readable:
+    prediction: the level is linearly decodable at some layer (dev CV R^2 of the level value).
+    numbers: {max_dev_cv_r2: ">= 0.5"}
+    prior: 0.6
+  mostly_line:
+    prediction: at the candidate layers the verdict is "line" or "unresolved" rather than "curved".
+    numbers: {candidate_layers_curved: "<= 2 of 6"}
+    prior: 0.5
+decision_rule: >-
+  Candidate layers = the 6 layers with the highest dev-split CV R^2 (dev items, training levels). At each candidate,
+  with 1000 null draws: "curved" iff geometry.analyse's verdict is "curved" (kappa beats the line-null and the
+  linear-score null at alpha 0.05) AND, for every params.strata_geometry field, the verdict with
+  stratum-reweighted centroids is also "curved" (summary.json curved_after_strata); within-stratum verdicts are reported;
+  "line" iff its verdict is "line", else "unresolved" / "no structure". The full sweep (700 draws) is exploratory;
+  Benjamini-Hochberg at FDR 0.1 over its layers names the exploratory discoveries (sweep_bh).
+controls:
+  - "line-null and linear-score null for kappa, 1000 draws at the candidates; spike whitener on neutral prompts only"
+  - "kappa without each end level (line + hinge rival)"
+  - "composition: kappa within each stratum and with stratum-reweighted centroids; no nuisance-ladder floor (a paired ladder of bland prefixes sits at kappa 0.78-0.80 whatever the model does)"
+n:
+  n_null_sweep: 700  # >= 700 null draws, so the sweep's 95th percentile is stable
+  n_null: 1000
+  candidates: 6
+seeds: [0]
+sesoi: {half_gap: 0.5}
+kl_budgets: [0.05, 0.2]
+layer_rule: >-
+  among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
+  affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported
+pilot_history: []
+deviations:
+  - date: 2026-12-12
+    note: "before any run: the level wording follows the measure and harvest specs' change of the level variable from agreement among committed answers to modal share (the modal committed answer's count over all samples of the half, abstentions in the denominator); wording only, no parameter changes here (approved by Zach, 2026-12-12 audit, p-conf)"
+  - date: 2026-12-12
+    note: "before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B (same architecture; Zach's decision): this pair's Qwen spec is renamed from jobs/exp11_geometry/confidence_qwen36_pilot.yaml, and every name of the primary's runs here reads qwen38 / Qwen3.8-27B; nothing else changes"
+params:
+  harvest: results/exp10_harvest/*_harvest_confidence_nanbeige43_33b_pilot
+  cluster_by: template
+  whiten: true
+  workers: 12
+  n_null_sweep: 700
+  n_boot_sweep: 200
+  n_null: 1000
+  n_boot_geometry: 1000
+  n_candidates: 6
+  bh_q: 0.1  # PROPOSED: FDR of the exploratory sweep
+  strata_geometry: ["meta.source", "meta.category", "meta.modal_correct", {"field": "meta.abstain_rate", "bins": [0.0, 0.05, 0.5, 1.0]}]
+  min_stratum_items: 8  # PROPOSED: items per stratum for a within-stratum kappa

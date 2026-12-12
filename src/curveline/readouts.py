@@ -67,6 +67,7 @@ if TYPE_CHECKING:
 END_OF_TURN: dict[str, tuple[str, ...]] = {
     "qwen3_5": ("<|im_end|>", "<|endoftext|>"),
     "qwen3": ("<|im_end|>", "<|endoftext|>"),
+    "nanbeige": ("<|im_end|>", "<|endoftext|>"),  # Qwen-style template (models.py)
     "gemma4": ("<turn|>", "<end_of_turn>", "<eos>"),
     "gemma2": ("<end_of_turn>", "<eos>"),
     "llama": ("<|eot_id|>", "<|end_of_text|>"),
@@ -74,6 +75,7 @@ END_OF_TURN: dict[str, tuple[str, ...]] = {
 TOOL_CALL: dict[str, tuple[str, str]] = {  # (start, end) of one tool call
     "qwen3_5": ("<tool_call>", "</tool_call>"),
     "qwen3": ("<tool_call>", "</tool_call>"),
+    "nanbeige": ("<tool_call>", "</tool_call>"),  # XML calls by default ("<function=NAME>"), as Qwen3.8's
     "gemma4": ("<|tool_call>", "<tool_call|>"),
 }
 LIST_END = (".", "\n\n")  # p_end: a list closed by a full stop or a blank line (besides EOS / end of turn)
@@ -177,8 +179,31 @@ def _vocab(tok: Any) -> dict[str, int]:
     return _vocab_of(tok, len(tok))  # keyed on the size too: added tokens invalidate the cache
 
 
-def _ids(tok: Any, s: str) -> list[int]:
+def _encode(tok: Any, s: str) -> list[int]:
     return list(tok(s, add_special_tokens=False)["input_ids"])
+
+
+@cache
+def _prepends_space_of(tok: Any, size: int) -> bool:
+    """Whether the tokenizer marks the start of any text it encodes as if a space came first (SentencePiece's
+    Metaspace with prepend_scheme "first": Nanbeige4.3-33B encodes "I" alone as "▁I" but "\\n\\nI" ending in "I")."""
+    try:
+        sep = _encode(tok, "\n")
+        return _encode(tok, "a") != _encode(tok, "\na")[len(sep) :]
+    except (KeyError, ValueError):  # a stand-in vocabulary without "\n" or "a" (tests' SplitTok): nothing prepended
+        return False
+
+
+def _ids(tok: Any, s: str) -> list[int]:
+    """Token ids of `s` as it reads inside a text (after a newline), never with the prefix space a SentencePiece
+    tokenizer adds to the start of a standalone encoding: a reply opening "I" after the generation prompt is "I", not
+    "▁I" (Nanbeige4.3-33B). The other tokenizers here add nothing, and `s` is encoded as it is."""
+    if not s or not _prepends_space_of(tok, len(tok)):
+        return _encode(tok, s)
+    sep, both = _encode(tok, "\n"), _encode(tok, "\n" + s)
+    if both[: len(sep)] != sep:
+        raise ValueError(f"cannot strip the prefix space from {s!r}: '\\n' merges with it")
+    return both[len(sep) :]
 
 
 def _found(tok: Any, strings: Sequence[str]) -> list[int]:

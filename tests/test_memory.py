@@ -27,6 +27,10 @@ GEMMA4_31B = SimpleNamespace(
     num_global_key_value_heads=4, global_head_dim=512, sliding_window=1024, vocab_size=262144,
     layer_types=(["sliding_attention"] * 5 + ["full_attention"]) * 10,
 )  # fmt: skip
+NANBEIGE43 = SimpleNamespace(  # no layer_types: every layer full attention
+    hidden_size=7168, num_hidden_layers=52, num_attention_heads=56, num_key_value_heads=8, head_dim=128,
+    vocab_size=166912,
+)  # fmt: skip
 T = 1200  # a budget row's prompt, tokens
 
 
@@ -36,6 +40,17 @@ def test_kv_bytes_of_the_lead_models():
     sliding, glob = 50 * 2 * 16 * 256 * 2 * 1024, 10 * 2 * 4 * 512 * 2 * T  # sliding layers keep 1024 tokens
     assert memory.kv_bytes(GEMMA4_31B, T) == sliding + glob  # ~894 MiB per row: 4x Qwen's
     assert memory.kv_bytes(GEMMA4_31B, 4000) - memory.kv_bytes(GEMMA4_31B, 3000) == 10 * 2 * 4 * 512 * 2 * 1000
+
+
+def test_nanbeige_sizes_its_cache_and_batches_from_its_dense_config():
+    """Nanbeige4.3-33B (52 full-attention layers, 8 KV heads of 128): ~0.2 MB of keys and values per token, about a
+    quarter of Gemma's, so the confirm templates' sampled.bs 128 fits its room under gpu_gb 110 (Qwen's + 10 GiB for
+    61.7 vs 52 GiB of weights) even for 256-token refusal replies."""
+    assert memory.kv_bytes(NANBEIGE43, T) == 52 * 2 * 8 * 128 * 2 * T  # ~244 MiB per row
+    assert memory.attn_bytes(NANBEIGE43, T, T) == 2 * 56 * 128 * T * 2  # head_dim 128: fused kernels, the GQA repeat
+    room = int(0.85 * (110 - 1 - 61.7) * 2**30)
+    assert memory.fit(memory.generate_row_bytes(NANBEIGE43, 300, 256), room, 128) == 128
+    assert memory.kv_bytes(NANBEIGE43, T) < memory.kv_bytes(GEMMA4_31B, T) / 3
 
 
 def test_attention_transients_count_gemmas_math_kernel_and_gqa_repeats():

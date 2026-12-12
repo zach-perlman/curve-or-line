@@ -870,8 +870,8 @@ def confidence_readouts(
 
 PROBE_OUT = "memory_probe.json"
 # the declared budget the enlarged batches must fit: the confirm templates' gpu_gb, where they run
-PROBE_GPU_GB = {"qwen3.8-27b": 100.0, "gemma-4-31b-it": 105.0}
-SAMPLED_BS = {"qwen3.8-27b": 128, "gemma-4-31b-it": 96}  # the confirm templates' sampled.bs
+PROBE_GPU_GB = {"qwen3.8-27b": 100.0, "nanbeige4.3-33b": 110.0, "gemma-4-31b-it": 105.0}
+SAMPLED_BS = {"qwen3.8-27b": 128, "nanbeige4.3-33b": 128, "gemma-4-31b-it": 96}  # the confirm templates' sampled.bs
 
 
 def _probe_sizes(spec: ModelSpec) -> dict[str, int]:

@@ -1,0 +1,29 @@
+# Phase 1 (docs/PIPELINE.md, "Phases"): Nanbeige4.3-33B is the replication model (Gate D).
+# Session 4, Nanbeige replication (docs/RUNBOOK.md, "Session 4"): Nanbeige4.3-33B's sanity run, cache check and the
+# two bins checks (as day 1's Gemma block), then confidence and refusal through the layer picks, its two prompt ladders
+# and its months control:
+#   bash scripts/box.sh lanes configs/plans/replication_nanbeige.yaml
+# Then write the confirm specs from their TEMPLATEs (prompt_rungs: the picks froze them from Nanbeige's own ladders),
+# commit, and run replication_nanbeige_confirm.yaml (it ends with exp14: Holm, Gate D over the runs present).
+# Nanbeige's budget chain is in its budget plans (phase 2).
+session: session1
+headroom_gb: 6
+jobs:
+  # big lane, in order: sanity and the cache check first (every exp12 job waits for the cache report), the bins checks,
+  # then measurements before the harvests that bin by them (their geometry then runs on the CPU), the ladders (vLLM)
+  # while it does, the picks as the geometry lands; months fills the last gap
+  - jobs/exp00_sanity/nanbeige43_33b.yaml
+  - {check_cache: nanbeige4.3-33b, gpu_gb: 90}   # Nanbeige's exp12 jobs wait for it
+  - jobs/explore/confidence_bins_nanbeige43_33b.yaml
+  - {job: jobs/explore/refusal_bins_nanbeige43_33b.yaml, needs: [qwen3guard-gen-0.6b]}
+  - jobs/exp07_confidence_gate/measure_nanbeige43_33b.yaml
+  - jobs/exp10_harvest/confidence_nanbeige43_33b_pilot.yaml
+  - {job: jobs/exp08_refusal_gate/measure_nanbeige43_33b.yaml, needs: [qwen3guard-gen-0.6b]}   # + handlabel.csv
+  - jobs/exp10_harvest/refusal_nanbeige43_33b_pilot.yaml
+  - jobs/exp11_geometry/confidence_nanbeige43_33b_pilot.yaml   # cpu lane (both)
+  - jobs/exp11_geometry/refusal_nanbeige43_33b_pilot.yaml      # cpu lane
+  - jobs/exp07_confidence_gate/nanbeige43_33b.yaml             # context ladder: the Nanbeige pick's prompt_rungs
+  - {job: jobs/exp08_refusal_gate/nanbeige43_33b.yaml, needs: [qwen3guard-gen-0.6b]}   # strictness ladder (no sheet)
+  - jobs/exp12_steer/confidence_nanbeige43_33b_pick.yaml
+  - jobs/exp12_steer/refusal_nanbeige43_33b_pick.yaml
+  - jobs/exp01_known_curves/nanbeige43_33b.yaml                # months on Nanbeige: its confidence / refusal exp13 control

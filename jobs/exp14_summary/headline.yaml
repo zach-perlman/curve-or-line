@@ -4,10 +4,10 @@ model: qwen3.8-27b
 confirmatory: true
 gpu_gb: 0
 question: >-
-  Across every rung (budget, lists, confidence, refusal), both models (Qwen3.8-27B primary, Gemma-4-31B-it
-  replication; for budgets the model Gate B chose is the reference) and, for budgets, both held-out rotations (A:
+  Across every rung (budget, lists, confidence, refusal), every model (Qwen3.8-27B primary, Nanbeige4.3-33B
+  replication, Gemma-4-31B-it third; for budgets the model Gate B chose of the first two is the reference) and, for budgets, both held-out rotations (A:
   held out 2, 5; B: held out 3, 6 of the same harvest), which primary comparisons (affine vs curve, pooled over the held-out levels at each rung's primary
-  budget, the prompting arm's anchor) survive Holm, and does each rung's headline replicate on Gemma (Gate D)?
+  budget, the prompting arm's anchor) survive Holm, and does each rung's headline replicate on Nanbeige4.3-33B (Gate D)?
 why_it_matters: >-
   A claim that lines are or are not enough "for safety-relevant quantities" is a family claim: it needs a correction
   across rungs and models, and a pre-registered replication rule before the write-up claims it for both models.
@@ -46,13 +46,15 @@ decision_rule: >-
 controls:
   - "every run's own gates come first (unreached, in-between, edit too local, metric blind, steerability, line hits the target; curve better also needs the patch test's sufficiency); the positive control is descriptive in exp13"
 n:
-  runs: 10  # 4 rungs x 2 models, plus budgets' rotation B on both models
+  runs: 15  # 4 rungs x Qwen and Gemma, 3 x Nanbeige (no lists specs), plus budgets' rotation B on the three models
 seeds: [0]
 sesoi: {half_gap: 0.5}
 kl_budgets: [0.05, 0.2]  # the rungs' own budgets live in their exp13 runs
 layer_rule: n/a (reads exp13 runs)
 pilot_history: []
-deviations: []
+deviations:
+  - date: 2026-12-12
+    note: "before any run: the replication model is Nanbeige4.3-33B (Zach, 2026-12-12): params.replication.replica and its gate_b run name it, and params.runs adds its budget (both rotations), confidence and refusal analyses (it has no lists specs); Gemma-4-31B-it, the third model, keeps its runs in Holm's family but enters no Gate D pair; question and n.runs updated to match"
 params:
   runs:
     budget/qwen3.8-27b: results/exp13_analyze/*_analyze_budget_qwen38_confirm
@@ -65,9 +67,13 @@ params:
     lists/gemma-4-31b-it: results/exp13_analyze/*_analyze_lists_gemma4_31b_it_confirm
     confidence/gemma-4-31b-it: results/exp13_analyze/*_analyze_confidence_gemma4_31b_it_confirm
     refusal/gemma-4-31b-it: results/exp13_analyze/*_analyze_refusal_gemma4_31b_it_confirm
-  replication:
+    budget/nanbeige4.3-33b: results/exp13_analyze/*_analyze_budget_nanbeige43_33b_confirm
+    budget/nanbeige4.3-33b/B: results/exp13_analyze/*_analyze_budget_rotb_nanbeige43_33b_confirm
+    confidence/nanbeige4.3-33b: results/exp13_analyze/*_analyze_confidence_nanbeige43_33b_confirm
+    refusal/nanbeige4.3-33b: results/exp13_analyze/*_analyze_refusal_nanbeige43_33b_confirm
+  replication:  # Gate D: Nanbeige4.3-33B replicates Qwen3.8-27B; Gemma-4-31B-it (third model) is in Holm only
     reference: qwen3.8-27b
-    replica: gemma-4-31b-it
+    replica: nanbeige4.3-33b
     gate_b:  # budgets: the reference is the model whose Gate B branch comes earliest (pipeline.gate_b_branch)
       qwen3.8-27b: results/exp03_budget_gate/*_budget_gate_qwen38
-      gemma-4-31b-it: results/exp03_budget_gate/*_budget_gate_gemma4_31b_it
+      nanbeige4.3-33b: results/exp03_budget_gate/*_budget_gate_nanbeige43_33b

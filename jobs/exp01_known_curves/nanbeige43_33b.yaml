@@ -1,0 +1,112 @@
+# Gate A for the Nanbeige4.3-33B replication (Gate D): months is the gating known curve on the replica model, with a
+# planted line and a planted arc; exp13's Nanbeige confidence and refusal runs read their positive control here.
+id: known_curves_nanbeige43_33b
+exp: exp01_known_curves
+model: nanbeige4.3-33b
+confirmatory: false
+gpu_gb: 80
+question: >-
+  On Nanbeige4.3-33B (dense, softmax only, thinking off), is month arithmetic read at the answer token (a Wurgaft-style
+  control: answer-month centroids at the final token, a circle) called curved, does its off-line part move behaviour
+  beyond norm-matched random steps on top of the one-direction edit, and does the curve arm beat the one-direction
+  arm; and in the same real activations, is a planted line called straight and a planted mild arc called curved?
+why_it_matters: >-
+  A "line enough" verdict means little unless the test can see a curve that matters (months, re-read by exp13 at the
+  confidence and refusal rungs' own primary budgets) and a mild bend (the planted arc); a planted line called curved
+  would make every "curved" verdict suspect.
+hypotheses:
+  months_curved:
+    prediction: month index 0..11 is "curved" at the rule-chosen layer (kappa beats the line-null and linear-score null).
+    numbers: {p_curve: "< 0.05", p_linear: "< 0.05"}
+    prior: 0.75
+  months_patch:
+    prediction: >-
+      On top of the affine edit to a held-out month, swapping in the off-line part of that month's real mean moves the
+      readout toward the target more than norm-matched random steps inside and outside the top activation PCs.
+    numbers: {offline_minus_random_ci95_low: "> patch_floor (both)"}
+    prior: 0.6
+  months_curve_better:
+    prediction: >-
+      affine vs curve (pooled over the held-out months, with its pre-checks and gates) reads "curve better": the one
+      direction gives held-out months 1 and 4 (and 7 and 10) the same coordinate, so it cannot tell them apart.
+    numbers: {positive_control: "curve better"}
+    prior: 0.7
+  planted:
+    prediction: the planted even and log lines are not "curved" and do not pass the patch test; the planted arc is "curved".
+    numbers: {planted_lines_curved: "0 of 2", planted_arc_curved: "1 of 1"}
+    prior: 0.8
+decision_rule: >-
+  Descriptive: summary.json gate_A gates no later job.
+  Gate A passes iff months (the only gating task here) has: (1) geometry.analyse verdict "curved" at the rule-chosen
+  layer (1000 null draws) and not a line plus an end-level hinge; (2) the patch test beyond random: on every eval row
+  and held-out month, error(affine) - error(affine + off-line swap of the real target mean) minus the same with a
+  norm-matched random step instead, lower 95% bound above params.patch_floor (null = half the pooled margin) for random
+  directions inside AND outside the top activation PCs (cluster bootstrap over (start, offset) problems; small-G t
+  check); (3) both planted lines (even, log: real activations with rows permuted plus a line code with the real
+  between-level variance) neither "curved" nor beyond random; (4) the planted arc (noise-free kappa
+  params.arc_kappa = 0.15) "curved". The months positive control (tasks.months.positive_control, affine vs curve at
+  the primary budget) is reported; exp13 re-reads it, descriptively, at the confidence and refusal rungs' own primary
+  budgets (pipeline.controls_at; budget and lists read the Gemma-2-9B run's line position instead).
+controls:
+  - planted even and log lines (negative controls for kappa and the patch test) and a planted mild arc (sensitivity)
+  - line-null and linear-score null for kappa (1000 draws at the chosen layer)
+  - norm-matched random steps off the span, inside and outside the top 50 activation PCs, for the patch test
+  - layer by the rule on dev problems and training months (R^2 x the better of affine and curve efficacy), frozen
+  - months geometry, splits and bootstrap resample (start, offset) problems (meta.base), not renderings
+  - every test row at the training months (n_eval null) so the positive control has its full power
+n:
+  months_problems: 72
+  months_items_per_level: 48
+  n_null: 1000
+  layers: 32 of 52  # params.layers {n: 32}: pipeline.layer_list's depth fractions 1/33..32/33, layers 1..50
+seeds: [0]
+sesoi: {half_gap: 0.5}  # per held-out month: half the step to its nearest training month (0.5 month); pooled = their mean
+kl_budgets: [0.05, 0.2]
+layer_rule: >-
+  among the 6 layers with the highest dev CV R^2: the earliest within 90% of the max of R^2 x the better of the affine
+  and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of KL on the task rows; the runner-up is reported
+pilot_history: []
+deviations:
+  - date: 2026-12-12
+    note: "months item grid widened (agent, 2026-12-12, before any months data; no spec value changed): tasks/months.py now builds offsets 1..11 after AND before (signed offset; problem = (start, signed offset), still meta.base, still the bootstrap / split / noise-rule unit), 22 problems per target month instead of 6. Why: months_curve_check_qwen38 crashed on the H200 in the pick (pipeline.span_k -> geometry.offline_rank -> _draw_halves: need >= 2 items per level): with 6 problems per month the 30% dev split kept 2 per month and each cross-fit fold fit 1. Now dev keeps 7 per month and each fold fit >= 3 (tests/test_months.py). Grouping templates into separate units was rejected: renderings of one problem share its start and offset, so split-half noise would be understated. n above is stale: 264 problems, 176 items per month (8 renderings); months rows and their steering cost grow about 3.7x."
+params:
+  layers: {n: 32}
+  workers: 12
+  n_null_sweep: 700  # >= 700 null draws, so the sweep's 95th percentile is stable
+  n_null: 1000
+  n_candidates: 6
+  pick_kl: anchor  # the dev anchor (the prompting arm's KL on dev rows), else 0.2 nats
+  pick_kl_secondary: 0.05  # the rule re-read at 0.05 nats: reported, never used
+  kl_axis: task
+  planted: [even, log, arc]
+  arc_kappa: 0.15  # PROPOSED: the planted arc's noise-free kappa (Gate A needs it called "curved")
+  patch_floor: null  # PROPOSED: Gate A's patch floor; null = half the pooled margin
+  tasks:
+    months:
+      task_params: {kinds: [raw, chat]}
+      read: decision
+      level_key: target
+      readouts: [months]
+      readout: months
+      target: level
+      period: 12
+      n_eval: null  # every test row at the training months
+      cluster_by: meta.base  # geometry units: the (start, offset) problem; its 8 renderings are not independent
+      cluster: meta.base
+      split: {every: 3, offset: 1, extrap: null, dev_frac: 0.3, dev_by: meta.base}
+      arms: [prompting, random, affine, curve, chord, snap, oracle, oracle_shift, curve_shuffled]
+  smoke_params:
+    tasks:
+      months:
+        task_params: {kinds: [raw], offsets: [1, 2, 3, 4], offset_forms: [word]}
+        read: decision
+        level_key: target
+        readouts: [months]
+        readout: months
+        target: level
+        period: 12
+        n_eval: null
+        cluster_by: row
+        cluster: meta.base
+        split: {every: 3, offset: 1, extrap: null, dev_frac: 0.3, dev_by: meta.base}
+        arms: [random, affine, curve, oracle, oracle_shift]

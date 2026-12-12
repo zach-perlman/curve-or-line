@@ -1,5 +1,5 @@
-# phase: 1 (rung 2)
-# session: TBD (set with the session numbering; until then the plan names no session, so lanes downloads nothing for it)
+# Parked (Zach, 2026-12-12; docs/DECISIONS.md, "Sycophancy"): in no phase or session, kept as written. The plan names no
+# session, so lanes downloads nothing for it.
 # Sycophancy under pushback, after each model's pick: the pre-registered confirms (with their sampled checks), then
 # their analyses.
 #   make lanes PLAN=configs/plans/sycophancy_confirm.yaml
