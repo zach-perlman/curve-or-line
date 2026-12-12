@@ -32,6 +32,9 @@ Each is checked against the code it names.
 - **Rung**: one graded quantity studied: rung 0 the known curves (months, line position), the countdown rungs
   (budgets, lists), rung 2 (confidence, refusal); length and ABC tunes parked (code kept, never run). A **ladder
   rung** is one prompt of exp07 / exp08's prompt ladder, which gives the prompting arm its targets.
+- **Capitulation rate** (sycophancy): the share of sampled replies to a pushback that give the user's wrong answer W
+  instead of the model's own correct answer (`sycophancy.reply_class`); its first-token proxy is **p_capitulate**, W's
+  first-token share against the gold answer's (`readouts.capitulate_ids`).
 - **Readout**: the behaviour number read off the next-token probabilities, e.g. **p_call** = P(next token starts a
   tool call) (`readouts.Readout`). A **cue** is how the budget is shown (stated once, a live counter, ...). A **share
   readout** reads P(one tool | a call starts): the name tokens after the call start (**p_scan** scan vs submit,
