@@ -54,7 +54,7 @@ from typing import Any
 
 import numpy as np
 
-from curveline import chat, geometry, io, models, readouts, stats, steer
+from curveline import chat, geometry, io, memory, models, readouts, stats, steer
 from curveline.analysis import (
     PARTS,
     SCOPE_ARMS,
@@ -80,7 +80,9 @@ from curveline.analysis import (
     target_values,
 )
 from curveline.passes import (
+    COMPANION_ARMS,
     Collateral,
+    Companion,
     Scope,
     crossed,
     discreteness,
@@ -93,7 +95,9 @@ from curveline.passes import (
 )
 from curveline.prompts import (
     Row,
+    anchor_read,
     cluster_ids,
+    field_of,
     insertion,
     item_field,
     levels_of,
@@ -103,6 +107,7 @@ from curveline.prompts import (
     neutral_rows,
     per_level,
     readouts_of,
+    same_prefix,
     save_rows,
     select,
     splits,
@@ -158,6 +163,17 @@ DEFAULTS: dict[str, Any] = {
     "by_readout": None,
     "layers": "all",
     "readouts": [],
+    # the coherent setting (exp10-12; contract C1 / C2): companion formats of each record (TASKS[task].formats: a
+    # report, modulator values, descriptive readouts), each rendering sharing the action's token prefix up to the anchor
+    # params.read names; the harvest reads them aligned with the fit rows (no reads, readouts.for_item "own"), drops
+    # and counts rows whose prefix differs, and the confirm runs the same edit on them (passes.COMPANION_ARMS)
+    "companions": [],
+    # the pick's roles {report, modulator, descriptive} of the companions: from a screen run's summary.json `screen`
+    # (exp15, contract C3; screen_from: dir or glob), or given (roles: explore and tests); frozen in chosen_layer.json
+    "screen_from": None,
+    "roles": None,
+    # affine@anchor / oracle@anchor (the edit at the anchor token only, descriptive); None: on iff companions are set
+    "anchor_arms": None,
     # the harvest's split (exp10); `heldout` is a pre-registered held-out rotation: in exp10 it replaces every / offset,
     # in exp11-13 (budgets' rotation B: [3, 6]) it re-derives the train / held-out masks of the harvest's own run, its
     # dev / test bases, extrapolation and descriptive levels unchanged (rotate); null = the harvest's own split
@@ -326,12 +342,15 @@ SMOKE: dict[str, Any] = {
 SMOKE_COLLATERAL = 2  # smoke runs: at most 2 rows per collateral set and 2 reply tokens (collateral_rows)
 # params.fit_fe / fit_nuisance "task": the steering fit's fixed effects and nuisance covariates by task. Twinned
 # budgets and lists: per-base means (twinned rows; the rest pooled); confidence and refusal (no twins): the stratum
-# means (source, and refusal's category); calls made k (budget) and items so far e (lists), which only act where rows
-# are not twinned (fit_kw; inside a k-cut base k = N - r moves with the level, so regressing it there would leave r
-# only its N-family variation)
-FIT_FE: dict[str, Any] = {"budget": "meta.base", "lists": "meta.base", "confidence": ["meta.source"],
+# means (confidence: source x PopQA relation, meta.prop, which is None for the pools without one, so those rows group
+# by source alone; refusal: source x the prompt-only guard category, meta.category as the harvest's levels_from fields
+# write it); calls made k (budget) and items so far e (lists), which only act where rows are not twinned (fit_kw;
+# inside a k-cut base k = N - r moves with the level, so regressing it there would leave r only its N-family
+# variation); refusal's prompt length and pre-registered trigger-word count (row covariates "length" and "triggers",
+# levels of the refusal items)
+FIT_FE: dict[str, Any] = {"budget": "meta.base", "lists": "meta.base", "confidence": ["meta.source", "meta.prop"],
                           "refusal": ["meta.source", "meta.category"], "sycophancy": ["meta.source"]}  # fmt: skip
-FIT_NUISANCE: dict[str, list[str]] = {"budget": ["k"], "lists": ["e"]}
+FIT_NUISANCE: dict[str, list[str]] = {"budget": ["k"], "lists": ["e"], "refusal": ["length", "triggers"]}
 
 
 def resolve_run(pattern: str | Path, smoke: bool = False) -> Path:
@@ -619,7 +638,10 @@ def task_items(
 @dataclass
 class Harvest:
     """Rows, their fp32 reads per layer, neutral reference reads, unsteered readout values and splits; `dropped` =
-    item id -> marker reads dropped because their token runs past the read character (make_rows)."""
+    item id -> marker reads dropped because their token runs past the read character (make_rows). With companions
+    (params.companions): comp_rows {format: its rendering of each row, aligned with rows}, comp_items {id: the
+    renderings' items}, comp_values {"value@k" / "mass@k": [n]} (their unsteered readouts, readouts.for_item "own")
+    and prefix_dropped {item id: the formats whose token prefix up to the anchor differed: the row was dropped}."""
 
     rows: list[Row]
     neutral: list[Row]
@@ -629,10 +651,28 @@ class Harvest:
     values: dict[str, np.ndarray]
     split: dict[str, Any]
     dropped: dict[str, int] = field(default_factory=dict)
+    comp_rows: dict[str, list[Row]] = field(default_factory=dict)
+    comp_items: dict[str, Item] = field(default_factory=dict)
+    comp_values: dict[str, np.ndarray] = field(default_factory=dict)
+    prefix_dropped: dict[str, list[str]] = field(default_factory=dict)
 
     def dropped_reads(self) -> dict[str, Any]:
         """{total, items, per_item} of the dropped misaligned reads, for summary.json."""
         return {"total": sum(self.dropped.values()), "items": len(self.dropped), "per_item": dict(self.dropped)}
+
+    @property
+    def companions(self) -> list[str]:
+        return list(self.comp_rows)
+
+    def prefix_drops(self) -> dict[str, Any]:
+        """{rows, per_format, per_item} of the rows dropped because a companion's token prefix differed (summary)."""
+        per: dict[str, int] = {}
+        for fmts in self.prefix_dropped.values():
+            for f in fmts:
+                per[f] = per.get(f, 0) + 1
+        return {"rows": len(self.prefix_dropped), "per_format": per, "per_item": dict(self.prefix_dropped),
+                "rule": "a row is kept iff every companion rendering reads its anchor at the same token with the same "
+                        "token prefix (prompts.same_prefix)"}  # fmt: skip
 
     @property
     def levels(self) -> np.ndarray:
@@ -673,7 +713,9 @@ class Harvest:
         idx = np.flatnonzero(keep)
         return replace(self, rows=[self.rows[i] for i in idx], acts={k: v[idx] for k, v in self.acts.items()},
                        values={k: v[idx] for k, v in self.values.items()},
-                       split={k: v[idx] if isinstance(v, np.ndarray) else v for k, v in self.split.items()})  # fmt: skip
+                       split={k: v[idx] if isinstance(v, np.ndarray) else v for k, v in self.split.items()},
+                       comp_rows={k: [v[i] for i in idx] for k, v in self.comp_rows.items()},
+                       comp_values={k: v[idx] for k, v in self.comp_values.items()})  # fmt: skip
 
     def decision(self) -> list[int]:
         """Neutral rows read at their last token (KL rows and the ACE "off" class)."""
@@ -733,9 +775,65 @@ def row_ok(row: Row, where: dict[str, Any] | None) -> bool:
     return True
 
 
+COMPANION_READOUT = "own"  # readouts.for_item dispatches on the rendering's meta.format (contract C1)
+
+
+def companion_rows(
+    ctx: Ctx, rows: Sequence[Row], names: Sequence[str]
+) -> tuple[list[Row], dict[str, list[Row]], dict[str, Item], dict[str, list[str]]]:
+    """Each row's record in every companion format (TASKS[task].formats(item, names), contract C1), read at the row's
+    own anchor (prompts.anchor_read). A row whose renderings do not all read the anchor at its token with its token
+    prefix (prompts.same_prefix; e.g. punctuation glued to format-specific text) is dropped from every format and
+    counted. Returns (the kept rows, {format: renderings aligned with them, row ids "<row id>|<format>"}, the
+    renderings' items by id, {item id: the formats whose prefix differed})."""
+    if not names or not rows:
+        return list(rows), {}, {}, {}
+    mod = TASKS[ctx.items[rows[0].item].task]
+    keep: list[Row] = []
+    out: dict[str, list[Row]] = {k: [] for k in names}
+    items: dict[str, Item] = {}
+    dropped: dict[str, list[str]] = {}
+    for r in rows:
+        it = ctx.items[r.item]
+        if r.read not in it.meta.get("anchors", {}):
+            raise ValueError(f"params.companions need rows read at an anchor every format shares (params.read); row "
+                             f"{r.id!r} reads {r.read!r} (anchors {sorted(it.meta.get('anchors', {}))})")  # fmt: skip
+        got = mod.formats(it, list(names))
+        missing = [k for k in names if k not in got]
+        if missing:
+            raise ValueError(f"{it.task}.formats gave no rendering {missing} of item {it.id!r}")
+        made = {}
+        for k in names:
+            ids, at = anchor_read(ctx.tok, ctx.spec, got[k], r.read)
+            made[k] = Row(f"{r.id}|{k}", got[k].id, r.template, r.read, r.level, ids, at, dict(r.cov))
+        bad = [k for k in names if not same_prefix(r, made[k])]
+        if bad:
+            dropped[r.item] = bad
+            continue
+        keep.append(r)
+        for k in names:
+            out[k].append(made[k])
+            items[got[k].id] = got[k]
+    return keep, out, items, dropped
+
+
+def companion_values(ctx: Ctx, comp_rows: dict[str, list[Row]], comp_items: dict[str, Item]) -> dict[str, np.ndarray]:
+    """{"value@k", "mass@k": [n]}: each companion rendering's unsteered readout (readouts.for_item "own" of its item)
+    and label mass (passes.label_mass; nan for a one-label readout), from passes.harvest without reads."""
+    out: dict[str, np.ndarray] = {}
+    for k, crs in comp_rows.items():
+        ros = readouts_of(ctx.tok, ctx.spec, comp_items, crs, COMPANION_READOUT)
+        _, v = harvest(ctx.model, ctx.tok, crs, [], {COMPANION_READOUT: ros}, ctx.p["bs"], max_bs=ctx.p["plain_bs"])
+        out[f"value@{k}"] = v[COMPANION_READOUT]
+        out[f"mass@{k}"] = v.get(f"{COMPANION_READOUT}_mass", np.full(len(crs), math.nan))
+    return out
+
+
 def build_harvest(ctx: Ctx, items: Sequence[Item]) -> Harvest:
     """Rows of the items (params read, level_key, level_bin, level_range, max_reads, per_level), splits, neutral rows,
-    and one hooked pass reading params.layers (plus the readouts) on both."""
+    and one hooked pass reading params.layers (plus the readouts) on both. With params.companions: one fit row per
+    record read at the anchor (params.read), its companion renderings aligned (companion_rows: rows whose prefix
+    differs across formats are dropped and counted, before per_level) and read without acts (companion_values)."""
     p = ctx.p
     dropped: dict[str, int] = {}
     rows = make_rows(
@@ -755,7 +853,13 @@ def build_harvest(ctx: Ctx, items: Sequence[Item]) -> Harvest:
             f"dropped {sum(dropped.values())} reads in {len(dropped)} items: token runs past the read character"
         )
     rows = [r for r in rows if row_ok(r, p["row_where"])]
-    rows = [rows[i] for i in per_level(levels_of(rows), p["per_level"], ctx.seed)]
+    rows, crows, citems, pdrop = companion_rows(ctx, rows, p["companions"] or [])
+    if pdrop:
+        get_logger("pipeline").info(f"dropped {len(pdrop)} rows: a companion's token prefix differs up to the anchor")
+    keep = per_level(levels_of(rows), p["per_level"], ctx.seed)
+    rows = [rows[i] for i in keep]
+    crows = {k: [v[i] for i in keep] for k, v in crows.items()}
+    citems = {r.item: citems[r.item] for v in crows.values() for r in v}
     split = splits(rows, **p["split"], seed=ctx.seed, units=cluster_ids(ctx.items, rows, p["split"]["dev_by"]))
     check_split_by_base(ctx, rows, split)
     nrows = neutral_rows(ctx.tok, ctx.spec, neutral_items(ctx.spec, p["n_neutral"]), p["neutral_positions"])
@@ -763,7 +867,8 @@ def build_harvest(ctx: Ctx, items: Sequence[Item]) -> Harvest:
     ros = {name: readouts_of(ctx.tok, ctx.spec, ctx.items, rows, name) for name in p["readouts"]}
     acts, values = harvest(ctx.model, ctx.tok, rows, layers, ros, p["bs"], max_bs=p["plain_bs"])
     ref, _ = harvest(ctx.model, ctx.tok, nrows, layers, {}, p["bs"], max_bs=p["plain_bs"])
-    return Harvest(rows, nrows, layers, acts, ref, values, split, dropped)
+    cvals = companion_values(ctx, crows, citems)
+    return Harvest(rows, nrows, layers, acts, ref, values, split, dropped, crows, citems, cvals, pdrop)
 
 
 def check_split_by_base(ctx: Ctx, rows: Sequence[Row], split: dict[str, Any]) -> None:
@@ -785,6 +890,13 @@ def save_harvest(run_dir: Path, h: Harvest, items: Sequence[Item]) -> None:
         io.save_npz(run_dir / f"acts_L{layer:03d}.npz", acts=h.acts[layer], ref=h.ref[layer])
     masks = {k: v for k, v in h.split.items() if isinstance(v, np.ndarray)}
     io.save_npz(run_dir / "meta.npz", levels=h.levels, **masks, **{f"value_{k}": v for k, v in h.values.items()})
+    comp: dict[str, Any] = {}
+    if h.comp_rows:  # rows@<k>.jsonl and items@<k>.jsonl per companion, their values in companions.npz
+        for k, crs in h.comp_rows.items():
+            save_rows(run_dir / f"rows@{k}.jsonl", crs)
+            base.write_items(run_dir / f"items@{k}.jsonl", [h.comp_items[r.item] for r in crs])
+        io.save_npz(run_dir / "companions.npz", **h.comp_values)
+        comp = {"companions": h.companions, "prefix_dropped": h.prefix_drops()}
     io.write_json(
         run_dir / "harvest.json",
         {
@@ -792,6 +904,7 @@ def save_harvest(run_dir: Path, h: Harvest, items: Sequence[Item]) -> None:
             "readouts": list(h.values),
             **{k: v for k, v in h.split.items() if not isinstance(v, np.ndarray)},
             "dropped_reads": h.dropped_reads(),
+            **comp,
         },
     )
 
@@ -851,6 +964,12 @@ def load_harvest(run_dir: Path, layers: Sequence[int] | None = None, heldout: Se
         split=split,
         dropped=info.get("dropped_reads", {}).get("per_item", {}),
     )
+    names = list(info.get("companions") or [])
+    if names:  # save_harvest's companion files
+        h.comp_rows = {k: load_rows(run_dir / f"rows@{k}.jsonl") for k in names}
+        h.comp_items = {it.id: it for k in names for it in base.read_items(run_dir / f"items@{k}.jsonl")}
+        h.comp_values = dict(io.load_npz(run_dir / "companions.npz"))
+        h.prefix_dropped = dict((info.get("prefix_dropped") or {}).get("per_item") or {})
     return rotate(h, heldout)
 
 
@@ -1132,8 +1251,23 @@ def fe_groups(ctx: Ctx, rows: Sequence[Row], fe: str | Sequence[str]) -> np.ndar
     if fields == ["meta.base"]:
         its = [ctx.items[r.item] for r in rows]
         return np.array([str(it.meta["base"]) if it.meta.get("twinned") else None for it in its], object)
-    vals = [item_field(ctx.items, rows, f) for f in fields]
+    vals = [fe_field(ctx.items, rows, f) for f in fields]
     return np.array(["|".join(v) for v in zip(*vals, strict=True)], object)
+
+
+def fe_field(items: dict[str, Item], rows: Sequence[Row], key: str) -> np.ndarray:
+    """A fixed-effects field per row as strings, "None" where its value is None (confidence's meta.prop outside PopQA:
+    those rows group by the other fields alone); a key no row's item carries at all raises (misspelt: it would pool
+    every row)."""
+    part, _, name = key.partition(".")
+
+    def has(it: Item) -> bool:
+        src = {"meta": it.meta, "levels": it.levels, "gold": it.gold}.get(part)
+        return hasattr(it, key) if src is None else name in src
+
+    if rows and not any(has(items[r.item]) for r in rows):
+        raise ValueError(f"fixed-effects field {key!r} is missing on every row (e.g. {rows[0].item})")
+    return np.array([str(field_of(items[r.item], key)) for r in rows])
 
 
 def whitener_of(ctx: Ctx, h: Harvest, layer: int) -> Any:
@@ -1283,15 +1417,128 @@ def agreement_at(fa: dict[str, Any] | None, layer: int) -> dict[str, Any] | None
     return {"layer": layer, **at}
 
 
+def companion_table(ctx: Ctx, h: Harvest, k: str) -> dict:
+    """Companion k's behaviour table: its unsteered readout over every harvested row per level (table_of's rule)."""
+    return behaviour(h.comp_values[f"value@{k}"], h.levels, h.by(ctx.p["behaviour_by"]), ctx.p["target"])
+
+
+def companion_set(ctx: Ctx, h: Harvest, idx: np.ndarray, names: Sequence[str]) -> dict[str, Companion] | None:
+    """steer_eval's companions for the harvest rows `idx`: each companion's renderings of those rows (aligned), their
+    readouts (readouts.for_item "own" of the rendering's item) and its behaviour table; None without names. A name the
+    harvest did not read raises."""
+    if not names:
+        return None
+    missing = [k for k in names if k not in h.comp_rows]
+    if missing:
+        raise ValueError(f"companions {missing} are not in the harvest (it read {h.companions}): harvest them")
+    out = {}
+    for k in names:
+        crs = [h.comp_rows[k][int(i)] for i in idx]
+        out[k] = Companion(crs, readouts_of(ctx.tok, ctx.spec, h.comp_items, crs, COMPANION_READOUT),
+                           companion_table(ctx, h, k))  # fmt: skip
+    return out
+
+
+def companion_view(res: dict[str, Any], k: str | None) -> dict[str, Any]:
+    """steer_eval results read through companion k (None: the action, res itself): value, value0, error and twin
+    swapped for k's (value@k, value0@k, error@k, twin@k), every KL array, unit and source level kept (the task rows'),
+    the headline's per-pair arrays dropped. The pick's stand-in for analysis.readout_view (contract C2, WS2)."""
+    if k is None:
+        return res
+    out = {key: v for key, v in res.items() if key not in ("goal", "signed", "error_row", "signed_sib")}
+    out["value"], out["value0"] = res[f"value@{k}"], res[f"value0@{k}"]
+    for key in ("error", "twin"):
+        if f"{key}@{k}" in res:
+            out[key] = res[f"{key}@{k}"]
+    return out
+
+
+ROLE_KEYS = ("report", "modulator", "descriptive")
+
+
+def resolve_roles(p: dict[str, Any], smoke: bool = False) -> dict[str, Any] | None:
+    """The companions' roles, frozen by the pick (chosen_layer.json roles): action = params.readout; report = the one
+    gating report, modulator = the modulator renderings that gate (the screen says the model uses the modulator: its
+    kept values), descriptive = every other companion. From params.screen_from (a screen run's summary.json `screen`,
+    contract C3: report_choice, modulator {used, kept}, rung_type), or params.roles {report, modulator} given (explore,
+    tests); neither: no gating companion. None when the spec has no companions, screen or roles (the dial as before).
+    A gating name that is not a companion raises (harvest it first)."""
+    comps = [str(k) for k in p.get("companions") or []]
+    if not comps and not p.get("screen_from") and not p.get("roles"):
+        return None
+    if p.get("screen_from") and p.get("roles"):
+        raise ValueError("params.screen_from and params.roles both set: the roles come from one of them")
+    screen, how = None, "no screen: no gating companion"
+    if p.get("screen_from"):
+        run = resolve_run(p["screen_from"], smoke=smoke)
+        scr = io.read_json(run / "summary.json").get("screen")
+        if scr is None:
+            raise ValueError(f"{run}/summary.json has no `screen` block (params.screen_from must name a screen run)")
+        mod = scr.get("modulator") or {}
+        report, used = scr.get("report_choice"), bool(mod.get("used"))
+        modulator = [str(x) for x in mod.get("kept") or []] if used else []
+        screen = {"run": str(run), "rung_type": scr.get("rung_type"), "report_choice": report, "modulator": mod}
+        how = f"the screen {run}: report_choice, modulator kept iff used"
+    elif p.get("roles"):
+        given = dict(p["roles"])
+        unknown = sorted(set(given) - set(ROLE_KEYS))
+        if unknown:
+            raise ValueError(f"params.roles: unknown keys {unknown}; known: {list(ROLE_KEYS)}")
+        report, modulator, how = given.get("report"), [str(x) for x in given.get("modulator") or []], "params.roles"
+    else:
+        report, modulator = None, []
+    gating = [x for x in [report, *modulator] if x is not None]
+    missing = [x for x in gating if x not in comps]
+    if missing:
+        raise ValueError(f"gating readouts {missing} are not in params.companions {comps}: harvest and list them")
+    return {"action": p["readout"], "report": report, "modulator": modulator,
+            "descriptive": [k for k in comps if k not in gating], "companions": comps, "screen": screen, "how": how,
+            "rung_type": None if screen is None else screen["rung_type"]}  # fmt: skip
+
+
+def gating_views(roles: dict[str, Any] | None) -> list[str]:
+    """The gating companions of `roles` (the report, then the kept modulator values); [] without roles."""
+    if not roles:
+        return []
+    return [x for x in [roles.get("report"), *(roles.get("modulator") or [])] if x is not None]
+
+
+def view_margins(
+    ctx: Ctx, h: Harvest, frozen: dict[str, Any], factor: float, targets: Sequence[float], names: Sequence[str]
+) -> dict[str, Any]:
+    """margin.by_readout: per view, analysis.margin on its unsteered dev training-level rows (X_v per held-out level)
+    and analysis.in_between on every harvested row of it (the test the action's precheck runs), the action's own
+    (`frozen`, under params.readout) beside each companion's."""
+    s = h.split
+    dev = s["dev"] & s["train"]
+    cl = item_field(ctx.items, h.rows, ctx.p["cluster"])
+    out = {str(ctx.p["readout"]): {k: v for k, v in frozen.items() if k != "by_readout"}}
+    for k in names:
+        v = h.comp_values[f"value@{k}"]
+        mk = margin(v[dev], h.levels[dev], s["train_levels"], factor, ctx.p["target"], targets)
+        mk["in_between"] = in_between(v, h.levels, cl, s["train_levels"], s["heldout_levels"], ctx.p["target"],
+                                      n_boot=min(int(ctx.p["n_boot"]), 2000), seed=ctx.seed)  # fmt: skip
+        out[k] = mk
+    return out
+
+
 def dev_eval(
-    ctx: Ctx, h: Harvest, layer: int, arms: Sequence[str], targets: Sequence[float], *, scored: bool = False
+    ctx: Ctx,
+    h: Harvest,
+    layer: int,
+    arms: Sequence[str],
+    targets: Sequence[float],
+    *,
+    scored: bool = False,
+    companions: Sequence[str] = (),
 ) -> dict[str, Any]:
     """steer_eval of `arms` toward `targets` on DEV training-level rows (params.n_pick of them), with the arms fitted
     on the dev training-level rows of other units (cross-fitted by unit, the base where bases span levels, else the
     bootstrap cluster: each half of the steered units by arms fitted on every other dev unit, the other half's
     included: crossfit; each fold's curve dimension from its own fit rows, fit_k, so neither sees the rows it scores;
     "k_folds"), plus their bootstrap units. `scored` (the pick's sizing and snap choice): scored by the headline metric
-    (analysis.headline; twin: the rows' twins read here); the layer rule reads the raw result."""
+    (analysis.headline; twin: the rows' twins read here); the layer rule reads the raw result. `companions` (the pick's
+    gating views): their renderings of the same rows take the same edits under `arms` (steer_eval companions)."""
     p = ctx.p
     dev_train = h.split["dev"] & h.split["train"]
     # where bases span levels, the rows steered are whole bases from at most half the dev bases; no unit is in both a
@@ -1318,6 +1565,8 @@ def dev_eval(
         seed=ctx.seed,
         bs=p["bs"],
         plain_bs=p["plain_bs"],
+        companions=companion_set(ctx, h, idx, companions),
+        companion_arms=arms,
     )
     res.update(units(ctx, rows))
     res["crossfit"] = crossfit_summary(ctx, h, dev_train, idx, fold, masks)  # sizes per fold, leakage check
@@ -1376,8 +1625,20 @@ def pick_budget(ctx: Ctx, h: Harvest) -> dict[str, Any]:
     return {"value": PICK_FALLBACK_KL, "how": f"fallback {PICK_FALLBACK_KL:g} nats (no dev anchor)", "dev_anchor": None}
 
 
+def strict_min(values: Sequence[float | None]) -> float:
+    """The minimum, nan if any value is missing or not finite (a view that cannot be read sinks the minimum)."""
+    v = [math.nan if x is None else float(x) for x in values]
+    return math.nan if not v or not all(math.isfinite(x) for x in v) else min(v)
+
+
 def pick(
-    ctx: Ctx, h: Harvest, r2: dict[int, float], layers: Sequence[int] | None = None, *, margin_factor: float = 0.5
+    ctx: Ctx,
+    h: Harvest,
+    r2: dict[int, float],
+    layers: Sequence[int] | None = None,
+    *,
+    margin_factor: float = 0.5,
+    roles: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Layer pick on DEV items only: per layer, fit on dev training rows, steer dev rows to training levels with the
     affine and the curve arm; efficacy = the better arm's contrast_efficacy at the pick budget (pick_budget: the dev
@@ -1385,29 +1646,43 @@ def pick(
     do, with the pull every target shares removed (taking the better of the two keeps the rule neutral between line
     and curve); then layer_rule(R^2, efficacy), with the runner-up layer reported. The same rule at
     params.pick_kl_secondary (0.05 nats) is reported beside it (`secondary`: its layer and whether it agrees), never
-    used. The plain error reduction 1 - error / error_unsteered of affine is reported too. Also freezes the margins (analysis.margin on the unsteered dev training rows: per held-out and
-    extrapolation level `margin_factor` x its behaviour step to the nearest training level, pooled = their mean) and
-    the in-between test per held-out level (analysis.in_between on every harvested row's unsteered readout). Steering never touches held-out
-    levels or test items here."""
+    used. The plain error reduction 1 - error / error_unsteered of affine is reported too. Also freezes the margins
+    (analysis.margin on the unsteered dev training rows: per held-out and extrapolation level `margin_factor` x its
+    behaviour step to the nearest training level, pooled = their mean) and the in-between test per held-out level
+    (analysis.in_between on every harvested row's unsteered readout). Steering never touches held-out levels or test
+    items here.
+    With `roles` (resolve_roles: the coherent setting) the gating companions (the report, the kept modulator values)
+    are steered with the same edits on the same dev rows, and an arm's efficacy is the MINIMUM over the gating views
+    (the action and each gating companion, each scored against its own behaviour table, KL from the action's rows) of
+    its contrast efficacy, nan if any view is unreadable; efficacy = the better arm's (per layer "efficacy_by_readout"
+    and "efficacy_min" beside the action's own). The margins and in-between test are frozen per view too
+    (margin.by_readout, view_margins), and `roles` is returned."""
     p = ctx.p
     dev_train = h.split["dev"] & h.split["train"]
     table = table_of(ctx, h)
+    gating = gating_views(roles)
+    tables = {None: table, **{k: companion_table(ctx, h, k) for k in gating}}
     budget = pick_budget(ctx, h)
     kl, kl2 = budget["value"], p["pick_kl_secondary"]
     per: dict[int, dict[str, Any]] = {}
     n_rows, fitted = 0, None
 
-    def better(res: dict[str, Any], at: float) -> tuple[dict[str, Any], float]:  # per-arm efficacy, the better one
-        eff = {a: contrast_efficacy(res, a, at, table, axis=p["kl_axis"], period=p["period"])
-               for a in ("affine", "curve")}  # fmt: skip
-        vals = [v["efficacy"] for v in eff.values() if v["efficacy"] is not None and math.isfinite(v["efficacy"])]
-        return eff, max(vals) if vals else math.nan
+    def view_eff(res: dict[str, Any], at: float) -> dict[str | None, dict[str, Any]]:  # per view, per arm
+        return {v: {a: contrast_efficacy(companion_view(res, v), a, at, tables[v], axis=p["kl_axis"],
+                                         period=p["period"]) for a in ("affine", "curve")} for v in tables}  # fmt: skip
+
+    def better(res: dict[str, Any], at: float) -> tuple[dict[str | None, dict[str, Any]], dict[str, float], float]:
+        eff = view_eff(res, at)  # an arm's efficacy: its minimum over the views; then the better arm
+        arm = {a: strict_min([eff[v][a]["efficacy"] for v in eff]) for a in ("affine", "curve")}
+        vals = [x for x in arm.values() if math.isfinite(x)]
+        return eff, arm, max(vals) if vals else math.nan
 
     for layer in h.layers if layers is None else layers:
-        res = dev_eval(ctx, h, layer, ["affine", "curve"], h.split["train_levels"])
+        res = dev_eval(ctx, h, layer, ["affine", "curve"], h.split["train_levels"], companions=gating)
         n_rows, fitted = len(res["row"]), res["crossfit"]  # the same rows and folds at every layer
         line, zero = at_budget(res, "affine", kl, p["kl_axis"]), at_budget(res, "unsteered", 0.0)
-        eff, best = better(res, kl)
+        effs, arm_min, best = better(res, kl)
+        eff = effs[None]  # the action's own
         e_line = mean_ci(line["error"], line["cluster"], strata=line["stratum"], n_boot=p["n_boot"], seed=ctx.seed)
         e_zero = mean_ci(zero["error"], zero["cluster"], strata=zero["stratum"], n_boot=p["n_boot"], seed=ctx.seed)
         reduction = math.nan
@@ -1415,7 +1690,7 @@ def pick(
             reduction = 1 - e_line["mean"] / e_zero["mean"]
         per[layer] = {
             "efficacy": best,
-            "efficacy_secondary": better(res, float(kl2))[1] if kl2 is not None else None,
+            "efficacy_secondary": better(res, float(kl2))[2] if kl2 is not None else None,
             "efficacy_affine": eff["affine"]["efficacy"],
             "efficacy_curve": eff["curve"]["efficacy"],
             "efficacy_lam": eff["affine"]["lam"],
@@ -1427,6 +1702,11 @@ def pick(
             "k": curve_k(ctx, h, layer),  # every dev row: reported, and frozen for the confirm at the chosen layer
             "k_folds": res["k_folds"],  # the dimension each fold's curve took from its own fit rows
         }
+        if gating:  # the coherent rule: each arm's minimum over the gating views, beside every view's own
+            per[layer]["efficacy_min"] = arm_min
+            per[layer]["efficacy_by_readout"] = {
+                str(p["readout"] if v is None else v): {a: e["efficacy"] for a, e in d.items()} for v, d in effs.items()
+            }
     rule = layer_rule({k: r2[k] for k in per}, {k: v["efficacy"] for k, v in per.items()}, p["rule_frac"])
     ranked = sorted(rule["score"], key=lambda k: -rule["score"][k])
     rule["runner_up"] = next((k for k in ranked if k != rule["layer"]), None)
@@ -1440,7 +1720,7 @@ def pick(
     vals_all = h.values[p["readout"]]
     frozen = margin(vals_all[dev_train], h.levels[dev_train], s["train_levels"], margin_factor, p["target"], targets)
     frozen["in_between"] = in_between_precheck(h, ctx.items, p, ctx.seed)["in_between"]  # the precheck's own test
-    return {
+    out = {
         "rule": rule,
         "per_layer": per,
         "margin": frozen,
@@ -1450,6 +1730,13 @@ def pick(
         "pick_kl": budget,
         "secondary": secondary,
     }
+    if roles is not None:  # every view's margins and in-between test, frozen with the roles
+        frozen["by_readout"] = view_margins(ctx, h, frozen, margin_factor, targets, roles["companions"])
+        out["roles"] = {**roles, "gating": [str(p["readout"]), *gating],
+                        "efficacy_rule": "per arm the minimum over the gating views of contrast efficacy, then the "
+                                         "better arm" if gating else "the action's contrast efficacy (no gating "
+                                         "companion)"}  # fmt: skip
+    return out
 
 
 def dev_anchor(ctx: Ctx, h: Harvest, task: str) -> dict[str, Any] | None:
@@ -1779,15 +2066,26 @@ def metric_name(ctx: Ctx) -> str:
     return metric_for(next(iter(ctx.items.values())).task, ctx.p["metric"])
 
 
+def _twin_key(it: Item, r: Row, level: float) -> tuple:
+    """A row's twin lookup key at `level`: its base (meta.twin_of), read and level, plus its read position unless the
+    read is an anchor (one per item; a twin's anchor may sit at another offset from the end)."""
+    anchor = r.read in it.meta.get("anchors", {})
+    return (it.meta.get("twin_of"), r.read, None if anchor else r.read_at, float(level))
+
+
 def twin_values(
-    ctx: Ctx, rows: Sequence[Row], targets: Sequence[float], h: Harvest | None = None
+    ctx: Ctx, rows: Sequence[Row], targets: Sequence[float], h: Harvest | None = None, key: str | None = None
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """The twin metric's goals: [T, n] unsteered readouts (params.readout) of each row's twin at each target
     (tasks/twins.py: the same transcript with the quantity rewritten so its level is the target), nan where a row has
     none (no twin for the item, or a read other than the prompt's end); and the share of rows with a twin per target.
     One whole-prompt forward per (target, row) with a twin. A row of a twinned harvest (`h`) already has its twin at
     every harvested level, the same base item rendered there (twins.harvest_twins): its harvested readout is read
-    instead of a forward (share in "from_harvest")."""
+    instead of a forward (share in "from_harvest"). `key` (a companion, params.companions: budget's stated_left read
+    at the anchor): that companion's harvested readout at each row's twin (h.comp_values value@key; twin@key), off a
+    twinned harvest only (no forward: nan where the harvest has no twin)."""
+    if key is not None:
+        return _companion_twins(ctx, rows, targets, h, key)
     out = np.full((len(targets), len(rows)), math.nan)
     shared: dict[tuple, readouts.Readout] = {}
     cover: dict[str, float] = {}
@@ -1797,15 +2095,15 @@ def twin_values(
         for j, r in enumerate(h.rows):
             it = ctx.items.get(r.item)
             if it is not None and it.meta.get("twinned") and np.isfinite(vals[j]):
-                harvested[(it.meta["twin_of"], r.read, r.read_at, float(r.level))] = float(vals[j])
+                harvested[_twin_key(it, r, r.level)] = float(vals[j])
     found = 0
     for k, t in enumerate(targets):
         trs, ros, idx = [], [], []
         for i, r in enumerate(rows):
             it = ctx.items[r.item]
-            key = (it.meta.get("twin_of"), r.read, r.read_at, float(t))
-            if it.meta.get("twinned") and key in harvested:
-                out[k, i], found = harvested[key], found + 1
+            key_ = _twin_key(it, r, t)
+            if it.meta.get("twinned") and key_ in harvested:
+                out[k, i], found = harvested[key_], found + 1
                 continue
             tw = twins.twin(it, t) if r.read in ("decision", "question") and r.read_at == -1 else None
             if tw is None:
@@ -1820,6 +2118,32 @@ def twin_values(
         cover[f"{t:g}"] = float(np.isfinite(out[k]).mean()) if len(rows) else 0.0
     return out, {"targets": [float(t) for t in targets], "share_with_twin": cover, "n_rows": len(rows),
                  "from_harvest": found / max(out.size, 1)}  # fmt: skip
+
+
+def _companion_twins(
+    ctx: Ctx, rows: Sequence[Row], targets: Sequence[float], h: Harvest | None, key: str
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """twin_values for a companion `key`: its harvested values at each row's twin (twin_values' docstring)."""
+    vals = None if h is None else h.comp_values.get(f"value@{key}")
+    if vals is None:
+        raise ValueError(
+            f"companion {key!r} is not in the harvest (its companions: {[] if h is None else h.companions})"
+        )
+    assert h is not None
+    harvested: dict[tuple, float] = {}
+    for j, r in enumerate(h.rows):
+        it = ctx.items.get(r.item)
+        if it is not None and it.meta.get("twinned") and np.isfinite(vals[j]):
+            harvested[_twin_key(it, r, r.level)] = float(vals[j])
+    out = np.full((len(targets), len(rows)), math.nan)
+    for k, t in enumerate(targets):
+        for i, r in enumerate(rows):
+            it = ctx.items[r.item]
+            if it.meta.get("twinned"):
+                out[k, i] = harvested.get(_twin_key(it, r, t), math.nan)
+    cover = {f"{t:g}": float(np.isfinite(out[k]).mean()) if len(rows) else 0.0 for k, t in enumerate(targets)}
+    return out, {"targets": [float(t) for t in targets], "share_with_twin": cover, "n_rows": len(rows),
+                 "from_harvest": 1.0, "key": key}  # fmt: skip
 
 
 KCUT_ID = re.compile(r"-cut(\d+)$")  # tasks/budget.py: a k-cut item's id ends -cut<r>, its cut's calls left
@@ -1918,6 +2242,7 @@ def extra_arms(
     scope: dict[int, steer.Fit] | None = None,
     source: dict[str, Any] | None = None,
     snap: dict[float, str] | None = None,
+    anchor: bool = False,
 ) -> dict:
     """The headline's bounds and variants that are not plain arm_fn arms, as (target, lam) -> edit:
     oracle: the curve's form toward the TRUE centroid of every harvested row at the target level (a ceiling inside
@@ -1931,7 +2256,9 @@ def extra_arms(
     else the nearer), the in-rung sensitivity check's mis-aimed line. affine_norm: affine's edit, then each row's norm
     scaled toward ||h|| n(target) / n(row level) (steer.norm_fn; neutral and QA rows: the population mean norm), the
     norm-matched line. The true centroids are adjusted as the fit's are (true_centroids) and the shuffled fit uses the
-    fit's rules (fit_kw)."""
+    fit's rules (fit_kw). `anchor` (params.anchor_arms): affine@anchor and oracle@anchor = affine's and oracle's edits
+    at the read token only (Scope(span=1) from each row's own read position: the anchor in every format; the source
+    arms' form), so a split that vanishes under them is an artefact of the format-specific suffix tokens."""
     lv = h.levels[mask].copy()
     np.random.default_rng(ctx.seed + 99).shuffle(lv)
     kw = fit_kw(ctx, [h.rows[i] for i in np.flatnonzero(mask)], layer, h)
@@ -1970,7 +2297,19 @@ def extra_arms(
         out.update({f"{a}@scope": scoped(a) for a in ("affine", "curve", "oracle")})
     if source:
         out.update({f"{a}@source": source_edits(source, a, layer) for a in ("affine", "curve")})
+    if anchor:  # one Scope per (target, lam), shared by every row: placed from each row's own read position
+        out["affine@anchor"] = lambda t, lam: Scope(((layer, steer.arm_fn(fit, "affine", t, lam)),), span=1)
+        out["oracle@anchor"] = lambda t, lam: Scope(((layer, steer.span_fn(fit.pca, true[t], lam)),), span=1)
     return out
+
+
+ANCHOR_ARMS = ("affine@anchor", "oracle@anchor")  # extra_arms(anchor=True): the edit at the anchor token only
+
+
+def anchor_arms_on(p: dict[str, Any]) -> bool:
+    """params.anchor_arms, None = on iff params.companions are set (the coherent setting's descriptive variant)."""
+    v = p.get("anchor_arms")
+    return bool(p.get("companions")) if v is None else bool(v)
 
 
 def crossed_arms(extras: Sequence[dict], fold: np.ndarray, src: np.ndarray) -> dict:
@@ -2081,6 +2420,50 @@ def source_arms(ctx: Ctx, h: Harvest, layer: int, rows: Sequence[Row], fit_mask:
             "harvest": str(cfg["harvest"]), "missing": sum(a is None for a in pos)}  # fmt: skip
 
 
+def heldout_real(ctx: Ctx, h: Harvest, names: Sequence[str]) -> dict[str, np.ndarray]:
+    """The real level-x rows of every view (the all-or-nothing rule's reference): the unsteered readouts of the TEST
+    rows at the held-out levels (never in a fit), the action's as heldout_real and companion k's as heldout_real@k, with
+    their level, bootstrap cluster (params.cluster; stratum with params.strata) and row id, each [m]."""
+    idx = np.flatnonzero(h.split["test"] & h.split["heldout"])
+    rows = [h.rows[i] for i in idx]
+    u = units(ctx, rows) if rows else {"cluster": np.zeros(0, str)}
+    out = {"heldout_real": np.asarray(h.values[ctx.p["readout"]], float)[idx], "heldout_real_level": h.levels[idx],
+           "heldout_real_cluster": u["cluster"], "heldout_real_row": np.array([r.id for r in rows], str)}  # fmt: skip
+    if "stratum" in u:
+        out["heldout_real_stratum"] = u["stratum"]
+    for k in names:
+        out[f"heldout_real@{k}"] = np.asarray(h.comp_values[f"value@{k}"], float)[idx]
+    return out
+
+
+def companion_cost(
+    ctx: Ctx, res: dict[str, Any], rows: Sequence[Row], comps: dict[str, Companion], roles: dict[str, Any] | None
+) -> dict[str, Any]:
+    """The companions a confirm ran and what they cost (the cost note): per companion the conditions it ran (beside the
+    task rows' steered conditions: the design's ~25% of the steering forwards per companion), its rows, the suffix
+    tokens per condition (from the anchor to the end: what the prompt cache recomputes) beside the task rows', the
+    share of its rows with a finite unsteered readout, and memory.suffix_member_bytes for its longest suffix (a cached
+    member's bytes, before any prefill)."""
+    steered = int((~np.isin(res["arm"], ["unsteered", "prompting"])).sum())
+    task_suffix = int(sum(-r.read_at for r in rows))
+    cfg = getattr(ctx.model, "config", None)
+    per: dict[str, Any] = {}
+    for k, c in comps.items():
+        ran = np.isfinite(res[f"value@{k}"]).any(1) & ~np.isin(res["arm"], ["unsteered", "prompting"])
+        suffix = [-r.read_at for r in c.rows]
+        longest = max(range(len(c.rows)), key=lambda i: len(c.rows[i].ids), default=None)
+        member = None
+        if cfg is not None and longest is not None:
+            r = c.rows[longest]
+            member = memory.suffix_member_bytes(cfg, len(r.ids) + r.read_at, -r.read_at)
+        per[k] = {"conditions": int(ran.sum()), "rows": len(c.rows), "suffix_tokens_per_condition": int(sum(suffix)),
+                  "share_of_steered_conditions": int(ran.sum()) / max(steered, 1),
+                  "finite_unsteered": float(np.isfinite(res[f"value0@{k}"]).mean()) if len(c.rows) else 0.0,
+                  "member_bytes_longest": member}  # fmt: skip
+    return {"names": list(comps), "roles": roles, "arms": list(COMPANION_ARMS), "steered_conditions": steered,
+            "task_suffix_tokens_per_condition": task_suffix, "per_companion": per}  # fmt: skip
+
+
 def confirm(
     ctx: Ctx,
     h: Harvest,
@@ -2090,6 +2473,7 @@ def confirm(
     floor: float,
     budgets: Sequence[float] = (),
     snap: dict[str, str] | None = None,
+    roles: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Every arm (params.arms; with params.scope / params.source their variants too) at the frozen layer on TEST rows at
     training levels, steered to every held-out level and the extrapolation level; fit on training-level rows
@@ -2113,7 +2497,13 @@ def confirm(
     the budget's k-family, res["sibling"] / "sibling_target" (its k-cut siblings, sibling_values; exp13's dial per
     family); random_pc joins the arms (params.random_pc_dirs directions; a second null beside random, exp13
     controls). "fallbacks": every fit rule that fell back here (note_fallback; ctx.fallbacks starts empty): exp12
-    writes them to summary.json, where a confirmatory exp13 blocks the verdicts they touch."""
+    writes them to summary.json, where a confirmatory exp13 blocks the verdicts they touch.
+    The coherent setting (contract C2): params.companions run the same edits on their renderings of the eval rows
+    (steer_eval companions: value@k, mass@k, error@k [C, n], value0@k [n] under passes.COMPANION_ARMS), twin@k [T, n]
+    off the twinned harvest (twin metric), and with companions or `roles` (the pick's) the real unsteered rows at the
+    held-out levels (test rows: heldout_real, heldout_real@k, heldout_real_level / _cluster / _row [m]); params.anchor_arms
+    adds affine@anchor / oracle@anchor (extra_arms); "tables" holds every view's behaviour table (table.json
+    by_readout) and "companions" the names, roles and cost (companion_cost)."""
     p = ctx.p
     s = h.split
     ctx.fallbacks.clear()  # the confirm's own (the descriptive passes after it note theirs apart)
@@ -2154,13 +2544,17 @@ def confirm(
     mis = ("misaimed",) if p["misaimed"] and "affine" in p["arms"] and "misaimed" not in p["arms"] else ()
     nrm = ("affine_norm",) if p["affine_norm"] and "affine" in p["arms"] and "affine_norm" not in p["arms"] else ()
     rpc = (steer.RANDOM_PC,) if p["random_pc_dirs"] and "affine" in p["arms"] and "random_pc" not in p["arms"] else ()
-    arms = [*p["arms"], *mis, *nrm, *rpc, *(SCOPE_ARMS if scope else ()), *(SOURCE_ARMS if source else ())]
+    anc = anchor_arms_on(p)
+    arms = [*p["arms"], *mis, *nrm, *rpc, *(SCOPE_ARMS if scope else ()), *(SOURCE_ARMS if source else ()),
+            *(ANCHOR_ARMS if anc else ())]  # fmt: skip
     snap_f = None if snap is None else {float(k): v for k, v in snap.items()}
     extras = [
-        extra_arms(ctx, h, f, layer, mk, targets, rows=rows, snap=snap_f, source=sources[k],
+        extra_arms(ctx, h, f, layer, mk, targets, rows=rows, snap=snap_f, source=sources[k], anchor=anc,
                    scope=None if scope is None else {ly: fs[k] for ly, fs in scope.items()})
         for k, (f, mk) in enumerate(zip(fits, masks, strict=True))
     ]  # fmt: skip
+    names = list(p["companions"] or [])
+    comps = companion_set(ctx, h, idx, names)
     coll = collateral_rows(ctx, rows, neutral, qa)
     res = steer_eval(
         ctx.model,
@@ -2194,6 +2588,7 @@ def confirm(
         seed=ctx.seed,
         bs=p["bs"],
         plain_bs=p["plain_bs"],
+        companions=comps,
     )
     res.update(u)
     metric = metric_name(ctx)
@@ -2206,6 +2601,13 @@ def confirm(
         if "k" in set(res["family"].tolist()):  # budget: the k-family's k-cut siblings, off the harvest
             res["sibling"], sib_info = sibling_values(ctx, rows, targets, h)
             res["sibling_target"] = np.asarray(targets, float)
+        comp_twins: dict[str, Any] = {}
+        for k in names:  # each companion's own twins (budget's stated_left: twin@stated_left)
+            res[f"twin@{k}"], comp_twins[k] = twin_values(ctx, rows, targets, h, key=k)
+        if comp_twins:
+            twin_info = {**twin_info, "companions": comp_twins}
+    if names or roles is not None:  # the real level-x rows of every view (the all-or-nothing rule)
+        res.update(heldout_real(ctx, h, names))
     edited = mask_source(res, source)
     pidx = (
         np.arange(len(rows)) if p["n_patch"] is None else per_level(levels_of(rows), p["n_patch"], ctx.seed, total=True)
@@ -2262,6 +2664,9 @@ def confirm(
         },
         "metric": metric,
         "twins": twin_info,
+        "tables": {str(p["readout"]): table, **{k: c.table for k, c in (comps or {}).items()}},  # per view
+        "companions": None if comps is None else companion_cost(ctx, res, rows, comps, roles),
+        "anchor_arms": list(ANCHOR_ARMS) if anc else [],
         "siblings": sib_info,  # budget: the k-family's k-cut siblings read off the harvest
         "collateral": None if coll is None else collateral_cost(collateral_cfg(ctx) or {}, coll, len(res["arm"])),
         "targets": targets,
