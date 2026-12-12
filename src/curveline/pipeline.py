@@ -37,6 +37,12 @@ Conventions
   params.strata (or unstratified); with fewer than stats.SMALL_G clusters the union of the bootstrap and a t interval
   on cluster means is used (stats.small_g_ci).
 - Every summary number is a dict with its n and a CI ({mean, lo, hi, n, n_clusters} or {rate, lo, hi, k, n}).
+- The coherent setting (params.companions; contracts C1-C3): every rendering of a record shares the action's tokens up
+  to an anchor (params.read), so one fit row per record serves every format; a companion row is that record in
+  another format (a report, a modulator value, a descriptive readout) read at the same anchor, edited by the same
+  function from it on (steer_eval companions), its views read on the action's KL, units and source levels. The pick
+  freezes the roles (resolve_roles, from params.screen_from), every view's margins and in-between test
+  (margin.by_readout) and chooses the layer on the minimum over the gating views of contrast efficacy.
 """
 
 from __future__ import annotations
@@ -174,6 +180,10 @@ DEFAULTS: dict[str, Any] = {
     "roles": None,
     # affine@anchor / oracle@anchor (the edit at the anchor token only, descriptive); None: on iff companions are set
     "anchor_arms": None,
+    # descriptive reads of the same rows at other positions, in the same forward (refusal: the post-instruction
+    # "decision" token beside the request anchor): acts@<name> beside the fit's reads, never fitted; exp11 reports each
+    # position's dev CV R^2 of the level (pipeline.position_r2)
+    "also_read": [],
     # the harvest's split (exp10); `heldout` is a pre-registered held-out rotation: in exp10 it replaces every / offset,
     # in exp11-13 (budgets' rotation B: [3, 6]) it re-derives the train / held-out masks of the harvest's own run, its
     # dev / test bases, extrapolation and descriptive levels unchanged (rotate); null = the harvest's own split
@@ -655,6 +665,7 @@ class Harvest:
     comp_items: dict[str, Item] = field(default_factory=dict)
     comp_values: dict[str, np.ndarray] = field(default_factory=dict)
     prefix_dropped: dict[str, list[str]] = field(default_factory=dict)
+    also: dict[str, dict[int, np.ndarray]] = field(default_factory=dict)  # params.also_read: {read: {layer: acts}}
 
     def dropped_reads(self) -> dict[str, Any]:
         """{total, items, per_item} of the dropped misaligned reads, for summary.json."""
@@ -715,7 +726,8 @@ class Harvest:
                        values={k: v[idx] for k, v in self.values.items()},
                        split={k: v[idx] if isinstance(v, np.ndarray) else v for k, v in self.split.items()},
                        comp_rows={k: [v[i] for i in idx] for k, v in self.comp_rows.items()},
-                       comp_values={k: v[idx] for k, v in self.comp_values.items()})  # fmt: skip
+                       comp_values={k: v[idx] for k, v in self.comp_values.items()},
+                       also={n: {ly: a[idx] for ly, a in v.items()} for n, v in self.also.items()})  # fmt: skip
 
     def decision(self) -> list[int]:
         """Neutral rows read at their last token (KL rows and the ACE "off" class)."""
@@ -864,11 +876,51 @@ def build_harvest(ctx: Ctx, items: Sequence[Item]) -> Harvest:
     check_split_by_base(ctx, rows, split)
     nrows = neutral_rows(ctx.tok, ctx.spec, neutral_items(ctx.spec, p["n_neutral"]), p["neutral_positions"])
     layers = layer_list(p["layers"], models.n_layers(ctx.model))
-    ros = {name: readouts_of(ctx.tok, ctx.spec, ctx.items, rows, name) for name in p["readouts"]}
-    acts, values = harvest(ctx.model, ctx.tok, rows, layers, ros, p["bs"], max_bs=p["plain_bs"])
+    extra = also_rows(ctx, rows, p["also_read"] or [])  # the same prompts read elsewhere: one forward reads both
+    every = rows + [r for v in extra.values() for r in v]
+    ros = {name: readouts_of(ctx.tok, ctx.spec, ctx.items, every, name) for name in p["readouts"]}
+    acts, values = harvest(ctx.model, ctx.tok, every, layers, ros, p["bs"], max_bs=p["plain_bs"])
+    n = len(rows)
+    also = {name: {ly: a[n * (j + 1) : n * (j + 2)] for ly, a in acts.items()} for j, name in enumerate(extra)}
+    acts, values = {ly: a[:n] for ly, a in acts.items()}, {k: v[:n] for k, v in values.items()}
     ref, _ = harvest(ctx.model, ctx.tok, nrows, layers, {}, p["bs"], max_bs=p["plain_bs"])
     cvals = companion_values(ctx, crows, citems)
-    return Harvest(rows, nrows, layers, acts, ref, values, split, dropped, crows, citems, cvals, pdrop)
+    return Harvest(rows, nrows, layers, acts, ref, values, split, dropped, crows, citems, cvals, pdrop, also)
+
+
+def also_rows(ctx: Ctx, rows: Sequence[Row], names: Sequence[str]) -> dict[str, list[Row]]:
+    """params.also_read: each row's own prompt read at another position (descriptive; Harvest.also): "decision" /
+    "question" its last token, any other name the item's anchor of that name (prompts.anchor_read; the same prompt, so
+    the passes.harvest forward that reads the row reads it too). Rows must be whole prompts (decision or anchor reads)."""
+    out: dict[str, list[Row]] = {}
+    for name in names:
+        got = []
+        for r in rows:
+            if name in ("decision", "question"):
+                ids, at = list(r.ids), -1
+            else:
+                ids, at = anchor_read(ctx.tok, ctx.spec, ctx.items[r.item], name)
+            if list(ids) != list(r.ids):
+                raise ValueError(
+                    f"params.also_read {name!r}: row {r.id!r} is not its item's whole prompt (a marker read)"
+                )
+            got.append(Row(f"{r.item}@{name}", r.item, r.template, name, r.level, list(r.ids), at, dict(r.cov)))
+        out[name] = got
+    return out
+
+
+def position_r2(h: Harvest, layers: Sequence[int], clusters: np.ndarray, seed: int) -> dict[str, Any] | None:
+    """Descriptive (exp11): the dev CV R^2 of the level at the fit's read and at each params.also_read position, per
+    layer (r2_by_layer's rows and folds): which position predicts L better (refusal: the request anchor vs the
+    post-instruction decision token, arXiv 2507.11878). None without also_read reads."""
+    if not h.also:
+        return None
+    mask = h.split["dev"] & h.split["train"]
+    fit_read = h.rows[0].read if h.rows else None
+    out = {str(fit_read): {str(ly): dev_r2(h.acts[ly], h.levels, clusters, mask, seed) for ly in layers}}
+    for name, acts in h.also.items():
+        out[name] = {str(ly): dev_r2(acts[ly], h.levels, clusters, mask, seed) for ly in layers if ly in acts}
+    return {"r2": out, "fit_read": fit_read, "rows": "dev training-level rows", "role": "descriptive, never gating"}
 
 
 def check_split_by_base(ctx: Ctx, rows: Sequence[Row], split: dict[str, Any]) -> None:
@@ -887,7 +939,8 @@ def save_harvest(run_dir: Path, h: Harvest, items: Sequence[Item]) -> None:
     save_rows(run_dir / "rows.jsonl", h.rows)
     save_rows(run_dir / "neutral_rows.jsonl", h.neutral)
     for layer in h.layers:
-        io.save_npz(run_dir / f"acts_L{layer:03d}.npz", acts=h.acts[layer], ref=h.ref[layer])
+        extra = {f"acts@{n}": v[layer] for n, v in h.also.items()}  # params.also_read (descriptive)
+        io.save_npz(run_dir / f"acts_L{layer:03d}.npz", acts=h.acts[layer], ref=h.ref[layer], **extra)
     masks = {k: v for k, v in h.split.items() if isinstance(v, np.ndarray)}
     io.save_npz(run_dir / "meta.npz", levels=h.levels, **masks, **{f"value_{k}": v for k, v in h.values.items()})
     comp: dict[str, Any] = {}
@@ -897,6 +950,8 @@ def save_harvest(run_dir: Path, h: Harvest, items: Sequence[Item]) -> None:
             base.write_items(run_dir / f"items@{k}.jsonl", [h.comp_items[r.item] for r in crs])
         io.save_npz(run_dir / "companions.npz", **h.comp_values)
         comp = {"companions": h.companions, "prefix_dropped": h.prefix_drops()}
+    if h.also:
+        comp["also_read"] = list(h.also)
     io.write_json(
         run_dir / "harvest.json",
         {
@@ -970,6 +1025,7 @@ def load_harvest(run_dir: Path, layers: Sequence[int] | None = None, heldout: Se
         h.comp_items = {it.id: it for k in names for it in base.read_items(run_dir / f"items@{k}.jsonl")}
         h.comp_values = dict(io.load_npz(run_dir / "companions.npz"))
         h.prefix_dropped = dict((info.get("prefix_dropped") or {}).get("per_item") or {})
+    h.also = {n: {ly: f[f"acts@{n}"] for ly, f in files.items()} for n in info.get("also_read") or []}
     return rotate(h, heldout)
 
 

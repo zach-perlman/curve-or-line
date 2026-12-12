@@ -214,6 +214,28 @@ def test_harvest_saves_and_loads_its_companions(fake, tmp_path):
     assert len(d.rows) == len(g.rows) - 2 == len(d.comp_rows["report"]) == len(d.comp_values["value@report"])
 
 
+def test_also_read_reads_the_decision_token_in_the_same_forward(fake, tmp_path):
+    """params.also_read: the anchor rows' own prompts read at their last token too (refusal's post-instruction
+    position), equal to a harvest of those rows alone up to batch-layout rounding, saved and loaded beside the fit's
+    reads, never in
+    them; position_r2 reports each position's dev CV R^2."""
+    ctx, h = harvest(n=15, companions=[], also_read=["decision"], layers=[LAYER, 2])
+    assert set(h.also) == {"decision"} and h.also["decision"][LAYER].shape == h.acts[LAYER].shape
+    dec = [replace(r, read="decision", read_at=-1) for r in h.rows]
+    alone, _ = passes.harvest(ctx.model, TOK, dec, [LAYER, 2], {})
+    for ly in (LAYER, 2):
+        assert np.allclose(h.also["decision"][ly], alone[ly], atol=1e-6)
+        assert not np.allclose(h.also["decision"][ly], h.acts[ly], atol=1e-3)  # another position than the anchor
+    assert len(h.values["p_fake"]) == len(h.rows)
+    pipeline.save_harvest(tmp_path, h, list(ctx.items.values()))
+    g = pipeline.load_harvest(tmp_path)
+    assert np.array_equal(g.also["decision"][2], h.also["decision"][2]) and io.read_json(
+        tmp_path / "harvest.json")["also_read"] == ["decision"]  # fmt: skip
+    pos = pipeline.position_r2(g, [LAYER, 2], np.array([r.item for r in g.rows]), 0)
+    assert pos is not None and set(pos["r2"]) == {"q", "decision"} and set(pos["r2"]["decision"]) == {"1", "2"}
+    assert pipeline.position_r2(replace(g, also={}), [LAYER], np.array([r.item for r in g.rows]), 0) is None
+
+
 def _twin_items() -> dict[str, Item]:
     out = {}
     for b in ("b0", "b1"):
