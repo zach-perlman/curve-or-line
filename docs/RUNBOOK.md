@@ -70,17 +70,18 @@ The e5 refusal look is optional, in phase 2 (refusal.yaml's header).
    check"); its measured ms per row x condition replace the cost estimates.
 3. **e6**, the budget design comparison (the rule: [SPEC](SPEC.md), "Gate B rule"). In
    `runs/explore/exp03_budget_gate/<stamp>_e6_budget_design_qwen36/summary.json` read `design_choice` (design,
-   passed, the legs per design and cue: controls, interaction, mid_range) and per design and cue `designs.<design>.cues
-   .<cue>`: `by_r` beside `rational_by_r` and `agreement` (corr, mean gap), `vs_controls`, `interaction` (the log-odds
-   r x inv coefficient; `linear` beside it), `mid_share`, `samples` (do sampled replies call the tool the share
+   passed, the legs per design and cue: controls, ev_follow, mid_range) and per design and cue `designs.<design>.cues
+   .<cue>`: `by_r` beside `rational_by_r` and `agreement` (corr, mean gap), `vs_controls`, `ev_follow` (`coef`: the
+   log-odds dV coefficient, an EV agent's beta; `linear` and `linear_rational` beside it), `mid_share` (r levels with a
+   mean share in [0.1, 0.9]; `mid_share_rows` per base), `samples` (do sampled replies call the tool the share
    favours?); `samples.jsonl` has the replies. Gate B already ran on the chosen design; to overrule it, append a dated
    deviation naming a design in `design_from` and rerun Gate B.
 4. **Gate B** (the rule: [SPEC](SPEC.md), "Gate B rule"). In
    `results/exp03_budget_gate/<stamp>_budget_gate_qwen36/summary.json` read `recommended_primary` (cue and readout),
-   `outcome` (the branch), per readout `readouts.<cue>.<readout>` (slope, slope_raw, trend_ok, reversal, gaps,
-   vs_controls, framings, by_template, graded), `design` and `designs` (the design's readout beside its rational
-   curve, descriptive), `grid.corr_r_k`, and `dial_power` (X / SE per readout; under 2.9 the dial test may lack power
-   at that readout). Branch 1 (the design's share readout under the live cue): Qwen leads budgets and Gemma's Gate B
+   `outcome` (the branch), per readout `readouts.<cue>.<readout>` (slope, slope_k, rk_diff and rk_ok (f), slope_raw,
+   trend_ok, reversal, gaps, vs_controls, framings, by_template, graded), `design` and `designs` (the design's readout
+   beside its rational curve, descriptive), `grid.corr_r_k`, and `dial_power` (X / SE per readout; under 2.9 the dial
+   test may lack power at that readout). Branch 1 (the design's share readout under the live cue): Qwen leads budgets and Gemma's Gate B
    waits for phase 2. Another branch: run `gate_b_gemma.yaml`; the lead is decided as in
    "Gates". "none": that model's budget steering stops.
 5. The quick jobs (`runs/explore/`): e2 (R² by layer at the decision token vs the question, the centroid PCA, kappa

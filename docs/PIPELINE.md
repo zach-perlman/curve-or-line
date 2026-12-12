@@ -148,11 +148,11 @@ RUNBOOK's cost table); for budgets stages 4-7 run once per rotation (A and B) on
    on r = 1..8 would be a quirk; the competing check as built is flat too (verifying a verbatim word never pays on
    r = 1..7). Scan or submit is an atomic, irreversible gamble: a scan of one to B calls that closes the session if it
    runs out. Scan iff r > B / 2, with B spread over two..fifteen, so the population curve ramps almost linearly over
-   r = 1..8 (0.04 .. 1.0) with every held-out level inside, and its slope must depend on B, which a "bigger number,
-   more action" quirk cannot mimic (the interaction test). The choice feeds every later
-   budget stage (`params.readout_from`). Other rungs fill this slot: lists exp04 (which lists the model writes out
-   exactly), confidence exp07 and refusal exp08 (a measure run that bins items by sampled behaviour, and a prompt ladder
-   for the prompting arm; exp08 also writes the hand-label sheet).
+   r = 1..8 (0.04 .. 1.0) with every held-out level inside, and the share must follow each item's exact value
+   difference (scan_value(r, B)), which a "bigger number, more action" quirk cannot mimic (`ev_follow`). The choice
+   feeds every later budget stage (`params.readout_from`). Other rungs fill this slot: lists exp04 (which lists the
+   model writes out exactly), confidence exp07 and refusal exp08 (a measure run that bins items by sampled behaviour,
+   and a prompt ladder for the prompting arm; exp08 also writes the hand-label sheet).
 3. **Harvest** (`exp10_harvest`): every base rendered at every level of its twin family -> `acts_L*.npz`,
    `items.jsonl`, `readouts.npz`, the splits. Budgets add two guard harvests: digit-free (the budget in words) and
    no-budget (no budget stated).

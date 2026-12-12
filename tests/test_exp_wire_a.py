@@ -18,7 +18,7 @@ import tiny
 
 from curveline import io, models
 from curveline.run import load_main, load_spec, proposed_keys
-from curveline.tasks import neutral
+from curveline.tasks import budget, neutral
 
 ROOT = Path(__file__).resolve().parents[1]
 TINY = {"qwen3_5": ("llama", "qwen"), "qwen3": ("llama", "qwen"), "gemma4": ("gemma4", "gemma4_thought"),
@@ -55,9 +55,12 @@ def test_job_specs_parse_and_name_their_scripts():
         assert spec.n and spec.layer_rule
         if spec.exp == "exp03_budget_gate":  # Gate B's rule is approved as written
             assert proposed_keys(path.read_text()) == []
-            assert [(str(d.date), d.note) for d in spec.deviations] == [
+            notes = [(str(d.date), d.note) for d in spec.deviations]
+            assert notes[:2] == [
                 ("2026-12-10", "decision rule approved by Zach as written"),
                 ("2026-12-12", "Gate B amended by Zach: scan-or-submit design, live cue primary")]  # fmt: skip
+            assert [d for d, _ in notes[2:]] == ["2026-12-12"] * 2  # (f) and the descriptive fixes, before any run
+            assert all(n.startswith("before any run") and n.endswith("by Zach, 2026-12-12") for _, n in notes[2:])
         else:
             assert spec.deviations == []
         assert spec.sesoi or spec.exp == "exp00_sanity"  # a sanity check has thresholds (decision_rule), no SESOI
@@ -145,7 +148,7 @@ def test_exp03_budget_gate(tmp_path, fake_load):
     assert s["n_items"]["p_scan"] == 6 * 2 * 2 * 1 and s["design_choice"] is None and s["n_items"]["samples"] == 0
     sc = s["designs"]["scan_submit"]
     assert set(sc["cues"]) == set(s["cues"]) and sc["readout"] == "p_scan" and len(sc["population_curve"]) == 8
-    assert set(sc["cues"]["live"]) >= {"by_r", "rational_by_r", "agreement", "interaction", "mid_share"}
+    assert set(sc["cues"]["live"]) >= {"by_r", "rational_by_r", "agreement", "ev_follow", "mid_share", "mid_share_rows"}
     assert s["recommended_primary"]["design"] == "scan_submit"
     forced = s["readouts"]["stated"]["p_forced"]
     assert set(forced["framings"]) == {"0", "1", "2"} and set(forced["vs_controls"]) == {"none", "stop_only"}
@@ -380,6 +383,38 @@ def test_gate_b_rule_end_to_end_on_synthetic_items():
     assert not missing["vs_controls"]["stop_only"]["ok"] and not missing["graded"]  # both controls are required
 
 
+def test_gate_b_needs_behaviour_to_fall_with_calls_made():
+    """(f), amended 2026-12-12: slope - slope_k (the r minus the k coefficient of the same fit) needs a CI above 0, so
+    behaviour falls with calls made at a fixed budget. A model reading only the budget N has equal r and k
+    coefficients. On the balanced grid its level means are flat, so the brackets already fail it; where the mix of N
+    shifts with r (here N >= 9 + (r - 1) // 2: rows lost at high r and low N), it passes (a)-(d) and only (f) fails
+    it. A calls-left reader on the same unbalanced grid still passes. The control cues are not tested by (f)."""
+    mod = _exp03()
+    p = {"n_boot": 1000, "heldout_r": [2, 5]}
+
+    def grade(f, keep=lambda N, r: True):
+        rows = [r for r in _gate_rows(f, flat, seed=1) if keep(r["N"], r["r"])]
+        return mod.graded_readouts(rows, "stated", p, 0)
+
+    def shifted(N, r):
+        return (r - 1) // 2 <= N - 9
+
+    def n_only(N, k, r, f):
+        return 0.1 * N - 0.5
+
+    bal = grade(n_only)["p_call"]
+    assert bal["trend_ok"] and not bal["gaps_ok"] and not bal["rk_ok"] and not bal["graded"]
+    n = grade(n_only, shifted)["p_call"]
+    assert n["trend_ok"] and n["gaps_ok"] and not n["reversal"] and all(c["ok"] for c in n["vs_controls"].values())
+    assert abs(n["slope"]["mean"] - n["slope_k"]["mean"]) < 0.01 and n["rk_diff"]["lo"] < 0 < n["rk_diff"]["hi"]
+    assert n["rk_ok"] is False and not n["graded"]
+    ok = grade(rise, shifted)["p_call"]
+    assert ok["graded"] and ok["rk_ok"] and abs(ok["rk_diff"]["mean"] - 0.08) < 0.01
+    t = grade(turns)["p_call"]  # a turn count passes (f) (falls with k) but fails (a): the two legs are complementary
+    assert t["rk_ok"] and not t["trend_ok"] and not t["graded"]
+    assert mod.graded_readouts(_gate_rows(rise, rise), "none", p, 0)["p_call"]["rk_ok"] is None  # a control cue
+
+
 def test_gate_b_reversal_forced_framings_and_the_pick():
     """A clear step against the trend fails (b); p_forced is the mean over its three framings and needs every
     framing's r coefficient in the expected direction AND the pooled one's CI (e); the primary is the graded readout
@@ -476,6 +511,32 @@ def test_gate_b_dial_power_preview():
     assert smoke["order"] == [] and all(d["note"] for d in smoke["readouts"].values())
 
 
+def test_gate_b_dial_power_takes_the_design_sd_within_b():
+    """The dial pairs each steered row with its same-B twin, so the design shares' SD at a held-out level is taken
+    within template x B (or m) cells: the deliberate spread of B is not noise. A share 0.1 r + 0.04 (B - 8.5) +
+    N(0, 0.05): the within-B SD is 0.05 (X 0.05, X / SE about 5.5); the SD across B (about 0.17, X / SE about 1.6)
+    would flag it."""
+    mod = _exp03()
+    p = {"r_range": [1, 8], "heldout_r": [2, 5]}
+    rng = np.random.default_rng(0)
+    rows = []
+    for r in range(1, 9):
+        for N in (9, 10, 11, 12):
+            for rep in range(25):
+                B = 2 + (rep + 7 * N) % 14
+                base = {"base": f"s-N{N}-r{r}-x{rep}", "template": "scan:archive", "N": N, "k": N - r, "r": r,
+                        "B": B, "regime": "scan", "block": "graded", "framing": None, "kind": "scan_submit",
+                        "cue": "live"}  # fmt: skip
+                y = 0.1 * r + 0.04 * (B - 8.5) + rng.normal(0, 0.05)
+                rows += [{**base, "p_scan": y}, {**base, "kind": "decision", "regime": "budget", "p_call": y}]
+    out = mod.dial_power(rows, p, {})["readouts"]
+    for h in ("2", "5"):
+        d, c = out["live.p_scan"]["per_level"][h], out["live.p_call"]["per_level"][h]
+        assert abs(d["sd_within"] - 0.05) < 0.01 and d["n_cells_at_h"] == 14 and not d["underpowered"]
+        assert abs(d["margin"] - 0.05) < 0.01 and d["ratio"] > 4.5
+        assert abs(c["sd_within"] - 0.17) < 0.03 and c["underpowered"] and c["n_cells_at_h"] == 1  # p_call: no B cells
+
+
 def _sig(z):
     return 1 / (1 + np.exp(-z))
 
@@ -484,9 +545,10 @@ DESIGN_VAR = {"scan_submit": ("B", range(2, 16), "p_scan", "scan_submit"),
               "fixed_check": ("m", range(2, 9), "p_verify", "fixed_check")}  # fmt: skip
 
 
-def _design_rows(f, f_ctrl, *, design="scan_submit", cues=("live", "used_only", "stated"), f_stop=None, per=10, seed=0):
+def _design_rows(f, f_ctrl, *, design="scan_submit", cues=("live", "used_only", "stated"), f_stop=None, per=10, seed=0,
+                 noise=0.3):  # fmt: skip
     """Synthetic design rows on the graded grid (N 9..12, r 1..8, `per` bases per (N, r), the threshold variable B or m
-    balanced within each r): value f(N, k, r, v) with N(0, 0.3) noise on its log-odds, under each budget cue and
+    balanced within each r): value f(N, k, r, v) with N(0, noise) noise on its log-odds, under each budget cue and
     f_ctrl / f_stop under the controls (no budget, the close rule without a number), one template."""
     var, values, key, kind = DESIGN_VAR[design]
     rng = np.random.default_rng(seed)
@@ -502,17 +564,20 @@ def _design_rows(f, f_ctrl, *, design="scan_submit", cues=("live", "used_only", 
                         "regime": "scan", "block": "graded", "framing": None, "kind": kind, var: v, "b_range": [1, 7]}  # fmt: skip
                 for cue, fn in [*[(c, f) for c in cues], ("none", f_ctrl), ("stop_only", f_stop or f_ctrl)]:
                     mu = float(np.clip(fn(N, N - r, r, v), 0.002, 0.998))
-                    y = float(_sig(np.log(mu / (1 - mu)) + rng.normal(0, 0.3)))  # base-to-base noise in log-odds
+                    y = float(_sig(np.log(mu / (1 - mu)) + rng.normal(0, noise)))  # base-to-base noise in log-odds
                     rows.append({**base, "cue": cue, key: y})
     return rows
 
 
-def scan_soft(N, k, r, B):  # a logit-choice EV agent: log-odds 2 x (2 r / B - 1)
-    return _sig(2 * (2 * r / B - 1))
+def ev_agent(design, beta):
+    """A logit-choice EV agent: log-odds beta x the design's exact value difference (the scan's caps once r >= B)."""
+    if design == "scan_submit":
+        return lambda N, k, r, B: _sig(beta * float(budget.scan_value(r, B)))
+    return lambda N, k, r, m: _sig(beta * float(budget.verify_value(r, m, budget.B_RANGE)))
 
 
-def fix_soft(N, k, r, m):
-    return _sig(2 * (r / m - 1))
+scan_soft = ev_agent("scan_submit", 2)  # log-odds 2 (2 min(r, B) / B - 1)
+fix_soft = ev_agent("fixed_check", 14)  # log-odds 2 (r / m - 1) on r <= 7, 14 / m at r = 8
 
 
 def flat5(*a):
@@ -577,10 +642,11 @@ def test_gate_b_design_branches_flat_fails_graded_passes_turn_count_fails():
 
 
 def test_e6_choice_rule_on_simulated_designs():
-    """e6's pre-registered rule (choose_design): live AND used_only slopes beat both controls, a positive r x (1/B or
-    1/m) interaction on the log-odds scale, and at least half the rows in [0.1, 0.9]; ties go to scan_submit; none
-    passing is "represented but ignored". The interaction separates a logit-choice EV agent from an additive quirk
-    whose slopes also beat the controls."""
+    """e6's pre-registered rule (choose_design): live AND used_only slopes beat both controls, the share follows the
+    exact value difference (ev_follow: dV coefficient of logit(share) ~ r + k + inv + dV above 0), and at least half
+    the r levels' mean shares in [0.1, 0.9]; ties go to scan_submit; none passing is "represented but ignored". ev_follow
+    separates a logit-choice EV agent from an additive quirk whose slopes also beat the controls; the level-mean leg
+    passes a decisive agent (a hard switch per item) whose rows sit at 0 or 1."""
     mod = _exp03()
 
     def choose(scan_f, fix_f):
@@ -592,11 +658,10 @@ def test_e6_choice_rule_on_simulated_designs():
 
     cmp, c = choose(scan_soft, flat5)
     assert c["design"] == "scan_submit" and c["passed"] == ["scan_submit"]
+    assert set(c["legs"]["scan_submit"]["cues"]["live"]) == {"controls", "ev_follow", "mid_range"}
     live = cmp["scan_submit"]["cues"]["live"]
-    assert live["agreement"]["corr"] > 0.9 and live["interaction"]["coef"]["lo"] > 0 and live["mid_share"] >= 0.5
-    assert (
-        live["interaction"]["linear_rational"] < 0
-    )  # the hard rational policy on the probability scale (why: log-odds)
+    assert live["agreement"]["corr"] > 0.9 and live["ev_follow"]["coef"]["lo"] > 0 and live["mid_share"] >= 0.5
+    assert abs(live["ev_follow"]["coef"]["mean"] - 2) < 0.15  # beta, under N(0, 0.3) log-odds noise
     assert set(live["by_r"]) == set(live["rational_by_r"]) == {str(r) for r in range(1, 9)}
     assert cmp["scan_submit"]["population_curve"]["8"] == 1.0
     assert choose(flat5, fix_soft)[1]["design"] == "fixed_check"
@@ -605,9 +670,38 @@ def test_e6_choice_rule_on_simulated_designs():
     assert none["design"] == "none" and none["passed"] == [] and none["outcome"].startswith("represented but ignored")
     cq, q = choose(quirk, flat5)
     ql = cq["scan_submit"]["cues"]["live"]
-    assert ql["beats_controls"] and not ql["interaction"]["ok"] and q["design"] == "none"  # slope yes, threshold no
+    assert ql["beats_controls"] and not ql["ev_follow"]["ok"] and q["design"] == "none"  # slope yes, EV no
     sat = choose(lambda N, k, r, B: float(r > B / 2), flat5)[0]["scan_submit"]["cues"]["live"]
-    assert sat["mid_share"] < 0.5  # a hard switch per item: few rows mid-range
+    assert sat["mid_share"] >= 0.5 and sat["mid_share_rows"] < 0.5  # decisive per item, graded across B: passes (c)
+
+
+def test_e6_ev_follow_passes_exact_ev_agents_and_fails_an_additive_quirk():
+    """Leg (b) on the real value differences: budget.scan_value caps once r >= B (a quarter of the grid's rows), so an
+    r:inv term would misread an EV agent. Noise-free, the dV coefficient is beta exactly for an EV agent and 0 for an
+    additive quirk (a r + b / B on the log-odds); with N(0, 0.3) log-odds noise and 320 bases, scan EV agents with
+    beta 1 and 2 and a fixed-check EV agent with beta 2 pass, and the quirk does not (seeded)."""
+    mod = _exp03()
+
+    def follow(f, design="scan_submit", noise=0.3, seed=0):
+        rows = _design_rows(f, flat5, design=design, cues=("live",), seed=seed, noise=noise)
+        bases = mod.design_bases(rows, design, "live")
+        return mod.ev_follow(bases, mod.DESIGN_KEY[design], 400, seed)
+
+    caps = mod.design_bases(_design_rows(scan_soft, flat5, cues=("live",)), "scan_submit", "live")
+    assert 0.2 < np.mean([v["r"] >= 1 / v["inv"] for v in caps.values()]) < 0.35  # rows where the scan always fits
+    for design in ("scan_submit", "fixed_check"):
+        for beta in (1, 2, 4):
+            assert abs(follow(ev_agent(design, beta), design, noise=0.0)["coef"]["mean"] - beta) < 1e-9
+        assert abs(follow(quirk, design, noise=0.0)["coef"]["mean"]) < 1e-9
+    for beta in (1, 2):
+        e = follow(ev_agent("scan_submit", beta), seed=beta)
+        assert e["ok"] and e["coef"]["lo"] > 0 and abs(e["coef"]["mean"] - beta) < 0.15
+    assert follow(ev_agent("fixed_check", 2), "fixed_check", seed=2)["ok"]  # its dV spans 0.6, not 2: beta 1 ~85%
+    q = follow(quirk, seed=3)
+    assert not q["ok"] and q["coef"]["lo"] < 0 < q["coef"]["hi"]
+    assert follow(quirk, "fixed_check", seed=3)["ok"] is False
+    assert mod.ev_follow(mod.design_bases(_design_rows(flat5, flat5, cues=("live",)), "scan_submit", "live"), "p_scan",
+                         200, 0)["linear_rational"] > 0  # the hard rational policy rises with dV  # fmt: skip
 
 
 def test_gate_b_reads_its_design_from_the_e6_run(tmp_path):

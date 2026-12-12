@@ -13,6 +13,7 @@ starting work (AGENTS.md). Keep it under 40 lines: merge related lines, and drop
 - 2026-12-10: Give the line baseline the same information as the curve (all training levels, same rows); a top-half minus bottom-half direction never used level 4 while the spline used every level.
 - 2026-12-10: Never let a step choose a setting on the rows it is then scored on; the curve's dimension was read off the dev bases the pick then scored.
 - 2026-12-12: Derive a design's rational policy from the exact prompt wording, including what stays possible after the last call and whether the action can wait; the draft's "scan iff r > B/2" broke under its own close rule, and a verify that could wait made the fixed check's rate zero at every r.
+- 2026-12-12: Build a gate's simulated agents from the code's own value functions (budget.scan_value), never a retyped formula, and include a decisive agent; scan_soft used an uncapped 2r/B - 1, so e6's r:inv leg passed in tests while an exact EV agent failed it, and the row mid-range leg failed every sharp agent.
 - 2026-12-10: Print every readout target's tokenization under both tokenizers before trusting a first-token readout; Qwen glues "=" to some tool names, and p_check read "=" on three tools.
 
 ## Code

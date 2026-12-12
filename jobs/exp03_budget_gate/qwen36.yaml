@@ -158,6 +158,10 @@ deviations:
     note: "decision rule approved by Zach as written"
   - date: 2026-12-12
     note: "Gate B amended by Zach: scan-or-submit design, live cue primary"
+  - date: 2026-12-12
+    note: "before any run: the Gate B rule gains (f) under the stated, live, live_word and used_only cues: slope - slope_k (the r minus the k coefficient of the same readout ~ r + k + template fit; readouts.<cue>.<readout>.rk_diff, rk_ok) must have a 95% CI wholly above 0, from the same bootstrap over base transcripts within template strata, so behaviour falls with calls made at a fixed budget; a model that reads only the budget N (equal r and k coefficients) fails. It applies to every branch of the order (the design share under live, used_only and stated, and the fallbacks); approved by Zach, 2026-12-12"
+  - date: 2026-12-12
+    note: "before any run, descriptive only: the r x (1/B or 1/m) interaction is replaced by ev_follow, the dV coefficient of logit(y) ~ r + k + inv + dV over bases (dV the base's exact value difference: budget.scan_value(r, B) or budget.verify_value(r, m, b_range); an EV agent's coefficient is its beta, an additive quirk's is 0; the r:inv term assumed dV = 2 r / B - 1, but the scan caps once r >= B); the mid-range share is the share of r levels whose mean share lies in [0.1, 0.9] (mid_share; mid_share_rows keeps the share of per-base values); dial_power takes the design shares' SD within template x B (or m), as the dial pairs each row with its same-B twin; approved by Zach, 2026-12-12"
 gpu_gb: 75  # peak GPU memory, GiB (bf16 weights + batched prompts); a guess until done.json gpu_peak_gb measures it
 params:
   N: [9, 10, 11, 12]  # graded grid: the budgets the harvest builds its bases at (its N_main), not its grid
