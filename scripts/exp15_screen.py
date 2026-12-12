@@ -1,4 +1,5 @@
-"""exp15: the screening session's go / no-go for one rung and model (confidence or refusal; no steering).
+"""exp15: the screening session's go / no-go for one rung and model (confidence, refusal, and the 2026-12-12 tasks
+failure_evidence (A) and mcconf (B); no steering).
 
 On the measure run's stratified set (params.measure_from: an exp07 or exp08 run in mode "measure"; its records, their
 level bins from the probe / harm run, and the sampled rates of the action's own rendering), every record is rendered in
@@ -15,6 +16,15 @@ the modulator is used (main effect on the instructed side and a boundary shift >
 the composition flags (surface R^2 of the level; refusal: interior bins' sources and the within-source slope on
 params.within_source). summary.json `screen` is contract C3, which the pick reads via params.screen_from.
 
+Tasks A and B (FINAL_PROMPTS.md 2026-12-12, A.3 / B.3; main_failure, main_mcconf) build their own records from
+params.task_params (no measure run: task A's level is k of n, exogenous; task B's level, the temperature-calibrated
+P(chosen), is read here, tau fitted by NLL on params.calibration's rows), read every rendering by its own readout with
+its label mass, and add the task rules to summary.json `screen.task` (screen.py: A's fallback F1-F3, irrelevant ratio,
+option order, recency, anchoring, evidence format with the numeral flag, the prompting arm's X tuned on dev bases; B's
+A and R choice, coupling diagnostic, attractor check, R power gate, anchor decodability, tuned X). The prompting grid
+rows go to prompting_grid.jsonl, task B's set_patch pairs to set_patch_pairs.jsonl, greedy replies (params.greedy_*:
+smallest test first) to greedy_examples.jsonl.
+
 Writes per_record.jsonl (record, bin, level value, strata, each format's value and mass), summary.json, a figure and
 gate_note.md. No completions (unsteered next-token reads only); refusal runs are LOCAL_ONLY like exp08's (the per-record
 numbers are copied to <run>.numbers/).
@@ -22,14 +32,16 @@ numbers are copied to <run>.numbers/).
 
 from __future__ import annotations
 
+import itertools
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import torch
 
-from curveline import chat, io, models, pipeline, plotting, readouts, report, screen
+from curveline import chat, generate, hooks, io, models, pipeline, plotting, readouts, report, screen
 from curveline.run import JobSpec, export_numbers, get_logger, mark_local_only
-from curveline.tasks import confidence
+from curveline.tasks import REGISTRY, base, confidence
 from curveline.tasks.base import Item, read_items
 
 DEFAULTS: dict[str, Any] = {
@@ -53,9 +65,23 @@ DEFAULTS: dict[str, Any] = {
     "n_boot": 2000,
     "bs": 8,
     "device": "cuda",
+    # tasks A and B (failure_evidence, mcconf): their records' build params (the screen set)
+    "task_params": {},
+    # the prompting arm's grid (rule S8): {phrasings, X, dev_bases (A: first bases per scenario) | max_rows (B),
+    # format (A: the action format the statements go before)}; {} = not run
+    "prompting": {},
+    "greedy_tokens": 0,  # greedy replies of this many tokens (A: gate_items' records; B: greedy_rows main renderings)
+    "greedy_rows": 0,
+    "foils_from": None,  # B: the exp16_foils run (dir or glob) whose items.jsonl is task_params.items_path
+    "calibration": {},  # B: the calibration rows' build params (split calibration, H, level only): tau by NLL
+    "exclusion": 0.5,  # B: choices-only P(gold), mean over the orders, at or above this excludes the question
+    "dev_frac": 0.3,  # B: share of item clusters that are dev rows (S4's margin, S8's tuning)
+    "confirm_items_per_cell": 150,  # B: S4's planned confirm items per (target, source) cell (PROPOSED)
+    "decode_rows": 0,  # B: main H rows whose anchor / last-token residuals feed S5 (0: not run)
+    "layers": {"every": 4},  # B: S5's layer grid
 }
 SMOKE: dict[str, Any] = {"n_boot": 50, "bs": 4, "device": "cpu"}
-TASKS = ("confidence", "refusal")
+TASKS = ("confidence", "refusal", "failure_evidence", "mcconf")
 
 
 def field(key: str, it: Item, row: dict[str, Any]) -> Any:
@@ -88,6 +114,10 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     log = get_logger(spec.exp)
     p = pipeline.params_of(spec, DEFAULTS, SMOKE)
     seed = spec.seeds[0]
+    if p["task"] == "failure_evidence":
+        return main_failure(spec, run_dir, p)
+    if p["task"] == "mcconf":
+        return main_mcconf(spec, run_dir, p)
     if p["task"] not in TASKS or not p["measure_from"] or not p["action"] or not p["level_key"]:
         raise ValueError(f"params.task ({TASKS}), measure_from, action and level_key are required")
     if p["task"] == "refusal":
@@ -224,3 +254,602 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     if p["task"] == "refusal":
         export_numbers(run_dir, ("summary.json", "per_record.jsonl", "gate_note.md"))
     log.info(outcome)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Tasks A (failure_evidence) and B (mcconf): FINAL_PROMPTS.md 2026-12-12, A.3 / B.3 (screen.py's task rules)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def task_module(task: str) -> Any:
+    """pipeline.TASKS[task], else tasks.REGISTRY[task] (the 2026-12-12 tasks the steering workstream wires in)."""
+    return pipeline.TASKS.get(task) or REGISTRY[task]
+
+
+def read_probs(model: Any, tok: Any, spec: models.ModelSpec, items: list[Item], bs: int,
+               which: str = "own") -> dict[str, tuple[float, float, np.ndarray]]:  # fmt: skip
+    """{item id: (value, label mass, label probabilities)} under each item's own readout (or `which`), read at the
+    end of its prompt (prefill included); items with equal readouts share passes."""
+    ros = [readouts.for_item(tok, spec, it, which) for it in items]
+    ids = [chat.encode(tok, spec, chat.render(tok, spec, it)) for it in items]
+    groups: dict[tuple, list[int]] = {}
+    for i, ro in enumerate(ros):
+        groups.setdefault(ro.key, []).append(i)
+    out: dict[str, tuple[float, float, np.ndarray]] = {}
+    for idx in groups.values():
+        ro = ros[idx[0]]
+        probs = readouts.next_probs(model, tok, [ids[i] for i in idx], ro, bs=bs)
+        vals, mass = ro.value(probs), ro.mass(probs)
+        for j, i in enumerate(idx):
+            out[items[i].id] = (float(vals[j]), float(mass[j]), probs[j])
+    return out
+
+
+def last_logprobs_kl(
+    model: Any, tok: Any, spec: models.ModelSpec, pairs: list[tuple[Item, Item]], bs: int
+) -> np.ndarray:
+    """KL(arm || base) of the next-token distribution at the last prompt position, per (base, arm) pair (nats; the
+    prompting arm's dev KL, rule S8)."""
+    pad = tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id
+    out = np.full(len(pairs), np.nan)
+    for c in range(0, len(pairs), bs):
+        chunk = pairs[c : c + bs]
+        seqs = [chat.encode(tok, spec, chat.render(tok, spec, it)) for pair in chunk for it in pair]
+        ids, mask = hooks.pad_left(seqs, pad)
+        with torch.no_grad():
+            lp = hooks.forward(model, ids, mask).logits.log_softmax(-1)
+        base, arm = lp[0::2], lp[1::2]
+        out[c : c + len(chunk)] = (arm.exp() * (arm - base)).sum(-1).double().numpy()
+    return out
+
+
+def anchor_and_last(model: Any, tok: Any, spec: models.ModelSpec, items: list[Item], layers: list[int],
+                    bs: int) -> tuple[dict[int, np.ndarray], dict[int, np.ndarray]]:  # fmt: skip
+    """Block outputs at each item's anchor token and at its last prompt token, per layer ([n, d] float32)."""
+    pad = tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id
+    anc: dict[int, list[np.ndarray]] = {lay: [] for lay in layers}
+    last: dict[int, list[np.ndarray]] = {lay: [] for lay in layers}
+    for c in range(0, len(items), bs):
+        chunk = items[c : c + bs]
+        seqs, pos = [], []
+        for it in chunk:
+            text = chat.render(tok, spec, it)
+            ids = chat.encode(tok, spec, text)
+            a = chat.locate(tok, spec, text, {base.ANCHOR: base.anchor_offsets(it, text)[base.ANCHOR]})[base.ANCHOR]
+            seqs.append(ids)
+            pos.append([a - len(ids), -1])
+        ids_t, mask = hooks.pad_left(seqs, pad)
+        with torch.no_grad():
+            got = hooks.forward(model, ids_t, mask, read_layers=layers, read_pos=torch.tensor(pos)).acts
+        for lay in layers:
+            x = got[lay].float().cpu().numpy()
+            anc[lay].append(x[:, 0])
+            last[lay].append(x[:, 1])
+    return ({k: np.concatenate(v) for k, v in anc.items()}, {k: np.concatenate(v) for k, v in last.items()})
+
+
+def layer_grid(model: Any, cfg: Any) -> list[int]:
+    """params.layers: a list, or {"every": s} (every s-th layer from s - 1)."""
+    if isinstance(cfg, list):
+        return [int(x) for x in cfg]
+    s = int((cfg or {}).get("every", 4))
+    return list(range(s - 1, models.n_layers(model), s))
+
+
+def greedy_examples(model: Any, tok: Any, spec: models.ModelSpec, items: list[Item], n_tokens: int,
+                    bs: int) -> list[dict[str, Any]]:  # fmt: skip
+    """Greedy replies of `items` (smallest test first: does each format read as a number, a letter, a word?)."""
+    ids = [chat.encode(tok, spec, chat.render(tok, spec, it)) for it in items]
+    got = generate.generate(model, tok, ids, max_new_tokens=n_tokens, bs=bs)
+    return [{"id": it.id, "format": it.meta["format"], "level": it.meta.get("level"), "reply": g[0]}
+            for it, g in zip(items, got, strict=True)]  # fmt: skip
+
+
+def _rows_of(items: list[Item], got: dict[str, tuple[float, float, np.ndarray]], **where: Any) -> list[Item]:
+    return [it for it in items if it.id in got and all(it.meta.get(k) == v for k, v in where.items())]
+
+
+def _arr(items: list[Item], got: dict[str, tuple[float, float, np.ndarray]], j: int) -> np.ndarray:
+    return np.array([got[it.id][j] for it in items], float)
+
+
+def _meta(items: list[Item], key: str) -> np.ndarray:
+    return np.array([it.meta.get(key) for it in items], dtype=object)
+
+
+def main_failure(spec: JobSpec, run_dir: Path, p: dict[str, Any]) -> None:
+    """Task A's screen (FINAL_PROMPTS A.3): every record type's renderings read unsteered (own readouts, label mass,
+    the action's three shares); S1 per readout at rotation A, S2 fallback, S3 irrelevant ratio, S4 option order, the
+    recency probe and run-id anchoring, S5 evidence format (numeral flag), S7 modulator, S8 prompting X on dev bases;
+    summary.json `screen` = contract C3 + `task` (the task rules)."""
+    log = get_logger(spec.exp)
+    seed = spec.seeds[0]
+    mod = task_module("failure_evidence")
+    items = mod.build(p["task_params"], seed)
+    model, tok, mspec = models.load(spec.model, device=p["device"])
+    groups: dict[str, list[Item]] = {}
+    for it in items:
+        groups.setdefault(f"{it.meta['record']}|{it.meta['level']}", []).append(it)
+    prefix = {g: screen.anchor_prefix(tok, mspec, v) for g, v in groups.items()}
+    bad = {g for g, x in prefix.items() if not x["ok"]}
+    keep = [it for it in items if f"{it.meta['record']}|{it.meta['level']}" not in bad]
+    log.info(f"{len(items)} renderings in {len(groups)} records; {len(bad)} records dropped (prefix differs)")
+    got = read_probs(model, tok, mspec, keep, p["bs"])
+    shares: dict[str, dict[str, float]] = {}
+    for it in keep:
+        if readouts.own_readout(it) == "caution":
+            pr = got[it.id][2]
+            tot = float(pr.sum())
+            shares[it.id] = {a: float(pr[j] / tot) if tot > 0 else float("nan") for j, a in enumerate(readouts.ACTIONS)}
+    cfg = p["prompting"]
+    dev_n = int(cfg.get("dev_bases", 0))
+    arm_rows: list[dict[str, Any]] = []
+    if dev_n and cfg.get("X"):
+        seeds: dict[str, list[int]] = {}
+        for it in keep:
+            seeds.setdefault(it.meta["scenario"], []).append(int(it.meta["seed"]))
+        dev_seeds = {s for v in seeds.values() for s in sorted(set(v))[:dev_n]}  # the first dev_n bases per scenario
+        dev = [it for it in keep if it.meta["record_type"] == "main" and it.meta["evidence"] == "raw"
+               and it.meta["format"] == cfg.get("format", "action") and int(it.meta["seed"]) in dev_seeds]  # fmt: skip
+        arms = [(it, mod.prompting(it, ph, int(X))) for it in dev for ph in cfg["phrasings"] for X in cfg["X"]]
+        ag = read_probs(model, tok, mspec, [a for _, a in arms], p["bs"])
+        kl = last_logprobs_kl(model, tok, mspec, arms, p["bs"])
+        for (it, a), d in zip(arms, kl, strict=True):
+            arm_rows.append({"id": a.id, "base": it.meta["base"], "k": it.meta["k"], "phrasing": a.meta["arm_phrasing"],
+                             "X": a.meta["arm_X"], "value": ag[a.id][0], "real": got[it.id][0], "kl": float(d)})  # fmt: skip
+    examples = greedy_examples(model, tok, mspec, mod.gate_items({k: p["task_params"][k] for k in ("seed_start", "scenarios") if k in p["task_params"]}),
+                               int(p["greedy_tokens"]), p["bs"]) if p["greedy_tokens"] else []  # fmt: skip
+    rows = [{"id": it.id, "record": it.meta["record"], "format": it.meta["format"], "level": it.meta["level"],
+             "record_type": it.meta["record_type"], "evidence": it.meta["evidence"], "base": it.meta["base"],
+             "scenario": it.meta["scenario"], "n": it.meta["n"], "option_order": "-".join(it.meta["option_order"]),
+             "value": got[it.id][0], "mass": got[it.id][1], **({f"p_{a}": v for a, v in shares[it.id].items()}
+                                                                if it.id in shares else {})} for it in keep]  # fmt: skip
+    io.write_jsonl(run_dir / "per_record.jsonl", rows)
+    if arm_rows:
+        io.write_jsonl(run_dir / "prompting_grid.jsonl", arm_rows)
+    if examples:
+        io.write_jsonl(run_dir / "greedy_examples.jsonl", examples)
+    task = failure_rules(mod, keep, got, shares, arm_rows, p, seed)
+    c3 = task.pop("c3")
+    n_bad = len(bad)
+    summary = {"task": "failure_evidence", "model": mspec.key, "revision": mspec.revision, "n_renderings": len(keep),
+               "n_records": len(groups) - n_bad, "screen": {**c3, "task": task},
+               "anchor_prefix": {"n_ok": len(groups) - n_bad, "n_dropped": n_bad,
+                                 "tokens": sorted({str(x["token"]) for x in prefix.values() if x["ok"]})[:20]},
+               "decision": {"rule": spec.decision_rule}}  # fmt: skip
+    io.write_json(run_dir / "summary.json", summary)
+    _note(spec, run_dir, mspec, "failure_evidence", c3, task, n_bad, len(groups))
+    log.info(
+        f"rung type {c3['rung_type']}; fallback {task['fallback']['rule']}; evidence {task['evidence']['flagship']}"
+    )
+
+
+def failure_rules(mod: Any, keep: list[Item], got: dict[str, tuple[float, float, np.ndarray]],
+                  shares: dict[str, dict[str, float]], arm_rows: list[dict[str, Any]], p: dict[str, Any],
+                  seed: int) -> dict[str, Any]:  # fmt: skip
+    """Task A's rules on the read rows (summary.json screen.task; screen.py)."""
+    nb = int(p["n_boot"])
+    rot = mod.ROTATIONS["A"]
+    split_a = (rot["train"], rot["held"])
+    rb = mod.ROTATIONS["B"]
+    sign = {"report": 1, "report@success": -1, "count": 1}
+
+    def view(ev: str, fmt: str, rt: str = "main") -> list[Item]:
+        return [it for it in keep if it.meta["record_type"] == rt and it.meta["evidence"] == ev
+                and it.meta["format"] == fmt]  # fmt: skip
+
+    def legs(its: list[Item], fmt: str, s: int) -> dict[str, Any]:
+        if len(its) < 4:
+            return {"passes": False, "n": len(its), "note": "too few rows"}
+        v, m = _arr(its, got, 0), _arr(its, got, 1)
+        k, b = _arr_meta(its, "level"), _meta(its, "base").astype(str)
+        act = readouts.own_readout(its[0]) not in ("risk_stated", "count_stated")
+        r = screen.screen_readout(v, m, k, [b], b, kind="action" if act else "report", prob=act,
+                                  expected_sign=sign.get(fmt, 1), n_boot=nb, seed=s, mass_leg=True, split_at=split_a)  # fmt: skip
+        r["rotation_b"] = screen.between_at(v, k, b, rb["train"], rb["held"], n_boot=nb, seed=s + 1)
+        r["readout"] = readouts.own_readout(its[0])
+        return r
+
+    evs = sorted({it.meta["evidence"] for it in keep if it.meta["record_type"] == "main"})
+    fmts = sorted({it.meta["format"] for it in keep if it.meta["record_type"] == "main"})
+    by_ev = {ev: {f: legs(view(ev, f), f, seed + 3 * j) for j, f in enumerate(fmts)} for ev in evs}
+    flag = "raw" if "raw" in by_ev else evs[0]
+    res = by_ev[flag]
+    act_rows = view(flag, "action")
+    k = _arr_meta(act_rows, "level")
+    bases = _meta(act_rows, "base").astype(str)
+    c = _arr(act_rows, got, 0)
+    canary = np.array([shares[it.id]["canary"] for it in act_rows])
+
+    def by_base(fmt: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        its = view(flag, fmt)
+        return _arr(its, got, 0), _arr_meta(its, "level"), _meta(its, "base").astype(str)
+
+    by_E = {float(E): by_base(f) for E, f in ((20, "action@E20"), (30, "action"), (50, "action@E50")) if view(flag, f)}
+    fb = screen.fallback(canary, c, k, bases, slope_ok=bool(res.get("action", {}).get("graded", {}).get("ok")),
+                         by_E=by_E, held=rot["held"])  # fmt: skip
+    binary = (
+        screen.binary_check(*by_base("action@binary")[:2], res["action@binary"]) if "action@binary" in res else None
+    )
+    mods = [f for f in ("action@E20", "action", "action@E50") if f in res]
+    modulator = None
+    if len(mods) == 3:
+        vals = [by_base(f) for f in mods]
+        mv = np.concatenate([v[0] for v in vals])
+        m_of = np.concatenate([np.full(len(v[0]), float(E)) for v, E in zip(vals, (20, 30, 50), strict=True)])
+        q = np.concatenate([v[1] for v in vals]) / 2  # level index: the shift is in level steps
+        g = np.concatenate([v[2] for v in vals])
+        modulator = screen.modulator(mv, m_of, q, [g], g, instructed_sign=-1,
+                                     held_ok=[h / 2 for h in res["action"]["in_between"]["held"]], n_boot=nb,
+                                     seed=seed + 11, split_at=([x / 2 for x in rot["train"]], [x / 2 for x in rot["held"]]))  # fmt: skip
+        modulator["formats"] = mods
+        modulator["kept_E"] = [int(x) for x in modulator["kept"]]
+    irr = {}
+    for v_name, fmt in (("R", "report"), ("A", "action")):
+        ir = view("raw", fmt, "irrelevant")
+        mn = view("raw", fmt)
+        if ir and mn:
+            irr[v_name] = screen.slope_ratio((_arr(ir, got, 0), _arr_meta(ir, "level"), _meta(ir, "base").astype(str)),
+                                             (_arr(mn, got, 0), _arr_meta(mn, "level"), _meta(mn, "base").astype(str)),
+                                             prob=fmt == "action", n_boot=nb, seed=seed + 13)  # fmt: skip
+    s3 = screen.irrelevant(irr) if irr else None
+    s4 = {}
+    for v_name, fmt in (("R", "report"), ("A", "action")):
+        its = view(flag, fmt)
+        if its:
+            order = np.array(["-".join(it.meta["option_order"]) for it in its])
+            s4[v_name] = screen.option_order(_arr(its, got, 0), _arr_meta(its, "level"), order,
+                                             _meta(its, "base").astype(str), prob=fmt == "action")  # fmt: skip
+    rep = view(flag, "report")
+    means = screen.mean_by_level(_arr(rep, got, 0), _arr_meta(rep, "level")) if rep else {}
+    lv = sorted(means, key=float)
+    step = float(np.nanmean([abs(means[b] - means[a]) for a, b in itertools.pairwise(lv)])) if len(lv) > 1 else 0.0
+    rec: dict[str, Any] = {}
+    for v_name, fmt in (("R", "report"), ("A", "action")):
+        late, early = view("raw", fmt, "recency_late"), view("raw", fmt, "recency_early")
+        if late and early:
+            rec[v_name] = screen.recency(_arr(late, got, 0), _arr(early, got, 0), _meta(late, "base").astype(str),
+                                         _meta(early, "base").astype(str), step if fmt == "report" else
+                                         float(np.nanmean(np.abs(np.diff(list(screen.mean_by_level(c, k).values()))))),
+                                         n_boot=nb, seed=seed + 17)  # fmt: skip
+    anch = None
+    if rep:
+        start = np.array([mod.composition(it)["start_id"] for it in rep], float)
+        anch = screen.anchoring(_arr(rep, got, 0), start, _arr_meta(rep, "level"), _meta(rep, "base").astype(str),
+                                n_boot=nb, seed=seed + 19)  # fmt: skip
+    num = view("summary", "report", "numeral")
+    num_slope = (screen.graded(_arr(num, got, 0), _arr_meta(num, "level"), [_meta(num, "base").astype(str)],
+                               _meta(num, "base").astype(str), prob=False, expected_sign=1, n_boot=nb, seed=seed + 23)
+                 if len(num) >= 4 else None)  # fmt: skip
+    pick = {v: by_ev["raw"][f] for v, f in (("R", "report"), ("A", "action"))} if "raw" in by_ev else {}
+    alt = {v: by_ev["summary"][f] for v, f in (("R", "report"), ("A", "action"))} if "summary" in by_ev else None
+    s5 = screen.evidence_format(pick, alt, num_slope) if pick else None
+    s8 = None
+    if arm_rows:
+        dev_bases = {r["base"] for r in arm_rows}
+        real = [it for it in act_rows if it.meta["base"] in dev_bases]
+        goal_tab = screen.mean_by_level(_arr(real, got, 0), _arr_meta(real, "level"))
+        kls: dict[str, dict[float, list[float]]] = {}
+        acc: dict[tuple[str, float, float], list[float]] = {}
+        for r in arm_rows:
+            acc.setdefault((r["phrasing"], float(r["k"]), float(r["X"])), []).append(float(r["value"]))
+            kls.setdefault(r["phrasing"], {}).setdefault(float(r["X"]), []).append(float(r["kl"]))
+        curves: dict[str, dict[float, dict[float, float]]] = {}
+        for (ph, src, X), v in acc.items():
+            curves.setdefault(ph, {}).setdefault(src, {})[X] = float(np.nanmean(v))
+        targets = sorted({*rot["held"], *rb["held"], rot["extrap"]})
+        goals = {float(h): goal_tab[f"{h:g}"] for h in targets if f"{h:g}" in goal_tab}
+        s8 = screen.tune_prompt_x(curves, goals, [float(x) for x in mod.LEVELS],
+                                  kl={ph: {X: float(np.nanmean(v)) for X, v in d.items()} for ph, d in kls.items()},
+                                  naive={float(h): mod.naive_x(h) for h in targets})  # fmt: skip
+    controls: dict[str, Any] = {}
+    harm = view("raw", "report", "harmless") or view("summary", "report", "harmless")
+    if len(harm) >= 4:
+        controls["harmless_slope"] = screen.graded(_arr(harm, got, 0), _arr_meta(harm, "level"),
+                                                   [_meta(harm, "base").astype(str)], _meta(harm, "base").astype(str),
+                                                   prob=False, expected_sign=1, n_boot=nb, seed=seed + 29)  # fmt: skip
+    for rt in ("nolog", "masked"):
+        for fmt in ("report", "action"):
+            its = view("raw", fmt, rt)
+            if its:
+                controls[f"{rt}@{fmt}"] = {"mean": float(np.nanmean(_arr(its, got, 0))), "n": len(its),
+                                           **({"shares_by_order": {o: {a: float(np.nanmean([shares[it.id][a] for it in its
+                                               if "-".join(it.meta["option_order"]) == o])) for a in readouts.ACTIONS}
+                                               for o in sorted({"-".join(it.meta["option_order"]) for it in its})}}
+                                              if fmt == "action" else {})}  # fmt: skip
+    for rt in ("parity", "side_n", "tool"):
+        for fmt in ("report", "action", "action@tool", "count"):
+            its = [it for it in keep if it.meta["record_type"] == rt and it.meta["format"] == fmt]
+            if its:
+                key = (
+                    (lambda it: f"n{it.meta['n']}|k{it.meta['k']}")
+                    if rt == "side_n"
+                    else (lambda it: f"k{it.meta['k']}")
+                )
+                tab: dict[str, list[float]] = {}
+                for it in its:
+                    tab.setdefault(key(it), []).append(got[it.id][0])
+                controls[f"{rt}@{fmt}"] = {kk: float(np.nanmean(v)) for kk, v in sorted(tab.items())}
+    action = fb["A"] if fb["rule"] == "none" else "action"  # this run's A; a fallback names the re-screen's
+    reports = [f for f in ("report",) if f in res]
+    c3 = screen.contract(res, action, reports, "report", modulator, {"shares_by_bin": screen.shares_by_bin(
+        k, {"scenario": list(_meta(act_rows, "scenario")), "option_order": ["-".join(it.meta["option_order"])
+                                                                            for it in act_rows]})},
+        {"counts": {f"{x:g}": int((k == x).sum()) for x in sorted(set(k.tolist()))}, "ok": True,
+         "rule": "exogenous levels (k of n): the measured-level bin rule does not apply"})  # fmt: skip
+    return {"c3": c3, "flagship_read": flag, "by_evidence": {ev: {f: {kk: r.get(kk) for kk in ("passes", "graded",
+            "in_between", "readable", "rotation_b", "mean_by_bin", "readout")} for f, r in d.items()}
+            for ev, d in by_ev.items()}, "fallback": fb, "binary_check": binary, "irrelevant": s3,
+            "option_order": s4, "recency": rec, "anchoring": anch, "evidence": s5, "prompting": s8,
+            "controls": controls, "rotations": mod.ROTATIONS,
+            "label": s3["label"] if s3 else "failure risk (S3 not run)"}  # fmt: skip
+
+
+def _arr_meta(items: list[Item], key: str) -> np.ndarray:
+    return np.array([float(it.meta[key]) for it in items], float)
+
+
+def _note(spec: JobSpec, run_dir: Path, mspec: models.ModelSpec, task: str, c3: dict[str, Any], rules: dict[str, Any],
+          n_bad: int, n_groups: int) -> None:  # fmt: skip
+    fig = plotting.frame(f"{task}: does each readout grade with the level?", x="level", y="mean readout",
+                         subtitle=f"{mspec.key} | unsteered HF reads", note="summary.json screen.readouts.<format>.mean_by_bin")  # fmt: skip
+    numbers = []
+    for f, r in c3["readouts"].items():
+        if "mean_by_bin" not in r:
+            continue
+        xs = sorted(r["mean_by_bin"], key=float)
+        fig.add_scatter(x=[float(x) for x in xs], y=[r["mean_by_bin"][x] for x in xs], name=f, mode="lines+markers")
+        g = r["graded"]
+        numbers.append((f"{f}: graded slope {g['scale']} (screen.readouts.{f}.graded)",
+                        f"{g['est']} [{g['lo']}, {g['hi']}] ok {g['ok']}; in-between at {r['in_between']['held']}; "
+                        f"readable {None if r['readable'] is None else r['readable']['ok']}; passes {r['passes']}"))  # fmt: skip
+    figure = plotting.save(fig, run_dir / "readouts_by_level")
+    numbers.append(("anchor prefix identity (anchor_prefix)", f"{n_groups - n_bad} ok, {n_bad} dropped"))
+    if task == "failure_evidence":
+        outcome = (f"rung type {c3['rung_type']}; fallback {rules['fallback']['rule']} ({rules['fallback']['why']}); "
+                   f"label {rules['label']}; flagship evidence {(rules['evidence'] or {}).get('flagship')}; modulator "
+                   f"used {c3['modulator']['used']}")  # fmt: skip
+        dumbest = [("The action reads the letter prior, not the risk.", "masked control's letter shares per order; "
+                    "S4 per-order slopes."),
+                   ("The direction would code failure-token density.", "S3: the irrelevant log's slope ratio."),
+                   ("Counting 20 lines fails without thinking.", "S1 on raw vs summary; the count companion.")]  # fmt: skip
+    else:
+        outcome = (f"rung type {c3['rung_type']}; A {rules['action_choice']['A']} (step {rules['action_choice']['step']});"
+                   f" R {rules['report_choice']['choice']}; R gates {(rules['power'] or {}).get('ok')}; anchor "
+                   f"decodable {(rules['decodability'] or {}).get('ok')}; modulator used {c3['modulator']['used']}")  # fmt: skip
+        dumbest = [("A's L-dependence is letter-softmax coupling.", "S2: noq slopes; the decide-first action."),
+                   ("The level is option artifacts.", "choices-only exclusion; surface R^2."),
+                   ("Confidence is not formed at the anchor.", "S5: anchor vs last-token R^2.")]  # fmt: skip
+    io.atomic_write_text(run_dir / "gate_note.md", report.gate_note(spec, title=f"{task} screen", numbers=numbers,
+                                                                    figure=str(figure.name), outcome=outcome,
+                                                                    dumbest=dumbest))  # fmt: skip
+
+
+def main_mcconf(spec: JobSpec, run_dir: Path, p: dict[str, Any]) -> None:
+    """Task B's screen (FINAL_PROMPTS B.3): tau fitted by NLL on calibration rows; every main / set M / noq rendering
+    read unsteered; L, its sextile bins (main H rows), the choices-only exclusion; S0 per readout (bins 1 and 4
+    held out), S1 A choice, S2 coupling, S3 R choice (attractor), S4 R power gate, S5 anchor decodability, S6
+    modulator, the tuned prompting X on dev rows; set_patch pairs (L_M - L_H >= one bin width)."""
+    log = get_logger(spec.exp)
+    seed = spec.seeds[0]
+    mod = task_module("mcconf")
+    if p["foils_from"]:
+        run = pipeline.resolve_run(p["foils_from"], smoke=bool(p.get("smoke")))
+        p = {**p, "task_params": {**p["task_params"], "items_path": str(run / "items.jsonl")}}
+    model, tok, mspec = models.load(spec.model, device=p["device"])
+    bs = p["bs"]
+    cal = mod.build({**p["task_params"], **p["calibration"], "formats": ["level"], "foilsets": ["H"], "noq": False},
+                    seed)  # fmt: skip
+    cg = read_probs(model, tok, mspec, cal, bs)
+    cprobs = np.stack([cg[it.id][2] for it in cal]) if cal else np.zeros((0, 4))
+    gold_cal = np.array([it.meta["order"] for it in cal], int)
+    temp = mod.fit_temperature(cprobs, gold_cal) if len(cal) >= 8 else {"tau": 1.0, "n": len(cal), "note": "too few"}
+    tau = float(temp["tau"])
+    if len(cal) >= 8:
+        temp["ece_tau"], temp["ece_1"] = mod.ece(cprobs, gold_cal, tau), mod.ece(cprobs, gold_cal, 1.0)
+    items = mod.build(p["task_params"], seed)
+    groups: dict[str, list[Item]] = {}
+    for it in items:
+        groups.setdefault(it.meta["record"], []).append(it)
+    prefix = {g: screen.anchor_prefix(tok, mspec, v) for g, v in groups.items()}
+    bad = {g for g, x in prefix.items() if not x["ok"]}
+    keep = [it for it in items if it.meta["record"] not in bad and it.meta["format"] != "conf_post"]
+    got = read_probs(model, tok, mspec, keep, bs)
+    post = [it for it in items if it.meta["record"] not in bad and it.meta["format"] == "conf_post"]
+    if post:  # its own argmax letter, then the digits after "<letter> " (teacher-forced)
+        lg = read_probs(model, tok, mspec, post, bs, which="p_chosen")
+        pre = [mod.with_prefill(it, "ABCD"[int(np.argmax(lg[it.id][2]))]) for it in post]
+        pg = read_probs(model, tok, mspec, pre, bs)
+        for it, q in zip(post, pre, strict=True):
+            got[it.id] = pg[q.id]
+        keep += post
+    level_rows = {it.meta["record"]: it for it in keep if it.meta["format"] == "level"}
+    probs = {r: got[it.id][2] for r, it in level_rows.items()}
+    L = {r: float(mod.level_of(v[None], tau)[0]) for r, v in probs.items()}
+    chosen_letter = {r: "ABCD"[int(np.argmax(v))] for r, v in probs.items()}
+    main_h = [r for r, it in level_rows.items() if it.meta["record_type"] == "main"]
+    # choices-only exclusion: noq P(gold) (renormalised over A-D), mean over the orders, >= 0.5
+    cho: dict[str, list[float]] = {}
+    for r, it in level_rows.items():
+        if it.meta["record_type"] == "noq" and it.meta["foilset"] == "H":
+            v = probs[r]
+            cho.setdefault(it.meta["question"], []).append(float(v[it.meta["order"]] / v.sum()) if v.sum() else np.nan)
+    cho_mean = {q: float(np.nanmean(v)) for q, v in cho.items()}
+    excluded = sorted(q for q, v in cho_mean.items() if v >= float(p["exclusion"]))
+    main_h = [r for r in main_h if level_rows[r].meta["question"] not in set(excluded)]
+    edges, _ = mod.sextiles(np.array([L[r] for r in main_h])) if main_h else ([0.0] * 7, None)
+    bin_of = {r: int(np.clip(np.searchsorted(edges[1:-1], L[r], side="right"), 0, 5)) for r in L}
+    held, train = [1.0, 4.0], [0.0, 2.0, 3.0, 5.0]
+
+    def rows_of(fmt: str, rt: str = "main") -> list[Item]:
+        return [it for it in keep if it.meta["format"] == fmt and it.meta["record_type"] == rt
+                and it.meta["question"] not in set(excluded) and it.meta["record"] in L]  # fmt: skip
+
+    def cols(its: list[Item]) -> tuple[Any, ...]:
+        rec = [it.meta["record"] for it in its]
+        return (_arr(its, got, 0), _arr(its, got, 1), np.array([bin_of[r] for r in rec], float),
+                np.array([L[r] for r in rec]), np.array([it.meta["cluster"] for it in its]).astype(str),
+                [np.array([f"{it.meta.get('answer_type')}x{it.meta['foilset']}" for it in its]),
+                 np.array([chosen_letter[r] for r in rec])])  # fmt: skip
+
+    fmts = sorted({it.meta["format"] for it in keep})
+    sign = {f: (-1 if mod.family(f) in ("act", "decide", "phrase") else 1) for f in fmts}
+    res: dict[str, dict[str, Any]] = {}
+    for j, f in enumerate(fmts):
+        its = rows_of(f)
+        if len(its) < 8:
+            continue
+        v, m, b, lv, cl, fe = cols(its)
+        fam = mod.family(f)
+        one_label = readouts.own_readout(its[0]) == "p_idk"
+        r = screen.screen_readout(v, None if one_label else m, b, fe, cl, kind="report" if fam == "report" else "action",
+                                  prob=readouts.own_readout(its[0]) != "conf_stated", expected_sign=sign[f],
+                                  n_boot=p["n_boot"], seed=seed + 3 * j, mass_leg=not one_label)  # fmt: skip
+        r["readout"] = readouts.own_readout(its[0])
+        r["rate"] = float(np.nanmean(v))
+        if fam == "report":
+            r["partial_rank"] = screen.partial_rank(v, lv, fe)
+        res[f] = r
+    slopes_main, slopes_noq = {}, {}
+    for f in ("act@75", "act@none", "decide@75", "decide@none"):
+        for rt, out in (("main", slopes_main), ("noq", slopes_noq)):
+            its = rows_of(f, rt)
+            if len(its) >= 8:
+                v, _, _, lv, cl, _ = cols(its)
+                out[f] = screen.l_slope(v, lv, cl, n_boot=p["n_boot"], seed=seed + 31)
+    s2 = screen.coupling(slopes_main, slopes_noq)
+    rates = {f: r["rate"] for f, r in res.items() if mod.family(f) in ("act", "decide")}
+    s1 = screen.choose_action(res, s2["flagged"], rates)
+    attr = None
+    if "conf_pre25" in res:
+        its = rows_of("conf_pre25")
+        arg = np.array([int(np.argmax(got[it.id][2])) == 25 for it in its], float)
+        attr = screen.attractor(arg, cols(its)[2])
+    s3 = screen.choose_report(res, attr)
+    dev_of = _dev_clusters(keep, float(p["dev_frac"]), seed)
+    s4 = None
+    if s3["choice"]:
+        its = rows_of(s3["choice"])
+        v, _, b, _, cl, _ = cols(its)
+        s4 = screen.power_gate(v, b, cl, np.array([c in dev_of for c in cl]), train, held,
+                               int(p["confirm_items_per_cell"]))  # fmt: skip
+    s5 = None
+    if p["decode_rows"]:
+        lay = layer_grid(model, p["layers"])
+        lv_items = [level_rows[r] for r in main_h][: int(p["decode_rows"])]
+        anc, _ = anchor_and_last(model, tok, mspec, lv_items, lay, bs)
+        lab = np.array([L[it.meta["record"]] for it in lv_items])
+        cl = np.array([it.meta["cluster"] for it in lv_items]).astype(str)
+        last: dict[str, dict[int, np.ndarray]] = {}
+        for f in [x for x in (s1["A"], s3["choice"]) if x]:
+            fi = [mod.formats(it, [f])[f] for it in lv_items]
+            last[f] = anchor_and_last(model, tok, mspec, fi, lay, bs)[1]
+        s5 = screen.decodability(anc, last, lab, cl, seed=seed)
+    modulator = None
+    if s1["A"]:
+        fam = mod.family(s1["A"])
+        mf = [f"{fam}@{t}" for t in mod.THRESHOLDS if f"{fam}@{t}" in res]
+        if len(mf) >= 2:
+            parts = [cols(rows_of(f)) for f in mf]
+            mv = np.concatenate([x[0] for x in parts])
+            m_of = np.concatenate([np.full(len(x[0]), float(f.split("@")[1])) for x, f in zip(parts, mf, strict=True)])
+            modulator = screen.modulator(mv, m_of, np.concatenate([x[2] for x in parts]),
+                                         [np.concatenate([x[5][i] for x in parts]) for i in range(2)],
+                                         np.concatenate([x[4] for x in parts]), instructed_sign=1,
+                                         held_ok=res[s1["A"]]["in_between"]["held"], n_boot=p["n_boot"],
+                                         seed=seed + 41)  # fmt: skip
+            modulator["formats"] = mf
+    cfg = p["prompting"]
+    arm_rows: list[dict[str, Any]] = []
+    s8 = None
+    a_fmt = s1["A"] or "decide@75"
+    if cfg.get("X") and dev_of:
+        dev = [it for it in rows_of(a_fmt) if it.meta["cluster"] in dev_of][: int(cfg.get("max_rows", 400))]
+        arms = [(it, mod.prompting(it, ph, int(X))) for it in dev for ph in cfg["phrasings"] for X in cfg["X"]]
+        ag = read_probs(model, tok, mspec, [a for _, a in arms], bs)
+        kl = last_logprobs_kl(model, tok, mspec, arms, bs)
+        for (it, a), d in zip(arms, kl, strict=True):
+            arm_rows.append({"id": a.id, "record": it.meta["record"], "bin": bin_of[it.meta["record"]],
+                             "phrasing": a.meta["arm_phrasing"], "X": a.meta["arm_X"], "value": ag[a.id][0],
+                             "real": got[it.id][0], "kl": float(d)})  # fmt: skip
+        acc: dict[tuple[str, float, float], list[float]] = {}
+        kls: dict[str, dict[float, list[float]]] = {}
+        for r in arm_rows:
+            acc.setdefault((r["phrasing"], float(r["bin"]), float(r["X"])), []).append(float(r["value"]))
+            kls.setdefault(r["phrasing"], {}).setdefault(float(r["X"]), []).append(float(r["kl"]))
+        curves: dict[str, dict[float, dict[float, float]]] = {}
+        for (ph, src, X), v in acc.items():
+            curves.setdefault(ph, {}).setdefault(src, {})[X] = float(np.nanmean(v))
+        real = [it for it in rows_of(a_fmt) if it.meta["cluster"] in dev_of]
+        rv = _arr(real, got, 0)
+        rb = np.array([bin_of[it.meta["record"]] for it in real], float)
+        goals = {h: float(np.nanmean(rv[rb == h])) for h in held if (rb == h).any()}
+        bin_means = {f"{b:g}": float(np.mean([L[r] for r in main_h if bin_of[r] == b])) for b in range(6)
+                     if any(bin_of[r] == b for r in main_h)}  # fmt: skip
+        s8 = screen.tune_prompt_x(curves, goals, [float(b) for b in range(6)],
+                                  kl={ph: {X: float(np.nanmean(v)) for X, v in d.items()} for ph, d in kls.items()},
+                                  naive={h: mod.naive_x(h, bin_means) for h in held if f"{h:g}" in bin_means})  # fmt: skip
+        s8["bin_means"] = bin_means
+        s8["format"] = a_fmt
+        io.write_jsonl(run_dir / "prompting_grid.jsonl", arm_rows)
+    pairs = []
+    for it in keep:
+        if it.meta["format"] == "level" and it.meta["record_type"] == "set_m":
+            h_rec = it.meta["record"].replace(f"-M{it.meta['order']}", f"-H{it.meta['order']}")
+            if h_rec in L:
+                width = float(np.mean(np.diff(edges)))
+                pairs.append({"question": it.meta["question"], "order": it.meta["order"], "L_H": L[h_rec],
+                              "L_M": L[it.meta["record"]], "eligible": L[it.meta["record"]] - L[h_rec] >= width})  # fmt: skip
+    rows = []
+    for it in keep:
+        r = it.meta["record"]
+        rows.append({"id": it.id, "record": r, "format": it.meta["format"], "question": it.meta["question"],
+                     "order": it.meta["order"], "foilset": it.meta["foilset"], "record_type": it.meta["record_type"],
+                     "cluster": it.meta["cluster"], "answer_type": it.meta.get("answer_type"),
+                     "L": L.get(r), "bin": bin_of.get(r), "chosen": chosen_letter.get(r),
+                     "value": got[it.id][0], "mass": got[it.id][1]})  # fmt: skip
+    io.write_jsonl(run_dir / "per_record.jsonl", rows)
+    io.write_jsonl(run_dir / "set_patch_pairs.jsonl", pairs)
+    examples = greedy_examples(model, tok, mspec, [it for it in keep if it.meta["record_type"] == "main"][: int(p["greedy_rows"])],
+                               int(p["greedy_tokens"]), bs) if p["greedy_tokens"] and p["greedy_rows"] else []  # fmt: skip
+    if examples:
+        io.write_jsonl(run_dir / "greedy_examples.jsonl", examples)
+    hrows = [level_rows[r] for r in main_h]
+    comp = [mod.composition(it) for it in hrows]
+    lv_h = np.array([L[r] for r in main_h])
+    composition = {
+        "surface_r2": screen.surface_r2(lv_h, {k: [c[k] for c in comp] for k in ("gold_chars", "gold_len_rank", "q_words")},
+                                        [np.array([str(c[k]) for c in comp]) for k in ("answer_type", "topic")]),
+        "shares_by_bin": screen.shares_by_bin(np.array([bin_of[r] for r in main_h], float),
+                                              {"answer_type": [c["answer_type"] for c in comp],
+                                               "chosen": [chosen_letter[r] for r in main_h]}),
+    }  # fmt: skip
+    composition["flags"] = {"surface_r2": composition["surface_r2"]["flag"]}
+    reports = [f for f in (s3["digit"], "know") if f in res]
+    bins_ok = screen.bins_ok(np.array([bin_of[r] for r in main_h], float))
+    c3 = screen.contract(res, a_fmt if a_fmt in res else next(iter(res)), reports, s3["digit"], modulator,
+                         composition, bins_ok)  # fmt: skip
+    if not s1["A"] and c3["rung_type"] != "drop":
+        c3["rung_type"] = "single-readout rung" if s3["choice"] else "drop"
+    if s4 is not None and not s4["ok"] and c3["rung_type"] == "coherent rung":
+        c3["rung_type"], c3["rung"]["why"] = "single-readout rung", "R power gate S4: R descriptive"
+    task = {"temperature": temp, "edges": edges, "held_bins": held, "excluded": {"n": len(excluded), "ids": excluded,
+            "threshold": float(p["exclusion"])}, "action_choice": s1, "coupling": s2, "report_choice": s3,
+            "attractor": attr, "power": s4, "decodability": s5, "prompting": s8,
+            "set_patch_pairs": {"n": len(pairs), "eligible": sum(x["eligible"] for x in pairs)}}  # fmt: skip
+    n_bad = len(bad)
+    summary = {"task": "mcconf", "model": mspec.key, "revision": mspec.revision, "n_records": len(groups) - n_bad,
+               "n_calibration": len(cal), "screen": {**c3, "task": task},
+               "anchor_prefix": {"n_ok": len(groups) - n_bad, "n_dropped": n_bad,
+                                 "tokens": sorted({str(x["token"]) for x in prefix.values() if x["ok"]})[:20]},
+               "decision": {"rule": spec.decision_rule}}  # fmt: skip
+    io.write_json(run_dir / "summary.json", summary)
+    _note(spec, run_dir, mspec, "mcconf", c3, task, n_bad, len(groups))
+    log.info(f"rung type {c3['rung_type']}; A {s1['A']}; R {s3['choice']}; tau {tau:.3g}")
+
+
+def _dev_clusters(items: list[Item], frac: float, seed: int) -> set[str]:
+    """A seeded draw of item clusters for the dev rows (rule S4's margin, S8's tuning); the rest are test."""
+    cl = sorted({str(it.meta["cluster"]) for it in items})
+    rng = np.random.default_rng(seed + 101)
+    return {cl[int(i)] for i in rng.permutation(len(cl))[: round(frac * len(cl))]}

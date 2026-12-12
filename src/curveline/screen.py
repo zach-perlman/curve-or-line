@@ -264,11 +264,13 @@ def rung_type(action: dict[str, Any], reports: Mapping[str, dict[str, Any]], cho
 
 
 def modulator(values: np.ndarray, m: np.ndarray, bins: np.ndarray, fe: Sequence[np.ndarray], clusters: np.ndarray, *,
-              instructed_sign: int, held_ok: Sequence[float] = (), n_boot: int = 2000, seed: int = 0) -> dict[str, Any]:  # fmt: skip
+              instructed_sign: int, held_ok: Sequence[float] = (), n_boot: int = 2000, seed: int = 0,
+              split_at: tuple[Sequence[float], Sequence[float]] | None = None) -> dict[str, Any]:  # fmt: skip
     """Whether the model uses the modulator (module docstring): logit(action) ~ bin + m + fixed effects over the
     modulator renderings (values, their m and bins), records clustered. used iff beta_m's CI lies on the instructed
     side and |beta_m (max m - min m) / beta_bin| >= SHIFT_BINS; the bin x m interaction from a second fit (reported
-    only); kept = m values whose action is in-between at a held-out bin in `held_ok` (used only)."""
+    only); kept = m values whose action is in-between at a held-out bin in `held_ok` (used only; split_at: a
+    pre-registered split, as screen_readout's)."""
     y = logit(values)
     q, mm = np.asarray(bins, float), np.asarray(m, float)
     fit = ols_ci(y, {"bin": q, "m": mm}, fe, clusters, n_boot=n_boot, seed=seed)
@@ -283,7 +285,9 @@ def modulator(values: np.ndarray, m: np.ndarray, bins: np.ndarray, fe: Sequence[
     per_m: dict[str, Any] = {}
     for x in sorted(set(mm[np.isfinite(mm)].tolist())):
         sel = mm == x
-        ib = between(np.asarray(values, float)[sel], q[sel], np.asarray(clusters)[sel], n_boot=n_boot, seed=seed + 2)
+        vs, qs, cs = np.asarray(values, float)[sel], q[sel], np.asarray(clusters)[sel]
+        ib = (between(vs, qs, cs, n_boot=n_boot, seed=seed + 2) if split_at is None else
+              between_at(vs, qs, cs, split_at[0], split_at[1], n_boot=n_boot, seed=seed + 2))  # fmt: skip
         per_m[f"{x:g}"] = {"held": ib["held"], "mean_by_bin": {f"{b:g}": float(np.nanmean(np.asarray(values)[sel][q[sel] == b]))
                                                             for b in sorted(set(q[sel].tolist()))}}  # fmt: skip
         if used and set(ib["held"]) & set(held_ok):
