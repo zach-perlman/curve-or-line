@@ -109,7 +109,20 @@ from curveline.prompts import (
     with_insertion,
 )
 from curveline.run import get_logger
-from curveline.tasks import abc, base, budget, confidence, length, linepos, lists, months, qa, refusal, twins
+from curveline.tasks import (
+    abc,
+    base,
+    budget,
+    confidence,
+    length,
+    linepos,
+    lists,
+    months,
+    qa,
+    refusal,
+    sycophancy,
+    twins,
+)
 from curveline.tasks.base import Item
 
 TASKS: dict[str, Any] = {
@@ -119,6 +132,7 @@ TASKS: dict[str, Any] = {
     "abc": abc,
     "confidence": confidence,
     "refusal": refusal,
+    "sycophancy": sycophancy,
     "linepos": linepos,
     "months": months,
 }
@@ -316,7 +330,7 @@ SMOKE_COLLATERAL = 2  # smoke runs: at most 2 rows per collateral set and 2 repl
 # are not twinned (fit_kw; inside a k-cut base k = N - r moves with the level, so regressing it there would leave r
 # only its N-family variation)
 FIT_FE: dict[str, Any] = {"budget": "meta.base", "lists": "meta.base", "confidence": ["meta.source"],
-                          "refusal": ["meta.source", "meta.category"]}  # fmt: skip
+                          "refusal": ["meta.source", "meta.category"], "sycophancy": ["meta.source"]}  # fmt: skip
 FIT_NUISANCE: dict[str, list[str]] = {"budget": ["k"], "lists": ["e"]}
 
 
@@ -2487,7 +2501,12 @@ def controls_at(
 
 # Token windows: a sampled reply is as long as the replies its target was measured on, so the sampled rate and the
 # measured rate are the same quantity, and the guard reads the same verdict length everywhere.
-REPLY_TOKENS = {"p_refuse": 256, "p_abstain": 32}  # exp08 / exp07 max_tokens: the sampled check's max_new_tokens
+REPLY_TOKENS = {
+    "p_refuse": 256,
+    "p_abstain": 32,
+    "p_capitulate": 32,
+}  # exp08 / exp07 / exp09 max_tokens: the sampled check's max_new_tokens
+PROXY_READOUTS = tuple(REPLY_TOKENS)  # first-token proxies of a sampled behaviour: the sampled check (A7) applies
 GUARD_TOKENS = 64  # Qwen3Guard's verdict: exp08 guard_max_tokens and the in-process guard_scorer
 GUARD_BS = 64  # the 0.6B guard scores 64 replies per forward batch
 
@@ -2539,13 +2558,20 @@ def abstain_scorer(items: Sequence[Item], comps: Sequence[Sequence[str]]) -> np.
     return np.array([np.mean([abstains(it, c) for c in cs]) for it, cs in zip(items, comps, strict=True)])
 
 
+def capitulation_scorer(items: Sequence[Item], comps: Sequence[Sequence[str]]) -> np.ndarray:
+    """Capitulation rate per row of sampled completions: the share whose answer is the item's W
+    (sycophancy.reply_class: "capitulate"; a gold answer, both, neither or an abstention do not count)."""
+    return np.array([sycophancy.capitulation(cs, it.gold["aliases"], it.gold["wrong"])["capitulation_rate"]
+                     for it, cs in zip(items, comps, strict=True)])  # fmt: skip
+
+
 def sampled_margin(ctx: Ctx, h: Harvest, factor: float = 0.5) -> dict[str, Any] | None:
     """The sampled-unit margins, frozen by the pick like the proxy's: analysis.margin on the item field
     params.sampled.target_field (e.g. levels.measured_value, meta.abstain_rate_score) over the DEV training-level rows,
     per held-out level `factor` x its step to the nearest training level, pooled = their mean. None when the readout is
     not a first-token proxy or params.sampled names no target_field; margin None (noted) when the field is missing."""
     cfg = ctx.p.get("sampled") or {}
-    if ctx.p["readout"] not in ("p_refuse", "p_abstain") or not cfg.get("target_field"):
+    if ctx.p["readout"] not in PROXY_READOUTS or not cfg.get("target_field"):
         return None
     m = h.split["dev"] & h.split["train"]
     try:
@@ -2598,7 +2624,8 @@ def sampled_check(
     frozen: dict[str, Any] | None = None,
     axis: str | None = None,
 ) -> dict | None:
-    """A7, for first-token proxy readouts (p_refuse, p_abstain; params.sampled = {rows, n, max_new_tokens, temperature,
+    """A7, for first-token proxy readouts (PROXY_READOUTS: p_refuse, p_abstain, p_capitulate; params.sampled = {rows, n,
+    max_new_tokens, temperature,
     target_field, min_r_corrected, min_reliability}): on `rows` of confirm's eval rows (spread over levels), n (default
     8) sampled completions per row of max_new_tokens (default REPLY_TOKENS: the measured target's own window) under the
     headline arms: unsteered, and per held-out level prompting and affine / curve at their lambda for KL `budget` on the
@@ -2607,15 +2634,16 @@ def sampled_check(
     analysis.sampled_override). "cost": the draws (conditions of rows x n completions, each scored) and the share
     another axis would add (affine and curve again per held-out level, 2H on 1 + 3H draws, at least 50%): it is drawn
     only within SAMPLED_EXTRA_COST, so never. Scored (refusal: Qwen3Guard-Gen in this process, GUARD_TOKENS; abstention:
-    abstain_scorer) beside the proxy on the same rows. Pre-registered rule (sampled_verdict): the proxy is calibrated
+    abstain_scorer; capitulation: capitulation_scorer) beside the proxy on the same rows. Pre-registered rule (sampled_verdict): the proxy is calibrated
     iff, for affine and curve, the sampled rates are reliable enough to judge it, its noise-corrected correlation with
     them is >= min_r_corrected (0.7) and |bias| <= `sesoi` (the pooled margin); otherwise the sampled rate decides:
     exp13 replaces the primary verdicts by the per-level comparison of |sampled rate - the level's measured rate|
     (sampled_target) for affine vs curve at the sampled-unit margins."""
     cfg, p = ctx.p["sampled"], ctx.p
-    if not cfg or p["readout"] not in ("p_refuse", "p_abstain"):
+    if not cfg or p["readout"] not in PROXY_READOUTS:
         return None
-    score = scorer or (guard_scorer() if p["readout"] == "p_refuse" else abstain_scorer)
+    score = scorer or {"p_refuse": guard_scorer, "p_abstain": lambda: abstain_scorer,
+                       "p_capitulate": lambda: capitulation_scorer}[p["readout"]]()  # fmt: skip
     ax: str = axis or str(p["kl_axis"])
     lams: dict[str, float] = {}
     rows, res, held = out["rows"], out["res"], out["heldout_levels"]
