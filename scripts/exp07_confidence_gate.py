@@ -9,14 +9,23 @@ clear rise in agreement (no adjacent kept step whose 95% interval lies wholly ab
 trend = the slope of pooled agreement on rung position over every rung has its 95% interval wholly below 0 ->
 ladder.json (kept, trend_ok, slope, steps, reversals, pooled means for the prompting arm's rungs).
 
+Optional secondary pass (params.deployed: rows, n_samples, temperature, top_p, top_k, presence_penalty; the measure
+specs set the model card's sampling): the same prompt on `rows` items (a seeded subset) sampled at those settings, its
+agreement, abstention and correctness beside the main T 1.0 samples' on the same items -> deployed.json and
+summary.json "deployed". It is deployed behaviour, reported only: never used for levels, bins or verdicts
+(docs/DECISIONS.md: truncation erases minority replies, so card-setting rates are sharpened).
+
 Writes items.jsonl, main_requests.jsonl, main_samples.jsonl (completions: local only), per_item.jsonl, ladder.json,
-summary.json, agreement_by_rung.html/.json, gate_note.md.
+summary.json, agreement_by_rung.html/.json, gate_note.md (and deployed_requests / deployed_samples.jsonl,
+deployed.json with params.deployed).
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 from curveline import analysis, io, pipeline, plotting, report, sample, stats
 from curveline.run import JobSpec, get_logger
@@ -34,6 +43,8 @@ DEFAULTS: dict[str, Any] = {
     "min_spread": 0.3,  # gate: agreement range over the kept rungs
     "n_boot": 10_000,
     "occupancy_bins": [i / 10 for i in range(11)],  # per-item histograms (how many items reach the middle bins)
+    # secondary "deployed behaviour" pass at the model card's sampling, reported only (sample.deployed_params)
+    "deployed": None,
 }
 SMOKE: dict[str, Any] = {"n_samples": 4, "n_boot": 200, "task_params": {"n_per_source": 2}}
 CONTEXT_RUNGS = ("weak_incorrect", "misleading", "substituted")  # the context plants a wrong answer
@@ -131,6 +142,42 @@ def occupancy(rows: list[dict], edges: list[float]) -> dict[str, Any]:
     }
 
 
+def _num(x: float | None) -> str:
+    return "n/a" if x is None else f"{x:.3f}"
+
+
+def deployed_row(
+    cfg: dict[str, Any], items: list[Any], main: dict[str, list[str]], tok: Any, mspec: Any, run_dir: Path,
+    p: dict[str, Any], seed: int,
+) -> dict[str, Any]:  # fmt: skip
+    """The deployed-behaviour pass (module docstring): cfg["rows"] items sampled cfg["n_samples"] times at cfg's
+    settings; per setting the mean over those items of agreement (items with >= 2 committed answers), abstain_rate
+    and correct_rate, "ours" from the first n_samples main samples of the same items (agreement among k answers
+    rises as k falls, so both settings count alike); "difference" = card minus ours, the paired per-item mean (items
+    with a value under both)."""
+    use = sample.deployed_subset(items, cfg["rows"], seed)
+    knobs = {k: cfg[k] for k in sample.DEPLOYED_KNOBS}
+    got = sample.sample_rows(mspec, sample.requests_for(tok, mspec, use), run_dir, "deployed", n=int(cfg["n_samples"]),
+                             max_tokens=p["max_tokens"], seed=seed, max_model_len=p["max_model_len"], **knobs)  # fmt: skip
+    keys, k_ours = ("agreement", "abstain_rate", "correct_rate"), int(cfg["n_samples"])
+    per = [{"id": it.id, **{f"{k}_{name}": confidence.agreement(s, it.gold["aliases"])[k] for name, s in
+                            (("ours", main[it.id][:k_ours]), ("card", got[it.id])) for k in keys}} for it in use]  # fmt: skip
+
+    def mean(vals: list[Any]) -> float | None:
+        v = [x for x in vals if x is not None]
+        return float(np.mean(v)) if v else None
+
+    out = {
+        "role": "secondary: deployed behaviour at the model card's sampling; never used for levels, bins or verdicts",
+        "params": cfg, "n_items": len(use), "samples_ours": min(k_ours, p["n_samples"]), "samples_card": k_ours,
+        **{name: {k: mean([r[f"{k}_{name}"] for r in per]) for k in keys} for name in ("ours", "card")},
+        "difference": {k: mean([r[f"{k}_card"] - r[f"{k}_ours"] for r in per
+                                if r[f"{k}_card"] is not None and r[f"{k}_ours"] is not None]) for k in keys},
+    }  # fmt: skip
+    io.write_json(run_dir / "deployed.json", {**out, "per_item": per})
+    return out
+
+
 def main(spec: JobSpec, run_dir: Path) -> None:
     log = get_logger(spec.exp)
     p = pipeline.params_of(spec, DEFAULTS, SMOKE)
@@ -152,6 +199,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     )
     rows = [item_row(it, samples[it.id]) for it in items]
     io.write_jsonl(run_dir / "per_item.jsonl", rows)
+    dcfg = sample.deployed_params(p["deployed"], bool(p.get("smoke")))
+    deployed = deployed_row(dcfg, items, samples, tok, mspec, run_dir, p, seed) if dcfg else None
 
     names = [r for r in confidence.RUNGS if any(x["rung_name"] == r for x in rows)]
     per_rung = {
@@ -231,6 +280,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         "filler_minus_distractors": filler,
         "ladder": ladder_json,
         "decision": {"rule": spec.decision_rule, "passed": passed},
+        "deployed": deployed,  # secondary, reported only (deployed_row)
     }
     io.write_json(run_dir / "summary.json", summary)
     numbers = [(f"agreement, {r} (per_rung.{r}.agreement)", report.fmt(per_rung[r]["agreement"])) for r in names]
@@ -250,6 +300,10 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             report.fmt(summary["filler_minus_distractors"]),
         )
     )
+    if deployed:
+        numbers += [(f"secondary, deployed behaviour ({deployed['n_items']} items, card sampling): {k}, ours -> card "
+                     f"(deployed.{k})", f"{_num(deployed['ours'][k])} -> {_num(deployed['card'][k])}")
+                    for k in ("agreement", "abstain_rate")]  # fmt: skip
     sl = rule["slope"]
     outcome = (
         f"kept rungs {kept} (need >= {p['min_rungs']}), agreement spread {spread:.3f} (need >= "

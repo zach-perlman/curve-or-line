@@ -95,6 +95,32 @@ def read_samples(path: str | Path, ids: Sequence[str] | None = None) -> dict[str
     return out
 
 
+DEPLOYED_KNOBS = ("temperature", "top_p", "top_k", "presence_penalty")
+
+
+def deployed_params(cfg: dict[str, Any] | None, smoke: bool = False) -> dict[str, Any] | None:
+    """A measure run's params.deployed (the secondary "deployed behaviour" pass: {rows, n_samples, temperature, top_p,
+    top_k, presence_penalty}, the model card's sampling) checked and filled: None when off; a smoke run takes 2 rows x
+    at most 4 samples."""
+    if not cfg:
+        return None
+    missing = [k for k in ("rows", *DEPLOYED_KNOBS) if k not in cfg]
+    if missing:
+        raise ValueError(f"params.deployed needs {missing}")
+    out = {"n_samples": 20, **cfg}
+    if smoke:
+        out.update(rows=min(int(out["rows"]), 2), n_samples=min(int(out["n_samples"]), 4))
+    return out
+
+
+def deployed_subset(items: Sequence[Item], rows: int, seed: int) -> list[Item]:
+    """The deployed pass's items: `rows` of them, a seeded subset in their run order."""
+    import numpy as np
+
+    pick = np.random.default_rng(seed).permutation(len(items))[: int(rows)]
+    return [items[int(i)] for i in sorted(pick)]
+
+
 def run_command(cmd: list[str]) -> None:
     """The one place a subprocess starts (tests replace it with a fake vLLM); without PYTORCH_CUDA_ALLOC_CONF
     (gpu.vllm_env)."""

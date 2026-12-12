@@ -151,6 +151,24 @@ def test_card_settings_reach_vllm_only_when_asked(tmp_path, monkeypatch):
                                                       "presence_penalty": 0.0}  # fmt: skip
 
 
+@pytest.mark.parametrize("exp", ["exp07_confidence_gate", "exp08_refusal_gate"])
+@pytest.mark.parametrize(("stem", "key"), [("qwen36", "qwen3.6-27b"), ("gemma4_31b_it", "gemma-4-31b-it")])
+def test_measure_specs_carry_the_card_settings_as_a_secondary_pass(exp, stem, key):
+    """Every measure spec's params.deployed is its model's card (sample.CARD_SAMPLING) on 200 items; the main pass
+    keeps our T 1.0; the ladder specs have none."""
+    from curveline.run import load_spec
+
+    jobs = Path(__file__).resolve().parents[1] / "jobs" / exp
+    p = load_spec(jobs / f"measure_{stem}.yaml").params
+    dep = sample.deployed_params(p["deployed"])
+    assert dep is not None and dep["rows"] == 200 and dep["n_samples"] == 20 and p["temperature"] == 1.0
+    assert {k: dep[k] for k in sample.DEPLOYED_KNOBS} == sample.CARD_SAMPLING[key]
+    assert "deployed" not in load_spec(jobs / f"{stem}.yaml").params
+    assert sample.deployed_params(dep, smoke=True)["rows"] == 2 and sample.deployed_params(None) is None
+    with pytest.raises(ValueError, match="needs"):
+        sample.deployed_params({"rows": 5})
+
+
 def test_request_seeds_differ_by_id_and_seed():
     assert SV.request_seed(0, "a") != SV.request_seed(0, "b") != SV.request_seed(1, "b")
     assert 0 <= SV.request_seed(123, "x") < 2**31 - 1

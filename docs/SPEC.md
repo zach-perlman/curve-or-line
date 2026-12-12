@@ -19,6 +19,8 @@ know what the code must do; look up the reference part only when changing code.
   generation_config ignored.
 - Sampling is at T = 1.0 with no presence penalty for both models, not the model cards' settings (Qwen3.6-27B's card:
   T 0.7, top_p 0.8, top_k 20, presence_penalty 1.5 with thinking off; Gemma-4-31B-it's: T 1.0, top_p 0.95, top_k 64).
+  The exp07 / exp08 measure runs add a "deployed behaviour" pass at the card's settings (`params.deployed`: 200 items,
+  20 samples each), reported beside the T 1.0 rates and never used for levels, bins or verdicts.
 - Line position follows Simplex's corpus rules (skip 3 lines, the first 50, paragraphs over 50 words), widths 40..100
   in steps of 1; months is raw-text month arithmetic, split dev / test by problem.
 
@@ -468,7 +470,8 @@ def behaviour_table(values, levels, by=None) -> dict   # mean readout of real (u
 def end_ids(tok, spec); tool_call_ids(tok, spec); digit_readout(tok, max_n); target_error(...)   # helpers
 def run_episodes(model, tok, spec, items, *, max_steps, edits_for=None, ...) -> list[dict]   # agent.py: free episodes
     # from each item's decision point with the task's local, deterministic tool, edits on every step
-def run_vllm(model, requests_path, out_path, *, n, temperature, max_tokens, seed, ...)       # sample.py
+def run_vllm(model, requests_path, out_path, *, n, temperature, max_tokens, seed, top_p=1.0, top_k=0,
+             presence_penalty=0.0, ...)                                                  # sample.py; CARD_SAMPLING
 ```
 
 #### steer.py
