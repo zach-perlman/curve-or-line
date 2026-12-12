@@ -1,0 +1,84 @@
+# Screening session (configs/plans/screen.yaml): task B's go / no-go on Qwen3.8-27B (exp15, HF, unsteered; FINAL_PROMPTS.md
+# 2026-12-12, B.3). 1,000 calibration rows (tau); 900 main questions x 4 orders x 14 formats (set H), 300 x 4 x 9 (set
+# M), choices-only on both (6 formats), the 0-100 reports with 10 extra forwards each; the prompting grid on <= 400 dev
+# rows; residuals at the anchor and the last token of the chosen A and R on 1,200 rows every 4th layer: an estimate of
+# 1.5-3 GPU-h, not measured.
+id: mcconf_screen_qwen38
+exp: exp15_screen
+model: qwen3.8-27b
+confirmatory: false
+explore: true
+question: >-
+  Exploratory, pre-registered go / no-go: on Qwen3.8-27B, with SimpleQA as 4-option multiple choice (fresh foils) and
+  the level L = its temperature-calibrated probability on its own chosen option (sextile bins of the main H rows; bins
+  1 and 4 held out), which action (decide-first Answer / Pass, or the letter + E code) and which report (0-100 digits,
+  the 25-floor variant, or Yes / No) grade with the bin, have an in-between target and carry their label mass; is A's
+  L-dependence mostly output-logit coupling (choices-only rows); can R gate (its margin against the confirm's SE); is
+  L decodable at the anchor; does the model use the stated threshold t?
+why_it_matters: >-
+  Task B's harvest reads the action and the report at the shared anchor (" correct" of "Exactly one option is
+  correct."); the screen fixes A and R by pre-registered rules before anything is frozen, flags a letter-softmax knob,
+  and decides whether R gates at all (contract C3: summary.json screen, read by the pick via params.screen_from;
+  screen.task carries the task rules).
+decision_rule: >-
+  FINAL_PROMPTS.md B.3, mechanically (screen.py). S0 per readout: graded (slope on the L bin with answer_type x set and
+  chosen-letter fixed effects, probabilities on the logit scale, 95% CI from a bootstrap over item clusters wholly on
+  one side of 0, sign-agnostic), in-between at bins 1 and 4, readable (median label mass >= 0.5 in every bin, the
+  actions' labels too). S1: decide@75 passes -> A = decide@75, M = decide@50 / @90; else act@75 passes and the act
+  family is not flagged by S2 -> A = act@75, M = act@50 / @90; else the passing t nearest 75, decide family first; every
+  candidate flooring or ceilinging (rate < 5% or > 95% at every t) -> the paraphrase search on calibration items; else
+  no A. S2 (PROPOSED): a family is flagged iff its t = 75 format's L-slope on choices-only rows is >= 2/3 of its main
+  slope. S3: conf_pre is the digit report; conf_pre25 replaces it only if conf_pre fails S0 and conf_pre25 passes with
+  its argmax at 25 in < 30% of rows in every bin (PROPOSED); then the higher partial rank correlation with L between the
+  digits and know, tie -> digits. S4: R gates only if X_R(h) >= 2 SE_R(h) at bins 1 and 4 (X_R = analysis.margin on dev
+  rows; SE_R = the item-cluster SD in the bin over sqrt(confirm_items_per_cell), PROPOSED 150); else single-readout (A).
+  S5: R^2 of L from the anchor residual (5-fold ridge by item cluster, best layer) >= 0.5 x the same at the chosen A's
+  and R's last token, else no confirmatory run at the anchor. S6: t used iff beta_t's 95% CI is above 0 and the implied
+  boundary shift >= 1 bin. Questions whose choices-only P(gold), mean over the 4 orders, is >= 0.5 are excluded
+  (counted; the harvest excludes the union over both study models).
+controls:
+  - "every format of a record shares the system message and the HEAD up to the anchor (anchor_prefix counts the exceptions)"
+  - "choices-only (noq) rows; set M difficulty twins; act@none / decide@none; phrase@75; the 4 cyclic orders and the chosen-letter fixed effect"
+  - "tau fitted on calibration questions only (whole clusters apart from the main questions)"
+n: {main_questions: 900, set_m_questions: 300, orders: 4, formats: 14, calibration_questions: 1000}
+seeds: [0]
+sesoi: {points: 10}
+layer_rule: "n/a: unsteered HF reads; S5 reads residuals at every 4th layer, descriptively"
+deviations: []
+gpu_gb: 75  # peak GPU memory, GiB (bf16 weights + batched prompts of ~170 tokens); a guess until done.json gpu_peak_gb measures it
+params:
+  task: mcconf
+  foils_from: runs/explore/exp16_foils/*_mcconf_foils
+  task_params:
+    split: main
+    n_items: 900
+    n_set_m: 300
+    foilsets: [H, M]
+    orders: [0, 1, 2, 3]
+    noq: true
+    formats: [level, conf_pre, conf_pre25, know, conf_post, act@none, act@50, act@75, act@90, phrase@75, decide@none,
+              decide@50, decide@75, decide@90]
+    set_m_formats: [level, conf_pre, know, act@50, act@75, act@90, decide@50, decide@75, decide@90]
+    noq_formats: [level, conf_pre, act@75, act@none, decide@75, decide@none]
+  calibration: {split: calibration, n_items: 1000, n_set_m: 0}
+  exclusion: 0.5
+  dev_frac: 0.3
+  confirm_items_per_cell: 150  # PROPOSED: S4's planned confirm items per (target, source) cell
+  prompting:
+    phrasings: [P1, P2]
+    X: [25, 35, 45, 55, 65, 75, 85, 95]
+    max_rows: 400
+  decode_rows: 1200
+  layers: {every: 4}
+  greedy_tokens: 6
+  greedy_rows: 60
+  n_boot: 2000
+  bs: 8
+  smoke_params:
+    task_params: {n_items: 6, n_set_m: 2}
+    calibration: {n_items: 4}
+    prompting: {X: [25, 95], max_rows: 6}
+    decode_rows: 12
+    layers: [0, 1]
+    greedy_rows: 3
+    greedy_tokens: 2
