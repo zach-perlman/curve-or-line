@@ -139,9 +139,10 @@ RUNBOOK's cost table); for budgets stages 4-7 run once per rotation (A and B) on
    slower.
 2. **Behaviour gate** (Gate B, `exp03_budget_gate`): does unsteered behaviour move with calls left? Agent transcripts
    at N 9..12, r 1..8 under six cues -> `summary.json` `recommended_primary` (cue and readout), each readout's slope
-   and gaps, and `dial_power` (is the dial test likely to have power at that readout?). It runs on the budget design
-   the budget design comparison (budget_design_compare) chose just before it on day 1 (`params.design_from`); the design's share readout under the live cue is
-   tried first, then used_only, then stated, then the older readouts.
+   and gaps, and `dial_power` (is the dial test likely to have power at that readout?). It runs on one budget design,
+   named in `params.design_from`: the competing check as built (Zach, 2026-12-12); the design's share readout under the
+   live cue is tried first, then used_only, then stated, then the older readouts. Gradedness counts in either
+   direction (each readout judged on the side of its own slope).
 
    **Why a design, and why scan or submit.** Per item, an expected-value agent's policy is always a threshold in r, so
    a graded readout is only rational when the items' thresholds are spread. In the budget-binding chain the rational
@@ -151,7 +152,14 @@ RUNBOOK's cost table); for budgets stages 4-7 run once per rotation (A and B) on
    runs out. Scan iff r > B / 2, with B spread over two..fifteen, so the population curve ramps almost linearly over
    r = 1..8 (0.04 .. 1.0) with every held-out level inside, and the share must follow each item's exact value
    difference (scan_value(r, B)), which a "bigger number, more action" quirk cannot mimic, beyond what it does with no budget shown
-   (`ev_follow`). The choice
+   (`ev_follow`). What the design comparison found on Qwen3.8-27B (exploratory, 16 bases per design and r): no design
+   passed as written. Scan or submit tracked r the right way but near the ceiling (its controls too), so its dial would
+   be weak; the fixed check failed `ev_follow`; and the competing check, rational or not, fell steeply with r under
+   the live and used_only counters with flat controls (that run's `designs.compete.cues.<cue>.by_r`): the model
+   verifies more when fewer calls are left, plausibly "if the second trail will not fit, spend the calls
+   double-checking". A falling readout that beats both controls cannot be the "bigger number, more action" quirk the
+   rising direction was there to rule out, so Gate B runs on the competing check and judges every readout on the side
+   of its own slope. The sign was picked after seeing that exploratory run; Gate B's fresh bases (100 per r) decide. The choice
    feeds every later budget stage (`params.readout_from`). Other rungs fill this slot: lists exp04 (which lists the
    model writes out exactly), confidence exp07 and refusal exp08 (a measure run that bins items by sampled behaviour,
    and a prompt ladder for the prompting arm; exp08 also writes the hand-label sheet). Before confidence's harvest,

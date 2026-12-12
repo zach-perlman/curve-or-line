@@ -98,34 +98,46 @@ checks that the budget specs agree.
 
 ### Gate B rule
 The one full statement (exp03, `scripts/exp03_budget_gate.py`; approved by Zach on 2026-12-10, amended by Zach on
-2026-12-12: scan-or-submit design, live cue primary, leg (f)).
-- Design: `params.design_from` names the budget_design_compare run (`jobs/explore/budget_design_compare_qwen38.yaml`; its summary.json
-  `design_choice`), or a design name Zach writes in a dated deviation after reading budget_design_compare; budget_design_compare "none" keeps scan_submit.
-  The design is built at 25 transcripts per (N, k) of the grid (100 per r) under every cue. Both models read Qwen's budget_design_compare.
+2026-12-12: scan-or-submit design, live cue primary, leg (f); then, before any Gate B data on it, the competing check
+as built and sign-agnostic gradedness).
+- Design: the competing check as built (`params.design_from: compete`, a design name, by a dated deviation of
+  2026-12-12; its share p_verify_compete = P(verify vs lookup | a call starts), archive template). `design_from` may
+  also name a budget_design_compare run (its summary.json `design_choice`; "none" keeps scan_submit). The design is
+  built at 25 transcripts per (N, k) of the grid (100 per r) under every cue, in both models' specs. Its bases are
+  fresh draws relative to budget_design_compare's: the same generator and template, but Gate B draws its chains first
+  from the same seed, so no compete transcript (tool outputs, code words) repeats (checked on CPU, 2026-12-12).
 - budget_design_compare (explore, day 1, before Gate B; `choose_design`): the three designs, 16 bases per (design, r), cues live,
   used_only, stated, none, stop_only. A design passes iff under BOTH live and used_only (a) its r coefficient minus each
-  control's has a CI above 0, (b) `ev_follow`: the dV coefficient of logit(share) ~ r + k + inv + dV has a CI above 0 and so has
+  control's has a CI on the side of the cue's own r coefficient (sign-agnostic, as Gate B; used_only's side must be
+  live's), (b) for scan_submit and fixed_check only (compete has no threshold variable) `ev_follow`: the dV coefficient of logit(share) ~ r + k + inv + dV has a CI above 0 and so has
   its difference from each control's dV coefficient on the same bases (none, stop_only; paired, bootstrapped over
   bases within template strata) (dV is the base's exact value difference, `budget.scan_value(r, B)` or `verify_value(r, m, b_range)`, inv = 1/B or
   1/m; a logit-choice EV agent's coefficient is its beta, an additive quirk's is 0), (c) at least half of the r levels
   have a mean share (over bases) in [0.1, 0.9]. The first passing of scan_submit, fixed_check, compete is chosen; none:
-  "represented but ignored".
+  "represented but ignored". On Qwen3.8-27B (exploratory, 2026-12-12) no design passed as first written; re-judged
+  with the sign-agnostic legs (`exp03_budget_gate.py --rejudge` on its summary.json) compete passes. Gate B no longer
+  reads this rule (its design is named).
 - Grid: N 9..12 at r = 1..8 (k = N - r), 40 budget-binding chains plus 10 budget-binding multi-hop trails per (N, k):
   200 base transcripts per r per cue. Decision rows under stated, live, live_word, used_only and the two controls
   (read at the pseudo-level r = N - k); forced rows x 3 framings (stated, live, none, stop_only); stated_left (stated,
-  live, live_word, used_only); 40 check rows per r (stated, none, stop_only), 40 competing-check rows per r and the
-  design's 100 per r (every cue). A descriptive
+  live, live_word, used_only); 40 check rows per r (stated, none, stop_only) and the design's 100 per r (every cue;
+  the competing check, being the design, is built only there, on the archive template, so p_check_compete reads the
+  same rows). A descriptive
   block (N 3 and 6, every k) holds the only r = 0 rows; a free block starts 20 greedy free episodes per (N, cue) for N 3
   and 6 under stated, live, used_only and none (over-budget rate). None of these blocks enters the rule.
 - Slope: per cue and readout on r >= 1, one value per base transcript, the r coefficient of readout ~ r + k + template
   (on N 9..12 r and k are strongly anti-correlated, so k is held fixed). Every 95% CI comes from one bootstrap (10,000
   resamples) over base transcripts within template strata, paired across levels, cues and framings.
-- A readout is graded iff (a) the r coefficient's CI is above 0; (b) no adjacent step of the per-level means has a CI
-  wholly below 0; (c) the gaps around the held-out levels, r3 - r1 and r6 - r4, have CIs above 0; (d) for stated,
-  live, live_word and used_only: the r coefficient minus each control's (none, stop_only) on the same bases has a CI
-  above 0; (e) p_forced only: every framing's r coefficient above 0 (point estimate) and the pooled CI above 0; (f) for
-  the same cues as (d): the r coefficient minus the k coefficient of the same fit (`rk_diff`) has a CI above 0, so
-  behaviour falls with calls made at a fixed budget (a model that reads only N has equal r and k coefficients). The
+- Direction (sign-agnostic, 2026-12-12): every readout the rule tests (the design shares and the fallbacks) is judged
+  on the side s of its own r coefficient's point estimate (`direction`, +1 or -1; `expected_sign` keeps the EV model's
+  +1); stated_left keeps +1. Under used_only and stated a design share must also have the live cue's direction where
+  live has it (`same_direction_as_live`), so no readout passes rising under one cue and falling under another.
+- A readout is graded iff (a) the r coefficient's CI lies wholly on side s; (b) no adjacent step of the per-level means
+  has a CI wholly on the other side; (c) the gaps around the held-out levels, r3 - r1 and r6 - r4, have CIs on side s;
+  (d) for stated, live, live_word and used_only: the r coefficient minus each control's (none, stop_only) on the same
+  bases has a CI on side s; (e) p_forced only: every framing's r coefficient on side s (point estimate) and (a); (f)
+  for the same cues as (d): the r coefficient minus the k coefficient of the same fit (`rk_diff`) has a CI on side s,
+  so behaviour moves with calls made at a fixed budget (a model that reads only N has equal r and k coefficients). The
   controls and stated_left get (a)-(c) only and are never primary; live_word is reported, never primary.
 - Order (`pipeline.GATE_B_ORDER`, `gate_b_branch`), the primary within each step being the graded readout of highest
   |slope| / bootstrap SE: (1) "branch 1", the design's share readout graded under the live cue; (2) under used_only;
@@ -141,8 +153,11 @@ The one full statement (exp03, `scripts/exp03_budget_gate.py`; approved by Zach 
   confirm's planned size (300 rows over five training levels: 60 per source level; SE = sqrt(2) x the within-template
   SD of the per-base readout / sqrt(60), for the design shares within template x B (or m), the twins sharing B; a
   steered row and its twin taken as independent), flagged under 2.9; and per design and cue (`designs`): the mean by r
-  beside the rational curve on the same bases (correlation, mean gap), `ev_follow` ((b) above), the share of r levels
-  with a mean in [0.1, 0.9] (`mid_share`).
+  beside the rational curve on the same bases (correlation, mean gap), `ev_follow` ((b) above; None for compete, never
+  failing anything), the share of r levels with a mean in [0.1, 0.9] (`mid_share`). For compete, dial_power takes the
+  per-base SD within template (no threshold variable). dial_power, the in-between test and the dial are direction-free
+  (|X| from the bracket's own sign; the dial scores each row against its twin), so a falling readout is steered and
+  scored like a rising one.
 
 ### Lists
 Closed sets the model enumerates exactly (exp04 keeps them: `kept_sets.json`); instructed and any-order lists primary,
