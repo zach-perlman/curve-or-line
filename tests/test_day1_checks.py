@@ -21,7 +21,7 @@ from curveline.passes import Scope
 from curveline.prompts import Row
 from curveline.readouts import Readout
 from curveline.run import load_spec
-from curveline.tasks.base import Item
+from curveline.tasks.base import Item, read_items
 
 LAYER = 1
 TOK = tiny.tokenizer("qwen")
@@ -318,7 +318,31 @@ def _e2_runs(root: Path) -> pipeline.Harvest:
     gdir = root / "runs/explore/exp11_geometry/20261210-123000_e2_geometry_budget_qwen36"
     io.write_json(gdir / "candidates.json", {"layers": h.layers, "harvest": str(hdir)})
     io.write_json(gdir / "done.json", {"status": "ok"})
+    _e5_run(root)
     return h
+
+
+def _e5_run(root: Path, n: int = 12) -> Path:
+    """A finished e5 run (exp07 on the no-context abstain prompt), small: items.jsonl of n confidence items built
+    without data files and per_item.jsonl with the sampled rates (modal share falling as abstention rises), under the
+    glob day1_checks.E5_RUN names."""
+    from curveline.tasks import confidence
+    from curveline.tasks.base import write_items
+
+    items, per = [], []
+    for i in range(n):
+        rec = {"id": f"c:{i}", "source": "triviaqa", "question": f"What is item number {i}?", "answer": f"A{i}",
+               "aliases": [f"A{i}"], "atype": "entity"}  # fmt: skip
+        (it,) = confidence.record_items(rec, [rec], np.random.default_rng(i), rungs=["none"], formats=["abstain"])
+        items.append(it)
+        share = (i % 6) / 5
+        per.append({"id": it.id, "modal_share": share, "modal_share_bin": share, "abstain_rate": 1 - share})
+    d = root / "runs/explore/exp07_confidence_gate/20261210-110000_e5_confidence_bins_qwen36"
+    d.mkdir(parents=True)
+    write_items(d / "items.jsonl", items)
+    io.write_jsonl(d / "per_item.jsonl", per)
+    io.write_json(d / "done.json", {"status": "ok"})
+    return d
 
 
 @pytest.fixture
@@ -342,8 +366,8 @@ def _level(row_id: str) -> float:
 def test_run_all_runs_the_runbook_cell_as_written(day1_kernel, monkeypatch):
     """The RUNBOOK cell, executed as written with only RUN_DIR defined (as in a kernel): all five checks run at both
     candidate layers without an error, in order, at the documented sizes (capped by the rows there are), then
-    run_extra's (f)-(h) merge into day1_checks.json beside them ((f) on four prompts here: no data files on the CPU;
-    the guard is the fake models.load's tiny model). (b) and (c) use training-level rows off the target only."""
+    run_extra's (f)-(i) merge into day1_checks.json beside them ((f) on four prompts here: no data files on the CPU;
+    the guard is the fake models.load's tiny model; (i) on a small e5 run). (b) and (c) use training-level rows off the target only."""
     run_dir, h = day1_kernel
     monkeypatch.setattr(day1_checks, "sampling_items", lambda n, seed: _sampling_items())
     ns: dict = {"RUN_DIR": run_dir}
@@ -353,7 +377,11 @@ def test_run_all_runs_the_runbook_cell_as_written(day1_kernel, monkeypatch):
     assert io.read_json(run_dir / "day1_checks.json") == io.jsonable(extra)
     assert io.jsonable(extra) == {**io.jsonable(out), **{k: io.jsonable(extra)[k] for k in
                                                          ("seconds", "extra_params", *day1_checks.EXTRA_CHECKS)}}  # fmt: skip
-    assert list(extra["seconds"])[-3:] == list(day1_checks.EXTRA_CHECKS)
+    assert list(extra["seconds"])[-4:] == list(day1_checks.EXTRA_CHECKS)
+    i = extra["confidence_readouts"]  # (i) on the e5 run the cell names
+    assert i["n_items"] == 12 and i["run"].endswith("_e5_confidence_bins_qwen36")
+    assert set(i["spread"]) == {"p_abstain", "p_commit", "abstain_rate", "modal_share"}
+    assert len(i["p_abstain"]) == len(i["p_commit"]) == 12 and i["by_bin"]["counts"]  # e5's bins (min_rows 20): one
     f = extra["sampling_check"]
     assert f["n_prompts"] == {"confidence": 2, "refusal": 2} and f["samples_per_prompt"] == 8
     assert f["card"]["refusal"]["outside_share"] == 0.0 and f["ours"]["refusal"]["outside_share"] > 0
@@ -430,3 +458,29 @@ def test_memory_probe_runs_every_enlarged_batch_and_writes_its_file(day1_kernel)
     assert out["probes"]["steered_shared"]["rows"] == 2 * 7 * 8 and out["steered_speedup"] > 0
     assert all(p["peak_gb"] is None and p["fits"] is None for k, p in out["probes"].items() if k != "free")
     assert out["cap"] == {"skipped": "no CUDA"} and out["gpu_gb"] == 100.0 and out["all_fit"]
+
+
+def test_confidence_readouts_reads_both_formats_against_the_sampled_rates(tmp_path):
+    """(i) on the tiny model: per item the free-form p_abstain (its whole-path openings, brute force here) and the
+    binary twin's P(commit) = P(Yes) / (P(Yes) + P(No)), Spearman against the e5 run's sampled rates, and per
+    modal-share bin the means; a run without enough items is refused."""
+    from curveline import prompts
+    from curveline.tasks import confidence
+
+    model, d = tiny.model("llama"), _e5_run(tmp_path)
+    out = day1_checks.confidence_readouts(model, TOK, QWEN, str(d), bins={"quantiles": 3, "min_rows": 1}, bs=4)
+    items = read_items(d / "items.jsonl")
+    rows = prompts.make_rows(TOK, QWEN, items, read="decision")
+    ros = prompts.readouts_of(TOK, QWEN, {it.id: it for it in items}, rows, "p_abstain")
+    want = readouts.next_probs(model, TOK, [list(r.ids) for r in rows], ros[0])[:, 0]
+    np.testing.assert_allclose(out["p_abstain"], want, atol=1e-6)
+    twins = [confidence.binary_twin(it) for it in items]
+    brow = prompts.make_rows(TOK, QWEN, twins, read="decision")
+    bro = prompts.readouts_of(TOK, QWEN, {it.id: it for it in twins}, brow, "p_abstain")[0]
+    probs = readouts.next_probs(model, TOK, [list(r.ids) for r in brow], bro)  # columns: abstain (No), commit (Yes)
+    np.testing.assert_allclose(out["p_commit"], probs[:, 1] / probs.sum(1), atol=1e-6)
+    assert out["rho_p_abstain_vs_abstain_rate"]["n"] == 12 and out["rho_p_commit_vs_modal_share"]["n"] == 12
+    assert len(out["by_bin"]["counts"]) == len(out["by_bin"]["p_commit"]) >= 2
+    assert out["by_bin"]["abstain_rate"][0] > out["by_bin"]["abstain_rate"][-1]
+    with pytest.raises(ValueError, match="needs at least 3"):
+        day1_checks.confidence_readouts(model, TOK, QWEN, str(d), n=2)

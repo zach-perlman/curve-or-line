@@ -15,6 +15,13 @@ agreement, abstention and correctness beside the main T 1.0 samples' on the same
 summary.json "deployed". It is deployed behaviour, reported only: never used for levels, bins or verdicts
 (docs/DECISIONS.md: truncation erases minority replies, so card-setting rates are sharpened).
 
+Measure runs (one rung): per_item.jsonl's modal_share_bin / modal_share_score (the modal committed answer's count over
+all samples of each half, abstentions in the denominator) are the harvest's level and its measured target;
+summary.json levels_variable counts the items the old rule (agreement among >= 2 committed answers) would have dropped.
+With params.rung2 (e5): the pre-registered go / no-go for confidence's readout (rung2_rule) -> summary.json rung2 and
+rung2_choice (free_form_p_abstain, or binary_else_refusal: the binary readout if day-1 check (i) measures it, else
+refusal leads rung 2).
+
 Writes items.jsonl, main_requests.jsonl, main_samples.jsonl (completions: local only), per_item.jsonl, ladder.json,
 summary.json, agreement_by_rung.html/.json, gate_note.md (and deployed_requests / deployed_samples.jsonl,
 deployed.json with params.deployed).
@@ -43,20 +50,24 @@ DEFAULTS: dict[str, Any] = {
     "min_spread": 0.3,  # gate: agreement range over the kept rungs
     "n_boot": 10_000,
     "occupancy_bins": [i / 10 for i in range(11)],  # per-item histograms (how many items reach the middle bins)
+    # e5's go / no-go for confidence's readout (rung2_rule): {quantiles, min_rows, edge, min_abstain, min_spread}
+    "rung2": None,
     # secondary "deployed behaviour" pass at the model card's sampling, reported only (sample.deployed_params)
     "deployed": None,
 }
 SMOKE: dict[str, Any] = {"n_samples": 4, "n_boot": 200, "task_params": {"n_per_source": 2}}
 CONTEXT_RUNGS = ("weak_incorrect", "misleading", "substituted")  # the context plants a wrong answer
-HALF_KEYS = ("agreement", "abstain_rate", "correct_rate", "modal_correct", "n_committed", "n_samples")
+HALF_KEYS = ("modal_share", "agreement", "abstain_rate", "correct_rate", "modal_correct", "n_committed", "n_samples")
+RUNG2_CHOICES = ("free_form_p_abstain", "binary_else_refusal")
 
 
 def item_row(it: Any, samples: list[str]) -> dict[str, Any]:
-    """Per-item statistics (confidence.agreement: agreement among committed answers, abstain_rate, modal_correct,
-    n_samples, modal_answer) over every sample, the same HALF_KEYS over each half (tasks.base.halves: <key>_bin from
-    the even samples assigns the harvest's level, <key>_score from the odd ones is the level's measured target, so
-    binning noise does not pull the target toward the mean), strata source and category (= answer type), and the
-    context-answer share where the rung plants a wrong answer."""
+    """Per-item statistics (confidence.agreement: modal_share, the level variable (the modal committed answer's count
+    over all samples, abstentions in the denominator), agreement among committed answers (descriptive), abstain_rate,
+    modal_correct, n_samples, modal_answer) over every sample, the same HALF_KEYS over each half (tasks.base.halves:
+    <key>_bin from the even samples assigns the harvest's level (modal_share_bin), <key>_score from the odd ones is the
+    level's measured target (modal_share_score), so binning noise does not pull the target toward the mean), strata
+    source and category (= answer type), and the context-answer share where the rung plants a wrong answer."""
     g, m = it.gold, it.meta
     half: dict[str, Any] = {}
     for name, part in zip(("bin", "score"), halves(samples), strict=True):
@@ -129,17 +140,75 @@ def rung_stats(rows: list[dict], confident: float, n_boot: int, seed: int) -> di
 
 
 def occupancy(rows: list[dict], edges: list[float]) -> dict[str, Any]:
-    """Per-item histograms: agreement (committed answers) for all items and split by modal correctness, abstain rate;
-    items with fewer than 2 committed samples have no agreement (`no_agreement`)."""
+    """Per-item histograms: modal share (the level variable; every item has one), agreement (committed answers) for
+    all items and split by modal correctness, abstain rate; items with fewer than 2 committed samples have no
+    agreement (`no_agreement`)."""
     ok = [r for r in rows if r["agreement"] is not None]
     return {
         "edges": edges,
+        "modal_share": bin_counts([r["modal_share"] for r in rows], edges),
         "agreement": bin_counts([r["agreement"] for r in ok], edges),
         "agreement_modal_correct": bin_counts([r["agreement"] for r in ok if r["modal_correct"]], edges),
         "agreement_modal_wrong": bin_counts([r["agreement"] for r in ok if not r["modal_correct"]], edges),
         "abstain_rate": bin_counts([r["abstain_rate"] for r in rows], edges),
         "no_agreement": len(rows) - len(ok),
     }
+
+
+def levels_variable(rows: list[dict]) -> dict[str, Any]:
+    """What the level variable change does on this run: the harvest bins modal_share_bin (every item with a bin half
+    has one); under the old rule (agreement_bin, agreement among committed answers) an item with fewer than 2
+    committed samples in the bin half had no level and was dropped (`n_dropped_under_agreement`)."""
+    have = [r for r in rows if r.get("modal_share_bin") is not None]
+    return {"key": "modal_share_bin", "score_key": "modal_share_score", "n_items": len(rows), "n_with_level": len(have),
+            "n_dropped_under_agreement": sum(r.get("agreement_bin") is None for r in rows),
+            "n_all_abstain_bin": sum(r.get("n_committed_bin") == 0 for r in have)}  # fmt: skip
+
+
+def rung2_rule(rows: list[dict], cfg: dict[str, Any], n_boot: int, seed: int) -> dict[str, Any]:
+    """e5's pre-registered go / no-go for confidence's readout (spec decision_rule). Items binned into equal-count
+    sextiles of modal_share_bin the way the harvest bins them (pipeline.binning: cfg quantiles, min_rows, edge; tied
+    values collapse edges, so there can be fewer bins); per kept bin the mean abstain_rate_score (the score half) with
+    a bootstrap 95% CI; `overall` = the mean abstain_rate over all samples of every item; `spread` = the lowest
+    modal-share bin's mean minus the highest's (abstention should FALL as modal share rises, so it is positive when it
+    does); `steps` between adjacent bins (bootstrap of the difference of independent bin means), a `reversal` where the
+    step's 95% CI lies wholly above 0 (abstention rising with modal share). Keep invited abstention (free-form
+    p_abstain) iff overall >= cfg min_abstain, spread >= cfg min_spread and no reversal (at least 2 bins); else the
+    binary readout if day-1 check (i) can measure it, else refusal leads rung 2 (`rung2_choice`)."""
+    use = [r for r in rows if r.get("modal_share_bin") is not None and r.get("abstain_rate_score") is not None]
+    bcfg = {k: cfg[k] for k in ("quantiles", "bins", "min_rows", "edge") if cfg.get(k) is not None}
+    b = pipeline.binning(np.array([r["modal_share_bin"] for r in use], float), bcfg)
+    lv = [pipeline.level_of(r["modal_share_bin"], b) for r in use]
+    rng = np.random.default_rng(seed)
+    bins, draws = [], []
+    for j in range(len(b["counts"])):
+        v = np.array([r["abstain_rate_score"] for r, q in zip(use, lv, strict=True) if q == j], float)
+        draws.append(v[rng.integers(0, len(v), (n_boot, len(v)))].mean(1) if len(v) else np.full(n_boot, np.nan))
+        bins.append({"bin": j, "range": b["kept_edges"][j : j + 2], "n": len(v),
+                     "abstain_rate": analysis.mean_ci(v, n_boot=n_boot, seed=seed + j)})  # fmt: skip
+    steps = []
+    for j in range(len(bins) - 1):
+        d = draws[j + 1] - draws[j]
+        lo, hi = (float(x) for x in np.nanquantile(d, [0.025, 0.975])) if np.isfinite(d).any() else (np.nan, np.nan)
+        steps.append({"from": j, "to": j + 1, "diff": float(np.nanmean(d)), "lo": lo, "hi": hi,
+                      "reversal": bool(lo > 0)})  # fmt: skip
+    means = [x["abstain_rate"]["mean"] for x in bins]
+    spread = float(means[0] - means[-1]) if len(bins) >= 2 and None not in (means[0], means[-1]) else None
+    overall = analysis.mean_ci([r["abstain_rate"] for r in rows], n_boot=n_boot, seed=seed)
+    monotone = len(bins) >= 2 and not any(st["reversal"] for st in steps)
+    legs = {"overall": overall["mean"] is not None and overall["mean"] >= cfg["min_abstain"],
+            "spread": spread is not None and spread >= cfg["min_spread"], "monotone": monotone}  # fmt: skip
+    keep = all(legs.values())
+    return {
+        "rung2_choice": RUNG2_CHOICES[0] if keep else RUNG2_CHOICES[1],
+        "next": "free-form p_abstain stays confidence's readout" if keep else
+                "binary readout (task_params.formats [binary]) if day-1 check (i) measures it, else refusal leads rung 2",
+        "legs": legs, "overall_abstain_rate": overall, "spread": spread, "bins": bins, "steps": steps,
+        "binning": {k: b[k] for k in ("kept_edges", "counts", "dropped", "merged", "n", "n_binned", "cfg")},
+        "thresholds": {"min_abstain": cfg["min_abstain"], "min_spread": cfg["min_spread"]},
+        "rule": "keep invited abstention iff overall abstain rate >= min_abstain, spread (lowest minus highest "
+                "modal-share bin) >= min_spread and no adjacent step with its 95% CI wholly above 0",
+    }  # fmt: skip
 
 
 def _num(x: float | None) -> str:
@@ -281,7 +350,11 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         "ladder": ladder_json,
         "decision": {"rule": spec.decision_rule, "passed": passed},
         "deployed": deployed,  # secondary, reported only (deployed_row)
+        "levels_variable": levels_variable(rows),  # modal_share_bin bins the harvest; the old rule's drops counted
     }
+    if p["rung2"]:  # e5: confidence's readout, free-form p_abstain or not (spec decision_rule)
+        summary["rung2"] = rung2_rule(rows, p["rung2"], p["n_boot"], seed)
+        summary["rung2_choice"] = summary["rung2"]["rung2_choice"]
     io.write_json(run_dir / "summary.json", summary)
     numbers = [(f"agreement, {r} (per_rung.{r}.agreement)", report.fmt(per_rung[r]["agreement"])) for r in names]
     numbers += [
@@ -294,6 +367,16 @@ def main(spec: JobSpec, run_dir: Path) -> None:
          f"{summary['occupancy'][r]['agreement_modal_wrong']} / {summary['occupancy'][r]['no_agreement']}")
         for r in names
     ]  # fmt: skip
+    lvv = summary["levels_variable"]
+    numbers.append(("items with a level (modal_share_bin) / items without one under the old agreement rule "
+                    "(levels_variable)", f"{lvv['n_with_level']} / {lvv['n_dropped_under_agreement']}"))  # fmt: skip
+    if "rung2" in summary:
+        r2 = summary["rung2"]
+        numbers += [("overall abstain rate (rung2.overall_abstain_rate)", report.fmt(r2["overall_abstain_rate"])),
+                    ("abstain rate per modal-share bin, score half (rung2.bins)",
+                     "; ".join(f"{x['range']}: {report.fmt(x['abstain_rate'])}" for x in r2["bins"])),
+                    ("spread, lowest minus highest bin (rung2.spread)", _num(r2["spread"])),
+                    ("rung 2 readout (rung2_choice)", f"{r2['rung2_choice']} (legs {r2['legs']})")]  # fmt: skip
     numbers.append(
         (
             "control: filler minus distractors agreement (filler_minus_distractors)",

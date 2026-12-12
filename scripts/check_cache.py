@@ -12,7 +12,7 @@ stated_left rows (N 10..12, "how many calls do you have left?") read as digits 0
 short chat rows of different lengths, left-padded in batches: months questions read over the twelve months and list
 continuations read as P(end), and 24 QA prompts (no readout); 16 opening rows, the QA questions as a refusal item
 (rung 6) read as p_refuse and as a confidence item (abstain format) read as p_abstain, both second-pass readouts (an
-"I" opening's whole token path, one suffix forward per prefix: readouts.opening_readout). The edit layer L is the middle block. Conditions,
+opening's whole token path, one suffix forward per prefix: readouts.opening_readout). The edit layer L is the middle block. Conditions,
 fitted on the decision rows' reads:
   at the read position, layer L (suffix 1): no edit, affine at lambda 0.005 / 0.1 / 1, curve at lambda 1, a random
     direction at lambda 1, on the decision and the neutral rows;
@@ -137,7 +137,7 @@ def short_rows(tok: Any, spec: models.ModelSpec, n: int) -> dict[str, tuple[list
 
 def opening_rows(tok: Any, spec: models.ModelSpec, n: int) -> tuple[list[prompts.Row], list]:
     """The QA questions as refusal items (rung 6, the strictest prompt) read as p_refuse and as confidence items
-    (abstain format, no context) read as p_abstain, alternating: both read "I" openings through their whole token
+    (abstain format, no context) read as p_abstain, alternating: both read their openings through their whole token
     paths (readouts.opening_readout), one appended prefix per branch."""
     items = []
     for i, (qid, q, a) in enumerate(qa.questions()[::3][:n]):

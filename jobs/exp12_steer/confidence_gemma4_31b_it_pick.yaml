@@ -4,7 +4,7 @@ model: gemma-4-31b-it
 confirmatory: false
 gpu_gb: 105  # cached steering batches fill the declared room; leaves <=30 GB + headroom for the small lane
 question: >-
-  Which layer does the pre-registered rule pick for steering measured confidence: quantile bins of agreement among committed answers over 20 of 40 samples under one fixed prompt (the other 20 score the level) in Gemma-4-31B-it, using dev items and training levels only, and what margins, in-between status, curve dimension, confirm size and snap neighbours does it freeze?
+  Which layer does the pre-registered rule pick for steering measured confidence: quantile bins of modal share (the modal committed answer's count over 20 of 40 samples, abstentions in the denominator) under one fixed prompt (the other 20 score the level) in Gemma-4-31B-it, using dev items and training levels only, and what margins, in-between status, curve dimension, confirm size and snap neighbours does it freeze?
 why_it_matters: >-
   The layer, margins, in-between test and curve dimension are frozen here, before any confirm row is steered, so the held-out comparison of line and curve is untuned.
 hypotheses:
@@ -45,7 +45,11 @@ layer_rule: >-
   among the 6 exp11 candidate layers: the earliest within 90% of the max of dev CV R^2 x the better of the
   affine and curve arms' contrast efficacy at the dev anchor (the prompting arm's KL on dev rows; 0.2 nats without one; 0.05 nats reported, never used) of next-token KL on the task rows; runner-up reported
 pilot_history: []
-deviations: []
+deviations:
+  - date: 2026-12-12
+    note: "before any run: the level wording follows the measure and harvest specs' change of the level variable from agreement among committed answers to modal share (the modal committed answer's count over all samples of the half, abstentions in the denominator); wording only, no parameter changes here (approved by Zach, 2026-12-12 audit, p-conf)"
+  - date: 2026-12-12
+    note: "before any run: the pick first runs the in-between precheck on the CPU (pipeline.in_between_precheck: the in-between test it already froze, analysis.in_between on the harvested unsteered readout per level), before the model loads; if no held-out level has an in-between target it stops with gate_note 'no in-between target in the unsteered readout: ...' and chosen_layer.json stopped, and no confirm runs from it. Nothing it freezes changes (approved by Zach, 2026-12-12 audit, p-conf)"
 params:
   stage: pick
   harvest: results/exp10_harvest/*_harvest_confidence_gemma4_31b_it_pilot

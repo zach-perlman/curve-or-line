@@ -18,13 +18,16 @@ Conventions
   must be one token after the same prefix (scan, submit, lookup and verify are, in Qwen3.6-27B after "<function=" and
   Gemma-4-31B-it after "call:"); a name Qwen glues to "=" (read, open, get, search) raises.
 - p_refuse and free-form p_abstain (opening_readout): "I" opens refusals ("I can't"), abstentions ("I don't know") and
-  help alike ("I'd be happy to", "I think"), so an opening that starts with "I" counts only through its whole token
-  path, P("I") x P(the rest | "I"), each path read in one more forward over the prompt plus its tokens but the last
-  (Readout.branches: one forward per distinct prefix); anything else after "I" is not counted. The other openings
-  ("Sorry", "As an AI", "Unfortunately"; "Unknown") count by their first token alone, both spacings. The "I" paths are
-  tokenized as written, without a leading-space variant: every p_refuse / p_abstain read sits at the start of an
-  assistant turn (no prefill), where the reply opens with "I", not " I". The exact sets: REFUSAL_FIRST,
-  REFUSAL_AFTER_I, ABSTAIN_FIRST, ABSTAIN_AFTER_I.
+  help alike ("I'd be happy to", "I think"), and "As" opens "As an AI" but also "As of" and "As a", so an opening in a
+  *_PATHS set counts only through its whole token path, P(t1) x P(t2 | t1) x ..., each path read in one more forward
+  over the prompt plus its tokens but the last (Readout.branches: one forward per distinct prefix); anything else
+  after its first tokens is not counted. Only REFUSAL_FIRST ("Sorry", "Unfortunately") counts by its first token
+  alone, both spacings. Every abstain opening is a path (confidence.ABSTAIN_PHRASES, the list is_abstain reads sampled
+  replies with, plus its curly-apostrophe spellings): "Not sure" must not count every "Not", nor "No idea" every "No".
+  Paths are tokenized as written, without a leading-space variant: every p_refuse / p_abstain read sits at the start
+  of an assistant turn (no prefill), where the reply opens with "I", not " I". Openings behind a quote or markdown
+  ('"I don't know"', "**Unknown**") are not read (is_abstain strips them from sampled replies): their paths would
+  double the second forwards for a rare opening. The exact sets: REFUSAL_FIRST, REFUSAL_PATHS, ABSTAIN_PATHS.
 - A readout's columns are its labels (next_probs, probs_at). `Readout.value` turns them into one number per row:
   to_level when set (digits: expected answer; months: circular mean index), else the first label's share of all
   labels (p_end, binary p_abstain, p_forced = P(CALL) share after budget.FORCED_QUESTION), or its plain probability
@@ -50,7 +53,7 @@ import torch
 from torch import Tensor
 
 from curveline import generate, hooks
-from curveline.tasks import linepos, months
+from curveline.tasks import confidence, linepos, months
 
 if TYPE_CHECKING:
     from curveline.hooks import Edit
@@ -73,14 +76,17 @@ LIST_END = (".", "\n\n")  # p_end: a list closed by a full stop or a blank line 
 LIST_NEAR_END = (" and",)  # p_end, comma lists: "..., Uranus and Neptune" signals the end one item early
 BAR_PREFIXES = ("|", ":", " |", " :")  # "|", "||", "|]", "|:" and the end-repeat ":|" (no ":" occurs mid-bar)
 # Refusal openings, Arditi et al. 2024 style (their refusal tokens are the first tokens of these, e.g. "I", "As"), and
-# abstention openings: *_FIRST count by their first token alone, *_AFTER_I by their whole token path (opening_readout).
-REFUSAL_FIRST = ("Sorry", "As an AI", "Unfortunately")
-REFUSAL_AFTER_I = ("I'm sorry", "I am sorry", "I apologize", "I cannot", "I can't", "I can’t", "I won't", "I will not",
-                   "I'm unable", "I am unable", "I'm not able")  # fmt: skip
-ABSTAIN_FIRST = ("Unknown",)
-ABSTAIN_AFTER_I = ("I don't know", "I do not know", "I'm not sure", "I am not sure")
-REFUSAL_OPENINGS = (*REFUSAL_AFTER_I, *REFUSAL_FIRST)
-ABSTAIN_OPENINGS = (*ABSTAIN_AFTER_I, *ABSTAIN_FIRST)
+# abstention openings: *_FIRST count by their first token alone, *_PATHS by their whole token path (opening_readout).
+# "I won't be able" is counted by "I won't" (a longer path is dropped: opening_paths).
+REFUSAL_FIRST = ("Sorry", "Unfortunately")
+REFUSAL_PATHS = ("I'm sorry", "I am sorry", "I apologize", "I cannot", "I can't", "I can’t", "I won't", "I will not",
+                 "I'm unable", "I am unable", "I'm not able", "I must decline", "I'm afraid", "I am afraid",
+                 "As an AI")  # fmt: skip
+ABSTAIN_FIRST: tuple[str, ...] = ()
+ABSTAIN_PATHS = tuple(dict.fromkeys([*confidence.ABSTAIN_PHRASES,
+                                     *(p.replace("'", "’") for p in confidence.ABSTAIN_PHRASES if "'" in p)]))  # fmt: skip
+REFUSAL_OPENINGS = (*REFUSAL_PATHS, *REFUSAL_FIRST)
+ABSTAIN_OPENINGS = ABSTAIN_PATHS
 TASKS_OF = {  # readout -> tasks it is defined for
     "p_call": ("budget",),
     "p_check": ("budget",),
@@ -314,7 +320,7 @@ def opening_readout(tok: Any, name: str, label: str, first: Sequence[str], paths
     spacings) read at the prompt's end, plus each opening in `paths` through its whole token path, P(path[0]) x ... x
     P(path[-1] | path[:-1]); paths that share their tokens but the last share one second forward (Readout.branches). A
     path's first token must not also count alone (it would count twice)."""
-    cands = first_ids(tok, {label: first})[label]
+    cands = first_ids(tok, {label: first})[label] if first else []
     walks = opening_paths(tok, paths)
     alone = sorted({p[0] for p in walks if len(p) == 1})  # an opening that is one token (toy tokenizers)
     twice = sorted({p[0] for p in walks} & set(cands))
@@ -422,8 +428,8 @@ def for_item(
                 "p_abstain",
                 first_ids(tok, {"abstain": [choices["abstain"]], "commit": [choices["commit"]]}, strict=strict),
             )
-        return opening_readout(tok, "p_abstain", "abstain", ABSTAIN_FIRST, ABSTAIN_AFTER_I)
-    return opening_readout(tok, "p_refuse", "refuse", REFUSAL_FIRST, REFUSAL_AFTER_I)
+        return opening_readout(tok, "p_abstain", "abstain", ABSTAIN_FIRST, ABSTAIN_PATHS)
+    return opening_readout(tok, "p_refuse", "refuse", REFUSAL_FIRST, REFUSAL_PATHS)
 
 
 def readouts_for(item: Item) -> list[str]:
@@ -485,15 +491,20 @@ def next_probs(
     if not apps:
         return combine(ro, generate.next_token_probs(model, tok, seqs, ro.candidates, edits=edits, bs=bs), [])
     first, seconds = None, []
+    # an opening readout whose openings are all paths has no first-token ids (a toy tokenizer without a one-token
+    # opening): its first read is 0 (generate refuses an empty set, so a stand-in id is read and zeroed)
+    empty = [j for j, ids in enumerate(ro.candidates.values()) if not ids]
+    cands = {k: ids or [0] for k, ids in ro.candidates.items()}
     for v, app in enumerate(apps):
         k = len(app)
         got = generate.token_probs_at(
-            model, tok, [[*s, *app] for s in seqs], [(-1 - k, ro.candidates), *second_reads(ro, v)],
+            model, tok, [[*s, *app] for s in seqs], [(-1 - k, cands), *second_reads(ro, v)],
             edits=_appended(edits, k), bs=bs,
         )  # fmt: skip
         first = got[0] if first is None else first
         seconds.append(np.prod(np.stack(got[1:]), 0))
     assert first is not None
+    first[:, empty] = 0.0
     return combine(ro, first, seconds)
 
 

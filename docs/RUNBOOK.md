@@ -86,7 +86,12 @@ The e5 refusal look is optional, in phase 2 (refusal.yaml's header).
    "Gates". "none": that model's budget steering stops.
 5. The quick jobs (`runs/explore/`): e2 (R² by layer at the decision token vs the question, the centroid PCA, kappa
    with its nulls), e3 (months: does the curve beat the line at small KL?), e4 (does anything steer P(call) toward
-   r = 2 and 5 before the KL gets large?), e5 (items per middle bin for confidence).
+   r = 2 and 5 before the KL gets large?), e5 (items per middle bin for confidence, and confidence's readout:
+   `summary.json` `rung2_choice` by the spec's rule; `rung2` holds the abstain rate per modal-share bin, the steps and
+   the legs; `levels_variable` the items agreement would have dropped). `free_form_p_abstain`: the harvest stays as
+   written. `binary_else_refusal`: read day-1 check (i); if the binary P(commit) tracks modal share over the bins,
+   append a dated deviation to the confidence harvest specs switching `task_params.formats` to `[binary]` (the only
+   change: pick, confirm and the sampled check follow), else refusal leads rung 2.
 6. The day-1 checks' cards; check (e) decides `pc_space`. Then the memo (step 8 above).
 
 ### Every later session
@@ -363,11 +368,12 @@ ex.geometry(acts[30], ex.levels(rs))  # a quick look
   rows)` (ids, labels, scores; no text), which `pull` copies.
 
 ### Day-1 checks
-Eight checks before the first steering run: (a)-(e) in one call (`curveline.day1_checks.run_all`), (f)-(h) in another
-(`run_extra`, which merges its keys into the same file); they gate nothing and their numbers go on the card. They read
-the e2 harvest and geometry and need the GPU the plan used, so run them once `day1.yaml` has ended, and stop the
-kernel before `pull` (which copies its run dir with `day1_checks.json`) and `predestroy` (which refuses a live one).
-Gemma's (f) and (g) run in a second kernel, after the first is stopped (one big model on the card at a time).
+Nine checks before the first steering run: (a)-(e) in one call (`curveline.day1_checks.run_all`), (f)-(i) in another
+(`run_extra`, which merges its keys into the same file; (i) reads e5's run, so e5 must have finished); they gate nothing
+and their numbers go on the card. They read the e2 harvest and geometry and need the GPU the plan used, so run them once
+`day1.yaml` has ended, and stop the kernel before `pull` (which copies its run dir with `day1_checks.json`) and
+`predestroy` (which refuses a live one). Gemma's (f) and (g) run in a second kernel, after the first is stopped (one big
+model on the card at a time).
 ```bash
 bash scripts/box.sh kernel start day1checks --question "can the metric and the damage axis see what the decision needs?"
 bash scripts/box.sh kernel exec day1checks /tmp/day1_cell.py --timeout 7200 --prediction "<one line per check>"
@@ -384,7 +390,9 @@ from curveline import day1_checks as d1, explore as ex
 model, tok, spec = ex.load("qwen3.6-27b")  # the kernel's model (the same objects if it is already loaded)
 layers = d1.candidate_layers("runs/explore/exp11_geometry/*_e2_geometry_budget_qwen36")  # e2's exp11 candidates
 out = d1.run_all(model, tok, spec, "runs/explore/exp10_harvest/*_e2_harvest_budget_qwen36", layers, run_dir=RUN_DIR)
-extra = d1.run_extra(model, tok, spec, run_dir=RUN_DIR, harvest="runs/explore/exp10_harvest/*_e2_harvest_budget_qwen36")
+extra = d1.run_extra(
+    model, tok, spec, run_dir=RUN_DIR, harvest="runs/explore/exp10_harvest/*_e2_harvest_budget_qwen36", e5_run=d1.E5_RUN
+)  # (i) on e5's items
 probe = d1.memory_probe(model, tok, spec, "runs/explore/exp10_harvest/*_e2_harvest_budget_qwen36", run_dir=RUN_DIR)
 ```
 ```python
@@ -435,9 +443,18 @@ over levels with seed 0 (`rows` lists their ids; `params` the sizes). The keys, 
   unpadded batches of copies (`floor`); `ratio_max_abs_logit`, `ratio_max_kl` = padded over floor. Worry: a ratio
   well above ~3, or `max_abs_dvalue` above 0.005: the linear-attention layers do not mask padding cleanly, so batched
   passes need one row per forward.
-- Time (estimates): (b) and (c) a minute or two per layer on a 27-31B model, (d) a few minutes, (a) and (e) seconds;
-  (f) 20-30 minutes (mostly the 256-token refusal replies), (g) and (h) a few minutes; hence `--timeout 7200` for the
-  Qwen cell (the default 600 s would interrupt it).
+- (i) `confidence_readouts` (`run_extra` with `e5_run`; Qwen only, e5 ran on Qwen): on e5's ~300 items, the free-form
+  first-token p_abstain (every abstain opening through its token path) and the binary format's P(commit) = P(Yes) /
+  (P(Yes) + P(No)) on the same question (`confidence.binary_twin`), one HF forward each (thinking off, the real
+  template): `rho_p_abstain_vs_abstain_rate` and `rho_p_commit_vs_modal_share` (Spearman over items, sampled rates
+  over all 20 samples), and per modal-share bin (`by_bin`, e5's sextiles) each readout's mean, with `spread` = the
+  highest bin's mean minus the lowest's. Worry, where e5's `rung2_choice` is `binary_else_refusal`: a P(commit) rho
+  near 0 or a spread under ~0.10 (the binary readout cannot grade confidence either: refusal leads rung 2). Where it
+  is `free_form_p_abstain`: a p_abstain rho well under the binary one (the phrase list misses how the model abstains).
+- Time (estimates): (b) and (c) a minute or two per layer on a 27-31B model, (d) a few minutes, (a) and (e) seconds; (f)
+  20-30 minutes (mostly the 256-token refusal replies), (g) and (h) a few minutes, (i) a few minutes (600 prompt
+  forwards plus 18 short suffix forwards per free-form row); hence `--timeout 7200` for the Qwen cell (the default 600 s
+  would interrupt it).
 
 ## The prompt cache check
 `make check-cache MODEL=<key>` must pass on the box before any exp12 job on that model; day 1 checks both big models

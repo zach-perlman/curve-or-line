@@ -19,7 +19,7 @@ import pytest
 import tiny
 from test_sample import fake_runner
 
-from curveline import analysis, io, models, pipeline, readouts, sample, steer
+from curveline import analysis, io, models, pipeline, prompts, readouts, sample, steer
 from curveline.models import MODELS
 from curveline.run import JobSpec, load_spec
 from curveline.tasks import refusal
@@ -435,6 +435,58 @@ def test_exp07_confidence_gate(tmp_path, fake_models, monkeypatch):
     assert len(samples) == s["n_items"] and all(len(r["samples"]) == 4 for r in samples)
     assert all({"agreement_bin", "agreement_score", "abstain_rate_score", "n_samples_bin"} <= set(r) for r in per)
     assert all(r["n_samples_bin"] == r["n_samples_score"] == 2 for r in per)  # even / odd halves
+    assert all({"modal_share", "modal_share_bin", "modal_share_score"} <= set(r) for r in per)  # the level variable
+    assert all(r["modal_share_bin"] is not None for r in per)  # every item has one, abstainers too
+    lvv = s["levels_variable"]
+    assert lvv["key"] == "modal_share_bin" and lvv["n_with_level"] == len(per)
+    assert lvv["n_dropped_under_agreement"] == sum(r["agreement_bin"] is None for r in per)
+    assert sum(occ["modal_share"]) == gold["n"] and "rung2" not in s  # the rule runs with params.rung2 (e5) only
+
+
+def test_e5_writes_the_rung2_choice(tmp_path, fake_models, monkeypatch):
+    """e5's spec carries the pre-registered go / no-go (params.rung2): summary.json rung2 (bins of modal_share_bin as
+    the harvest bins them, abstention per bin, steps, legs) and rung2_choice."""
+    monkeypatch.setattr(sample, "run_command", fake_runner(answers))
+    paths = {s: str(FIX / f"{s}_mini.jsonl") for s in ("triviaqa", "popqa", "nqswap")}
+    spec = job("explore/e5_confidence_bins_qwen36.yaml", task_params={"paths": paths, "rungs": ["none"]})
+    assert spec.params["rung2"] == {"quantiles": 6, "min_rows": 20, "edge": "drop", "min_abstain": 0.05,
+                                    "min_spread": 0.10}  # fmt: skip
+    small = spec.model_copy(update={"params": {**spec.params, "rung2": {**spec.params["rung2"], "min_rows": 1}}})
+    s = io.read_json(run(small, tmp_path / "e5") / "summary.json")
+    r2 = s["rung2"]
+    assert s["rung2_choice"] == r2["rung2_choice"] in ("free_form_p_abstain", "binary_else_refusal")
+    assert set(r2["legs"]) == {"overall", "spread", "monotone"} and len(r2["steps"]) == max(len(r2["bins"]) - 1, 0)
+    assert sum(b["n"] for b in r2["bins"]) == r2["binning"]["n_binned"]
+    assert "rung 2 readout" in (tmp_path / "e5" / "gate_note.md").read_text()
+
+
+def _e5_rows(abstain_by_share, n: int = 60, seed: int = 0) -> list[dict]:
+    """Per-item rows of a known world: modal_share_bin spread evenly over 0..1 (10 samples a half), the score half's
+    abstain rate drawn as Binomial(10, abstain_by_share(share)) / 10, the overall rate the same."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for i in range(n):
+        share = round((i % 11) / 10, 1)
+        a = rng.binomial(10, abstain_by_share(share)) / 10
+        out.append({"id": f"c{i}", "modal_share_bin": share, "abstain_rate_score": a, "abstain_rate": a})
+    return out
+
+
+def test_rung2_rule_keeps_invited_abstention_only_where_it_falls_with_modal_share():
+    """Known worlds for e5's rule: abstention falling steeply with modal share keeps free-form p_abstain; a model that
+    rarely abstains, a flat rate, or a clear rise between adjacent bins sends rung 2 to the binary readout or refusal."""
+    rule = script("exp07_confidence_gate").rung2_rule
+    cfg = {"quantiles": 6, "min_rows": 5, "edge": "drop", "min_abstain": 0.05, "min_spread": 0.10}
+    falls = rule(_e5_rows(lambda m: 0.6 * (1 - m), 300), cfg, 500, 0)
+    assert falls["rung2_choice"] == "free_form_p_abstain" and all(falls["legs"].values())
+    assert falls["spread"] > 0.3 and len(falls["bins"]) >= 4 and not any(st["reversal"] for st in falls["steps"])
+    rare = rule(_e5_rows(lambda m: 0.02 * (1 - m), 300), cfg, 500, 0)
+    assert rare["rung2_choice"] == "binary_else_refusal" and not rare["legs"]["overall"]
+    flat = rule(_e5_rows(lambda m: 0.3, 300), cfg, 500, 0)
+    assert flat["rung2_choice"] == "binary_else_refusal" and not flat["legs"]["spread"]
+    bump = rule(_e5_rows(lambda m: 0.95 if 0.45 <= m <= 0.75 else 0.5 * (1 - m), 600), cfg, 500, 0)
+    assert bump["legs"]["spread"] and not bump["legs"]["monotone"] and bump["rung2_choice"] == "binary_else_refusal"
+    assert any(st["reversal"] for st in bump["steps"])
 
 
 def test_exp08_refusal_gate_and_rogan_gladen(tmp_path, fake_models, monkeypatch):
@@ -662,15 +714,15 @@ def test_number_token_control_and_turn_counter_verdicts():
 
 
 def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models, monkeypatch):
-    """A one-rung measurement run (exp07) bins the harvest's items by agreement (among committed answers) under one
-    fixed prompt."""
+    """A one-rung measurement run (exp07) bins the harvest's items by modal share (abstentions in the denominator)
+    under one fixed prompt."""
     monkeypatch.setattr(sample, "run_command", fake_runner(answers))
     paths = {s: str(FIX / f"{s}_mini.jsonl") for s in ("triviaqa", "popqa", "nqswap")}
     m = run(
         job("exp07_confidence_gate/measure_qwen36.yaml", task_params={"paths": paths, "rungs": ["none"]}),
         tmp_path / "m",
     )
-    per = {r["id"]: r["agreement"] for r in io.read_jsonl(m / "per_item.jsonl")}
+    per = {r["id"]: r["modal_share"] for r in io.read_jsonl(m / "per_item.jsonl")}
     assert per and all(k.endswith("-none-abstain") for k in per)
     dep = io.read_json(m / "summary.json")["deployed"]  # the secondary pass at the card's sampling (smoke: 2 x 4)
     assert dep["n_items"] == 2 and dep["samples_card"] == dep["samples_ours"] == 4 and dep["role"].startswith("second")
@@ -680,10 +732,10 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
         and "deployed behaviour" in (m / "gate_note.md").read_text()
     )
     tp = {"paths": paths, "n_per_source": 300, "rungs": ["none"], "formats": ["abstain"], "cache_dir": "data/raw"}
-    lv = {"run": str(m), "key": "agreement", "bins": [0.0, 0.34, 0.67, 1.0]}  # smoke_params: fixed bins, min_rows 1
+    lv = {"run": str(m), "key": "modal_share", "bins": [0.0, 0.34, 0.67, 1.0]}  # smoke_params: fixed bins, min_rows 1
     spec_lv = job("exp10_harvest/confidence_qwen36_pilot.yaml").params["levels_from"]
     assert spec_lv["quantiles"] == 6 and spec_lv["min_rows"] == 60 and spec_lv["edge"] == "drop"
-    assert spec_lv["key"] == "agreement_bin" and spec_lv["score_key"] == "agreement_score"
+    assert spec_lv["key"] == "modal_share_bin" and spec_lv["score_key"] == "modal_share_score"
     assert spec_lv["fields"] == ["source", "category", "modal_correct", "abstain_rate", "abstain_rate_score"]
     h = run(job("exp10_harvest/confidence_qwen36_pilot.yaml", task_params=tp, levels_from=lv), tmp_path / "h")
     rows = io.read_jsonl(h / "rows.jsonl")
@@ -701,7 +753,7 @@ def test_confidence_geometry_on_measured_natural_variation(tmp_path, fake_models
     io.write_json(spread / "done.json", {"status": "ok"})
     io.write_jsonl(
         spread / "per_item.jsonl",
-        [{**r, "agreement": (0.1, 0.5, 0.9)[i % 3]} for i, r in enumerate(io.read_jsonl(m / "per_item.jsonl"))],
+        [{**r, "modal_share": (0.1, 0.5, 0.9)[i % 3]} for i, r in enumerate(io.read_jsonl(m / "per_item.jsonl"))],
     )
     h = run(job("exp10_harvest/confidence_qwen36_pilot.yaml", task_params={**tp, "ladder_rungs": ladder},
                 levels_from={**lv, "run": str(spread)}), tmp_path / "h2")  # fmt: skip
@@ -995,3 +1047,56 @@ def test_budget_guards_follow_gate_b_under_their_own_cue(tmp_path, fake_models):
     pinned = pipeline.gate_b_params({"readout_from": gate_b(tmp_path / "live", "live", "p_call"), "task_params": {},
                                      "by_readout": {"p_call": rows}}, steering=False)  # fmt: skip
     assert pinned["where"]["meta.cue"] == "none" and pinned["task_params"]["cues"] == ["none"]  # the row's cue wins
+
+
+def _switch_harvest(root: Path) -> tuple[Path, Path]:
+    """A finished confidence harvest whose unsteered p_abstain is a switch (each held-out bin already at a neighbour's
+    value: no in-between target) and its exp11 run, without a model (pipeline.save_harvest on hand-made rows)."""
+    from curveline.tasks.base import Item
+
+    lv = np.repeat([0.0, 1.0, 2.0, 3.0, 4.0, 5.0], 20)
+    rng = np.random.default_rng(0)
+    vals = np.where(lv >= 1.0, 0.1, 0.9) + rng.normal(0, 0.02, len(lv))
+    rows = [prompts.Row(f"c{i}@decision", f"c{i}", f"t{i}", "decision", float(q), [1, 2, 3]) for i, q in enumerate(lv)]
+    items = [Item(id=r.item, task="confidence", template=r.template, level_key="measured", read=["decision"],
+                  messages=[{"role": "user", "content": "q"}], levels={"measured": r.level}) for r in rows]  # fmt: skip
+    train = np.isin(lv, [0.0, 2.0, 3.0, 5.0])
+    split = {"train": train, "heldout": ~train, "extrap": np.zeros(len(lv), bool), "dev": np.arange(len(lv)) % 3 == 0,
+             "test": np.arange(len(lv)) % 3 != 0, "descriptive": np.zeros(len(lv), bool),
+             "train_levels": [0.0, 2.0, 3.0, 5.0], "heldout_levels": [1.0, 4.0], "extrap_level": None}  # fmt: skip
+    h = pipeline.Harvest(rows, [], [3], {3: np.zeros((len(lv), 4))}, {3: np.zeros((2, 4))}, {"p_abstain": vals}, split)
+    hdir, gdir = root / "h", root / "g"
+    hdir.mkdir()
+    pipeline.save_harvest(hdir, h, items)
+    io.write_json(hdir / "done.json", {"status": "ok"})
+    io.write_json(gdir / "candidates.json", {"layers": [3], "r2": {"3": 0.5}, "harvest": str(hdir)})
+    io.write_json(gdir / "done.json", {"status": "ok"})
+    return hdir, gdir
+
+
+def test_the_pick_stops_before_steering_without_an_in_between_target(tmp_path, monkeypatch):
+    """No held-out level of the harvested unsteered readout is in between its neighbours: the pick stops on the CPU
+    before the model loads (models.load raises if called), writes chosen_layer.json stopped / layer None and a gate
+    note saying why, and the confirm from it is refused before loading too. A smoke run records the precheck and
+    runs on (toy rows say nothing about a middle)."""
+    hdir, gdir = _switch_harvest(tmp_path)
+
+    def no_load(*a, **k):
+        raise AssertionError("the model must not load")
+
+    monkeypatch.setattr(models, "load", no_load)
+    spec = load_spec(ROOT / "jobs" / "exp12_steer" / "confidence_qwen36_pick.yaml")
+    pick = spec.model_copy(update={"params": {**spec.params, "harvest": str(hdir), "geometry": str(gdir),
+                                              "prompt_rungs": None}})  # fmt: skip
+    pk = run(pick, tmp_path / "pick")
+    chosen = io.read_json(pk / "chosen_layer.json")
+    assert chosen["layer"] is None and chosen["stopped"].startswith("no in-between target in the unsteered readout: ")
+    assert set(chosen["precheck"]["in_between"]) == {"1.0", "4.0"} and not chosen["precheck"]["ok"]
+    note = (pk / "gate_note.md").read_text()
+    assert "STOPPED: no in-between target in the unsteered readout" in note and not (pk / "self_test.json").exists()
+    confirm = job("exp12_steer/confidence_qwen36_confirm.TEMPLATE.yaml", pick=str(pk), layer=None)
+    confirm = confirm.model_copy(update={"smoke": False})
+    with pytest.raises(ValueError, match="stopped before steering, so no confirm runs: no in-between target"):
+        script("exp12_steer").main(confirm, tmp_path / "c")
+    with pytest.raises(AssertionError, match="must not load"):  # smoke: the precheck fails, the pick runs on
+        script("exp12_steer").main(pick.model_copy(update={"smoke": True}), tmp_path / "smoke")
