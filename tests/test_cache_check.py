@@ -5,6 +5,7 @@ readout), so it passes, and it builds real budget decision and optional-check ro
 from __future__ import annotations
 
 import importlib.util
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
@@ -14,7 +15,7 @@ import tiny
 import torch
 from test_cache_passes import TOK, _neutral, _p_call, _p_check, _rows
 
-from curveline import cache, readouts
+from curveline import analysis, cache, hooks, models, passes, readouts, steer
 from curveline.models import MODELS, pinned, tokenizer
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -231,6 +232,118 @@ def test_box_check_builds_budget_decision_rows():
     assert {d.level for d in digits} <= {9.0, 10.0, 11.0, 12.0}
     stated, sros = mod.stated_rows(TOK, replace(MODELS["qwen3.8-27b"], revision="t"), 16)
     assert len(stated) >= 12 and all(ro.name == "digits" and ro.max_n == 19 for ro in sros)  # two-digit answers
+
+
+def test_every_condition_is_exact_in_fp32(monkeypatch):
+    """Every condition of the box check on the box's own row formats (budget decision rows, ~4k tokens with the tiny
+    tokenizer, so the prefix spans many 64-token DeltaNet chunks; P(verify), two-digit and opening rows, whose readouts
+    append tokens; neutral rows; the source token ~4k tokens back), through both paths in fp32 on the tiny Qwen 3.5
+    model: the hooks edit the same tokens (recorded per row x condition x layer as offsets from the end of each
+    forward's sequence; the whole-prompt path adds one first-pass forward on the prompt alone for a second-pass
+    readout), and KL and values agree to fp32 rounding. Strong stand-ins of the plain and scope shapes move the output
+    far above that rounding, so a mismatch would show; day 1's edited-condition FAILs on the box (scope_affine_1 on
+    Qwen3.6-27B's digits rows above all) are therefore bf16 rounding, not a cache bug."""
+    mod = _script()
+    spec = replace(MODELS["qwen3.8-27b"], revision="t")
+    model = tiny.model("qwen3_5")
+    rows, ros = (x[:2] for x in mod.budget_rows(TOK, spec, 2))
+    layer = 2
+    layers = list(range(layer, min(layer + mod.SCOPE_LAYERS, models.n_layers(model))))
+    acts = passes.harvest(model, TOK, rows, layers, {}, bs=4)[0]
+    lv = np.array([r.level for r in rows])
+    fits = {ly: analysis.fit_arms(acts[ly], lv, None, k_pca=min(3, len(set(lv.tolist())) - 1)) for ly in layers}
+    conds = mod.conditions(fits[layer], float(np.median(np.unique(lv))), fits)
+    u = [torch.randn(model.config.get_text_config().hidden_size, generator=torch.Generator().manual_seed(k)).numpy()
+         for k in range(len(layers) + 1)]  # fmt: skip
+    conds["strong_1"] = steer.add_fn(u[0], 8.0)
+    conds["scope_strong_1"] = passes.Scope(tuple((ly, steer.add_fn(u[k + 1], 8.0)) for k, ly in enumerate(layers)),
+                                           back=mod.SCOPE_BACK)  # fmt: skip
+    digits = mod.digit_rows(TOK, spec, rows)
+    _, source = mod.source_condition(model, TOK, digits, layer, 4)
+    tags: dict[int, tuple] = {}
+
+    def tagged(f, tag):  # one fn object per row x condition x layer, so the hook knows whose edit it applies
+        g = lambda h, f=f: f(h)  # noqa: E731
+        tags[id(g)] = tag
+        return g
+
+    def per_row(part, name, c, n):
+        out = []
+        for i in range(n):
+            f = c[i] if isinstance(c, list) else c
+            if isinstance(f, passes.Scope):
+                f = replace(f, fns=tuple((ly, tagged(fn, (part, name, i, ly))) for ly, fn in f.fns))
+            out.append(f if f is None or isinstance(f, passes.Scope) else tagged(f, (part, name, i, layer)))
+        return out
+
+    check = [*mod.CHECK_CONDITIONS, "strong_1", "scope_strong_1"]
+    raw = {"task": (rows, ros, conds), "neutral": (_neutral()[:2], None, conds),
+           "source": (rows, ros, {"no_edit": None, "source_affine_1": source})}  # fmt: skip
+    for part, (prs, pros) in {"p_check": mod.check_rows(TOK, spec, 2), "digits": mod.stated_rows(TOK, spec, 2),
+                              "openings": mod.opening_rows(TOK, spec, 2)}.items():  # fmt: skip
+        raw[part] = (prs[:2], pros[:2], {c: conds[c] for c in check})
+    sets = {p: (r, o, {n: per_row(p, n, c, len(r)) for n, c in cs.items()}) for p, (r, o, cs) in raw.items()}
+    seen: dict[tuple, list] = {}
+    positions = hooks._positions
+
+    def record(e, pos, b, prompt):
+        sel = positions(e, pos, b, prompt)
+        if id(e.fn) in tags:
+            members = range(b) if e.rows is None else torch.as_tensor(e.rows).reshape(-1).tolist()
+            if e.rows is not None and e.rows.dtype == torch.bool:
+                members = e.rows.nonzero().flatten().tolist()
+            for r in members:
+                seen.setdefault(tags[id(e.fn)], []).append(tuple((pos[sel[r]] - int(pos[-1]) - 1).tolist()))
+        return sel
+
+    monkeypatch.setattr(hooks, "_positions", record)
+    out, edited = {}, {}
+    for cached in (True, False):
+        seen = {}
+        out[cached] = mod.run_path(model, TOK, sets, layer, cached, 4)
+        edited[cached] = seen
+    assert set(edited[True]) == set(edited[False]) and len(edited[True]) > 60
+    for tag, got in edited[True].items():
+        part, _, i, _ = tag
+        ro = sets[part][1][i] if sets[part][1] is not None else None
+        c, w = Counter(got), Counter(edited[False][tag])
+        if ro is None or not readouts.appended(TOK, ro):
+            assert c == w, tag
+        else:  # one cached forward per appended variant; the whole path's extra forward is the prompt alone
+            assert not c - w and sum((w - c).values()) == 1, tag
+    for part, (_, _, cs) in sets.items():
+        clean = mod.row_kl(out[True]["clean"][part], out[False]["clean"][part])
+        assert clean.max() < 1e-6, part
+        for k, name in enumerate(cs):
+            a, b = out[True][part][k], out[False][part][k]
+            assert np.all(np.abs(a["kl"] - b["kl"]) <= 1e-6 + 1e-4 * b["kl"]), (part, name, a["kl"], b["kl"])
+            if a["value"] is not None:
+                assert np.allclose(a["value"], b["value"], atol=1e-6, rtol=0), (part, name)
+            if "strong" in name:
+                assert b["kl"].mean() > 1e-3, (part, name)  # the edit moves the output far above fp32 rounding
+    assert all(len(prs) >= 2 for prs, _, _ in sets.values())
+
+
+def test_edited_gate_uses_the_rows_floor():
+    """An edited condition's mean |dKL| is gated like the clean rows, against 3 x the same rows' floor p95 KL, not a
+    fixed 5e-5: day 1's Qwen3.8-27B affine_1 on the neutral rows (|dKL| 1.09e-3, the edit's own KL 2.1e-3, floor p95
+    1.9e-3; check_cache_qwen3.8-27b.json) passes, while a cache off by ten times the floor on every row fails."""
+    mod = _script()
+    floor = {"p95_kl": 1.91e-3}
+    limit = mod.edited_kl_limit(2.1e-3, floor)
+    assert limit == pytest.approx(3 * 1.91e-3) and limit >= 1.09e-3
+    assert max(mod.KL_ABS, mod.KL_REL * 2.1e-3) < 1.09e-3  # the old rule failed it
+    assert mod.edited_kl_limit(2.1e-3, floor) < 10 * 1.91e-3
+    assert mod.edited_kl_limit(1.0, {"p95_kl": 1e-6}) == mod.KL_REL and mod.edited_kl_limit(0.0, None) == mod.KL_ABS
+    saved = {
+        "passed": False,
+        "clean": {"neutral": {"ok": True, "floor": floor}},
+        "conditions": {"affine_1": {"neutral": {"mean_kl_whole": 2.1e-3, "mean_abs_dkl": 1.09e-3, "kl_ok": False}}},
+    }
+    again = mod.rejudge(saved)  # a saved report re-judged from its own numbers, the saved one untouched
+    assert again["passed"] and again["conditions"]["affine_1"]["neutral"]["kl_ok"] and not saved["passed"]
+    saved["conditions"]["affine_1"]["neutral"]["mean_abs_dkl"] = 10 * 1.91e-3
+    assert not mod.rejudge(saved)["passed"]
 
 
 @pytest.mark.model

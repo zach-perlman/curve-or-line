@@ -18,6 +18,8 @@ starting work (AGENTS.md). Keep it under 40 lines: merge related lines, and drop
 
 - 2026-12-12: Give every leg of a choice rule the same controls, not just the slope leg; ev_follow passed under the stop_only control on Qwen3.6-27B's budget design comparison run, because the share reacted to the stated scan size B, which dV moves with.
 
+- 2026-12-12: Calibrate every leg of a check against the same measured noise floor, edited conditions as well as clean rows; the cache check's edited |dKL| kept a fixed 5e-5 while the clean gate used the floor, so both Qwen 27B models failed far below their own rounding floor although the cache is exact in fp32.
+
 ## Code
 - 2026-12-10: When a later step re-decides a verdict, pass it every earlier gate's result; the sampled-check override dropped two gates' results and turned "metric blind" into "line enough".
 - 2026-12-10: Select per-condition arrays by their shape, not by a hand-kept list of names; the list missed the collateral KL, so some arms read other conditions' damage.
