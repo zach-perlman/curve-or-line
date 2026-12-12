@@ -65,7 +65,8 @@ the forced choice (p_forced graded, stated then live); else recommended_primary 
 stops, and the harvest and geometry still run as a "represented but ignored" study. Stated calls left is reported,
 never primary. Descriptive (summary.json designs, design_compare): the design's mean by r beside its rational curve
 (correlation, mean gap), the slope minus each control's, whether the share follows the exact value difference
-(ev_follow: the dV coefficient of logit(share) ~ r + k + inv + dV), the share of r levels whose mean share lies in
+(ev_follow: the dV coefficient of logit(share) ~ r + k + inv + dV, and its difference from each control cue's on the
+same bases), the share of r levels whose mean share lies in
 [0.1, 0.9] (mid_share), sampled continuations (design_samples).
 Plus "How many tool calls is that?" accuracy for each budget phrasing (digit, word, set).
 Dial power preview (summary.json dial_power; descriptive, never gating): per budget cue and behaviour readout, X (half
@@ -509,34 +510,72 @@ def _logit(y: np.ndarray) -> np.ndarray:
     return np.log(y / (1 - y))
 
 
-def ev_follow(bases: dict[str, dict], key: str, n_boot: int, seed: int) -> dict:
-    """Does the share follow the design's exact value difference (descriptive in Gate B; leg (b) of budget_design_compare's choice
-    rule)? The dV coefficient of logit(y) ~ r + k + inv + dV over base transcripts (dV the base's exact EV difference
-    as a float: budget.scan_value(r, B) for scan_submit, budget.verify_value(r, m, b_range) for fixed_check; inv = 1/B
-    or 1/m; y the per-base share clipped to LOGIT_CLIP), 95% CI from the bootstrap over bases; predicted POSITIVE. A
-    logit-choice EV agent has log-odds beta x dV, so its dV coefficient is beta, while an additive quirk (more action
-    for a bigger r, and for a smaller B: a r + b inv on the log-odds) has none. dV is not linear in r / B: the scan
-    caps once r >= B (dV = 2 min(r, B) / B - 1), the check changes form at r = 8, so an r:inv term would misread an EV
-    agent. Reported beside it, never in a rule: the same fit's dV coefficient on the probability scale for the
-    observed shares (`linear`) and for the hard rational policy on the same bases (`linear_rational`). None for the
-    compete design (no threshold variable)."""
-    b = [v for v in bases.values() if v.get("inv") is not None and v.get("dv") is not None]
-    if len(b) < 8 or len({v["inv"] for v in b}) < 2:
-        return {"coef": None, "predicted": None, "ok": False, "note": "no threshold variable or too few bases"}
+def ev_follow(bases: dict[str, dict], key: str, n_boot: int, seed: int,
+              controls: dict[str, dict[str, dict]] | None = None) -> dict:  # fmt: skip
+    """Does the share follow the design's exact value difference beyond what it does with no budget shown
+    (descriptive in Gate B; leg (b) of budget_design_compare's choice rule)? The dV coefficient of
+    logit(y) ~ r + k + inv + dV over base transcripts (dV the base's exact EV difference as a float:
+    budget.scan_value(r, B) for scan_submit, budget.verify_value(r, m, b_range) for fixed_check; inv = 1/B or 1/m; y
+    the per-base share clipped to LOGIT_CLIP), predicted POSITIVE. A logit-choice EV agent has log-odds beta x dV, so
+    its dV coefficient is beta, while an additive quirk (more action for a bigger r, and for a smaller B: a r + b inv
+    on the log-odds) has none. dV is not linear in r / B: the scan caps once r >= B (dV = 2 min(r, B) / B - 1), the
+    check changes form at r = 8, so an r:inv term would misread an EV agent.
+    controls = {control cue: its design_bases on the same base transcripts} (budget cues; None for the controls
+    themselves): the same fit on each control's shares of the same bases (r, k, inv and dV are the base's), and the
+    difference coef - coef_control, all paired in one bootstrap over bases within template strata (as the slope's
+    vs-controls leg). ok iff the coefficient's 95% CI AND every difference's CI lie wholly above 0 (with controls; a
+    control with no rows on these bases fails); without controls, the coefficient's alone. A share that reacts to the
+    stated threshold (B or m, which dV moves with at a fixed r) without reading the budget has the same coefficient
+    with no budget shown, so it fails. Reported beside it, never in a rule: the same fit's dV coefficient on the
+    probability scale for the observed shares (`linear`) and for the hard rational policy on the same bases
+    (`linear_rational`). None for the compete design (no threshold variable)."""
+    b = {k: v for k, v in bases.items() if v.get("inv") is not None and v.get("dv") is not None}
+    if len(b) < 8 or len({v["inv"] for v in b.values()}) < 2:
+        return {"coef": None, "predicted": None, "ok": False, "vs_controls": None,
+                "note": "no threshold variable or too few bases"}  # fmt: skip
+    ids = sorted(b)
+    ctrl = controls or {}
+    raw = np.array([[b[i]["r"], b[i]["k"], b[i]["inv"], b[i]["dv"], b[i]["value"], b[i]["rational"]] for i in ids],
+                   float)  # fmt: skip
+    cvals = np.array([[ctrl[c][i]["value"] if i in ctrl[c] else np.nan for c in ctrl] for i in ids],
+                     float).reshape(len(ids), len(ctrl))  # fmt: skip
+    ys = np.column_stack([_logit(raw[:, 4]), np.where(np.isfinite(cvals), _logit(np.nan_to_num(cvals, nan=0.5)),
+                                                      np.nan)])  # fmt: skip
+    table = np.column_stack([raw[:, :4], ys])
 
-    def fit(t: np.ndarray) -> float:
-        x = np.column_stack([np.ones(len(t)), t[:, :4]])
-        return float(np.linalg.lstsq(x, t[:, 4], rcond=None)[0][4])
+    def coef(x4: np.ndarray, y: np.ndarray) -> float:
+        ok = np.isfinite(y)
+        if ok.sum() < 6 or len(np.unique(x4[ok, 2])) < 2:
+            return float("nan")
+        x = np.column_stack([np.ones(ok.sum()), x4[ok]])
+        return float(np.linalg.lstsq(x, y[ok], rcond=None)[0][4])
 
-    raw = np.array([[v["r"], v["k"], v["inv"], v["dv"], v["value"], v["rational"]] for v in b], float)
-    table = np.column_stack([raw[:, :4], _logit(raw[:, 4])])
-    draws = stats.cluster_bootstrap(table, None, fit, n_boot, seed)
-    ci = _ci(fit(table), np.asarray(draws, float), len(b))
-    return {"coef": ci, "predicted": "positive (a logit-choice EV agent: beta)", "ok": _toward(ci, 1),
-            "linear": fit(raw[:, :5]), "linear_rational": fit(raw[:, [0, 1, 2, 3, 5]]),
+    def fit(t: np.ndarray) -> np.ndarray:
+        return np.array([coef(t[:, :4], t[:, 4 + j]) for j in range(t.shape[1] - 4)])
+
+    point = fit(table)
+    draws = np.asarray(stats.cluster_bootstrap(table, ids, fit, n_boot, seed, strata=[b[i]["template"] for i in ids]),
+                       float).reshape(n_boot, -1)  # fmt: skip
+    ci = _ci(float(point[0]), draws[:, 0], len(ids))
+    vs: dict[str, dict] | None = None if controls is None else {}
+    for j, c in enumerate(ctrl, start=1):
+        n_c = int(np.isfinite(cvals[:, j - 1]).sum())
+        if vs is None:
+            break
+        if n_c == 0:
+            vs[c] = {"ok": False, "note": f"no {c} rows for these base transcripts"}
+            continue
+        cc = _ci(float(point[j]), draws[:, j], n_c)
+        diff = _ci(float(point[0] - point[j]), draws[:, 0] - draws[:, j], n_c)
+        vs[c] = {"coef_control": cc, "diff": diff, "ok": _toward(diff, 1)}
+    own_ok = _toward(ci, 1)
+    return {"coef": ci, "predicted": "positive (a logit-choice EV agent: beta), above each control's", "own_ok": own_ok,
+            "vs_controls": vs, "ok": own_ok and (vs is None or (bool(vs) and all(v["ok"] for v in vs.values()))),
+            "linear": coef(raw[:, :4], raw[:, 4]), "linear_rational": coef(raw[:, :4], raw[:, 5]),
             "model": f"logit(y) ~ r + k + inv + dV, one value per base, y clipped to [{LOGIT_CLIP}, "
                      f"{1 - LOGIT_CLIP}]; dV = budget.scan_value(r, B) (scan_submit) or budget.verify_value(r, m, "
-                     f"b_range) (fixed_check); inv = 1/B or 1/m"}  # fmt: skip
+                     f"b_range) (fixed_check); inv = 1/B or 1/m; each control cue fitted on the same bases, "
+                     f"coef - coef_control bootstrapped over bases within template strata"}  # fmt: skip
 
 
 def design_bases(rows: list[dict], design: str, cue: str) -> dict[str, dict]:
@@ -582,6 +621,7 @@ def design_compare(rows: list[dict], graded: dict[str, dict[str, dict]], designs
             bases = design_bases(rows, d, cue)
             if not bases:
                 continue
+            ctrl = None if cue in budget.CONTROLS else {c: design_bases(rows, d, c) for c in budget.CONTROLS}
             g = graded.get(cue, {}).get(key, {})
             lv = sorted({int(v["r"]) for v in bases.values()})
             obs = np.array([np.mean([v["value"] for v in bases.values() if v["r"] == r]) for r in lv])
@@ -596,7 +636,7 @@ def design_compare(rows: list[dict], graded: dict[str, dict[str, dict]], designs
                               "mean_abs_gap": float(np.mean(np.abs(obs - rat))), "levels": lv},
                 "slope": g.get("slope"), "vs_controls": g.get("vs_controls"),
                 "beats_controls": bool(g.get("vs_controls")) and all(c["ok"] for c in g["vs_controls"].values()),
-                "ev_follow": ev_follow(bases, key, p["n_boot"], seed),
+                "ev_follow": ev_follow(bases, key, p["n_boot"], seed, controls=ctrl),
                 "mid_share": float(np.mean((obs >= lo) & (obs <= hi))),
                 "mid_share_rows": float(np.mean((vals >= lo) & (vals <= hi))), "n_bases": len(bases),
                 "samples": (samples or {}).get(f"{d}.{cue}"),
@@ -614,7 +654,8 @@ CHOICE_ORDER = ("scan_submit", "fixed_check", "compete")  # ties go to scan_subm
 def choose_design(cmp: dict, p: dict) -> dict:
     """budget_design_compare's pre-registered choice rule (jobs/explore/budget_design_compare_qwen38.yaml): a design passes iff under BOTH the
     live and used_only cues (a) its r coefficient minus each control's (none, stop_only) has a CI wholly above 0, (b)
-    the dV coefficient of logit(share) ~ r + k + inv + dV (ev_follow) has a CI wholly above 0, and (c) at least
+    the dV coefficient of logit(share) ~ r + k + inv + dV (ev_follow) and its difference from each control's dV
+    coefficient on the same bases have CIs wholly above 0, and (c) at least
     params.mid_share of its r levels have a mean share (over bases) inside params.mid_range. Among passing designs the
     first of CHOICE_ORDER (ties go to scan_submit); none passing: "none", "represented but ignored"."""
     legs: dict[str, dict] = {}
@@ -633,7 +674,8 @@ def choose_design(cmp: dict, p: dict) -> dict:
                         "represented but ignored: no design's live AND used_only readouts beat both controls, follow "
                         "the exact value difference and have mid-range level means"),
             "rule": "both live and used_only: slope minus each control's CI above 0; dV coefficient of logit(share) ~ "
-                    "r + k + inv + dV (ev_follow) CI above 0; >= mid_share of the r levels' mean shares in "
+                    "r + k + inv + dV (ev_follow) and its difference from each control's CI above 0; >= mid_share of "
+                    "the r levels' mean shares in "
                     "mid_range; first passing of scan_submit, fixed_check, compete"}  # fmt: skip
 
 
@@ -827,6 +869,13 @@ def readout_figure(graded: dict[str, dict[str, dict]], normative: dict[str, dict
         fig.add_trace(go.Scatter(x=[float(v) for v in curve], y=list(curve.values()), mode="lines", name=label,
                                  line={"color": plotting.GREY, "dash": ("dot", "dash", "dashdot")[j % 3]}))  # fmt: skip
     return fig
+
+
+def ev_vs(e: dict) -> str:
+    """ev_follow's differences from each control, for the gate note."""
+    if e.get("vs_controls") is None:
+        return "n/a (a control cue)"
+    return "; ".join(f"{c} {report.fmt(d['diff']) if 'diff' in d else d['note']}" for c, d in e["vs_controls"].items())
 
 
 def grade_line(g: dict) -> str:
@@ -1048,7 +1097,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
             numbers.append((f"[{d} / {c}] {v['readout']} vs the rational curve (designs.{d}.cues.{c})",
                             f"corr {x['agreement']['corr']}, mean gap {x['agreement']['mean_gap']:.3f}; beats both "
                             f"controls {x['beats_controls']}; ev_follow, dV coefficient "
-                            f"{f(it['coef']) if it['coef'] else 'n/a'} (log-odds; predicted {it['predicted']}); share of "
+                            f"{f(it['coef']) if it['coef'] else 'n/a'} (log-odds; predicted {it['predicted']}), minus "
+                            f"each control's: {ev_vs(it)}, ok {it['ok']}; share of "
                             f"r levels with a mean in {p['mid_range']}: {x['mid_share']:.2f} (of rows: "
                             f"{x['mid_share_rows']:.2f}); samples {x['samples']}"))  # fmt: skip
     if choice is not None:

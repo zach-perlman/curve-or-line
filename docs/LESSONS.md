@@ -16,6 +16,8 @@ starting work (AGENTS.md). Keep it under 40 lines: merge related lines, and drop
 - 2026-12-12: Build a gate's simulated agents from the code's own value functions (budget.scan_value), never a retyped formula, and include a decisive agent; scan_soft used an uncapped 2r/B - 1, so budget_design_compare's r:inv leg passed in tests while an exact EV agent failed it, and the row mid-range leg failed every sharp agent.
 - 2026-12-10: Print every readout target's tokenization under both tokenizers before trusting a first-token readout; Qwen glues "=" to some tool names, and p_check read "=" on three tools.
 
+- 2026-12-12: Give every leg of a choice rule the same controls, not just the slope leg; ev_follow passed under the stop_only control on Qwen3.6-27B's budget design comparison run, because the share reacted to the stated scan size B, which dV moves with.
+
 ## Code
 - 2026-12-10: When a later step re-decides a verdict, pass it every earlier gate's result; the sampled-check override dropped two gates' results and turned "metric blind" into "line enough".
 - 2026-12-10: Select per-condition arrays by their shape, not by a hand-kept list of names; the list missed the collateral KL, so some arms read other conditions' damage.

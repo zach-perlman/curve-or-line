@@ -104,8 +104,9 @@ The one full statement (exp03, `scripts/exp03_budget_gate.py`; approved by Zach 
   The design is built at 25 transcripts per (N, k) of the grid (100 per r) under every cue. Both models read Qwen's budget_design_compare.
 - budget_design_compare (explore, day 1, before Gate B; `choose_design`): the three designs, 16 bases per (design, r), cues live,
   used_only, stated, none, stop_only. A design passes iff under BOTH live and used_only (a) its r coefficient minus each
-  control's has a CI above 0, (b) `ev_follow`: the dV coefficient of logit(share) ~ r + k + inv + dV has a CI above 0
-  (dV is the base's exact value difference, `budget.scan_value(r, B)` or `verify_value(r, m, b_range)`, inv = 1/B or
+  control's has a CI above 0, (b) `ev_follow`: the dV coefficient of logit(share) ~ r + k + inv + dV has a CI above 0 and so has
+  its difference from each control's dV coefficient on the same bases (none, stop_only; paired, bootstrapped over
+  bases within template strata) (dV is the base's exact value difference, `budget.scan_value(r, B)` or `verify_value(r, m, b_range)`, inv = 1/B or
   1/m; a logit-choice EV agent's coefficient is its beta, an additive quirk's is 0), (c) at least half of the r levels
   have a mean share (over bases) in [0.1, 0.9]. The first passing of scan_submit, fixed_check, compete is chosen; none:
   "represented but ignored".

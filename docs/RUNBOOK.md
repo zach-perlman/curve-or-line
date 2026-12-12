@@ -72,7 +72,8 @@ The refusal_bins look is optional, in phase 2 (refusal.yaml's header).
    `runs/explore/exp03_budget_gate/<stamp>_budget_design_compare_qwen38/summary.json` read `design_choice` (design,
    passed, the legs per design and cue: controls, ev_follow, mid_range) and per design and cue `designs.<design>.cues
    .<cue>`: `by_r` beside `rational_by_r` and `agreement` (corr, mean gap), `vs_controls`, `ev_follow` (`coef`: the
-   log-odds dV coefficient, an EV agent's beta; `linear` and `linear_rational` beside it), `mid_share` (r levels with a
+   log-odds dV coefficient, an EV agent's beta; `vs_controls.<none|stop_only>`: `coef_control` and `diff`, which
+   must lie above 0, as `ok` says; `own_ok` the coefficient alone; `linear` and `linear_rational` beside it), `mid_share` (r levels with a
    mean share in [0.1, 0.9]; `mid_share_rows` per base), `samples` (do sampled replies call the tool the share
    favours?); `samples.jsonl` has the replies. Gate B already ran on the chosen design; to overrule it, append a dated
    deviation naming a design in `design_from` and rerun Gate B.

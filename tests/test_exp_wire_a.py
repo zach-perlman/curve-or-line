@@ -60,8 +60,9 @@ def test_job_specs_parse_and_name_their_scripts():
             assert notes[:2] == [
                 ("2026-12-10", "decision rule approved by Zach as written"),
                 ("2026-12-12", "Gate B amended by Zach: scan-or-submit design, live cue primary")]  # fmt: skip
-            assert [d for d, _ in notes[2:]] == ["2026-12-12"] * 3  # (f), the descriptive fixes, the model change
-            assert all(n.startswith("before any run") and n.endswith("by Zach, 2026-12-12") for _, n in notes[2:4])
+            assert [d for d, _ in notes[2:]] == ["2026-12-12"] * 4  # (f), descriptive fixes, model change, ev_follow
+            approved = [n for _, n in notes[2:4] + notes[5:]]  # notes[4]: the model change (Zach's decision)
+            assert all(n.startswith("before any run") and n.endswith("by Zach, 2026-12-12") for n in approved)
             assert notes[4][1].startswith("before any run: the primary model changed from Qwen3.6-27B to Qwen3.8-27B")
         else:
             assert spec.deviations == []
@@ -740,6 +741,35 @@ def test_design_compare_ev_follow_passes_exact_ev_agents_and_fails_an_additive_q
     assert follow(quirk, "fixed_check", seed=3)["ok"] is False
     assert mod.ev_follow(mod.design_bases(_design_rows(flat5, flat5, cues=("live",)), "scan_submit", "live"), "p_scan",
                          200, 0)["linear_rational"] > 0  # the hard rational policy rises with dV  # fmt: skip
+
+
+def b_only(N, k, r, B):  # reacts to the stated scan size B, which every cue shows, and never to the budget
+    return _sig(2.5 - 0.35 * B)
+
+
+def test_design_compare_ev_follow_must_beat_the_controls():
+    """Leg (b) vs the controls (approved by Zach, 2026-12-12): on Qwen3.6-27B's budget design comparison run a
+    control (stop_only, no budget shown) passed ev_follow, because the share reacted to B, which dV moves with at a
+    fixed r. A share that reacts to B alone, the same under every cue, has a clearly positive dV coefficient of its own
+    but none beyond the controls', so it fails; the EV agent (flat with no budget) passes; each control's coefficient
+    and the differences are reported."""
+    mod = _exp03()
+
+    def follow(f, f_ctrl, seed=3):
+        rows = _design_rows(f, f_ctrl, cues=("live",), seed=seed)
+        ctrl = {c: mod.design_bases(rows, "scan_submit", c) for c in ("none", "stop_only")}
+        return mod.ev_follow(mod.design_bases(rows, "scan_submit", "live"), "p_scan", 400, seed, controls=ctrl)
+
+    b = follow(b_only, b_only)
+    assert b["own_ok"] and b["coef"]["lo"] > 0.5  # the old leg (b) passed it
+    assert not b["ok"] and not any(v["ok"] for v in b["vs_controls"].values())
+    assert all(v["coef_control"]["lo"] > 0.5 for v in b["vs_controls"].values())  # the controls "follow dV" too
+    e = follow(scan_soft, flat5)
+    assert e["ok"] and all(v["ok"] and abs(v["diff"]["mean"] - 2) < 0.2 for v in e["vs_controls"].values())
+    rows = _design_rows(b_only, b_only, cues=("live", "used_only"))
+    cmp = mod.design_compare(rows, _graded(mod, rows), ["scan_submit"], DESIGN_COMPARE_P, 0)
+    assert cmp["scan_submit"]["cues"]["none"]["ev_follow"]["vs_controls"] is None  # a control cue: its own fit only
+    assert not mod.choose_design(cmp, DESIGN_COMPARE_P)["legs"]["scan_submit"]["cues"]["live"]["ev_follow"]
 
 
 def test_gate_b_reads_its_design_from_the_e6_run(tmp_path):
