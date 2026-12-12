@@ -6,7 +6,16 @@ worlds, exp13 wiring), tests/test_known_truth.py (coherent worlds through the re
 tests/test_exp14.py. Two assertions in tests/test_exp_wire_b.py changed (Gate D's `result` is now the coherent rule;
 the line-vs-curve result moved to `gate_D.<rung>.line_vs_curve.result`).
 
-## For WS3: the C2 shapes WS2 consumes
+## For WS3: the C2 shapes WS2 consumes (aligned with NOTES-ws3 at commit 4399ae4)
+
+- `analysis.readout_view(res, k)` is the real view: it swaps value, value0, error (`error@k`), twin, sibling,
+  heldout_real and mass for k's and drops headline()'s arrays, as `pipeline.companion_view` does for value, value0,
+  error and twin. The pick can switch to it (by reading the code, not tested side by side): on a res with `error@k`
+  and `twin@k` the two give the same value, value0, error and twin. They differ where a companion lacks an array:
+  companion_view keeps A's error / twin, readout_view leaves error nan and drops twin (A's never stand in for k's);
+  readout_view also swaps mass, heldout_real and sibling, drops `metric`, and raises for a k not in `companions`.
+- `affine@anchor` / `oracle@anchor` are in analysis.ARMS (ANCHOR_ARMS); exp13 reads them as a descriptive coherent
+  reading (dial.coherent.anchor: a split that vanishes there is flagged ANCHOR_ARTEFACT).
 
 - `res["companions"]`: 1-d array of the companion readout keys (every role key except the action, which stays
   `res["value"]`).
@@ -16,10 +25,10 @@ the line-vs-curve result moved to `gate_D.<rung>.line_vs_curve.result`).
   `sibling@k` optional (without it a companion view has no k-cut sibling).
 - Real level-x rows (bias metric; twins use each row's own twin): `heldout_real` (the action's) and `heldout_real@k`,
   [m] each, values of the TEST rows of the held-out bins, with shared `heldout_real_level` [m] and
-  `heldout_real_cluster` [m] (bootstrap cluster). Without them the switch test is None and the level reads
+  `heldout_real_cluster` [m] (bootstrap cluster; `heldout_real_row` / `_stratum` carried, unused). Without them the switch test is None and the level reads
   "undetermined: <action>" (never coherent).
-- analysis.subset treats `<name>@k` like `<name>` (value@k / mass@k cut per condition; value0@k, twin@k,
-  heldout_real@k kept whole); `companions`, `heldout_real*` are in NOT_PER_CONDITION.
+- analysis.subset (per_condition) treats `<name>@k` like `<name>` (value@k, mass@k, error@k cut per condition;
+  value0@k, twin@k kept whole), and never cuts `companions` or any `heldout_real*` array, whatever their length.
 - table.json: the action's behaviour table at top level (as now) plus `by_readout: {k: readouts.behaviour_table}`.
 - chosen_layer.json `margin`: the action's analysis.margin dict with `in_between` (as now) plus
   `by_readout: {k: margin dict with its own in_between}`; `roles: {report, action, modulator: [], descriptive: []}`.
@@ -87,10 +96,16 @@ narrower than the real one (whose rows carry the base's code noise, ~0.7 level h
 a band edge (here 0.82 at level 5) loses band share without any switch.
 
 Recommendation (not adopted; analysis.SWITCH_* keep the design's values): steered share < 0.20 with real share >= 0.30,
-W1 at 2 X unchanged (tests RECOMMENDED_SWITCH). The full-size run (COH_FULL: 120 bases, 2000 draws, 10 seeds) is
-below.
+W1 at 2 X unchanged (tests RECOMMENDED_SWITCH). Its one known miss: a half switch at 1 of 40 levels (seed 12, level
+5: W1 upper bound 1.99998 X, steered band share 0.24 against 0.42 real) read "sets L (coherent)"; pooled it never did.
 
-FULL_SIZE_PLACEHOLDER
+Full size (COH_FULL: d 512, 120 evaluated bases, 2000 draws; 5 seeds, 3 worlds; the run was cut short for CPU):
+coherent false switches 2/20 at the PROPOSED values, 0/20 recommended; twins 1/20 and 0/20; switch_half missed 0/10
+at both (W1 upper bound 1.84 to 2.15 X; steered / real share down to 0.31); at steered < 0.15 it missed 3/10.
+
+Verdicts over 20 seeds at COH_SMALL with the recommended thresholds (slow test_coherent_worlds_over_20_seeds):
+coherent, ignorer and output_knob read right pooled on at least 18 of 20 seeds, pinning 17 of 20 (three seeds left
+level 5 undetermined); no world gave a wrong conclusive reading pooled; at a level only switch_half's one miss above.
 
 ## LESSONS candidates (from the CPU worlds, for Zach to accept or not)
 
