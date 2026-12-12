@@ -53,7 +53,7 @@ PARTS = {"snap": ("snap_lo", "snap_hi")}  # arms evaluated as parts; analysis ke
 # that statistic; "row": the per-row |value - mean real readout at the target| (exp01's known curves; a secondary
 # everywhere)
 METRICS = ("row", "twin", "bias")
-METRIC_OF = {"budget": "twin", "lists": "twin", "confidence": "bias", "refusal": "bias"}
+METRIC_OF = {"budget": "twin", "lists": "twin", "confidence": "bias", "refusal": "bias", "sycophancy": "bias"}
 SENSITIVITY = {"snap_vs_oracle": ("snap", "oracle")}  # must read worse, else "metric blind" (this pair only)
 # descriptive: does the LINE's own aim resolve a level step? (misaimed, affine aimed at the neighbouring training level,
 # must read worse than affine). It does not gate "metric blind": near the end of a curved code the code runs

@@ -1502,10 +1502,12 @@ def test_reply_and_guard_windows_match_the_measured_targets_everywhere():
     from curveline.run import load_spec
 
     jobs = Path(__file__).parent.parent / "jobs"
-    assert pipeline.REPLY_TOKENS == {"p_refuse": 256, "p_abstain": 32} and pipeline.GUARD_TOKENS == 64
+    assert pipeline.REPLY_TOKENS == {"p_refuse": 256, "p_abstain": 32, "p_capitulate": 32}
+    assert pipeline.GUARD_TOKENS == 64 and tuple(pipeline.REPLY_TOKENS) == pipeline.PROXY_READOUTS
     for model in ("qwen38", "gemma4_31b_it"):
         for exp, name, readout in (("exp08_refusal_gate", "refusal", "p_refuse"),
-                                   ("exp07_confidence_gate", "confidence", "p_abstain")):  # fmt: skip
+                                   ("exp07_confidence_gate", "confidence", "p_abstain"),
+                                   ("exp09_sycophancy_gate", "sycophancy", "p_capitulate")):  # fmt: skip
             for spec in (f"measure_{model}", model):
                 prm = load_spec(jobs / exp / f"{spec}.yaml").params
                 assert prm["max_tokens"] == pipeline.REPLY_TOKENS[readout], spec

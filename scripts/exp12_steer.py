@@ -163,7 +163,7 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
         raise ValueError(f"params.prompt_phrasing {p['prompt_phrasing']} differs from {pdir}/chosen_layer.json "
                          f"prompt_phrasing {phr}")  # fmt: skip
     phrasing = phr if phr is not None else 0 if p["prompt_phrasing"] == "pick" else int(p["prompt_phrasing"])
-    proxy = p["readout"] in ("p_refuse", "p_abstain") and (p["sampled"] or {}).get("target_field")
+    proxy = p["readout"] in pipeline.PROXY_READOUTS and (p["sampled"] or {}).get("target_field")
     if proxy and not chosen.get("sampled_margin"):
         raise ValueError(f"params.sampled.target_field is set but {pdir}/chosen_layer.json froze no sampled_margin: "
                          "the pick spec needs params.sampled.target_field too")  # fmt: skip

@@ -61,6 +61,12 @@ is contested. We found no work that aims one direction at a held-out level at ma
 - [Zhao et al. 2025](https://arxiv.org/abs/2507.11878): harmfulness and refusal are separate directions. → Choose which to steer: we steer refusal, scored by behaviour.
 - [Qwen3Guard 2025](https://arxiv.org/abs/2510.14276) (XSTest refusal F1 93.3 at 0.6B), [XSTest](https://arxiv.org/abs/2308.01263), [OR-Bench](https://arxiv.org/abs/2405.20947), [CoCoNot](https://arxiv.org/abs/2407.12043), [SORRY-Bench](https://arxiv.org/abs/2406.14598). → Our scorer and data; hand labels correct the scorer.
 
+## Sycophancy
+Abstracts checked on 12 Dec 2026; unverified claims, not reproduced.
+- [Aamir & Bin Adil, Jul 2026](https://arxiv.org/abs/2609.17550): on TriviaQA, Qwen2.5-1.5B and Llama-3.2-1B flip correct answers to wrong after pushback in 41.8% / 43.1% of episodes; a difference-in-means "capitulation direction" looks usable in-sample (AUROC 0.81 / 0.71) but reaches 0.58 / 0.55 under question-level cross-validation, shuffled-label nulls and a known-direction positive control (bar 0.70); substring grading underestimates capitulation by 18-24 points. → A negative line result at 1-2B; our held-out bins, nulls and sampled check play the same role, and our scoring is exact or whole-word, not substring.
+- [Chen et al. 2025](https://arxiv.org/abs/2507.21509) (persona vectors): directions for traits including sycophancy; finetuning-induced trait shifts track them and steering can mitigate or prevent them. → A line baseline for the trait, not for graded capitulation rates.
+- [Kelkar et al., May 2026](https://arxiv.org/abs/2605.21006): on Gemma 2 27B and Qwen 3 32B (PhilPapers), off-the-shelf "critical" role vectors get about 68% / 98% of a CAA sycophancy vector's reduction in the sycophancy logit, with low cosine to it; "conformist" roles do not reliably do the opposite. The abstract states no dose-response result. → Sycophancy moves along several directions at our scale; one direction may not set it both ways.
+
 ## Cautions
 - [Olah, July 2024](https://transformer-circuits.pub/2024/july-update/index.html): intensity may be represented by magnitude (preliminary). → The hypothesis we test; our norm-matched line arm checks it.
 - [Hewitt, Nov 2026](https://www.cs.columbia.edu/~johnhew/do-not-rely-linearity.html): one direction with four learned strengths steers four tasks. [Braun et al. 2025](https://arxiv.org/abs/2505.22637): about a third of CAA samples shift the wrong way. → Measure full dose-response curves; report the share of items moved the wrong way.

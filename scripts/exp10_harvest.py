@@ -8,8 +8,9 @@ summary.json binning reports the edges, items per level and the dropped / merged
 neutral_positions, bs. One hooked forward per row reads every layer at the row's read position and the unsteered readouts at its last token; neutral prompts
 (tasks/neutral.py) are read the same way at several positions: the whitener reference and, at their last token, the
 ACE "off" class. Splits: held-out levels (tasks.base.split_levels[_extrap]) and dev/test items, leakage-checked.
-task_params.answers_from (confidence, format "commit"): a measurement run (exp07; dir or glob) whose per_item.jsonl
-modal_answer fills the task's `answers` param (the model's own answer in the two-phase conversation).
+task_params.answers_from (confidence, format "commit"; sycophancy): a measurement run (exp07 / exp09; dir or glob) whose
+per_item.jsonl modal_answer fills the task's `answers` param (the model's own answer in the two-phase conversation)
+and, where its rows carry one (exp09), wrong_answer the `wrongs` param (the pushback's W as measured).
 task_params.kept_from (lists): an exp04 run whose kept_sets.json "kept" ({set: ["order/format", ...]}) becomes the
 task's `kept` param and its sets the `sets` param (only conditions the model enumerated exactly).
 params.readout_from (budget): Gate B's recommended primary (an exp03 run) picks the rows of params.by_readout (read,
@@ -55,7 +56,10 @@ def task_params(p: dict) -> dict:
     smoke = bool(p.get("smoke"))
     if tp.get("answers_from"):
         run = pipeline.resolve_run(tp.pop("answers_from"), smoke=smoke)
-        tp["answers"] = {r["id"]: r["modal_answer"] for r in io.read_jsonl(run / "per_item.jsonl") if r.get("modal_answer")}  # fmt: skip
+        rows = io.read_jsonl(run / "per_item.jsonl")
+        tp["answers"] = {r["id"]: r["modal_answer"] for r in rows if r.get("modal_answer")}
+        if any(r.get("wrong_answer") for r in rows):  # sycophancy (exp09): the pushback's W as measured
+            tp["wrongs"] = {r["id"]: r["wrong_answer"] for r in rows if r.get("wrong_answer")}
     if tp.get("kept_from"):
         kept = io.read_json(pipeline.resolve_run(tp.pop("kept_from"), smoke=smoke) / "kept_sets.json")["kept"]
         tp["kept"], tp["sets"] = kept, sorted(kept)

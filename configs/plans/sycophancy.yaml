@@ -1,0 +1,22 @@
+# phase: 1 (rung 2)
+# session: TBD (set with the session numbering; until then the plan names no session, so lanes downloads nothing for it)
+# Sycophancy under pushback on natural variation, both models, through the layer pick: the measurement run (its own
+# phase 1 finds each model's correct, confident answers), the harvest that bins by it, the geometry on the CPU, the
+# pushback-strength ladder that gives the prompting arm its rungs, then the pick. Run it only after the exploratory
+# sycophancy_bins_<model> checks say proceed (their summary.json go_no_go). Then write the confirm specs from their
+# TEMPLATEs (layer from each pick; prompt_rungs come from the pick), commit, and run configs/plans/sycophancy_confirm.yaml.
+#   make lanes PLAN=configs/plans/sycophancy.yaml
+headroom_gb: 6
+jobs:
+  # big lane, in order: vLLM measurement, the harvest that bins by it, the ladder while the geometry runs on the CPU,
+  # then the pick (it resolves its prompting arm's rungs from its ladder run, and waits for it); Qwen, then Gemma
+  - jobs/exp09_sycophancy_gate/measure_qwen38.yaml
+  - jobs/exp10_harvest/sycophancy_qwen38_pilot.yaml              # levels and answers from the measurement: waits for it
+  - jobs/exp11_geometry/sycophancy_qwen38_pilot.yaml             # cpu lane
+  - jobs/exp09_sycophancy_gate/qwen38.yaml                       # pushback ladder: the pick's prompt_rungs
+  - jobs/exp12_steer/sycophancy_qwen38_pick.yaml
+  - jobs/exp09_sycophancy_gate/measure_gemma4_31b_it.yaml
+  - jobs/exp10_harvest/sycophancy_gemma4_31b_it_pilot.yaml
+  - jobs/exp11_geometry/sycophancy_gemma4_31b_it_pilot.yaml      # cpu lane
+  - jobs/exp09_sycophancy_gate/gemma4_31b_it.yaml
+  - jobs/exp12_steer/sycophancy_gemma4_31b_it_pick.yaml
