@@ -1,0 +1,10 @@
+# Task B's distractors (taskB_confidence.md section 2, 2026-12-12), once for every study model, before the screen
+# (configs/plans/screen.yaml): Gemma-4-31B-it, a family neither Qwen3.8 nor Nanbeige4.3 is, writes and verifies the
+# hard and easy foils of ~3,400 SimpleQA questions through vLLM (exp16; an estimate of 0.3-0.6 GPU-h).
+#   bash scripts/box.sh lanes configs/plans/foils.yaml -- --skip-done   Vast, from the VPS (the path: docs/RUNBOOK.md)
+# Download set screen_gemma (configs/prefetch.txt): the 0.8B, both guards and Gemma-4-31B-it (~75 GB). `make smoke
+# JOB=jobs/explore/mcconf_foils.yaml` first. Zach reads the run's read_sheet.csv (60 questions) before the screen.
+session: screen_gemma
+headroom_gb: 6
+jobs:
+  - jobs/explore/mcconf_foils.yaml   # vLLM (128 GiB share): alone on the big lane

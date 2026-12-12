@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 TASKS = ("budget", "lists", "length", "abc", "confidence", "refusal", "sycophancy", "linepos", "months", "neutral",
-         "qa")  # fmt: skip
+         "qa", "failure_evidence", "mcconf")  # fmt: skip
 
 
 @dataclass(kw_only=True)
