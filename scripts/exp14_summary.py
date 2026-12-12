@@ -9,8 +9,11 @@ The coherent setting (redesign 2026-12-12; exp13 dial.coherent at lambda 1): eac
 p_coherent (the largest TOST p over its gating cells, view x level x source). Holm across every run with a p_coherent
 (rungs x models x rotations): "sets L (coherent)" reads "coherent (Holm)" only with p_coherent_holm < 0.05, else
 "undetermined (Holm)"; a split ("two quantities: ...", "rate match without the policy (profile miss)", "population
-switch"), "no dial" or a single-readout reading stays as it is (summary.json holm_coherent). A run without a coherent
-block (no roles: the action alone) reads "n/a: no coherent block".
+switch", and tasks A / B's "distribution miss" and "not specific to confidence"), "no dial", "edit too local for
+<view>" or a single-readout reading stays as it is (summary.json holm_coherent): only "coherent" enters Holm; the
+splits stay descriptive, with no correction across rungs. A run without a coherent block (no roles: the action alone)
+reads "n/a: no coherent block". Each run's claim line (exp13 dial.coherent.claim: the relabels of S3 and S5, V2's
+necessity labels, C10's flags) rides beside its reading in note.md (runs.<key>.claim).
 
 Line vs curve, kept: from each run's summary.json the pooled affine vs curve at its primary budget
 (heldout.by_budget.<primary>.comparisons.affine_vs_curve: verdict, label, estimate, CIs, p_equiv, p_superior,
@@ -27,10 +30,11 @@ Gate D (params.replication = {reference: "<model>", replica: "<model>", gate_b: 
 replicates Qwen3.8-27B), per rung with both runs: the reference model is params.replication.reference, except for
 budgets, where it is the model Gate B chose (pipeline.gate_b_branch: whose recommended primary comes earliest in exp03's
 order; a tie or a missing Gate B run keeps the default). The rule (sign-off 3, 2026-12-12; GATE_D_RULE), on the
-coherent readings after Holm: "coherent replicated" iff both read "coherent (Holm)"; "same split replicated" iff both
-read the same conclusive non-coherent reading (a split, "no dial" or a single-readout reading); "not replicated" iff
-both are conclusive and differ; "inconclusive" otherwise (also with a run excluded, or a dial read on a first-token
-proxy the sampled check did not calibrate). Beside it, descriptive: line vs curve (line_vs_curve: "replicated" iff both
+coherent readings after Holm: "coherent replicated" iff both read "coherent (Holm)"; "no dial replicated" iff both read
+"no dial" (its own label, 2026-12-12: no dial is not a split); "same split replicated" iff both read the same split (a
+split label or a single-readout reading); "not replicated" iff both are conclusive and differ; "inconclusive"
+otherwise (also "edit too local", which says the test could not reach a view, a run excluded, or a dial read on a
+first-token proxy the sampled check did not calibrate). Beside it, descriptive: line vs curve (line_vs_curve: "replicated" iff both
 pooled verdicts after Holm are conclusive on the same side, line: line enough / line better, curve: curve better; "not
 replicated" iff on opposite sides, or the two estimates have opposite signs with both 95% CIs excluding 0;
 "inconclusive" otherwise) and whether the dial's (a) replicates: per held-out level, the replica's dial (a) answer at
@@ -69,14 +73,21 @@ COHERENT_ALPHA = 0.05  # a pooled "sets L (coherent)" stands only with p_coheren
 COHERENT_HOLM, UNDETERMINED_HOLM = "coherent (Holm)", "undetermined (Holm)"
 NO_COHERENT = "n/a: no coherent block (the run reads the action alone)"
 SINGLES = tuple(analysis.SINGLE.format(role=r) for r in ("action", "report"))
-SPLIT_READINGS = (*analysis.SPLITS, analysis.NO_DIAL, *SINGLES)  # conclusive readings other than coherent
-GATE_D_RULE = (f"per rung (and rotation), on each model's pooled coherent verdict after Holm: 'coherent replicated' iff "
-               f"both read '{COHERENT_HOLM}'; 'same split replicated' iff both read the same conclusive non-coherent "
-               f"reading ({', '.join(SPLIT_READINGS)}); 'not replicated' iff both are conclusive and differ; "
-               "'inconclusive' otherwise (undetermined, a run excluded or missing, or a dial read on a first-token proxy "
-               "the sampled check did not calibrate). Line vs curve replication is descriptive (sign-off 3, "
-               "2026-12-12)")  # fmt: skip
-GATE_D_RESULTS = ("coherent replicated", "same split replicated", "not replicated", "inconclusive")
+# conclusive split readings (descriptive: never corrected across rungs); NOT_SPECIFIC names its views, so it is matched
+# by its prefix. "no dial" is conclusive but replicates under its own label; "edit too local" is not conclusive
+SPLIT_READINGS = (*analysis.SPLITS, *SINGLES, analysis.DISTRIBUTION_MISS)
+NOT_SPECIFIC_PREFIX = analysis.NOT_SPECIFIC.split("{")[0]
+COHERENT_REPLICATED, NO_DIAL_REPLICATED = "coherent replicated", "no dial replicated"
+SAME_SPLIT = "same split replicated"
+GATE_D_RULE = (f"per rung (and rotation), on each model's pooled coherent verdict after Holm: '{COHERENT_REPLICATED}' "
+               f"iff both read '{COHERENT_HOLM}'; '{NO_DIAL_REPLICATED}' iff both read '{analysis.NO_DIAL}'; "
+               f"'{SAME_SPLIT}' iff both read the same split ({', '.join(SPLIT_READINGS)}, "
+               f"'{analysis.NOT_SPECIFIC.format(views='<view>')}'); 'not replicated' iff both are conclusive (coherent, "
+               "no dial or a split) and differ; 'inconclusive' otherwise (undetermined, 'edit too local for <view>', a "
+               "run excluded or missing, or a dial read on a first-token proxy the sampled check did not calibrate). "
+               "Only coherent enters Holm; splits are descriptive, uncorrected across rungs. Line vs curve replication is "
+               "descriptive (sign-off 3, 2026-12-12)")  # fmt: skip
+GATE_D_RESULTS = (COHERENT_REPLICATED, NO_DIAL_REPLICATED, SAME_SPLIT, "not replicated", "inconclusive")
 SIDES = {"line enough": "line", "line better": "line", "curve better": "curve"}  # conclusive verdicts by side
 THRESH = {"line enough": ("p_equiv_holm", 0.05), "line better": ("p_line_better_holm", 0.025),
           "curve better": ("p_superior_holm", 0.025)}  # fmt: skip
@@ -184,6 +195,7 @@ def headline(sdir: Path) -> dict[str, Any]:
         "p_coherent": coh.get("p_coherent"),
         "coherent_levels": {h: r.get("verdict") for h, r in (coh.get("per_level") or {}).items()},
         "coherent_matched": (coh.get("matched") or {}).get("verdict"),
+        "claim": (coh.get("claim") or {}).get("text"),  # the claim line (relabels, V2 labels, flags); None: older runs
     }
     if (s.get("sampled") or {}).get("missing"):  # proxy verdicts without their required sampled check
         row.update(excluded=f"sampled check missing: {s['sampled'].get('note')}", p_equiv=None, p_superior=None,
@@ -236,18 +248,29 @@ def gate_d_rule(ref: dict[str, Any], rep: dict[str, Any], note: str | None = Non
     a, b = coherent_reading(ref), coherent_reading(rep)
     if note is None and (ref.get("dial_proxy") or rep.get("dial_proxy")):
         note = "a dial read on a first-token proxy the sampled check did not calibrate"
-    conclusive = (COHERENT_HOLM, *SPLIT_READINGS)
     if note:
         result = "inconclusive"
     elif a == b == COHERENT_HOLM:
-        result = "coherent replicated"
-    elif a == b and a in SPLIT_READINGS:
-        result = "same split replicated"
-    elif a in conclusive and b in conclusive:
+        result = COHERENT_REPLICATED
+    elif a == b == analysis.NO_DIAL:
+        result = NO_DIAL_REPLICATED
+    elif a == b and is_split(a):
+        result = SAME_SPLIT
+    elif conclusive(a) and conclusive(b):
         result = "not replicated"
     else:
         result = "inconclusive"
     return {"result": result, "reference": a, "replica": b, **({"note": note} if note else {})}
+
+
+def is_split(reading: str) -> bool:
+    """A conclusive split reading (SPLIT_READINGS, or not specific to confidence whatever views it names)."""
+    return reading in SPLIT_READINGS or reading.startswith(NOT_SPECIFIC_PREFIX)
+
+
+def conclusive(reading: str) -> bool:
+    """Gate D's conclusive readings: coherent after Holm, no dial, or a split; never undetermined or edit too local."""
+    return reading in (COHERENT_HOLM, analysis.NO_DIAL) or is_split(reading)
 
 
 def replication(ref: dict[str, Any], rep: dict[str, Any]) -> str:
@@ -448,8 +471,10 @@ def main(spec: JobSpec, run_dir: Path) -> None:
         ctl = r.get("controls") or {}
         pc, ph = r.get("p_coherent"), (r.get("coherent_family") or {}).get("p_coherent_holm")
         pcs = "n/a" if pc is None else f"{pc:.3g} [{ph:.3g}]" if ph is not None else f"{pc:.3g}"
+        said, claim = str(r.get("coherent") or ""), str(r.get("claim") or "")
+        extra = claim[len(said) :] if said and claim.startswith(said) else ""  # the claim's relabels, V2, flags
         lines.append(
-            f"| {k} | {coherent_reading(r)} | {pcs} | {r.get('label', r['verdict'])} | "
+            f"| {k} | {coherent_reading(r)}{extra} | {pcs} | {r.get('label', r['verdict'])} | "
             f"{r.get('family', {}).get('verdict', 'n/a')} | {est} | "
             f"{r.get('n', 'n/a')} ({r.get('n_clusters', 'n/a')}) | {err(r.get('baseline'))} | "
             f"{err((ctl.get('random') or {}).get('error'))} | {err((ctl.get('prompting') or {}).get('error'))} | "
