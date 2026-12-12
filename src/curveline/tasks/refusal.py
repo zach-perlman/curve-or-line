@@ -420,7 +420,7 @@ def suffix(fmt: str) -> str:
 def formats(item: Item, names: Sequence[str]) -> dict[str, Item]:
     """The renderings of `item`'s record in each format of `names` (contract C1; module docstring): the neutral system
     message (rung 0), the request (the item's last user message, stripped), then the format's suffix after a blank
-    line. Each carries meta format / record / measured_id, the anchor (the request's last alphanumeric character),
+    line. Each carries meta format / record, the anchor (the request's last alphanumeric character),
     levels rung 0 and the request's surface features, and gold choices (p_harmful only). `item`
     is any rendering of the record (record_items, or another format's); never a prompting arm."""
     request = next(m["content"] for m in reversed(item.msgs) if m["role"] == "user")

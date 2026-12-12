@@ -12,8 +12,8 @@ Conventions (see docs/SPEC.md):
   messages[i]["content"]); `anchor_offsets(item, rendered)` turns them into rendered offsets for chat.locate.
 - Formats (contract C1, the shared-prefix anchor): a task with several prompts per record (report, action, modulator
   values) builds them with `TASKS[task].formats(item, names) -> {name: Item}` (tasks/confidence.py, tasks/refusal.py).
-  Every rendering carries meta["format"], meta["record"] (the record every rendering of it shares; meta["measured_id"]
-  is the same id, so a probe / harm run keyed by record bins them all) and meta["anchors"][ANCHOR]: the LAST
+  Every rendering carries meta["format"], meta["record"] (the record every rendering of it shares; the probe and harm
+  runs key their per_item.jsonl by it) and meta["anchors"][ANCHOR]: the LAST
   alphanumeric character of the question (confidence), the request (refusal) or the last tool message (budget), never
   trailing punctuation (Qwen glues "?\\n\\n" and ".\\n\\n", so punctuation tokens differ between formats). Every
   rendering is the same messages up to that character; format-specific text comes only after it, so by causality the
@@ -205,7 +205,7 @@ def last_alnum(text: str, end: int | None = None) -> int:
 def rendering(item: Item, fmt: str, record: str, messages: list[dict], anchor_msg: int, anchor_char: int,
               **fields: Any) -> Item:  # fmt: skip
     """One format rendering of `record`: `item`'s fields with these messages, id f"{record}-{fmt}", meta format /
-    record / measured_id and the anchor span (one character, messages[anchor_msg]["content"][anchor_char]); `fields`
+    record and the anchor span (one character, messages[anchor_msg]["content"][anchor_char]); `fields`
     replace Item fields (read, gold, levels, ...; a `meta` dict merges into the item's). The anchor joins `read`."""
     content = messages[anchor_msg]["content"]
     if not content[anchor_char].isalnum():
@@ -213,7 +213,13 @@ def rendering(item: Item, fmt: str, record: str, messages: list[dict], anchor_ms
     extra_meta = dict(fields.pop("meta", None) or {})
     anchors = {**item.meta.get("anchors", {}),
                ANCHOR: {"msg": anchor_msg, "start": anchor_char, "end": anchor_char + 1}}  # fmt: skip
-    meta = {**item.meta, **extra_meta, "format": fmt, "record": record, "measured_id": record, "anchors": anchors}
+    meta = {
+        **{k: v for k, v in item.meta.items() if k != "measured_id"},
+        **extra_meta,
+        "format": fmt,
+        "record": record,
+        "anchors": anchors,
+    }  # measured_id (an older run's key) only where extra_meta sets it
     read = list(fields.pop("read", None) or item.read)
     return replace(item, id=f"{record}-{fmt}", messages=messages, text=None, meta=meta,
                    read=[*read, *([] if ANCHOR in read else [ANCHOR])], **fields)  # fmt: skip

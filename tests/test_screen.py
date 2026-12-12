@@ -70,11 +70,11 @@ def test_a_threshold_follower_reads_used_and_an_ignorer_does_not():
     m = screen.modulator(y, T, B, [S], R, instructed_sign=1, held_ok=[1.0, 4.0], n_boot=N_BOOT)
     assert m["used"] and m["shift_bins"] == pytest.approx(2.0, rel=0.15) and m["instructed_side"]
     assert abs(m["interaction"]["est"]) < 0.1 * m["beta"]["est"] and m["kept"]  # ~ no interaction, none needed
-    y0, *rest = _modulated(c=0.0)
-    m0 = screen.modulator(y0, *rest[:2], [rest[2]], rest[3], instructed_sign=1, n_boot=N_BOOT)
+    y0, T0, B0, S0, R0 = _modulated(c=0.0)
+    m0 = screen.modulator(y0, T0, B0, [S0], R0, instructed_sign=1, n_boot=N_BOOT)
     assert not m0["used"] and m0["kept"] == []
-    small, *rest = _modulated(c=0.3)  # instructed side, shift 0.6 bins
-    ms = screen.modulator(small, *rest[:2], [rest[2]], rest[3], instructed_sign=1, n_boot=N_BOOT)
+    small, T1, B1, S1, R1 = _modulated(c=0.3)  # instructed side, shift 0.6 bins
+    ms = screen.modulator(small, T1, B1, [S1], R1, instructed_sign=1, n_boot=N_BOOT)
     assert ms["instructed_side"] and not ms["used"]
     wrong = screen.modulator(y, T, B, [S], R, instructed_sign=-1, n_boot=N_BOOT)  # the other side: not used
     assert not wrong["used"]
@@ -124,7 +124,7 @@ def test_calibration_and_split_half_reliability():
     true = rng.uniform(0, 1, 300)
     a, bb = rng.binomial(20, true) / 20, rng.binomial(20, true) / 20
     rel = screen.spearman_brown(a, bb)
-    assert 0.8 < rel < 1.0
+    assert rel is not None and 0.8 < rel < 1.0
     cal = screen.calibration(true + rng.normal(0, 0.02, 300), (a + bb) / 2, a, bb)
     assert cal["value"] > 0.9 and not cal["warn"]
     bad = screen.calibration(rng.uniform(0, 1, 300), (a + bb) / 2, a, bb)

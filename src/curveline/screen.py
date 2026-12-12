@@ -265,7 +265,8 @@ def modulator(values: np.ndarray, m: np.ndarray, bins: np.ndarray, fe: Sequence[
             ">= 1 bin; interaction reported only"}  # fmt: skip
 
 
-def surface_r2(y: np.ndarray, numeric: Mapping[str, np.ndarray], categorical: Sequence[np.ndarray]) -> dict[str, Any]:
+def surface_r2(y: np.ndarray, numeric: Mapping[str, Sequence[Any] | np.ndarray],
+               categorical: Sequence[np.ndarray]) -> dict[str, Any]:  # fmt: skip
     """In-sample R^2 of the level on surface features (numeric columns, missing -> 0 plus a missing indicator;
     categorical as dummies); flag iff > SURFACE_R2."""
     v = np.asarray(y, float)
@@ -307,7 +308,7 @@ def bins_ok(bins: np.ndarray) -> dict[str, Any]:
             "ok": len(full) >= MIN_BINS, "rule": f">= {MIN_BINS} bins of >= {MIN_ITEMS} items"}  # fmt: skip
 
 
-def interior_sources(bins: np.ndarray, sources: Sequence[str]) -> dict[str, Any]:
+def interior_sources(bins: np.ndarray, sources: Sequence[str] | np.ndarray) -> dict[str, Any]:
     """Refusal: every interior bin has >= INTERIOR_SOURCES sources with >= INTERIOR_ITEMS items each."""
     q = np.asarray(bins, float)
     s = np.asarray(sources)

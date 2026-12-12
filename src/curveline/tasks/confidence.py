@@ -38,6 +38,7 @@ import re
 import string
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -517,7 +518,7 @@ def _question_end(item: Item, content: str) -> int:
 def formats(item: Item, names: Sequence[str]) -> dict[str, Item]:
     """The renderings of `item`'s record in each format of `names` (contract C1; module docstring): the neutral system
     message and the user turn up to the end of the question's block (passage, question, hint) as in `item`, then the
-    format's own instruction. Each carries meta format / record / measured_id, the anchor (the question's last
+    format's own instruction. Each carries meta format / record, the anchor (the question's last
     alphanumeric character) in meta.anchors and read, levels with t (abstain@t only), gold choices (binary only) and
     the prompting arm's ladder prompts (abstain only); never a prompting arm. `item` is any single-turn rendering of
     the record (record_items, or another format's)."""
@@ -586,7 +587,12 @@ def record_items(rec: dict, pool: Sequence[dict], rng: np.random.Generator, *, r
                                                                   hint=o.get("hint")) for r, o in others.items()}}
                                        if ladder_rungs else {})},
                          meta={**meta, "format": "abstain", "arm": None})  # fmt: skip
-        items += list(_render(seed_item, plain).values())
+        for it in _render(seed_item, plain).values():  # binary names its abstain twin, as the older measure runs key it
+            items.append(
+                replace(it, meta={**it.meta, "measured_id": f"{base_id}-abstain"})
+                if it.meta["format"] == "binary"
+                else it
+            )
         for fmt in [f for f in plain if f in ("abstain", "binary")]:
             for X in arm_X:
                 items.append(Item(
@@ -607,6 +613,16 @@ def record_items(rec: dict, pool: Sequence[dict], rng: np.random.Generator, *, r
                               meta={**meta, "format": "commit", "arm": None, "anchors": anchors,
                                     "measured_id": f"{base_id}-abstain"}))  # fmt: skip
     return items
+
+
+def binary_twin(item: Item) -> Item:
+    """The binary-format rendering of an abstain-format item without a prompting arm (formats(): the same system
+    message and question, BINARY_INSTRUCTION instead), with meta["measured_id"] naming the abstain item, as day-1 check
+    (i) reads them from a confidence_bins run's items.jsonl (the check retires with the RUNBOOK's day-1 cell)."""
+    if item.meta.get("format") != "abstain" or item.meta.get("arm"):
+        raise ValueError(f"item {item.id!r} is not an abstain-format item without a prompting arm")
+    out = formats(item, ["binary"])["binary"]
+    return replace(out, meta={**out.meta, "measured_id": item.id})
 
 
 DEFAULTS: dict = {
