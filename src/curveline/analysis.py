@@ -23,7 +23,10 @@ LAMBDA_ARMS = steer.ARMS  # steer.arm_fn families (random runs as random_0..k, s
 EXTRA_ARMS = ("oracle", "oracle_shift", "curve_shuffled", "misaimed", "affine_norm")
 SCOPE_ARMS = ("affine@scope", "curve@scope", "oracle@scope")
 SOURCE_ARMS = ("affine@source", "curve@source")
-ARMS = ("unsteered", "prompting", *LAMBDA_ARMS, *EXTRA_ARMS, *SCOPE_ARMS, *SOURCE_ARMS)
+# the coherent setting's anchor-only edits (pipeline.ANCHOR_ARMS: the edit at the shared anchor token alone,
+# Scope(span=1)); descriptive: a split that vanishes under them is flagged (coherent(anchor=True))
+ANCHOR_ARMS = ("affine@anchor", "oracle@anchor")
+ARMS = ("unsteered", "prompting", *LAMBDA_ARMS, *EXTRA_ARMS, *SCOPE_ARMS, *SOURCE_ARMS, *ANCHOR_ARMS)
 PRIMARY = ("affine_vs_curve",)  # the headline, one edit form (projection): the line vs the curve (exp14's Holm)
 GATED = ("affine_vs_curve", "affine@scope_vs_curve@scope", "affine@source_vs_curve@source")  # pairs behind the gates
 BOUND = {"affine_vs_curve": "oracle", "affine@scope_vs_curve@scope": "oracle@scope",
@@ -1705,7 +1708,7 @@ def combine_dial(dials: dict[str, dict[str, Any]]) -> dict[str, Any]:
 # [C, n], value0@k [n], mass@k [C, n], budget twin@k [T, n], heldout_real@k [m] with heldout_real_level and
 # heldout_real_cluster [m], shared by every readout); readout_view swaps them in, so every view is read at the same
 # conditions (KL from A's rows).
-VIEW_ARRAYS = ("value", "value0", "twin", "sibling", "heldout_real", "mass")  # readout_view's swapped arrays
+VIEW_ARRAYS = ("value", "value0", "error", "twin", "sibling", "heldout_real", "mass")  # readout_view swaps these
 COHERENT = "sets L (coherent)"
 PROFILE_MISS = "rate match without the policy (profile miss)"
 POPULATION_SWITCH = "population switch"
@@ -1755,16 +1758,14 @@ def role_keys(roles: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(str(k) for k in keys if k))
 
 
-def readout_view(
-    res: dict[str, Any], k: str | None, table: dict | None = None, *, by: np.ndarray | None = None,
-    period: float | None = None,
-) -> dict[str, Any]:  # fmt: skip
-    """`res` seen through companion readout k (C2): value, value0, twin, sibling, heldout_real and mass replaced by
-    their "@k" arrays; arms, lambdas, targets, every KL array (A's rows: one edit, one damage), units and the source
+def readout_view(res: dict[str, Any], k: str | None) -> dict[str, Any]:
+    """`res` seen through companion readout k (C2): value, value0, error, twin, sibling, heldout_real and mass replaced
+    by their "@k" arrays; arms, lambdas, targets, every KL array (A's rows: one edit, one damage), units and the source
     level kept, so every view is read at the same conditions and at_budget interpolates each view to the same lambda
-    per target. A's own twin, sibling or real rows never stand in for k's (dropped when k has none), nor do headline()'s
-    arrays (goal, signed, ...: headline the view again with its own table). "error" = |value - k's target behaviour|
-    from `table` (readouts.target_error; nan without a table). k None: the action, `res` itself."""
+    per target. A's own error, twin, sibling or real rows never stand in for k's (dropped when k has none; "error"
+    then nan: held_views fills it from k's table), nor do headline()'s arrays (goal, signed, ...: headline the view
+    again with its own table). k None: the action, `res` itself. (pipeline.companion_view, the pick's stand-in, swaps
+    value, value0, error and twin the same way.)"""
     if k is None:
         return {**res, "view": None}
     if k not in companions(res):
@@ -1778,13 +1779,19 @@ def readout_view(
             raise ValueError(f"companion {k!r}: the steer result has no {name}@{k} (C2)")
     if "sibling" not in out:
         out.pop("sibling_target", None)
-    v, t = out["value"], np.asarray(res["target"], float)
-    rb = by if by is not None else (np.asarray(res["by"]) if "by" in res else None)
-    out["error"] = (np.full(v.shape, math.nan) if table is None else
-                    np.stack([readouts.target_error(v[c], np.full(v.shape[1], t[c]), table, rb, period=period)
-                              for c in range(len(t))]))  # fmt: skip
+    if "error" not in out:
+        out["error"] = np.full(np.shape(out["value"]), math.nan)
     out["view"] = k
     return out
+
+
+def _view_error(view: dict[str, Any], table: dict, period: float | None) -> np.ndarray:
+    """|value - target behaviour| per (condition, row) of a view from its own table (readouts.target_error), for a
+    companion whose steer run wrote no error@k."""
+    v, t = np.asarray(view["value"], float), np.asarray(view["target"], float)
+    rb = np.asarray(view["by"]) if "by" in view else None
+    return np.stack([readouts.target_error(v[c], np.full(v.shape[1], t[c]), table, rb, period=period)
+                     for c in range(len(t))])  # fmt: skip
 
 
 def held_views(
@@ -1799,7 +1806,10 @@ def held_views(
             continue
         if k not in tables:
             raise ValueError(f"table.json has no by_readout table for companion {k!r} (C2)")
-        out[k] = headline(readout_view(res, k, tables[k], period=period), metric, tables[k], period=period)
+        v = readout_view(res, k)
+        if f"error@{k}" not in res:
+            v["error"] = _view_error(v, tables[k], period)
+        out[k] = headline(v, metric, tables[k], period=period)
     return out
 
 
@@ -2042,6 +2052,7 @@ def coherent(
     n_boot: int,
     seed: int,
     thresholds: dict[str, Any] | None = None,
+    anchor: bool = False,
 ) -> dict[str, Any]:
     """The coherent-setting criterion (COHERENT_RULE) at one strength: lambda `lam` (dial (a), full strength) or, with
     lam None, at `budget` on `axis` (a@matched). `held`: held_views (a headlined view per readout); `roles`: {report,
@@ -2051,7 +2062,9 @@ def coherent(
     prompting on the action only, prompting rows exist for it alone); per level: the switch test on A (and on R when
     it is a probability), the modulator profile, the verdict and its p (the largest TOST p over the level's gating
     cells); pooled: pooled_coherent and p_coherent (coherent_p). `thresholds` overrides the all-or-nothing rule's
-    PROPOSED constants ({band, share, share_real, w1_factor}; the calibration worlds pass candidates)."""
+    PROPOSED constants ({band, share, share_real, w1_factor}; the calibration worlds pass candidates). `anchor`
+    (descriptive): the anchor-only edits (ANCHOR_ARMS) read as the line and the oracle; {"verdict": None, "note"} when
+    the run has no affine@anchor arm."""
     R, A = (None if roles.get(x) is None else str(roles[x]) for x in ("report", "action"))
     mods = [str(k) for k in roles.get("modulator") or []]
     gating = [k for k in (R, A) if k] + mods
@@ -2066,6 +2079,13 @@ def coherent(
         arms = arms_at(held[k], budget, axis, lam=lam)
         if k != A:
             arms.pop("prompting", None)
+        if anchor:
+            if "affine@anchor" not in arms:
+                return {"verdict": None, "note": "no anchor-only arm (affine@anchor) in the steer run"}
+            arms["affine"] = arms.pop("affine@anchor")
+            arms.pop("oracle", None)
+            if "oracle@anchor" in arms:
+                arms["oracle"] = arms.pop("oracle@anchor")
         m[k] = arms
     lead = gating[1] if R and A else gating[0]  # the action when there is one
     targets = sorted(m[lead]["affine"]["status"]) if "affine" in m[lead] else []
@@ -2103,6 +2123,8 @@ def coherent(
     verdict = pooled_coherent([r["verdict"] for r in per.values()])
     strength = (f"lambda {lam:g} (full strength, KL unmatched; the same on every axis)" if lam is not None
                 else f"matched damage: {budget} nats on the {axis} axis")  # fmt: skip
+    if anchor:
+        strength += "; the anchor-only edits (affine@anchor, oracle@anchor) as the line and the oracle, descriptive"
     role_of = {**{k: "modulator" for k in mods}, **({R: "report"} if R else {}), **({A: "action"} if A else {}),
                **{k: "descriptive" for k in desc}}  # fmt: skip
     return {"verdict": verdict, "p_coherent": coherent_p(per), "per_level": per,
@@ -2112,6 +2134,25 @@ def coherent(
             "n_cells": n_cells, "strength": strength, "rule": COHERENT_RULE,
             "thresholds": {"band": list(SWITCH_BAND), "share": SWITCH_SHARE, "share_real": SWITCH_SHARE_REAL,
                            "w1_factor": SWITCH_W1, **(thresholds or {}), "status": "PROPOSED"}}  # fmt: skip
+
+
+ANCHOR_ARTEFACT = "the split vanishes under the anchor-only edit: an artefact of format-specific suffix tokens"
+
+
+def anchor_reading(full: dict[str, Any], anchor: dict[str, Any]) -> dict[str, Any]:
+    """The descriptive anchor-only reading beside the coherent verdict (design section 0): coherent(anchor=True)'s
+    verdicts, pooled and per level, and ANCHOR_ARTEFACT wherever the full edit reads a split (SPLITS) the anchor-only
+    edit does not read. Never changes a verdict."""
+    if anchor.get("verdict") is None:
+        return {"verdict": None, "note": anchor.get("note"), "role": "descriptive"}
+
+    def flag(x: Any, y: Any) -> str | None:
+        return ANCHOR_ARTEFACT if x in SPLITS and y != x else None
+
+    per = {h: {"verdict": r["verdict"], "flag": flag((full.get("per_level") or {}).get(h, {}).get("verdict"),
+                                                     r["verdict"])} for h, r in anchor["per_level"].items()}  # fmt: skip
+    return {"verdict": anchor["verdict"], "flag": flag(full.get("verdict"), anchor["verdict"]), "per_level": per,
+            "p_coherent": anchor.get("p_coherent"), "role": "descriptive (never gating)"}  # fmt: skip
 
 
 def dial_split(
@@ -2124,7 +2165,7 @@ def dial_split(
     vs_oracle at matched damage). The matched (a) is reported as "matched" (a@matched, combine_dial: per axis, standing
     where they agree), beside explanation()'s "weak edit at this damage". The answer leads with (a) at lambda 1 and (b)
     at matched damage. `views` (the coherent setting: {"full": coherent() at lambda 1, "matched": {axis: coherent() at
-    the primary budget}}) adds the "coherent" block, the full-strength criterion with its matched reading beside it
+    the primary budget}, optionally "anchor": coherent(anchor=True) at lambda 1, read by anchor_reading}) adds the "coherent" block, the full-strength criterion with its matched reading beside it
     (standing where the axes agree, else AXES_DISAGREE), and the answer then leads with the COHERENT verdict; without
     it (a run with no companions or roles) the dial reads the action alone, as before."""
     names = list(matched)
@@ -2153,6 +2194,8 @@ def dial_split(
         mv = (next(iter(by_ax.values())) if len(set(by_ax.values())) == 1 else AXES_DISAGREE) if by_ax else None
         out["coherent"] = {**cf, "matched": {"verdict": mv, "by_axis": by_ax, "per_axis": cm,
                                              "strength": "matched damage (the primary budget), every axis"}}  # fmt: skip
+        if views.get("anchor"):
+            out["coherent"]["anchor"] = anchor_reading(cf, views["anchor"])
         p = cf.get("p_coherent")
         out["answer"] = (f"COHERENT: {cf.get('verdict')} (p_coherent {'n/a' if p is None else f'{p:.3g}'}) [full "
                          f"strength]; matched damage: {mv}; action alone: {out['answer']}")  # fmt: skip
@@ -2303,8 +2346,21 @@ def frontier(res: dict[str, Any], axis: str = "neutral", n_boot: int = 1000, see
 # steer_eval / headline / confirm arrays that are NOT per condition (per row, per twin target, scalars): subset keeps
 # them whole even when the row count happens to equal the condition count
 NOT_PER_CONDITION = ("template", "row", "level", "value0", "cluster", "stratum", "by", "qa_row", "twin",
-                     "twin_target", "sibling", "sibling_target", "family", "layer", "companions", "heldout_real",
-                     "heldout_real_level", "heldout_real_cluster")  # fmt: skip
+                     "twin_target", "sibling", "sibling_target", "family", "layer", "companions")  # fmt: skip
+PER_ROW_PREFIXES = (
+    "heldout_real",
+)  # heldout_real, heldout_real@k, heldout_real_level / _cluster / _row / _stratum [m]
+
+
+def per_condition(key: str, v: Any, C: int) -> bool:
+    """Whether res[key] is a per-condition array (first dimension C = len(res["arm"])): by its name first, then its
+    shape. A companion's array "<name>@<k>" follows <name> (value@k, mass@k, error@k [C, n] are; value0@k [n], twin@k
+    [T, n] are not); every heldout_real* array is per real row [m]; companions [K] is a list of names. A per-row array
+    is never cut, even when its length happens to equal C."""
+    name = key.split("@", 1)[0]
+    if name in NOT_PER_CONDITION or key.startswith(PER_ROW_PREFIXES):
+        return False
+    return isinstance(v, np.ndarray) and v.ndim >= 1 and v.shape[0] == C
 
 
 def subset(res: dict[str, Any], targets: Sequence[float]) -> dict[str, Any]:
@@ -2314,13 +2370,13 @@ def subset(res: dict[str, Any], targets: Sequence[float]) -> dict[str, Any]:
     added later), except the per-row ones in NOT_PER_CONDITION. A fixed column list would miss arrays such as the
     collateral KL (kl_coll_*) and headline()'s, so a subset would read other conditions' collateral KL and, in the
     per-level lambda-1 pre-check, other conditions' signed deviations. A companion readout's array ("<name>@<k>", C2)
-    follows its name: value@k and mass@k are cut, value0@k, twin@k and heldout_real@k kept whole."""
+    follows its name: value@k, mass@k and error@k are cut, value0@k, twin@k and every heldout_real* array kept whole
+    (per_condition)."""
     C = len(res["arm"])
     keep = np.isin(res["target"], np.asarray(targets, float))
     out = dict(res)
     for k, v in res.items():
-        if (k.split("@", 1)[0] not in NOT_PER_CONDITION and isinstance(v, np.ndarray) and v.ndim >= 1
-                and v.shape[0] == C):  # fmt: skip
+        if per_condition(k, v, C):
             out[k] = v[keep]
     return out
 

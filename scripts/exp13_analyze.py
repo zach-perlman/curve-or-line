@@ -269,6 +269,8 @@ def dial_report(
         views = {"full": analysis.coherent(hv, coherent["roles"], coherent["frozen"], lam=1.0, **ckw),
                  "matched": {ax: analysis.coherent(hv, coherent["roles"], coherent["frozen"], lam=None, budget=b[budget],
                                                    axis=ax, **ckw) for ax, b in budgets_ax.items() if budget in b}}  # fmt: skip
+        if "affine@anchor" in set(np.asarray(held["arm"]).tolist()):  # descriptive: the anchor-only edits
+            views["anchor"] = analysis.coherent(hv, coherent["roles"], coherent["frozen"], lam=1.0, anchor=True, **ckw)
     dial = analysis.dial_split(full, matched, views=views)
     dial.update(budget=budget, axes=list(matched))
     if sampled.get("applied") or sampled.get("missing") or sampled.get("not_run"):
@@ -350,6 +352,12 @@ def coherent_lines(dial: dict[str, Any]) -> list[tuple[str, str]]:
         ("COHERENT at matched damage, every axis (dial.coherent.matched; standing where the axes agree)",
          f"{mt.get('verdict')}; by axis {mt.get('by_axis')}"),
     ]  # fmt: skip
+    an = c.get("anchor")
+    if an:
+        lines.append(("COHERENT under the anchor-only edits, lambda 1 (dial.coherent.anchor; descriptive: a split that "
+                      "vanishes there is an artefact of format-specific suffix tokens)",
+                      f"{an.get('verdict')}; flag {an.get('flag')}; per level "
+                      f"{ {h: r['verdict'] for h, r in (an.get('per_level') or {}).items()} }"))  # fmt: skip
     for k, v in c["views"].items():
         d = v["dial"]
         vo = d.get("vs_oracle") or {}

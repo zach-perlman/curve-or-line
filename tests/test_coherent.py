@@ -125,7 +125,7 @@ def levels_of(block: dict[str, Any]) -> set[str]:
 def test_readout_view_swaps_the_readout_and_keeps_the_conditions():
     w = synth()
     res = w["res"]
-    v = analysis.readout_view(res, R, w["table"]["by_readout"][R])
+    v = analysis.held_views(res, w["roles"], w["table"], "bias")[R]  # readout_view, k's error from k's table
     assert v["value"] is not res["value"] and np.array_equal(v["value"], res[f"value@{R}"])
     assert np.array_equal(v["value0"], res[f"value0@{R}"]) and np.array_equal(
         v["heldout_real"], res[f"heldout_real@{R}"]
@@ -135,7 +135,7 @@ def test_readout_view_swaps_the_readout_and_keeps_the_conditions():
     assert np.array_equal(v["mass"], res[f"mass@{R}"]) and v["view"] == R
     t = analysis.target_values(w["table"]["by_readout"][R], np.full(len(res["row"]), 2.0))
     c = int(np.flatnonzero(res["target"] == 2.0)[0])
-    assert np.allclose(v["error"][c], np.abs(res[f"value@{R}"][c] - t))
+    assert np.allclose(v["error_row"][c], np.abs(res[f"value@{R}"][c] - t))
     assert analysis.readout_view(res, None)["value"] is res["value"]
     with pytest.raises(ValueError, match="not a companion"):
         analysis.readout_view(res, "nope")
@@ -351,3 +351,59 @@ def test_exp13_reads_the_roles_and_leads_its_gate_note_with_the_coherent_verdict
     )
     old, _ = E13.dial_report(*args, **flags)
     assert "coherent" not in old and E13.dial_lines(old, expl, "anchor")[0][0].startswith("DIAL (a), full strength")
+
+
+def test_per_row_c2_arrays_are_never_cut_and_error_at_k_is_the_views_error():
+    """WS3's C2: value@k, mass@k, error@k are [C, n] and cut by subset; value0@k [n], twin@k [T, n], companions [K]
+    and every heldout_real* array [m] (level, cluster, row, stratum) are per row and never cut, even when their length
+    equals C. readout_view takes k's error@k when the steer run wrote it (never A's); held_views fills a missing one
+    from k's table."""
+    C, n = 6, 4
+    shapes = {"value@r": (C, n), "mass@r": (C, n), "error@r": (C, n), "value0@r": (C,), "twin@r": (C, n),
+              "companions": (C,), "heldout_real": (C,), "heldout_real@r": (C,), "heldout_real_level": (C,),
+              "heldout_real_cluster": (C,), "heldout_real_row": (C,), "heldout_real_stratum": (C,), "kl_task": (C, n)}  # fmt: skip
+    cut = {k for k, sh in shapes.items() if analysis.per_condition(k, np.zeros(sh), C)}
+    assert cut == {"value@r", "mass@r", "error@r", "kl_task"}
+    w = synth()
+    res = w["res"]
+    res[f"error@{R}"] = np.full_like(res[f"value@{R}"], 0.123)
+    assert np.all(analysis.readout_view(res, R)["error"] == 0.123)
+    assert np.isnan(analysis.readout_view(res, MODS[0])["error"]).all()  # no error@k: never A's error
+    views = analysis.held_views(res, w["roles"], w["table"], "bias")
+    assert np.all(views[R]["error_row"] == 0.123) and np.isfinite(views[MODS[0]]["error_row"]).all()
+    assert set(analysis.ANCHOR_ARMS) <= set(analysis.ARMS)
+
+
+def _with_anchor_arms(res: dict[str, Any], src: dict[str, Any]) -> dict[str, Any]:
+    """res plus src's affine and oracle conditions renamed affine@anchor / oracle@anchor (the same rows)."""
+    C, take = len(res["arm"]), np.isin(src["arm"], ["affine", "oracle"])
+    out = dict(res)
+    for k, v in res.items():
+        if analysis.per_condition(k, v, C):
+            out[k] = np.concatenate([v, np.asarray(src[k])[take]])
+    out["arm"] = np.concatenate([res["arm"], np.char.add(src["arm"][take].astype(str), "@anchor")])
+    return out
+
+
+def test_a_split_that_vanishes_under_the_anchor_only_edit_is_flagged():
+    """Design section 0: the anchor-only edits (affine@anchor, oracle@anchor) are read beside the coherent verdict; an
+    output knob under the full edit whose anchor-only edit sets the report too is flagged as an artefact of
+    format-specific suffix tokens, and the verdict stays the full edit's."""
+    knob, coh = synth("output_knob"), synth("coherent")  # the same items and offsets (one seed)
+    res = _with_anchor_arms(knob["res"], coh["res"])
+    views = analysis.held_views(res, knob["roles"], knob["table"], "bias")
+    frozen = {k: analysis.frozen_view(v) for k, v in knob["margin"].items()}
+    kw: dict[str, Any] = {"strict": True, "n_boot": 300, "seed": 0}
+    full = analysis.coherent(views, knob["roles"], frozen, **kw)
+    anchor = analysis.coherent(views, knob["roles"], frozen, anchor=True, **kw)
+    assert full["verdict"] == analysis.ACTION_ONLY and anchor["verdict"] == analysis.COHERENT
+    got = analysis.anchor_reading(full, anchor)
+    assert got["flag"] == analysis.ANCHOR_ARTEFACT
+    assert {r["flag"] for r in got["per_level"].values()} == {analysis.ANCHOR_ARTEFACT}
+    plain = analysis.coherent(analysis.held_views(knob["res"], knob["roles"], knob["table"], "bias"), knob["roles"],
+                              frozen, anchor=True, **kw)  # fmt: skip
+    assert plain["verdict"] is None and "affine@anchor" in plain["note"]
+    split = analysis.dial_split(
+        {"hits_target": {}}, {"task": {}}, views={"full": full, "matched": {}, "anchor": anchor}
+    )
+    assert split["coherent"]["verdict"] == analysis.ACTION_ONLY and split["coherent"]["anchor"]["flag"]
