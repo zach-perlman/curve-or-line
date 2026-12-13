@@ -55,7 +55,8 @@ allocator capped at gpu_gb (curveline.gpu), so one that outgrows its declaration
 `python -m curveline.run <spec>`; its output goes to log/<stamp>_<plan>/<id>.log, and summary.json plus gpu.tsv
 (memory over time, for calibrating gpu_gb) go to the same folder. The runner ends when every job and download has
 finished: read the gate notes, then stop the box.
-Stopping. Ctrl-C, SIGTERM and SIGHUP stop every running job's process group before the runner exits. log/lanes.lock
+Stopping. Ctrl-C, SIGTERM and SIGHUP stop every running job's process group, and every process it started (a
+vLLM EngineCore that outlives SIGTERM: SIGKILL after the grace), before the runner exits. log/lanes.lock
 (the runner's pid and its jobs' process groups) refuses a second runner on the tree, and a restart after a runner
 died while its jobs still run. A ready GPU job that finds no room with nothing else of the plan on the card fails as
 "stalled" after stall_min minutes (plan key or --stall-min, default 30; 0 = never).
@@ -764,17 +765,32 @@ class Lanes:
         return summary
 
     def stop(self, grace_s: float = 30.0) -> None:
+        """SIGTERM to every running job's (and the download's) process group and to every process it started,
+        then SIGKILL to whatever of them is left after grace_s. The wait is on the whole group and on the processes
+        found below the job before any signal, not on the job's own process: a vLLM sampler's EngineCore can outlive
+        SIGTERM after its parents exit (2026-12-13: 61 GB left on the card when the foils plan was stopped), and a
+        child in its own session is outside the job's group."""
         procs = [j.proc for j in self.plan.jobs if j.state == "running"]
         if self.fetching is not None:
             procs.append(self.fetching[1])
+        groups = {int(p.pid) for p in procs if isinstance(getattr(p, "pid", None), int)}
+        below = {q: t for g in groups for q, t in _descendants(g).items()}  # first: an orphan loses its parent link
         for p in procs:
             _signal_group(p, signal.SIGTERM)
+        for q in _left(set(), below):  # those in other groups (the rest got the group's SIGTERM too)
+            _signal_pid(q, signal.SIGTERM)
         deadline = self.clock() + grace_s
-        while any(p.poll() is None for p in procs) and self.clock() < deadline:
+        while (any(p.poll() is None for p in procs) or _left(groups, below)) and self.clock() < deadline:
             time.sleep(1)
         for p in procs:
-            if p.poll() is None:
-                _signal_group(p, signal.SIGKILL)
+            _signal_group(p, signal.SIGKILL)  # a no-op for a group that is gone
+        for q in _left(groups, below):
+            _signal_pid(q, signal.SIGKILL)
+        end = self.clock() + 10
+        while _left(groups, below) and self.clock() < end:
+            time.sleep(0.2)
+        if left := _left(groups, below):
+            self.say(f"still alive after SIGKILL: pids {sorted(left)}")
         for j in self.plan.jobs:
             if j.state == "running":
                 j.state, j.note = "error", "interrupted"
@@ -820,6 +836,54 @@ def table(summary: dict[str, Any]) -> str:
 def _signal_group(proc: Any, sig: int) -> None:
     with contextlib.suppress(ProcessLookupError, PermissionError, AttributeError, TypeError):
         os.killpg(proc.pid, sig)
+
+
+def _signal_pid(pid: int, sig: int) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.kill(pid, sig)
+
+
+def _procs() -> dict[int, tuple[int, int, str, int]] | None:
+    """pid -> (parent pid, process group, state, start time) of every process (Linux /proc); None without /proc."""
+    root = Path("/proc")
+    if not (root / "self" / "stat").exists():
+        return None
+    out: dict[int, tuple[int, int, str, int]] = {}
+    for d in root.iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            f = (d / "stat").read_text().rsplit(")", 1)[1].split()  # the command name may hold spaces and ")"
+            out[int(d.name)] = (int(f[1]), int(f[2]), f[0], int(f[19]))
+        except (OSError, IndexError, ValueError):
+            continue
+    return out
+
+
+def _descendants(pid: int) -> dict[int, int]:
+    """Every process below `pid` now, whatever its process group or session: pid -> start time ({} without /proc)."""
+    table = _procs() or {}
+    kids: dict[int, list[int]] = {}
+    for q, (parent, _, _, _) in table.items():
+        kids.setdefault(parent, []).append(q)
+    out: dict[int, int] = {}
+    todo = [pid]
+    while todo:
+        for c in kids.get(todo.pop(), []):
+            if c not in out:
+                out[c] = table[c][3]
+                todo.append(c)
+    return out
+
+
+def _left(groups: set[int], below: dict[int, int]) -> set[int]:
+    """Live processes (not zombies) in the process groups `groups` or among `below` (pid -> start time, so a reused
+    pid is not taken for its old process). Without /proc: the groups that still have a member (kill 0)."""
+    table = _procs()
+    if table is None:
+        return {g for g in groups if _group_alive(g)}
+    return {q for q, (_, g, state, start) in table.items()
+            if state != "Z" and (g in groups or below.get(q) == start)}  # fmt: skip
 
 
 def _run_dir_from_log(log: Path | None) -> Path | None:
