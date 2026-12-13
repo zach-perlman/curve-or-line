@@ -80,7 +80,8 @@ DEFAULTS: dict[str, Any] = {
     "decode_rows": 0,  # B: main H rows whose anchor / last-token residuals feed S5 (0: not run)
     "layers": {"every": 4},  # B: S5's layer grid
 }
-SMOKE: dict[str, Any] = {"n_boot": 50, "bs": 4, "device": "cpu"}
+# smoke runs use the GPU when there is one: a 27-33B model on the CPU took 16 min without a reading (13 Dec)
+SMOKE: dict[str, Any] = {"n_boot": 50, "bs": 4, "device": "cuda" if torch.cuda.is_available() else "cpu"}
 TASKS = ("confidence", "refusal", "failure_evidence", "mcconf")
 
 
