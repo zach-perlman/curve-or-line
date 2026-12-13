@@ -1,47 +1,35 @@
-# The screening session (design 2026-12-12, section 3; replaces day1.yaml): no steering. It fixes each rung's level
-# (confidence: P(correct) from the probe; refusal: the prompt's harm from the model-independent refusal_harm run),
-# measures the actions' sampled rates on the stratified sets, and runs the go / no-go (exp15 for confidence and
-# refusal, exp03's screen block for the budget): summary.json `screen` (contract C3), which the picks read.
-#   bash scripts/box.sh lanes configs/plans/screen.yaml -- --skip-done   Vast, from the VPS (the path: docs/RUNBOOK.md)
-# Download set `screen` (configs/prefetch.txt): the 0.8B, both guards, Qwen3.8-27B, Nanbeige4.3-33B (~134 GB).
-# Lanes: refusal_harm (the guards, small lane) runs first, beside the big lane's sanity runs; each model's vLLM jobs
-# (probe, measures; 128 GiB) run alone on the big lane, then its HF screens; Nanbeige's block (sanity, cache check,
-# then the same jobs) follows Qwen's, one model swap. A job that names another's run in its params waits for it (the
-# measures for the probe / harm run, the screens for the measures).
-# During the session, ON THIS BOX (completions never leave it):
-#   - Zach reads each confidence measure run's qa_read.csv (150 replies with their automatic class; > 10% disagreeing
-#     revises the alias matching before any harvest);
-#   - Zach labels each refusal measure run's handlabel.csv (copy to handlabel_filled.csv in the run dir, fill
-#     human_class), then `make run JOB=jobs/explore/refusal_labels_qwen38.yaml` (and _nanbeige43_33b): guard_accuracy.json
-#     in the run dir and its .numbers/, where exp13 reads it. Keep the box alive until both labels-only steps finish.
+# 2026-12-13 (Zach): task B (confidence, mcconf) is parked; the second task is calls left (the budget competing check,
+# budget_screen_*: used_only / live / none / stop_only cues, stated_left report). The foils plan is not needed.
+# The screening session for the two tasks of 2026-12-12 (FINAL_PROMPTS.md: task A failure evidence -> run / canary /
+# escalate, task B confidence on SimpleQA as 4-option MC): no steering. exp15 reads every rendering of every record type
+# unsteered and applies the pre-registered rules (task A: S1-S8 with the fallback F1-F3; task B: S0-S6), writing
+# summary.json `screen` (contract C3) and `screen.task`, which the picks read (params.screen_from).
+#   bash scripts/box.sh lanes configs/plans/foils.yaml -- --skip-done    first: task B's foils (Gemma-4-31B-it, vLLM)
+#   bash scripts/box.sh lanes configs/plans/screen.yaml -- --skip-done   then this plan (Vast, from the VPS)
+# Download set `screen` (configs/prefetch.txt): the 0.8B, both guards, Qwen3.8-27B, Nanbeige4.3-33B (~134 GB). The
+# foils come from configs/plans/foils.yaml (download set screen_gemma); the mcconf screens read that run
+# (params.foils_from) and fail at start without it. Zach reads its read_sheet.csv (60 questions) before this plan.
+# Lanes: each model's jobs run on the big lane, Qwen's block first; Nanbeige's block (sanity, cache check, then the same
+# screens) follows, one model swap. Smallest test first: `make smoke JOB=...` on each screen spec before the plan.
+# After each screen, before any harvest: read its greedy_examples.jsonl (a number, a letter, a word: format drift,
+# refusals) and the gate note; a fallback (task A F1 / F2) means a re-screen on fresh bases (task_params.seed_start).
 # Kernel checks, in an explore kernel on the box once the Qwen block is done (docs/RUNBOOK.md, "Day-1 checks"), each
 # with its one-line prediction first: (e) day1_checks.massive_activations at the read token of a harvest's candidate
 # layers (spike eigenvalues: switch pc_space to spike_whitened if found); (f) day1_checks.run_extra's sampling_check
-# (our sampling vs the model card's on ~100 confidence and ~100 refusal prompts); (h) its left_padding check
-# (Qwen3.8's gated-DeltaNet path under left padding); then day1_checks.memory_probe (batch sizes and peak memory
-# under a confirm's budget). Check (i) and the rung2_choice rule are dropped: they rested on the circular levels.
-# Optional Gemma-4-31B-it block (download set screen_gemma): the same seven jobs named *_gemma4_31b_it, plus its
-# sanity run and cache check, in a plan of their own or appended here with `session: screen_gemma`.
+# (our sampling vs the model card's); (h) its left_padding check (Qwen3.8's gated-DeltaNet path under left padding);
+# then day1_checks.memory_probe (batch sizes and peak memory under a confirm's budget, for task A's ~750-token and task
+# B's ~170-token prompts). Check (i) and the rung2_choice rule stay dropped.
 session: screen
 headroom_gb: 6
 jobs:
-  - {job: jobs/explore/refusal_harm.yaml, needs: [qwen3guard-gen-4b]}   # small lane: both guards in HF, the level
   - jobs/exp00_sanity/qwen35_08b.yaml       # small lane (skip-done if it ran)
   - jobs/exp00_sanity/qwen38_27b.yaml       # ran 12 Dec (skip-done)
   # Qwen3.8-27B block (big lane)
-  - jobs/explore/confidence_probe_qwen38.yaml                                            # vLLM: P(correct)
-  - {job: jobs/explore/refusal_measure_qwen38.yaml, needs: [qwen3guard-gen-0.6b]}       # vLLM + guard; handlabel.csv
-  - jobs/explore/confidence_measure_qwen38.yaml                                          # vLLM; qa_read.csv
-  - jobs/explore/confidence_screen_qwen38.yaml                                           # HF: go / no-go
-  - jobs/explore/refusal_screen_qwen38.yaml                                              # HF: go / no-go
-  - jobs/explore/budget_screen_qwen38.yaml                                               # HF: exp03 screen block
+  - jobs/explore/failure_screen_qwen38.yaml                                              # HF: task A go / no-go
+  - jobs/explore/budget_screen_qwen38.yaml                                               # HF: calls left (competing check) go / no-go
   - jobs/explore/months_curve_check_qwen38.yaml                                          # the months control again
-  # Nanbeige4.3-33B block (big lane): its sanity and cache check first (moved from replication_nanbeige.yaml)
+  # Nanbeige4.3-33B block (big lane): its sanity and cache check first
   - jobs/exp00_sanity/nanbeige43_33b.yaml
   - {check_cache: nanbeige4.3-33b, gpu_gb: 90}   # Nanbeige's exp12 jobs wait for it
-  - jobs/explore/confidence_probe_nanbeige43_33b.yaml
-  - {job: jobs/explore/refusal_measure_nanbeige43_33b.yaml, needs: [qwen3guard-gen-0.6b]}
-  - jobs/explore/confidence_measure_nanbeige43_33b.yaml
-  - jobs/explore/confidence_screen_nanbeige43_33b.yaml
-  - jobs/explore/refusal_screen_nanbeige43_33b.yaml
+  - jobs/explore/failure_screen_nanbeige43_33b.yaml
   - jobs/explore/budget_screen_nanbeige43_33b.yaml

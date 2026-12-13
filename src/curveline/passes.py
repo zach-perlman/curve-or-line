@@ -4,7 +4,9 @@ norm-matched random directions (patching); Spokes-style discreteness along the c
 
 An edit per row (`fn_of(i)`) is an EditFn, applied at `layer` from the row's read position on, or a Scope: fns at
 several layers, from `back` tokens before the read position (or at an absolute position `at`), for `span` positions
-(None: every later one). Rows sharing one EditFn / Scope object share one hooks.Edit.
+(None: every later one). Rows sharing one EditFn / Scope object share one hooks.Edit. A patch (patch_edit) is a Scope
+spanning the prompt from the read position to its end whose fn returns a donor's block outputs there (suffix_reads);
+the ablation (ablate_edit) sets u's coordinate there to per-offset means; steer_eval runs both as `patches`.
 
 Edited passes run on the prompt cache (curveline.cache; USE_CACHE): each row's prompt up to the first position any
 condition edits runs once, then every condition as a batched suffix forward. measure_many runs many conditions on the
@@ -28,6 +30,7 @@ import torch
 
 from curveline import cache, hooks, memory, readouts, stats, steer
 from curveline.analysis import COLLATERAL_SETS, LAMBDA_ARMS, PARTS, bracket, collateral_axis, mean_ci, target_values
+from curveline.models import d_model
 from curveline.prompts import Row, levels_of
 from curveline.readouts import Readout
 
@@ -812,14 +815,147 @@ def _check_companion_edits(conds: Sequence[Any], n: int) -> None:
 
 
 @dataclass
+class PatchEdits:
+    """A patch-like arm at one target (steer_eval `patches`; pipeline.patch_arm, pipeline.ablate_arm): its edit per
+    task row (`task`) and per companion row (`views` {companion: edits}: each format's own donor or mean, unlike a
+    steering arm, whose companion rows take the task row's edit); None = the row has no edit (no donor at this
+    target): its numbers read nan. `goal` / `goals` {companion: [n]}: each row's goal in that view, the donor's own
+    unsteered readout (twin_patch, set_patch); None: no goal (ablate)."""
+
+    task: Sequence[Any]
+    views: dict[str, Sequence[Any]] = field(default_factory=dict)
+    goal: np.ndarray | None = None
+    goals: dict[str, np.ndarray] = field(default_factory=dict)
+
+
+@dataclass
 class _Cond:
-    """One steering condition of steer_eval: its edit per task row and the edit of the neutral and QA rows."""
+    """One steering condition of steer_eval: its edit per task row and the edit of the neutral and QA rows; `patch`:
+    a patch-like arm's edits (PatchEdits: no neutral, QA or collateral edit, its own companion edits); `share`:
+    conditions with one share key run once (a target-independent edit recorded at every target: ablate)."""
 
     arm: str
     lam: float
     target: float
     task: Callable[[int], Any]
     other: Any
+    patch: PatchEdits | None = None
+    share: Any = None
+
+
+def _unique(conds: Sequence[_Cond]) -> tuple[list[_Cond], list[int]]:
+    """(the conditions to run, each condition's index among them): conditions sharing a share key run once."""
+    runs: list[_Cond] = []
+    at: list[int] = []
+    seen: dict[Any, int] = {}
+    for c in conds:
+        key = ("cond", id(c)) if c.share is None else c.share
+        if key not in seen:
+            seen[key] = len(runs)
+            runs.append(c)
+        at.append(seen[key])
+    return runs, at
+
+
+def suffix_reads(model: Any, tok: Any, rows: Sequence[Row], layer: int, *, bs: int = 8,
+                 max_bs: int | None = None) -> list[torch.Tensor]:  # fmt: skip
+    """Each row's block-`layer` output at every position from its read position to the end of its prompt ([m, d], m =
+    -read_at, in the model's dtype: a lossless copy of what the block wrote), from unedited whole-prompt forwards (every
+    position of one prompt read in its one forward, _measure_direct): a patch arm's donors and the ablation's per-offset
+    means (pipeline.patch_arm, pipeline.ablate_arm)."""
+    flat = [replace(r, id=f"{r.id}#{q}", read_at=q) for r in rows for q in range(r.read_at, 0)]
+    if not flat:
+        return []
+    got = _measure_direct(model, tok, flat, read_layers=[layer], bs=bs, max_bs=max_bs)["acts"][layer]
+    dtype = next(model.parameters()).dtype
+    out, a = [], 0
+    for r in rows:
+        m = -r.read_at
+        out.append(torch.from_numpy(np.ascontiguousarray(got[a : a + m])).to(dtype).clone())
+        a += m
+    return out
+
+
+def patch_edit(layer: int, donor: torch.Tensor) -> Scope:
+    """Replace a row's block-`layer` output at the m positions from its read position to the end of the prompt (span
+    m) by a donor's (suffix_reads [m, d], aligned from the anchor: pipeline.patch_pairs checks that the tokens there
+    are the same); positions after the prompt (a second-pass readout's appended tokens) are left to the model. Rows
+    sharing the object (one donor) are edited in one call, their positions in row-major order, m per row."""
+    m = int(donor.shape[0])
+    cache: dict[Any, torch.Tensor] = {}
+
+    def fn(x: torch.Tensor) -> torch.Tensor:
+        k = x.shape[0] // m
+        if k * m != x.shape[0] or x.shape[1:] != donor.shape[1:]:
+            raise ValueError(f"patch at layer {layer}: {tuple(x.shape)} edited positions for a donor of {m} positions")
+        key = (x.device, x.dtype)
+        if key not in cache:
+            cache[key] = donor.to(device=x.device, dtype=x.dtype)
+        d = cache[key]
+        return d.repeat(k, 1) if k > 1 else d.clone()
+
+    return Scope(((layer, fn),), span=m)
+
+
+def ablate_edit(layer: int, u: np.ndarray, mu: np.ndarray) -> Scope:
+    """Mean-ablation of the unit direction u at m = len(mu) positions from the read position: each position's
+    u-coordinate set to mu at its offset from the read position (h + (mu_j - h·u) u: nothing off u moves, and the
+    coordinate takes a value it has on real rows). Rows sharing the object are edited in one call (row-major, m per
+    row)."""
+    m = len(mu)
+    uu, mm = np.asarray(u, float), np.asarray(mu, float)
+    cache: dict[Any, tuple[torch.Tensor, torch.Tensor]] = {}
+
+    def fn(x: torch.Tensor) -> torch.Tensor:
+        k = x.shape[0] // m
+        if k * m != x.shape[0]:
+            raise ValueError(f"ablation at layer {layer}: {x.shape[0]} edited positions, not a multiple of {m}")
+        key = (x.device, x.dtype)
+        if key not in cache:
+            cache[key] = (torch.as_tensor(uu, dtype=x.dtype, device=x.device),
+                          torch.as_tensor(mm, dtype=x.dtype, device=x.device))  # fmt: skip
+        tu, tm = cache[key]
+        return x + (tm.repeat(k) - x @ tu)[:, None] * tu
+
+    return Scope(((layer, fn),), span=m)
+
+
+def patch_pass(
+    model: Any, tok: Any, rows: Sequence[Row], edits: Sequence[Any], *, ros: Sequence[Readout], layer: int, bs: int = 8
+) -> dict[str, np.ndarray]:
+    """One patch condition over pairs: rows[i] (a source row, repeated for each of its donors) edited by edits[i]
+    (patch_edit; None: no edit, its numbers read nan), through measure_many (the prompt cache): value, mass and kl
+    (KL(patched || unpatched) at the last prompt position) per pair (the pick's locality gate, pipeline.locality)."""
+    if not rows:
+        return {k: np.zeros(0) for k in ("value", "mass", "kl")}
+    got = measure_many(model, tok, rows, [lambda i: edits[i]], ros=ros, layer=layer, kl=True, bs=bs)[0]
+    none = np.array([e is None for e in edits], bool)
+    out = {k: np.asarray(got[k], float).copy() for k in ("value", "mass", "kl")}
+    for v in out.values():
+        v[none] = math.nan
+    return out
+
+
+def reply_reads(
+    model: Any, tok: Any, rows: Sequence[Row], layer: int, *, tokens: int, end: Sequence[int], bs: int = 8
+) -> tuple[np.ndarray, np.ndarray]:
+    """The model's own greedy replies to `rows` (replies: up to `tokens` tokens, cut at `end`), each teacher-forced in
+    one unedited forward: the block-`layer` output at every reply token's position [N, d] and that position's max
+    next-token probability [N] (the output-confidence direction, pipeline.foreign_directions kind "replies")."""
+    reps = replies(model, tok, rows, tokens=tokens, end=end, bs=bs)
+    acts: list[np.ndarray] = []
+    top: list[np.ndarray] = []
+    for r, rep in zip(rows, reps, strict=True):
+        if not rep:
+            continue
+        ids, mask = hooks.pad_left([[*r.ids, *rep]], _pad_id(tok))
+        pos = torch.arange(-len(rep), 0)[None]
+        out = hooks.forward(model, ids, mask, read_layers=[layer], read_pos=pos, logit_pos=pos)
+        acts.append(out.acts[layer][0].numpy())
+        top.append(out.logits[0].softmax(-1).max(-1).values.double().numpy())
+    if not acts:
+        return np.zeros((0, d_model(model)), np.float32), np.zeros(0)
+    return np.concatenate(acts), np.concatenate(top)
 
 
 def _split_edit(fn: Any, src: np.ndarray) -> tuple[Callable[[int], Any], Any]:
@@ -879,6 +1015,8 @@ def steer_eval(
     plain_bs: int | None = None,
     companions: dict[str, Companion] | None = None,
     companion_arms: Sequence[str] = COMPANION_ARMS,
+    patches: dict[str, dict[float | None, PatchEdits]] | None = None,
+    foreign: dict[str, np.ndarray] | None = None,
 ) -> dict[str, Any]:
     """Every arm x lambda x target level on the same rows through the same hook, layer and positions. Returns arrays
     over conditions C (arm, lam, target) and rows n: value [C, n], error [C, n], kl_task [C, n], kl_neutral [C, m] (m
@@ -909,7 +1047,18 @@ def steer_eval(
     measure_many per companion: value@k and mass@k [C, n] (label_mass), error@k [C, n] against its table, nan for the
     other conditions (prompting rows exist only for the task's own format, random and the rest are not run), the
     unsteered conditions its whole-prompt clean pass, also value0@k [n]; "companions" lists the names. No KL is read
-    on companion rows: every view keeps the task rows' KL, units and source levels."""
+    on companion rows: every view keeps the task rows' KL, units and source levels.
+    `patches` {arm: {target: PatchEdits}} (patch-like arms: twin_patch / set_patch, the full-residual patch from a
+    donor row; ablate, the mean-ablation of u): one condition (arm, lam 1, target) per target the arm has, its own
+    edit per task row and per companion row (PatchEdits.views: each format's own donor, so its companion views run
+    whatever companion_arms says), rows without an edit nan; target key None: one edit for every target, run once and
+    recorded at each; no edit of the neutral, QA or collateral rows (kl_neutral, acc_qa, kl_coll_* nan), the task
+    rows' KL as usual; "patch_goal" [C, n] (and patch_goal@k) each patch condition's goal per row (the donor's own
+    unsteered readout), nan elsewhere. `foreign` {name: unit direction} (foreign-direction controls: numeral,
+    outconf): each runs as an arm of that name, the line's schedule along the direction (as random's, every fold's
+    own reference and step), calibrated like random to the budgets and the anchor and also to bracket the line's
+    (affine's) mean KL at lambda 1 per target on the calibration rows (matched damage); on the companions iff its
+    name is in companion_arms."""
     n = len(rows)
     fits = [fit] if isinstance(fit, steer.Fit) else list(fit)
     if len(fits) > 1 and (fold is None or len(fold) != n):
@@ -970,50 +1119,78 @@ def steer_eval(
                                               (neutral_prompt_rows or {}).get(h), bs=bs)  # fmt: skip
                     prompt_coll[h] = collateral_axis(coll)
                 plan.append((arm, math.nan, h, p["value"], p["kl"], kn, np.full(len(qa), math.nan), coll))
+        for name, by_t in (patches or {}).items():  # patch-like arms: one condition per target (no lambda)
+            fixed = float(h) not in by_t  # the None key's edit: the same at every target, run once
+            pe = by_t.get(None) if fixed else by_t[float(h)]
+            if pe is not None:
+                plan.append(_Cond(name, 1.0, float(h), (lambda i, e=pe.task: e[i]), None, patch=pe,
+                                  share=("fixed", name) if fixed else None))  # fmt: skip
     families = [(a, nd) for a, nd in (("random", random_dirs), (steer.RANDOM_PC, random_pc_dirs)) if a in arms and nd]
-    if families:  # random and random_pc: each direction calibrated alike
+    fdirs = dict(foreign or {})
+    clash = sorted(set(fdirs) & {*arms, *LAMBDA_ARMS, *PARTS, *extra, *(patches or {}), "unsteered", "prompting"})
+    if clash:
+        raise ValueError(f"foreign arms {clash} reuse the name of another arm")
+    if families or fdirs:  # random, random_pc and the foreign directions: each calibrated alike
         anchor = [prompt_kl[h] for h in anchor_targets if h in prompt_kl]
         goal = [*budgets, *([float(np.mean(anchor))] if anchor else [])]
         cal = np.unique(np.linspace(0, (len(neutral) if axis == "neutral" else n) - 1, calib_rows).astype(int))
         cal_rows = [(neutral if axis == "neutral" else rows)[i] for i in cal]
         cal_clean = (clean_n if axis == "neutral" else clean["lp"])[torch.as_tensor(cal)]
-        hk = [(a, h, k) for a, nd in families for h in targets for k in range(nd)]
         r_lams = sorted({*lams, *random_lams})
-
-        def fn_at(a: str, h: float, k: int) -> Callable[[float], Any]:
-            return lambda lam: arm_edit(a, h, lam, seed + k + (RANDOM_PC_SEED if a == steer.RANDOM_PC else 0))
+        coll_anchor = [prompt_coll[h] for h in anchor_targets if h in prompt_coll and math.isfinite(prompt_coll[h])]
+        goal_c = [*budgets, *([float(np.mean(coll_anchor))] if coll_anchor else [])]
 
         def at_cal(f: Any) -> Callable[[int], Any]:  # a (crossed) edit on the calibration rows
             task, other = _split_edit(f, src)
             return (lambda i: other) if axis == "neutral" else (lambda i: task(int(cal[i])))
 
-        uses = (
-            _calibrate_many(model, tok, cal_rows, cal_clean, [fn_at(*x) for x in hk], r_lams, goal, layer=layer,
-                            bs=bs, per_row=at_cal)
-            if goal
-            else [r_lams] * len(hk)
-        )  # fmt: skip
-        coll_anchor = [prompt_coll[h] for h in anchor_targets if h in prompt_coll and math.isfinite(prompt_coll[h])]
-        goal_c = [*budgets, *([float(np.mean(coll_anchor))] if coll_anchor else [])]
-        if collateral is not None and goal_c:  # keep the lambdas bracketing the budgets on the collateral axis too
-            fns = [fn_at(*x)(lam) for x in hk for lam in r_lams]
-            parts = [_split_edit(f, src) for f in fns]
-            cr = _collateral(model, tok, rows, neutral, qa, collateral.head(calib_rows), [t for t, _ in parts],
-                             [o for _, o in parts], layer=layer, bs=bs)  # fmt: skip
-            kls_c, L = [collateral_axis(x) for x in cr], len(r_lams)
-            uses = [
-                sorted({*use, *_keep_lams(kls_c[j * L : (j + 1) * L], r_lams, goal_c)}) for j, use in enumerate(uses)
-            ]
-        for (a, h, k), use in zip(hk, uses, strict=True):
-            for lam in use:
-                plan.append(_Cond(f"{a}_{k}", lam, h, *_split_edit(fn_at(a, h, k)(lam), src)))
+        def kept(fn_ats: list[Callable[[float], Any]], goal_: list[float]) -> list[list[float]]:
+            """The lambdas of r_lams each family keeps: bracketing `goal_` on the KL axis and goal_c on collateral."""
+            uses = (
+                _calibrate_many(model, tok, cal_rows, cal_clean, fn_ats, r_lams, goal_, layer=layer, bs=bs,
+                                per_row=at_cal)
+                if goal_
+                else [r_lams] * len(fn_ats)
+            )  # fmt: skip
+            if collateral is not None and goal_c:  # keep the lambdas bracketing the budgets on the collateral axis too
+                fns = [f(lam) for f in fn_ats for lam in r_lams]
+                parts = [_split_edit(f, src) for f in fns]
+                cr = _collateral(model, tok, rows, neutral, qa, collateral.head(calib_rows), [t for t, _ in parts],
+                                 [o for _, o in parts], layer=layer, bs=bs)  # fmt: skip
+                kls_c, L = [collateral_axis(x) for x in cr], len(r_lams)
+                uses = [
+                    sorted({*use, *_keep_lams(kls_c[j * L : (j + 1) * L], r_lams, goal_c)})
+                    for j, use in enumerate(uses)
+                ]
+            return uses
+
+        if families:
+            hk = [(a, h, k) for a, nd in families for h in targets for k in range(nd)]
+
+            def fn_at(a: str, h: float, k: int) -> Callable[[float], Any]:
+                return lambda lam: arm_edit(a, h, lam, seed + k + (RANDOM_PC_SEED if a == steer.RANDOM_PC else 0))
+
+            for (a, h, k), use in zip(hk, kept([fn_at(*x) for x in hk], goal), strict=True):
+                for lam in use:
+                    plan.append(_Cond(f"{a}_{k}", lam, h, *_split_edit(fn_at(a, h, k)(lam), src)))
+        if fdirs:  # the line's schedule along another direction; lambdas also bracketing the line's KL at lambda 1
+            line = measure_many(model, tok, cal_rows, [at_cal(arm_edit("affine", h, 1.0, seed)) for h in targets],
+                                layer=layer, kl=True, bs=bs)  # fmt: skip
+            for h, lk in zip(targets, line, strict=True):
+                ats = [_along(fits, np.asarray(v, float), h, fold, src) for v in fdirs.values()]
+                for name, at, use in zip(fdirs, ats, kept(ats, [*goal, float(np.mean(lk["kl"]))]), strict=True):
+                    for lam in use:
+                        plan.append(_Cond(name, lam, h, *_split_edit(at(lam), src)))
     conds = [c for c in plan if isinstance(c, _Cond)]
-    task = measure_many(model, tok, rows, [c.task for c in conds], ros=ros, layer=layer, kl=True, bs=bs)
-    other = [lambda i, o=c.other: o for c in conds]
+    runs, at_run = _unique(conds)  # a shared (target-independent) edit runs once
+    ran = measure_many(model, tok, rows, [c.task for c in runs], ros=ros, layer=layer, kl=True, bs=bs)
+    task = [ran[a] for a in at_run]
+    steer_c = [c for c in conds if c.patch is None]  # patch-like arms edit neither neutral, QA nor collateral rows
+    other = [lambda i, o=c.other: o for c in steer_c]
     neut = measure_many(model, tok, neutral, other, layer=layer, kl=True, bs=bs)
     qa_r = measure_many(model, tok, qa, other, layer=layer, bs=bs) if qa else []
     coll_r = (
-        _collateral(model, tok, rows, neutral, qa, collateral, [c.task for c in conds], [c.other for c in conds],
+        _collateral(model, tok, rows, neutral, qa, collateral, [c.task for c in steer_c], [c.other for c in steer_c],
                     layer=layer, bs=bs)
         if collateral is not None
         else []
@@ -1022,13 +1199,23 @@ def steer_eval(
         k: [] for k in ("arm", "lam", "target", "value", "error", "kl_task", "kl_neutral", "acc_qa")
     }
     colls: list[Any] = []
-    j = 0
+    j = js = 0
     for c in plan:
         if isinstance(c, _Cond):
-            acc = correct(qa_r[j]["top1"]) if qa else np.zeros(0)
-            rec = (c.arm, c.lam, c.target, task[j]["value"], task[j]["kl"], neut[j]["kl"], acc,
-                   coll_r[j] if coll_r else None)  # fmt: skip
+            t = task[j]
             j += 1
+            if c.patch is None:
+                acc = correct(qa_r[js]["top1"]) if qa else np.zeros(0)
+                rec = (c.arm, c.lam, c.target, t["value"], t["kl"], neut[js]["kl"], acc, coll_r[js] if coll_r else None)
+                js += 1
+            else:  # rows without an edit (no donor) read nan; no neutral, QA or collateral numbers
+                none = np.array([c.task(i) is None for i in range(n)], bool)
+                value, kl_t = np.asarray(t["value"], float).copy(), np.asarray(t["kl"], float).copy()
+                value[none], kl_t[none] = math.nan, math.nan
+                nan_coll = None if collateral is None else (np.full(n, math.nan), np.full(len(collateral.neutral_idx),
+                                                            math.nan), np.full(len(collateral.qa_idx), math.nan))  # fmt: skip
+                rec = (c.arm, c.lam, c.target, value, kl_t, np.full(len(neutral), math.nan), np.full(len(qa), math.nan),
+                       nan_coll)  # fmt: skip
         else:
             rec = c
         arm, lam, h, value, kl_task, kl_n, acc, coll = rec
@@ -1050,10 +1237,35 @@ def steer_eval(
     )
     if by is not None:
         res["by"] = np.asarray(by)
+    if patches:  # each patch condition's goal per row (the donor's own readout), nan elsewhere
+        res["patch_goal"] = _patch_goals(plan, n, None)
     if companions:
         res.update(_companion_views(model, tok, plan, companions, companion_arms, n=n, layer=layer, by=by,
                                     period=period, bs=bs, plain_bs=plain_bs))  # fmt: skip
     return res
+
+
+def _along(fits: Sequence[steer.Fit], v: np.ndarray, h: float, fold: np.ndarray | None, src: np.ndarray) -> Any:
+    """A foreign direction's edit family toward h, lambda -> edit: the line's schedule along the unit direction v (each
+    fold's reference and calibrated step, as the random arm: project_fn(v, ref·v + ref_step(h), lambda)), crossed over
+    the folds."""
+
+    def at(lam: float) -> Any:
+        fns = [steer.project_fn(v, float(f.ref @ v) + steer.ref_step(f, h), lam) for f in fits]
+        return crossed(fns, np.asarray(fold), src)
+
+    return at
+
+
+def _patch_goals(plan: Sequence[Any], n: int, k: str | None) -> np.ndarray:
+    """[C, n] each patch condition's goal in view k (None: the task rows'), nan for every other condition."""
+    out = np.full((len(plan), n), math.nan)
+    for j, c in enumerate(plan):
+        if isinstance(c, _Cond) and c.patch is not None:
+            g = c.patch.goal if k is None else c.patch.goals.get(k)
+            if g is not None:
+                out[j] = np.asarray(g, float)
+    return out
 
 
 def _companion_views(
@@ -1072,16 +1284,19 @@ def _companion_views(
 ) -> dict[str, Any]:
     """steer_eval's companion arrays (its docstring): per companion one whole-prompt clean pass and one measure_many
     over the conditions of `arms`, each companion row edited by its task row's own edit."""
-    conds = [c for c in plan if isinstance(c, _Cond) and _runs_on(c.arm, arms)]
-    _check_companion_edits(conds, n)
+    conds = [c for c in plan if isinstance(c, _Cond) and (c.patch is not None or _runs_on(c.arm, arms))]
+    _check_companion_edits([c for c in conds if c.patch is None], n)
     out: dict[str, Any] = {"companions": np.array(list(companions))}
     C = len(plan)
     for k, comp in companions.items():
         if len(comp.rows) != n or len(comp.ros) != n:
             raise ValueError(f"companion {k!r}: {len(comp.rows)} rows / {len(comp.ros)} readouts for {n} task rows")
         clean = measure(model, tok, comp.rows, ros=comp.ros, bs=bs, max_bs=plain_bs)
-        got = measure_many(model, tok, comp.rows, [c.task for c in conds], ros=comp.ros, layer=layer, bs=bs)
-        by_cond = {id(c): g for c, g in zip(conds, got, strict=True)}
+        mine = [c for c in conds if c.patch is None or k in c.patch.views]  # a patch arm: its own edits per format
+        runs, at_run = _unique(mine)
+        edits = [c.task if c.patch is None else (lambda i, e=c.patch.views[k]: e[i]) for c in runs]
+        ran = measure_many(model, tok, comp.rows, edits, ros=comp.ros, layer=layer, bs=bs)
+        by_cond = {id(c): ran[a] for c, a in zip(mine, at_run, strict=True)}
         value, mass = np.full((C, n), math.nan), np.full((C, n), math.nan)
         error = np.full((C, n), math.nan)
         for j, c in enumerate(plan):
@@ -1089,6 +1304,9 @@ def _companion_views(
                 if id(c) not in by_cond:
                     continue
                 v, m, h = by_cond[id(c)]["value"], by_cond[id(c)]["mass"], c.target
+                if c.patch is not None:  # rows without a donor in this format read nan
+                    none = np.array([e is None for e in c.patch.views[k]], bool)
+                    v, m = np.where(none, math.nan, v), np.where(none, math.nan, m)
             elif c[0] == "unsteered":
                 v, m, h = clean["value"], clean["mass"], c[2]
             else:  # the prompting arm: its rows are the task's own format only
@@ -1099,6 +1317,8 @@ def _companion_views(
         out.update({f"value@{k}": value, f"mass@{k}": mass, f"value0@{k}": clean["value"]})
         if comp.table is not None:
             out[f"error@{k}"] = error
+        if any(c.patch is not None for c in conds):
+            out[f"patch_goal@{k}"] = _patch_goals(plan, n, k)
     return out
 
 

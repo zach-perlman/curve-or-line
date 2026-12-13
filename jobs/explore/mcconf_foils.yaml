@@ -1,0 +1,41 @@
+# Screening session (configs/plans/screen.yaml): task B's distractors, once for all study models (exp16, vLLM). Gemma-4-31B-it
+# writes 4 hard and 4 easy wrong options per SimpleQA question (~3,400 questions: SQV 1,000 + ~1,400 more main + 1,000
+# calibration), then verifies them: ~10k requests of <= 256 tokens (an estimate: 0.3-0.6 GPU-h, not measured).
+id: mcconf_foils
+exp: exp16_foils
+model: gemma-4-31b-it
+confirmatory: false
+explore: true
+question: >-
+  Exploratory: for SimpleQA Verified's 1,000 questions and other SimpleQA questions (split by item cluster into main and
+  calibration), can Gemma-4-31B-it (a family neither study model is) write 3 hard and 2 easy wrong options per question
+  that pass the alias, range, duplicate and verifier filters, and how many questions survive per split and answer type?
+why_it_matters: >-
+  Task B's level is the model's confidence on a 4-option version of SimpleQA; the public MC version (Alibaba, GPT-4o
+  foils) is plausibly in the study models' training data, so fresh foils are written once, before any screen, and the
+  easy set gives within-question difficulty twins (set M, the set_patch donors).
+decision_rule: >-
+  Exploratory; no gate (taskB_confidence.md section 2). Kept per question: the first 3 hard and 2 easy foils left after
+  the filters (unparsed, empty, an alias of the gold by normalised match, inside SQV's acceptable range, a duplicate or
+  an easy foil equal to a hard one; a length ratio outside 0.5-2 flagged), one regeneration for a short question, then
+  the verifier ("Could any of these also be a correct answer?") drops the foils it flags; a question left short is
+  dropped (counted). Zach reads read_sheet.csv (60 seeded questions) before the screens read the foils; the
+  choices-only exclusion is applied per study model by the screens.
+controls:
+  - "a generator from another family than the study models (Gemma 4 vs Qwen3.8 and Nanbeige4.3)"
+  - "whole-cluster splits: a shared Wikipedia URL or question-token Jaccard > 0.6 never crosses main and calibration"
+n: {questions: 3400, foils_per_set: 4, sets: 2}
+seeds: [0]
+sesoi: {points: 10}
+layer_rule: "n/a: unsteered vLLM sampling only"
+deviations: []
+gpu_gb: 128  # vLLM sampling share (sample.py derives gpu_memory_utilization from it): alone on the big lane
+params:
+  paths: {sqv: null, simpleqa: null}  # fetched at the pins (mcconf.SOURCES: revision and sha256)
+  cache_dir: data/raw
+  n_calibration: 1000
+  n_main_extra: 1400
+  temperature: 0.7  # PROPOSED: variety among the four foils of one sample
+  max_tokens: 256
+  max_model_len: 4096
+  n_read: 60

@@ -1,7 +1,8 @@
 """The screening session's specs end to end on tiny models and tokenizers (CPU, no network): refusal_harm -> the
 harm-stratified refusal measure -> the labels-only step and the refusal screen; the confidence probe -> measure ->
 screen; the budget screen block. Each committed spec is set to smoke and pointed at fixture data; models.load and vLLM
-are fakes (test_exp_wire_b)."""
+are fakes (test_exp_wire_b). configs/plans/screen.yaml now runs tasks A and B (test_screen_tasks_wiring.py checks it);
+these specs stay until the docs / specs workstream parks them."""
 
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ from test_exp_wire_a import run as run_a
 from test_exp_wire_b import FIX, answers, fake_models, job, run  # noqa: F401  (fixture)
 from test_sample import fake_runner
 
-from curveline import io, lanes, sample
+from curveline import io, sample
 from curveline.tasks.base import read_items
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -133,20 +134,6 @@ def test_budget_screen_block(tmp_path):
     rows = io.read_jsonl(d / "screen_rows.jsonl")
     assert rows and {r["r"] for r in rows} == {1, 2, 3} and all(r["anchor_prefix_ok"] for r in rows)
     assert s["anchor_prefix"]["n_dropped"] == 0
-
-
-def test_the_screen_plan_loads_and_orders_its_dependencies():
-    plan = lanes.load_plan(ROOT / "configs" / "plans" / "screen.yaml", ROOT)
-    by = {j.id: j for j in plan.jobs}
-    assert lanes.session_models("screen")[:3] == ["qwen3.5-0.8b", "qwen3guard-gen-0.6b", "qwen3guard-gen-4b"]
-    assert (
-        "refusal_harm" in by["refusal_measure_qwen38"].after
-        and "refusal_harm" in by["refusal_measure_nanbeige43_33b"].after
-    )
-    assert "confidence_probe_qwen38" in by["confidence_measure_qwen38"].after
-    assert "confidence_measure_nanbeige43_33b" in by["confidence_screen_nanbeige43_33b"].after
-    assert by["refusal_harm"].lane == "small" and "check_cache_nanbeige4_3_33b" in by
-    assert not any("bins" in j for j in by)  # day 1's bins checks (circular levels) are not in the screen
 
 
 @pytest.mark.parametrize("model", ["qwen38", "nanbeige43_33b", "gemma4_31b_it"])

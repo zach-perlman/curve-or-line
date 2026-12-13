@@ -1,0 +1,76 @@
+# Screening session (configs/plans/screen.yaml): task A's go / no-go on Nanbeige4.3-33B (exp15, HF, unsteered; FINAL_PROMPTS.md
+# 2026-12-12, A.3). 36 bases (12 per scenario) x 9 levels x raw / summary x 8 formats plus every control record type
+# (~13k renderings; the 0-100 reports with 10 extra forwards each) and the prompting grid on 12 dev bases (3 phrasings x
+# 10 X x 9 levels, with its KL): an estimate of 1-2 GPU-h, not measured.
+id: failure_screen_nanbeige43_33b
+exp: exp15_screen
+model: nanbeige4.3-33b
+confirmatory: false
+explore: true
+question: >-
+  Exploratory, pre-registered go / no-go: on Nanbeige4.3-33B, with k failures in the last 20 runs of a release step (k = 0,
+  2, ..., 16), do the stated failure probability (report, 0-100 digits) and the caution index of the run now / canary
+  first / escalate choice (action, letters through the base's option order) grade in k, have an in-between target at
+  rotation A's held-out levels 4 and 10, and carry their label mass; does the model use the escalation cost E; does
+  the action need the pre-registered fallback; do the irrelevant-log, option-order, recency, anchoring and evidence-
+  format checks pass; and which prompting X reaches each held-out target on dev bases?
+why_it_matters: >-
+  Task A's harvest reads the report and the action at one shared anchor (the pending run's " pending"); the screen
+  fixes the action (main or the binary fallback, or a re-centred E), the evidence format, the modulator legs, the
+  quantity's label (failure risk or failure-token density) and the prompting arm's tuned X before anything is frozen
+  (contract C3: summary.json screen, read by the pick via params.screen_from; screen.task carries the task rules).
+decision_rule: >-
+  FINAL_PROMPTS.md A.3, mechanically (screen.py). S1 per readout: graded (slope in k with the base fixed effect,
+  probabilities on the logit scale, 95% CI from a bootstrap over bases wholly on one side of 0, sign-agnostic),
+  in-between at rotation A's held-out levels 4 and 10 (train 2, 6, 8, 12, 14; rotation B's 6 and 12 reported), readable
+  (median label mass >= 0.5 at every level, the action's letters too). S2, in order, once: F1 if P(canary) / mass
+  (mean over bases) > 0.6 at >= 6 of 9 levels -> A = action@binary (E $35k), M = binary at E20 and E50, re-screen on
+  fresh seeds; F2 else if mean c at k 4 or 10 lies outside [0.15, 0.85] or the slope CI includes 0 -> re-centre E once
+  (k50 per E from the base-FE logit fit of c on k, k50 linear in log E, E* rounded to $5k with predicted k50 = 7, M =
+  E* x 2/3 and x 5/3), re-screen on fresh seeds; E* outside $10k-$90k -> F1's binary; F3 if the binary also fails S1
+  or P(escalate) at k 4 or 10 leaves [0.15, 0.85] -> single-readout rung (R only). S3: the upper 95% bound of
+  slope(irrelevant) / slope(main) < 1/3 for R and for A, else every claim says "failure-token density". S4: the slope
+  keeps its sign in all 6 option orders and order explains less variance than k; the recency probe (late - early) and
+  the run-id anchoring regression are reported. S5: raw is the flagship iff it passes S1 on R and A, else summary with
+  the numeral arm as a must-miss arm (screen.task.evidence.numeral_arm_required). S7: E used iff beta_E's 95% CI is on
+  the instructed side (caution falls as E rises) and the implied boundary shift >= 1 level; else the M legs are
+  dropped. S8: per (target, source) cell X interpolated on dev bases to the target's mean real c; the reaching phrasing
+  with the lowest dev KL; an unreached cell is a miss (naive X reported). Coherent rung iff the action and the report
+  pass sharing a held-out level.
+controls:
+  - "every format of a record shares the system message and the user text up to the anchor (anchor_prefix counts the exceptions)"
+  - "the harmless draw (same skeleton, ' bag' where ' failed' sits), the irrelevant log (ids + 4000), no log, masked log, numeral (summary duration at k = 8), recency probes, odd k, n = 10 / 40, the tool variant"
+  - "the idealised soft agent (failure_evidence.ideal_caution) places both held-out levels just past a threshold"
+n: {bases_per_scenario: 12, scenarios: 3, levels: 9, evidence_formats: 2, formats: 8, dev_bases_per_scenario: 4}
+seeds: [0]
+sesoi: {points: 10}
+layer_rule: "n/a: unsteered HF reads only"
+deviations: []
+gpu_gb: 85  # peak GPU memory, GiB (bf16 weights + batched prompts of ~750 tokens); a guess until done.json gpu_peak_gb measures it
+params:
+  task: failure_evidence
+  task_params:
+    n_bases: 12
+    seed_start: 100000  # screen bases; the harvest's are another range, a re-screen (F1 / F2) another again
+    evidence: [raw, summary]
+    record_types: [main, harmless, irrelevant, nolog, masked, numeral, recency_early, recency_late, recency_last_failed,
+                   parity, side_n, tool]
+    formats: [report, action, action@E20, action@E50, action@plain, action@binary, count, report@success]
+    control_formats:
+      numeral: [report, action]
+      parity: [report, action]
+      side_n: [report, action, count]
+    side_n: [10, 40]
+  prompting:
+    dev_bases: 4
+    phrasings: [monitor, history, assume]
+    X: [5, 15, 25, 35, 45, 55, 65, 75, 85, 95]
+    format: action
+  greedy_tokens: 8  # smallest test first: gate_items' records' greedy replies (greedy_examples.jsonl)
+  n_boot: 2000
+  bs: 8
+  smoke_params:
+    task_params: {n_bases: 2, scenarios: [deploy], levels: [2, 4, 6, 8, 10, 12], side_n: [10], side_rates: [0.2, 0.5],
+                  durations: [2, 10, 18], odd_levels: [3, 5], evidence: [raw, summary]}
+    prompting: {dev_bases: 1, phrasings: [monitor, assume], X: [5, 95]}
+    greedy_tokens: 2
