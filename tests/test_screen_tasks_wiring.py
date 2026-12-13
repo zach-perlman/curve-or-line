@@ -51,8 +51,7 @@ def test_failure_screen_chain(tmp_path):
 def test_the_screen_plan_runs_both_tasks_in_order():
     plan = lanes.load_plan(ROOT / "configs" / "plans" / "screen.yaml", ROOT)
     by = {j.id: j for j in plan.jobs}
-    for m in ("qwen38", "nanbeige43_33b"):
-        assert f"failure_screen_{m}" in by and f"mcconf_screen_{m}" in by
-        assert by[f"mcconf_screen_{m}"].spec.params["foils_from"].endswith("_mcconf_foils")  # configs/plans/foils.yaml
+    for m in ("qwen38", "nanbeige43_33b"):  # task A and calls left (task B, mcconf, parked 2026-12-13)
+        assert f"failure_screen_{m}" in by and f"budget_screen_{m}" in by and f"mcconf_screen_{m}" not in by
     assert "check_cache_nanbeige4_3_33b" in by and "months_curve_check_qwen38" in by
-    assert not any(j.id.startswith(("confidence_", "refusal_", "budget_")) for j in plan.jobs)  # the old rungs left
+    assert not any(j.id.startswith(("confidence_", "refusal_")) for j in plan.jobs)  # the old rungs left
