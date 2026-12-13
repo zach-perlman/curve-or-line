@@ -1,3 +1,5 @@
+# 2026-12-13 (Zach): task B (confidence, mcconf) is parked; the second task is calls left (the budget competing check,
+# budget_screen_*: used_only / live / none / stop_only cues, stated_left report). The foils plan is not needed.
 # The screening session for the two tasks of 2026-12-12 (FINAL_PROMPTS.md: task A failure evidence -> run / canary /
 # escalate, task B confidence on SimpleQA as 4-option MC): no steering. exp15 reads every rendering of every record type
 # unsteered and applies the pre-registered rules (task A: S1-S8 with the fallback F1-F3; task B: S0-S6), writing
@@ -24,10 +26,10 @@ jobs:
   - jobs/exp00_sanity/qwen38_27b.yaml       # ran 12 Dec (skip-done)
   # Qwen3.8-27B block (big lane)
   - jobs/explore/failure_screen_qwen38.yaml                                              # HF: task A go / no-go
-  - jobs/explore/mcconf_screen_qwen38.yaml                                               # HF: task B go / no-go
+  - jobs/explore/budget_screen_qwen38.yaml                                               # HF: calls left (competing check) go / no-go
   - jobs/explore/months_curve_check_qwen38.yaml                                          # the months control again
   # Nanbeige4.3-33B block (big lane): its sanity and cache check first
   - jobs/exp00_sanity/nanbeige43_33b.yaml
   - {check_cache: nanbeige4.3-33b, gpu_gb: 90}   # Nanbeige's exp12 jobs wait for it
   - jobs/explore/failure_screen_nanbeige43_33b.yaml
-  - jobs/explore/mcconf_screen_nanbeige43_33b.yaml
+  - jobs/explore/budget_screen_nanbeige43_33b.yaml

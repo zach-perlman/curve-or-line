@@ -39,8 +39,8 @@ cost"; every number there is an estimate until `done.json` says otherwise.
    expected). Destroy the box: smoke runs only, nothing to keep. Read the core code yourself before day 1.
 
 ### The screening session (next; the H200: driver >= 580, >= 300 GB disk)
-On 2026-12-12 the project moved to two new tasks (task A: failure evidence -> run / canary / escalate; task B:
-confidence on SimpleQA as 4-option MC; [DECISIONS](DECISIONS.md) "Question and scope"). This session steers nothing:
+On 2026-12-12 the project moved to two new tasks (task A: failure evidence -> run / canary / escalate; calls left:
+the budget competing check, task B (confidence) parked 2026-12-13; [DECISIONS](DECISIONS.md) "Question and scope"). This session steers nothing:
 it checks, per task and model, that the report and the action track the level, applies the pre-registered go / no-go
 and fallback rules, and writes the `screen` block the picks read. Day 1's runs of 12 Dec (sanity, Qwen's cache check)
 are reused through `--skip-done`; the old day-1 plan, `configs/plans/day1.yaml`, is retired.
@@ -49,10 +49,8 @@ are reused through `--skip-done`; the old day-1 plan, `configs/plans/day1.yaml`,
    "make test-model"` until `EXIT 0`.
 2. Smallest test first, task A: `bash scripts/box.sh run smoke "make smoke JOB=jobs/explore/failure_screen_qwen38.yaml"`
    until `EXIT 0`; read the smoke run's greedy examples.
-3. Task B's foils: `bash scripts/box.sh run smokefoils "make smoke JOB=jobs/explore/mcconf_foils.yaml"`, then `bash
-   scripts/box.sh lanes configs/plans/foils.yaml -- --skip-done` (Gemma-4-31B-it through vLLM; download set
-   screen_gemma). Zach reads its `read_sheet.csv` (60 questions). Then the task B smoke: `bash scripts/box.sh run
-   smokeb "make smoke JOB=jobs/explore/mcconf_screen_qwen38.yaml"` (it needs the foils run).
+3. (Task B, confidence, is parked since 2026-12-13; its foils plan `configs/plans/foils.yaml` does not run. The second
+   task is calls left: the budget competing check's screen, `budget_screen_*`, inside screen.yaml.)
 4. `bash scripts/box.sh lanes configs/plans/screen.yaml -- --skip-done`: Qwen3.8-27B's screens and months, then
    Nanbeige4.3-33B's sanity, cache check and screens (one model swap). Status every few minutes until `EXIT 0`.
 5. The kernel checks listed in screen.yaml's header ((e), (f), (h), memory_probe), in an explore kernel, before the
