@@ -121,6 +121,17 @@ memory estimate (memory.patch_bytes), ablation rows and foreign fits. Donor-only
 kind-"rows" control rows are set aside from the harvest before the precheck, the pick and the confirm
 (pipeline.set_aside), as in exp11.
 
+Task A fixes (2026-12-13; off unless set, so older specs run as before). params.transfer: the n-transfer rows (n = 40
+records) are set aside like control rows; the confirm applies the line's lambda-1 edit toward each held-out k* to them
+in every view and writes transfer.npz with each row's rate- and count-matched twins (pipeline.transfer_pass; exp13's
+identification leg). params.loso: the line, snap and misaimed arms refitted per meta.scenario without it, run at lambda
+1 as "<arm>@loso" in every view (pipeline.loso_patches; frontier.npz scenario, heldout_real_scenario; summary
+patch_arms.loso with its leakage check). params.foreign evalaware (the preset: the eval-cue pairs' eval - live
+difference of means, arm false: fitted, never steered along); every foreign direction gets patch_arms.foreign.<name>
+.edit_projection (the line's lambda-1 edit along it). params.geometry_signatures ("auto": where bases span levels):
+geometry_signatures.json (S4 off-chord distances by k and n, S5 k = 0 off the spline, bending by n). The pick records
+chosen_layer.json aside_filters, and a confirm that would set aside other rows is refused.
+
 Writes self_test.json and, for pick: chosen_layer.json, pick.json, layer_rule.html/.json, summary.json; for confirm /
 explore: frontier.npz (all conditions x rows), per_item.jsonl, neutral_kl.jsonl, table.json, patching.json,
 loo_curve.json, examples.jsonl + examples.html (fixed-seed rows, chosen before any result), summary.json, then
@@ -141,12 +152,16 @@ from curveline import analysis, controls, descriptive, io, models, pages, passes
 from curveline.run import JobSpec, export_numbers, get_logger, mark_local_only, write_numbers
 from curveline.tasks.base import read_items
 
-DEFAULTS = {"stage": "pick", "harvest": None, "geometry": None, "layer": None, "pick": None}
+# geometry_signatures: the free S4 / S5 / bending signatures (pipeline.geometry_signatures; descriptive, CPU) after
+# the confirm: "auto" = where the eval bases span levels (twinned designs: budget, lists, task A), true / false forced
+DEFAULTS = {"stage": "pick", "harvest": None, "geometry": None, "layer": None, "pick": None,
+            "geometry_signatures": "auto"}  # fmt: skip
 SIZE_FALLBACK_KL = pipeline.PICK_FALLBACK_KL  # nats: sizing and snap budget without a dev anchor
 SCREEN_DROP = "drop"  # the screen's rung_type that drops a rung (contract C3): the pick stops before steering
 STAGES = ("pick", "confirm", "explore")
 NUMBER_FILES = ("summary.json", "table.json", "patching.json", "per_item.jsonl", "neutral_kl.jsonl", "frontier.npz",
-                "discreteness.json", "self_test.json")  # a LOCAL_ONLY confirm's completion-free files  # fmt: skip
+                "discreteness.json", "self_test.json", "transfer.npz",
+                "geometry_signatures.json")  # a LOCAL_ONLY confirm's completion-free files  # fmt: skip
 
 
 def confirm_inputs(p: dict) -> dict[str, Any]:
@@ -203,6 +218,11 @@ def confirm_inputs(p: dict) -> dict[str, Any]:
         raise ValueError(
             "confirm takes the roles from the pick (chosen_layer.json roles), not params.screen_from / roles"
         )
+    aside = chosen.get("aside_filters")  # a pick that recorded them: the confirm sets aside the same rows
+    if aside is not None and io.dumps(aside) != io.dumps(pipeline.aside_filters(p)):
+        raise ValueError(f"the confirm sets aside the rows {pipeline.aside_filters(p)} but its pick ({pdir}) set aside "
+                         f"{aside}: give the pick the same params.patch / foreign / transfer, so no row the confirm "
+                         "sets aside was in the pick's fits")  # fmt: skip
     frozen = list((roles or {}).get("companions") or [])
     if p["companions"] and list(p["companions"]) != frozen:
         raise ValueError(f"params.companions {list(p['companions'])} differ from the companions the pick froze "
@@ -408,6 +428,9 @@ def run_pick(
             **({"roles": out["roles"]} if "roles" in out else {}),
             # params.patch: the locality gate at the chosen layer (per view and held-out level) and the passing layers
             **chosen_locality,
+            # the Item filters of the rows this pick set aside (donor-only, foreign-control, n-transfer rows): the
+            # confirm must set aside the same rows (confirm_inputs), so none of them was in the pick's fits
+            "aside_filters": pipeline.aside_filters(ctx.p),
         },
     )
     io.write_json(run_dir / "pick.json", out)
@@ -503,11 +526,14 @@ def run_confirm(
         loc = pipeline.locality_from_res(ctx, res, inputs["margin"], views, out["heldout_levels"], pcfg)
         io.write_json(run_dir / "locality.json", loc)
     pipeline.save_eval(run_dir / "frontier.npz", res)
+    if out.get("transfer") is not None:  # the identification leg's n-transfer rows (exp13 reads it)
+        io.save_npz(run_dir / "transfer.npz", **{k: np.asarray(v) for k, v in out["transfer"].items()})
     table = out["table"] if out["companions"] is None else {**out["table"], "by_readout": out["tables"]}
     io.write_json(run_dir / "table.json", table)
     io.write_json(run_dir / "patching.json", out["patching"])
     loo = loo_curve(ctx, h, layer, out["fit"], out["fit_mask"])
     io.write_json(run_dir / "loo_curve.json", loo)
+    geo = geometry_signatures(ctx, h, aside, layer, out, run_dir)
     tw = {float(t): k for k, t in enumerate(res.get("twin_target", []))}  # each row's twin per target
     io.write_jsonl(
         run_dir / "per_item.jsonl",
@@ -640,6 +666,8 @@ def run_confirm(
         # params.patch / ablate / foreign (anchor locality, necessity, foreign controls): their pairs, donors, memory,
         # dev rows and fits (out patch_arms), and the patch arm's locality per view at the held-out levels
         **arms_block,
+        # Task A fixes (2026-12-13): the free geometry signatures (S4, S5, bending by n; geometry_signatures.json)
+        "geometry_signatures": geo,
         # the coherent setting (C2): the pick's roles, the companions run and their cost, the anchor-only arms
         **(
             {"roles": inputs.get("roles"), "companions": out["companions"], "anchor_arms": out["anchor_arms"]}
@@ -667,6 +695,30 @@ def run_confirm(
     io.write_json(run_dir / "summary.json", summary)
     if (run_dir / "LOCAL_ONLY.txt").exists():  # refusal: the run dir stays on the box; its numbers go beside it
         export_numbers(run_dir, NUMBER_FILES)
+
+
+def geometry_signatures(
+    ctx: pipeline.Ctx, h: pipeline.Harvest, aside: pipeline.Harvest | None, layer: int, out: dict, run_dir: Path
+) -> dict[str, Any]:
+    """pipeline.geometry_signatures at the confirm's layer and fold 0's fit (descriptive, CPU) -> geometry_signatures.json;
+    params.geometry_signatures "auto" runs it where the eval bases span levels; a failure is recorded, never fatal. The
+    summary keeps its status, file and the S5 / bending readings."""
+    want = ctx.p.get("geometry_signatures", "auto")
+    if want == "auto":
+        rows = out["rows"]
+        want = pipeline.spans_levels(pipeline.base_units(ctx, rows), pipeline.levels_of(rows))
+    if not want:
+        return {"status": "off"}
+    try:
+        geo = pipeline.geometry_signatures(ctx, h, aside, layer, out["fit"],
+                                           n_boot=min(int(ctx.p["n_boot"]), pipeline.GEOMETRY_BOOT))  # fmt: skip
+    except Exception as e:  # descriptive: never lose the steering results over it
+        get_logger("exp12_steer").warning(f"geometry signatures failed: {type(e).__name__}: {e}")
+        return {"status": "error", "error": f"{type(e).__name__}: {e}"}
+    io.write_json(run_dir / "geometry_signatures.json", geo)
+    return {"status": "ok", "file": "geometry_signatures.json",
+            "S5": {k: (geo.get("S5") or {}).get(k, {}).get("reading") for k in ("full", "span")},
+            "bending_n": (geo.get("bending_n") or {}).get("reading")}  # fmt: skip
 
 
 def descriptive_pass(

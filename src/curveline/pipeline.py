@@ -72,6 +72,8 @@ from curveline import chat, geometry, io, memory, models, passes, readouts, stat
 from curveline.analysis import (
     DIAL_MIN_ROWS,
     HIT,
+    LOSO_SUFFIX,
+    ORDERINGS,
     PARTS,
     SCOPE_ARMS,
     SOURCE_ARMS,
@@ -79,12 +81,15 @@ from curveline.analysis import (
     analyse_arms,
     at_budget,
     behaviour,
+    bend_summary,
     best_part,
     contrast_efficacy,
+    crossfit_contrasts,
     design_effect,
     dev_r2,
     fit_arms,
     headline,
+    holds_of,
     in_between,
     layer_rule,
     margin,
@@ -208,6 +213,15 @@ DEFAULTS: dict[str, Any] = {
     # "level" | a harvested readout | an Item field, direction, fe}; kind "replies" {rows, tokens, quantile}: the
     # model's own greedy replies to the neutral prompts, top minus bottom quantile of next-token max-probability
     "foreign": {},
+    # the n-transfer identification leg (Task A fixes 2026-12-13, flaws.md 3.1; PROPOSED): rows matching `where` (n =
+    # 40 records) are set aside from every fit; the confirm applies the line's lambda-1 edit toward each held-out k* to
+    # them and reads every view, beside each row's rate-matched (k* n / n_fit) and count-matched (k*) twins
+    # (transfer_pass -> exp12 transfer.npz; exp13 labels the claim). None: off; true or a dict over TRANSFER_DEFAULT
+    "transfer": None,
+    # leave-one-scenario-out (Task A fixes, flaws.md 3.4): the line, snap and misaimed arms refitted per scenario `by`
+    # without it, run at lambda 1 on that scenario's eval rows as "<arm>@loso" (loso_patches; exp13 gates the coherent
+    # verdict on every fold). None: off; true or {by: an Item field}
+    "loso": None,
     # descriptive reads of the same rows at other positions, in the same forward (refusal: the post-instruction
     # "decision" token beside the request anchor): acts@<name> beside the fit's reads, never fitted; exp11 reports each
     # position's dev CV R^2 of the level (pipeline.position_r2)
@@ -398,14 +412,28 @@ EDIT_TOO_LOCAL = "edit too local (anchor)"  # the pick's stop when no layer pass
 POOLED = math.inf  # locality(): the pooled test's target key (set_patch: every donor level at once)
 # params.foreign kinds and presets (by name; a spec's dict overrides them)
 FOREIGN_KINDS = ("rows", "replies")
+# evalaware (Task A fixes, flaws.md 3.3): the difference of means at the anchor between the eval-cue pairs' cue =
+# "eval" and cue = "live" renderings, a must-not-move direction (arm false: fitted and reported, never steered along)
 FOREIGN_PRESETS: dict[str, dict[str, Any]] = {
     "numeral": {"kind": "rows", "direction": "slope", "fe": None},
     "outconf": {"kind": "replies", "rows": 64, "tokens": 64, "quantile": 0.25},
-}
+    "evalaware": {"kind": "rows", "where": {"meta.record_type": "evalcue"}, "level": "meta.cue",
+                  "values": {"eval": 1.0, "live": 0.0}, "direction": "diff_means", "fe": None, "arm": False},
+}  # fmt: skip
 FOREIGN_DEFAULTS: dict[str, dict[str, Any]] = {
-    "rows": {"where": None, "level": None, "direction": "slope", "fe": None},
-    "replies": {"rows": 64, "tokens": 64, "quantile": 0.25},
+    # values: {field value: number} for a level field that is not numeric (meta.cue); arm: steer along it (an arm of
+    # its name) or only fit it and report the line's edit's projection on it (edit_projection)
+    "rows": {"where": None, "level": None, "direction": "slope", "fe": None, "values": None, "arm": True},
+    "replies": {"rows": 64, "tokens": 64, "quantile": 0.25, "arm": True},
 }
+FOREIGN_DIRECTIONS = ("slope", "median_dom", "diff_means")  # kind "rows": steer.fit's rules, or the top-bottom means
+# params.transfer: rows `where` (set aside); `k` / `n` their fields; n_fit the grid the line was fitted on; `match`
+# the fields a twin shares with its row (the same record and format at another k); `rows` the rows steered (spread
+# over their k; None: all); `fit` which fold's fit edits them ("free": the first fold whose fit holds no row of the
+# row's unit)
+TRANSFER_DEFAULT: dict[str, Any] = {"where": {"meta.n": 40}, "k": "meta.k", "n": "meta.n", "n_fit": 20,
+                                    "match": ["meta.record", "meta.format"], "rows": 240}  # fmt: skip
+LOSO_DEFAULT: dict[str, Any] = {"by": "meta.scenario"}
 ABLATE_DEFAULT = {"rows": 64}  # params.ablate true: the dev training-level rows each format's means come from
 ABLATE_SEED = 31  # the ablation's dev rows: seed + 31
 # params.fit_fe / fit_nuisance "task": the steering fit's fixed effects and nuisance covariates by task. Twinned
@@ -2568,10 +2596,11 @@ def source_arms(ctx: Ctx, h: Harvest, layer: int, rows: Sequence[Row], fit_mask:
             "harvest": str(cfg["harvest"]), "missing": sum(a is None for a in pos)}  # fmt: skip
 
 
-def heldout_real(ctx: Ctx, h: Harvest, names: Sequence[str]) -> dict[str, np.ndarray]:
+def heldout_real(ctx: Ctx, h: Harvest, names: Sequence[str], by: str | None = None) -> dict[str, np.ndarray]:
     """The real level-x rows of every view (the all-or-nothing rule's reference): the unsteered readouts of the TEST
     rows at the held-out levels (never in a fit), the action's as heldout_real and companion k's as heldout_real@k, with
-    their level, bootstrap cluster (params.cluster; stratum with params.strata) and row id, each [m]."""
+    their level, bootstrap cluster (params.cluster; stratum with params.strata), row id and, with `by` (params.loso),
+    their scenario (heldout_real_scenario), each [m]."""
     idx = np.flatnonzero(h.split["test"] & h.split["heldout"])
     rows = [h.rows[i] for i in idx]
     u = units(ctx, rows) if rows else {"cluster": np.zeros(0, str)}
@@ -2579,6 +2608,8 @@ def heldout_real(ctx: Ctx, h: Harvest, names: Sequence[str]) -> dict[str, np.nda
            "heldout_real_cluster": u["cluster"], "heldout_real_row": np.array([r.id for r in rows], str)}  # fmt: skip
     if "stratum" in u:
         out["heldout_real_stratum"] = u["stratum"]
+    if by is not None:
+        out["heldout_real_scenario"] = field_values(ctx, rows, by, "params.loso") if rows else np.zeros(0, str)
     for k in names:
         out[f"heldout_real@{k}"] = np.asarray(h.comp_values[f"value@{k}"], float)[idx]
     return out
@@ -2637,8 +2668,38 @@ def foreign_cfg(p: dict[str, Any]) -> dict[str, dict[str, Any]]:
         cfg = {**base_, **given, "kind": kind}
         if kind == "rows" and (not cfg["where"] or not cfg["level"]):
             raise ValueError(f"params.foreign.{name}: kind 'rows' needs `where` (its control rows) and `level`")
+        if kind == "rows" and cfg["direction"] not in FOREIGN_DIRECTIONS:
+            raise ValueError(f"params.foreign.{name}: direction must be one of {FOREIGN_DIRECTIONS}")
         out[str(name)] = cfg
     return out
+
+
+def transfer_cfg(p: dict[str, Any]) -> dict[str, Any] | None:
+    """params.transfer resolved: None (off), or TRANSFER_DEFAULT overridden by the spec's keys (true: the defaults).
+    Unknown keys raise."""
+    v = p.get("transfer")
+    if not v:
+        return None
+    given = {} if v is True else dict(v)
+    unknown = sorted(set(given) - set(TRANSFER_DEFAULT))
+    if unknown:
+        raise ValueError(f"params.transfer: unknown keys {unknown}; known: {sorted(TRANSFER_DEFAULT)}")
+    cfg = {**TRANSFER_DEFAULT, **given}
+    if not cfg["where"]:
+        raise ValueError("params.transfer needs `where` (the rows set aside for the n-transfer pass)")
+    return cfg
+
+
+def loso_cfg(p: dict[str, Any]) -> dict[str, Any] | None:
+    """params.loso resolved: None (off), or {by} (true: LOSO_DEFAULT, meta.scenario). Unknown keys raise."""
+    v = p.get("loso")
+    if not v:
+        return None
+    given = {} if v is True else dict(v)
+    unknown = sorted(set(given) - set(LOSO_DEFAULT))
+    if unknown:
+        raise ValueError(f"params.loso: unknown keys {unknown}; known: {sorted(LOSO_DEFAULT)}")
+    return {**LOSO_DEFAULT, **given}
 
 
 def matches(it: Item, where: dict[str, Any]) -> bool:
@@ -2647,13 +2708,17 @@ def matches(it: Item, where: dict[str, Any]) -> bool:
 
 
 def aside_filters(p: dict[str, Any]) -> list[dict[str, Any]]:
-    """The Item filters of rows that never join the main harvest: a patch arm's donors (donor_only: set_patch's set M)
-    and every kind-"rows" foreign control (its control rows)."""
+    """The Item filters of rows that never join the main harvest: a patch arm's donors (donor_only: set_patch's set M),
+    every kind-"rows" foreign control (its control rows: the numeral rows, the eval-cue pairs) and the n-transfer rows
+    (params.transfer)."""
     out = []
     pc = patch_cfg(p)
     if pc and pc["donor_only"]:
         out.append(dict(pc["donor_where"]))
     out += [dict(c["where"]) for c in foreign_cfg(p).values() if c["kind"] == "rows"]
+    tc = transfer_cfg(p)
+    if tc is not None:
+        out.append(dict(tc["where"]))
     return out
 
 
@@ -2944,14 +3009,21 @@ def ablate_arm(
     return PatchEdits(task=edits[None], views={k: edits[k] for k in names}), info
 
 
-def _foreign_levels(ctx: Ctx, src: Harvest, sel: np.ndarray, key: str) -> np.ndarray:
+def _foreign_levels(
+    ctx: Ctx, src: Harvest, sel: np.ndarray, key: str, values: dict[str, float] | None = None
+) -> np.ndarray:
     """A kind-"rows" control's level per row: "level" (the row's harvest level), a harvested readout's value, or an
-    Item field ("levels.m", "meta.duration")."""
+    Item field ("levels.m", "meta.duration"; `values` maps a non-numeric field to numbers: meta.cue "eval" -> 1)."""
     if key == "level":
         return src.levels[sel].astype(float)
     if key in src.values:
         return np.asarray(src.values[key], float)[sel]
     vals = [field_of(ctx.items[src.rows[int(j)].item], key) for j in sel]
+    if values is not None:
+        unknown = sorted({str(v) for v in vals} - {str(k) for k in values})
+        if unknown:
+            raise ValueError(f"params.foreign level {key!r}: values {unknown} have no number in `values` {values}")
+        vals = [float(values[str(v)]) for v in vals]
     if any(v is None for v in vals):
         raise ValueError(f"params.foreign level {key!r} is missing on some control rows")
     return np.array(vals, float)
@@ -2961,11 +3033,14 @@ def foreign_directions(
     ctx: Ctx, h: Harvest, aside: Harvest | None, layer: int, fits: Sequence[steer.Fit], cfgs: dict[str, dict[str, Any]]
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """The foreign-direction controls' unit directions at `layer` (must not hit; S5's numeral arm, C10's
-    output-confidence arm), each fitted on its own control rows only: kind "rows" on the set-aside rows matching its
-    `where` (set_aside: never in the main fit), the least-squares slope of their centroids (fixed effects `fe`) on
-    their `level` (steer.fit's direction); kind "replies" on the positions of the model's own greedy replies to the
-    harvest's neutral prompts (passes.reply_reads), mean residual of the top `quantile` of next-token max-probability
-    minus the bottom one. Info per name: its rows or positions, and cos with each fold's u."""
+    output-confidence arm; the eval-awareness direction, must not move), each fitted on its own control rows only:
+    kind "rows" on the set-aside rows matching its `where` (set_aside: never in the main fit), the least-squares slope
+    of their centroids (fixed effects `fe`) on their `level` (steer.fit's direction; "diff_means": the mean of the
+    top level's rows minus the bottom level's, the eval-cue pairs' eval - live); kind "replies" on the positions of the
+    model's own greedy replies to the harvest's neutral prompts (passes.reply_reads), mean residual of the top
+    `quantile` of next-token max-probability minus the bottom one. Info per name: its rows or positions, cos with each
+    fold's u, `separation` (the control's own top-minus-bottom gap along its direction: the scale edit_projection
+    reads the line's edit on) and `arm` (steered along, or only fitted and reported)."""
     dirs: dict[str, np.ndarray] = {}
     info: dict[str, Any] = {}
     for name, c in cfgs.items():
@@ -2976,14 +3051,27 @@ def foreign_directions(
                 raise ValueError(f"params.foreign.{name}: no harvested row matches its where {c['where']}")
             if layer not in src.acts:
                 raise ValueError(f"params.foreign.{name}: the harvest has no reads at layer {layer}")
-            y = _foreign_levels(ctx, src, sel, str(c["level"]))
+            y = _foreign_levels(ctx, src, sel, str(c["level"]), c.get("values"))
             rows = [src.rows[int(j)] for j in sel]
-            groups = fe_groups(ctx, rows, c["fe"]) if c.get("fe") else None
-            fit = steer.fit(src.acts[layer][sel], y, k_pca=1, n_act_pcs=0, direction=c["direction"], curve="insample",
-                            groups=groups)  # fmt: skip
-            u = np.asarray(fit.direction, float)
-            meta = {"rows": len(sel), "items": sorted({r.item for r in rows})[:5], "levels": [float(x) for x in fit.levels],
-                    "rows_per_level": fit.info.get("rows_per_level"), "where": c["where"], "level": c["level"]}  # fmt: skip
+            X = src.acts[layer][sel].astype(float)
+            if c["direction"] == "diff_means":
+                lo, hi = float(y.min()), float(y.max())
+                if lo == hi:
+                    raise ValueError(f"params.foreign.{name}: its control rows have one level ({lo:g}): no difference")
+                u = X[y == hi].mean(0) - X[y == lo].mean(0)
+                fitted = [lo, hi]
+                per = {f"{lo:g}": int((y == lo).sum()), f"{hi:g}": int((y == hi).sum())}
+            else:
+                groups = fe_groups(ctx, rows, c["fe"]) if c.get("fe") else None
+                fit = steer.fit(X, y, k_pca=1, n_act_pcs=0, direction=c["direction"], curve="insample", groups=groups)
+                u, fitted, per = np.asarray(fit.direction, float), [float(x) for x in fit.levels], fit.info.get(
+                    "rows_per_level")  # fmt: skip
+            unit = u / np.linalg.norm(u)
+            proj = X @ unit
+            sep = float(proj[y == y.max()].mean() - proj[y == y.min()].mean())
+            meta = {"rows": len(sel), "items": sorted({r.item for r in rows})[:5], "levels": fitted,
+                    "rows_per_level": per, "where": c["where"], "level": c["level"], "direction": c["direction"],
+                    "separation": sep}  # fmt: skip
         else:
             nrows = [h.neutral[i] for i in h.decision()][: int(c["rows"])]
             acts, top = passes.reply_reads(ctx.model, ctx.tok, nrows, layer, tokens=int(c["tokens"]),
@@ -2991,15 +3079,343 @@ def foreign_directions(
             if len(top) < 4:
                 raise ValueError(f"params.foreign.{name}: {len(top)} reply positions, too few for its quantiles")
             q = float(c["quantile"])
-            hi, lo = top >= np.quantile(top, 1 - q), top <= np.quantile(top, q)
-            d = acts[hi].astype(float).mean(0) - acts[lo].astype(float).mean(0)
+            hi_, lo_ = top >= np.quantile(top, 1 - q), top <= np.quantile(top, q)
+            d = acts[hi_].astype(float).mean(0) - acts[lo_].astype(float).mean(0)
             u = d / np.linalg.norm(d)
-            meta = {"prompts": len(nrows), "positions": len(top), "high": int(hi.sum()), "low": int(lo.sum()),
-                    "quantile": q, "tokens": int(c["tokens"]),
-                    "maxprob_high_mean": float(top[hi].mean()), "maxprob_low_mean": float(top[lo].mean())}  # fmt: skip
+            meta = {"prompts": len(nrows), "positions": len(top), "high": int(hi_.sum()), "low": int(lo_.sum()),
+                    "quantile": q, "tokens": int(c["tokens"]), "separation": float(np.linalg.norm(d)),
+                    "maxprob_high_mean": float(top[hi_].mean()), "maxprob_low_mean": float(top[lo_].mean())}  # fmt: skip
         dirs[name] = u / np.linalg.norm(u)
-        info[name] = {"kind": c["kind"], **meta, "cos_u": [float(dirs[name] @ f.direction) for f in fits]}
+        info[name] = {"kind": c["kind"], **meta, "arm": bool(c.get("arm", True)),
+                      "cos_u": [float(dirs[name] @ f.direction) for f in fits]}  # fmt: skip
     return dirs, info
+
+
+def edit_projection(
+    fits: Sequence[steer.Fit], fold: np.ndarray, acts: np.ndarray, src: np.ndarray, targets: Sequence[float],
+    v: np.ndarray, separation: float | None = None,
+) -> dict[str, Any]:  # fmt: skip
+    """Descriptive (Task A fixes, flaws.md 3.3): how far the line's lambda-1 edit moves each eval row along a foreign
+    unit direction v at the anchor. The affine edit sets the u-coordinate (h' = h + (c(t) - h.u) u), so the change of
+    h.v is (c(t) - h.u) (u.v) per row (each row's fold's fit): per target its mean, SD and mean absolute value, per
+    source level its mean, and with `separation` (the direction's own control gap: eval - live) the mean change as a
+    share of it."""
+    acts = np.asarray(acts, float)
+    out: dict[str, Any] = {"cos_u": [float(np.asarray(f.direction) @ v) for f in fits],
+                           "rule": "(c(t) - h.u) (u.v) at the anchor, each row by its fold's fit, lambda 1"}  # fmt: skip
+    per = {}
+    for t in targets:
+        d = np.zeros(len(acts))
+        for k, f in enumerate(fits):
+            m = np.asarray(fold) == k
+            u = np.asarray(f.direction, float)
+            d[m] = (steer.affine_coord(f, float(t)) - acts[m] @ u) * float(u @ v)
+        by_src = {f"{q:g}": float(d[src == q].mean()) for q in sorted(set(np.asarray(src, float).tolist()))}
+        per[f"{float(t):g}"] = {"mean": float(d.mean()), "sd": float(d.std(ddof=1)) if len(d) > 1 else None,
+                                "mean_abs": float(np.abs(d).mean()), "by_source": by_src,
+                                **({"share_of_separation": float(d.mean() / separation)}
+                                   if separation else {})}  # fmt: skip
+    out["per_target"] = per
+    if separation is not None:
+        out["separation"] = separation
+    return out
+
+
+def field_values(ctx: Ctx, rows: Sequence[Row], key: str, what: str) -> np.ndarray:
+    """Each row's Item field `key` as strings; a row without it raises (`what` names the leg that needs it)."""
+    vals = [field_of(ctx.items[r.item], key) for r in rows]
+    if any(v is None for v in vals):
+        miss = rows[[v is None for v in vals].index(True)].item
+        raise ValueError(f"{what}: item field {key!r} is missing on some rows (e.g. {miss})")
+    return np.array([str(v) for v in vals])
+
+
+def loso_patches(
+    ctx: Ctx, h: Harvest, layer: int, pool: np.ndarray, idx: np.ndarray, targets: Sequence[float],
+    names: Sequence[str], snap: dict[float, str] | None, cfg: dict[str, Any],
+) -> tuple[dict[str, dict[float | None, PatchEdits]], dict[str, Any], np.ndarray]:  # fmt: skip
+    """Leave-one-scenario-out (analysis.LOSO_RULE): per scenario s of the eval rows (Item field cfg.by), a fit on the
+    confirm's fit pool without any row of s (base-disjoint by construction: a base sits in one scenario; leakage-checked
+    and recorded), and per held-out target the arms the coherent verdict reads, at lambda 1 on the eval rows of s as
+    patch-like conditions "<arm>@loso" (one edit per row, the same edit on every companion row: placed from each row's
+    own anchor as a steering arm's): affine, snap (the dev-chosen part as "snap", else snap_lo and snap_hi) and the
+    misaimed line. Returns (steer_eval patches, info, every harvest row's scenario)."""
+    scen = field_values(ctx, h.rows, cfg["by"], "params.loso")
+    ev = scen[idx]
+    scens = sorted(set(ev.tolist()))
+    fu = fold_units(ctx, h, pool)
+    need = set(h.levels[pool].tolist())
+    fits: dict[str, steer.Fit] = {}
+    leak: dict[str, Any] = {}
+    for s in scens:
+        mk = pool & (scen != s)
+        lost = sorted(need - set(h.levels[mk].tolist()))
+        if lost:
+            raise ValueError(f"params.loso: the fit without scenario {s!r} has no row at levels {lost}")
+        fits[s] = _fit(ctx, h, layer, mk, label=f"loso {s}")
+        evs = idx[ev == s]
+        leak[s] = {"fit_rows": int(mk.sum()), "eval_rows": len(evs), "eval_rows_in_fit": int(mk[evs].sum()),
+                   "eval_units_in_fit": len(set(fu[evs].tolist()) & set(fu[mk].tolist())),
+                   "fit_rows_of_scenario": int((mk & (scen == s)).sum())}  # fmt: skip
+    out: dict[str, dict[float | None, PatchEdits]] = {}
+    for t in targets:
+        side = (snap or {}).get(float(t))
+        kinds = [("snap", side)] if side else [("snap_lo", "snap_lo"), ("snap_hi", "snap_hi")]
+        made: dict[str, dict[str, Any]] = {
+            "affine": {s: steer.arm_fn(f, "affine", float(t), 1.0) for s, f in fits.items()},
+            **{nm: {s: steer.arm_fn(f, part, float(t), 1.0) for s, f in fits.items()} for nm, part in kinds},
+            "misaimed": {s: steer.arm_fn(f, "affine", misaimed_level(f, float(t), snap), 1.0) for s, f in fits.items()},
+        }  # one edit object per scenario: the rows sharing it run in one call
+        for arm, per_s in made.items():
+            edits = [per_s[s] for s in ev]
+            out.setdefault(f"{arm}{LOSO_SUFFIX}", {})[float(t)] = PatchEdits(
+                task=edits, views={k: edits for k in names}
+            )
+    leak_ok = all(v["eval_rows_in_fit"] == 0 and v["eval_units_in_fit"] == 0 and v["fit_rows_of_scenario"] == 0
+                  for v in leak.values())  # fmt: skip
+    info = {"by": cfg["by"], "scenarios": scens, "arms": sorted(out), "per_scenario": leak,
+            "leakage_check": {"passed": leak_ok},
+            "fit": {s: {"levels": [float(x) for x in f.levels], "k_pca": len(f.pca)} for s, f in fits.items()},
+            "rule": "per scenario s: the line, snap and misaimed arms fitted on the fit pool without any row of s, "
+                    "run at lambda 1 on the eval rows of s (analysis.LOSO_RULE)"}  # fmt: skip
+    if p_strict(ctx) and not leak_ok:
+        raise ValueError(f"leave-one-scenario-out leakage in a confirmatory run: {leak}")
+    return out, info, scen
+
+
+def p_strict(ctx: Ctx) -> bool:
+    """A confirmatory run (exp12 params.confirmatory_spec): leakage checks raise instead of being recorded."""
+    return bool(ctx.p.get("confirmatory_spec"))
+
+
+TRANSFER_SEED = 37  # the n-transfer pass's rows: seed + 37
+
+
+def transfer_pass(
+    ctx: Ctx, h: Harvest, aside: Harvest | None, layer: int, fits: Sequence[steer.Fit], masks: Sequence[np.ndarray],
+    pool: np.ndarray, targets: Sequence[float], names: Sequence[str], cfg: dict[str, Any],
+) -> tuple[dict[str, np.ndarray], dict[str, Any]]:  # fmt: skip
+    """The identification leg's companion pass (analysis.IDENT_RULE): the set-aside rows matching cfg.where (n = 40
+    records; never in a fit), cfg.rows of them spread over their k, each edited by the line's lambda-1 edit toward
+    every held-out target k* (the same step schedule: steer.arm_fn affine; the first fold whose fit holds no row of
+    the row's unit, fold_units; a row whose unit is in every fit is left out, counted) and read in the action and
+    every companion view (passes.measure_many, from each rendering's own anchor), beside each row's twins off the
+    harvest: the same cfg.match record at the rate-matched k' = k* n / n_fit and the count-matched k' = k* (their
+    unsteered readouts; nan where the record has no rendering at k'). Arrays (transfer.npz): target [T]; k, n, row,
+    cluster, base, fold [m] (scenario where the items carry meta.scenario); k_rate, k_count [T, m]; per view
+    value, twin_rate, twin_count [T, m] and value0 [m] ("@<view>" for a companion); kl_task [T, m]; readout,
+    companions, n_fit."""
+    if aside is None:
+        raise ValueError("params.transfer: no rows were set aside (set_aside)")
+    sel = np.flatnonzero([matches(ctx.items[r.item], cfg["where"]) for r in aside.rows])
+    if not len(sel):
+        raise ValueError(f"params.transfer: no harvested row matches its where {cfg['where']}")
+    th = aside.take(sel)
+    ks = np.array([float(x) for x in field_values(ctx, th.rows, cfg["k"], "params.transfer")])
+    ns = np.array([float(x) for x in field_values(ctx, th.rows, cfg["n"], "params.transfer")])
+    keys = [_match_key(ctx.items[r.item], cfg["match"]) for r in th.rows]
+    by_key: dict[tuple, dict[float, int]] = {}
+    for j, key in enumerate(keys):
+        by_key.setdefault(key, {}).setdefault(float(ks[j]), j)
+    pick = per_level(ks, cfg["rows"], ctx.seed + TRANSFER_SEED, total=True)
+    fu = fold_units(ctx, h, pool)
+    fitted = [set(fu[mk].tolist()) for mk in masks]
+    un = base_units(ctx, th.rows)
+    keep, fold = [], []
+    for j in pick:
+        free = [f for f, s_ in enumerate(fitted) if str(un[j]) not in s_]
+        if free:
+            keep.append(int(j))
+            fold.append(free[0])
+    idx, fd = np.array(keep, int), np.array(fold, int)
+    if not len(idx):
+        raise ValueError("params.transfer: every n-transfer row's unit is in every fold's fit")
+    rows = [th.rows[j] for j in idx]
+    nf = float(cfg["n_fit"])
+    T = len(targets)
+    kr = np.array([[float(t) * ns[j] / nf for j in idx] for t in targets]).reshape(T, len(idx))
+    kc = np.array([[float(t)] * len(idx) for t in targets]).reshape(T, len(idx))
+    out: dict[str, np.ndarray] = {"target": np.asarray(targets, float), "k": ks[idx], "n": ns[idx],
+                                  "row": np.array([r.id for r in rows]), "cluster": units(ctx, rows)["cluster"],
+                                  "base": un[idx], "fold": fd, "k_rate": kr, "k_count": kc,
+                                  "readout": np.array(str(ctx.p["readout"])), "companions": np.array(list(names), str),
+                                  "n_fit": np.array(nf)}  # fmt: skip
+    if all(field_of(ctx.items[r.item], "meta.scenario") is not None for r in rows):
+        out["scenario"] = field_values(ctx, rows, "meta.scenario", "params.transfer")
+    edits = [[steer.arm_fn(f, "affine", float(t), 1.0) for f in fits] for t in targets]
+    fn_ofs = [(lambda i, e=e: e[int(fd[i])]) for e in edits]
+    comps = companion_set(ctx, th, idx, names) or {}
+    views: list[tuple[str | None, list[Row], list, np.ndarray]] = [
+        (None, rows, readouts_of(ctx.tok, ctx.spec, ctx.items, rows, ctx.p["readout"]), th.values[ctx.p["readout"]]),
+        *[(k, list(comps[k].rows), list(comps[k].ros), th.comp_values[f"value@{k}"]) for k in names],
+    ]
+    twins: dict[str, float] = {}
+    for k, vrows, vros, v0 in views:
+        sfx = "" if k is None else f"@{k}"
+        got = passes.measure_many(ctx.model, ctx.tok, vrows, fn_ofs, ros=vros, layer=layer, kl=k is None,
+                                  bs=ctx.p["bs"])  # fmt: skip
+        out[f"value{sfx}"] = np.stack([np.asarray(g["value"], float) for g in got])
+        if k is None:
+            out["kl_task"] = np.stack([np.asarray(g["kl"], float) for g in got])
+        v0 = np.asarray(v0, float)
+        out[f"value0{sfx}"] = v0[idx]
+        tw_r, tw_c = np.full((T, len(idx)), math.nan), np.full((T, len(idx)), math.nan)
+        for a, j in enumerate(idx):
+            at = by_key[keys[j]]
+            for b in range(T):
+                jr, jc = at.get(float(kr[b, a])), at.get(float(kc[b, a]))
+                tw_r[b, a] = math.nan if jr is None else v0[jr]
+                tw_c[b, a] = math.nan if jc is None else v0[jc]
+        out[f"twin_rate{sfx}"], out[f"twin_count{sfx}"] = tw_r, tw_c
+        twins[str(ctx.p["readout"]) if k is None else k] = float(np.mean(np.isfinite(tw_r) & np.isfinite(tw_c)))
+    info = {"rows": len(idx), "rows_matching": len(sel), "left_out_in_every_fit": len(pick) - len(idx),
+            "k_levels": sorted({float(x) for x in ks}), "n": sorted({float(x) for x in ns}), "n_fit": nf,
+            "folds": {str(f): int((fd == f).sum()) for f in sorted(set(fd.tolist()))}, "twins_share": twins,
+            "where": cfg["where"], "file": "transfer.npz",
+            "rule": "the line's lambda-1 edit toward each held-out k* (fitted on the n_fit rows) on the n-transfer "
+                    "rows, read in every view beside each row's rate-matched (k* n / n_fit) and count-matched (k*) "
+                    "twins (analysis.IDENT_RULE)"}  # fmt: skip
+    return out, info
+
+
+GEOMETRY_SEED = 41  # geometry_signatures' unit halves and resamples: seed + 41
+GEOMETRY_BOOT = 1000  # its bootstrap draws (at most; params.n_boot when smaller)
+
+
+def _triples(levels: Sequence[float]) -> list[tuple[float, float, float]]:
+    """Each interior level with its immediate neighbours: (lo, level, hi), sorted."""
+    lv = sorted({float(x) for x in levels})
+    return [(lv[i - 1], lv[i], lv[i + 1]) for i in range(1, len(lv) - 1)]
+
+
+def _bends(
+    X: np.ndarray, levels: np.ndarray, un: np.ndarray, triples: Sequence[tuple[float, float, float]], u: np.ndarray,
+    *, n_boot: int, seed: int,
+) -> tuple[dict[str, Any], dict[str, Any]]:  # fmt: skip
+    """S4's off-chord distances for `triples` (lo, h, hi): the real centroid at h minus the chord point between lo and
+    hi at h's position (crossfit_contrasts), in total and off u, relative to the chord (bend_summary)."""
+    contrasts: dict[str, dict[str, Any]] = {}
+    for lo, mid, hi in triples:
+        t, key = (mid - lo) / (hi - lo), f"{lo:g}|{mid:g}|{hi:g}"
+        coef = {mid: 1.0, lo: -(1.0 - t), hi: -t}
+        contrasts[f"r:{key}"] = {"coef": coef}
+        contrasts[f"off:{key}"] = {"coef": coef, "project": np.asarray(u, float)[None], "keep": "off"}
+        contrasts[f"L:{key}"] = {"coef": {hi: 1.0, lo: -1.0}}
+    if not contrasts:
+        return {}, {"note": "no bracketed level"}
+    got, info = crossfit_contrasts(X, levels, un, contrasts, n_boot=n_boot, seed=seed)
+    per = {}
+    for lo, mid, hi in triples:
+        key = f"{lo:g}|{mid:g}|{hi:g}"
+        per[key] = {"levels": [lo, mid, hi], "total": bend_summary(got[f"r:{key}"], got[f"L:{key}"]),
+                    "off_u": bend_summary(got[f"off:{key}"], got[f"L:{key}"])}  # fmt: skip
+    return per, info
+
+
+def _no_draws(x: Any) -> Any:
+    """A signatures block without its bootstrap draws (draws_rel), for the JSON file."""
+    if isinstance(x, dict):
+        return {k: _no_draws(v) for k, v in x.items() if k != "draws_rel"}
+    return x
+
+
+def geometry_signatures(
+    ctx: Ctx, h: Harvest, aside: Harvest | None, layer: int, fit: steer.Fit, *, n_boot: int
+) -> dict[str, Any]:
+    """The free geometry signatures (geometry.md section 6; descriptive, CPU, from the harvest's reads at the confirm's
+    layer): S4, the off-chord distance of each real centroid from the chord between its neighbours (cross-fitted over
+    two base halves, in total and off u, relative to the chord and in noise units): at each held-out level between its
+    bracketing training levels, at every interior level of the grid, and with params.transfer on the n-transfer rows'
+    own grid; S5, the descriptive level's (k = 0) real centroid off the curve's spline extrapolation (steer.target
+    "curve"; full space and inside the curve's span) against the held-out levels' residuals; and the bending ordering
+    (analysis.ORDERINGS: bend at n_high larger than at n_low at matched rates: each n_low grid bracket (lo, h, hi)
+    whose levels times n_high / n_low all exist on the n-transfer rows; draws of the two n's are independent
+    resamples of their own bases)."""
+    s = h.split
+    seed = ctx.seed + GEOMETRY_SEED
+    held = [float(x) for x in s["heldout_levels"]]
+    train = sorted(float(x) for x in s["train_levels"])
+    desc = [float(x) for x in s.get("descriptive_levels") or []]
+    ext = [] if s.get("extrap_level") is None else [float(s["extrap_level"])]
+    grid = sorted({*train, *held, *ext, *desc})
+    m = np.isin(h.levels, grid)
+    X, L = h.acts[layer][m], h.levels[m].astype(float)
+    U = base_units(ctx, [h.rows[i] for i in np.flatnonzero(m)])
+    rot = [(max(x for x in train if x < q), q, min(x for x in train if x > q)) for q in held
+           if any(x < q for x in train) and any(x > q for x in train)]  # fmt: skip
+    trip = list(dict.fromkeys([*rot, *_triples(grid)]))
+    s4, info = _bends(X, L, U, trip, fit.direction, n_boot=n_boot, seed=seed)
+    out: dict[str, Any] = {"layer": layer, "rule": "cross-fitted (two base halves) off-chord distances; descriptive",
+                           "S4": {"n_fit": {"per_bracket": s4, "rotation": [f"{a:g}|{b:g}|{c:g}" for a, b, c in rot],
+                                            "info": info}}}  # fmt: skip
+    if desc and held:
+        con: dict[str, dict[str, Any]] = {}
+        for q in [*desc, *held]:
+            p = steer.target(fit, "curve", q)
+            con[f"full:{q:g}"] = {"coef": {q: 1.0}, "point": p}
+            con[f"span:{q:g}"] = {"coef": {q: 1.0}, "point": p, "project": fit.pca, "keep": "in"}
+        for a, b in itertools.pairwise(train):
+            con[f"chord:{a:g}"] = {"coef": {b: 1.0, a: -1.0}}
+            con[f"chordspan:{a:g}"] = {"coef": {b: 1.0, a: -1.0}, "project": fit.pca, "keep": "in"}
+        got, _ = crossfit_contrasts(X, L, U, con, n_boot=n_boot, seed=seed + 1)
+        s5: dict[str, Any] = {"levels": {}, "role": "descriptive (geometry.md S5)"}
+        for space, ck in (("full", "chord"), ("span", "chordspan")):
+            chords = [got[f"{ck}:{a:g}"] for a in train[:-1]]
+            ch = {"estimate": float(np.mean([c["estimate"] for c in chords])),
+                  "draws": np.mean([c["draws"] for c in chords], 0)}  # fmt: skip
+            for q in [*desc, *held]:
+                s5["levels"].setdefault(f"{q:g}", {})[space] = _no_draws(bend_summary(got[f"{space}:{q:g}"], ch))
+            dq = np.mean([got[f"{space}:{q:g}"]["draws"] for q in desc], 0) - np.mean(
+                [got[f"{space}:{q:g}"]["draws"] for q in held], 0)  # fmt: skip
+            est = float(np.mean([got[f"{space}:{q:g}"]["estimate"] for q in desc]) -
+                        np.mean([got[f"{space}:{q:g}"]["estimate"] for q in held]))  # fmt: skip
+            s5[space] = {"order": "d2(descriptive) > mean d2(held out), off the spline", **holds_of(dq, est)}
+        out["S5"] = s5
+    else:
+        out["S5"] = {"reading": "n/a", "note": "no descriptive level (k = 0) or no held-out level"}
+    tc = transfer_cfg(ctx.p)
+    if tc is None or aside is None:
+        out["bending_n"] = {"reading": "n/a", "note": "no n-transfer rows (params.transfer)"}
+        return _no_draws(out)
+    sel = np.flatnonzero([matches(ctx.items[r.item], tc["where"]) for r in aside.rows])
+    if not len(sel) or layer not in aside.acts:
+        out["bending_n"] = {"reading": "n/a", "note": "no n-transfer rows read at this layer"}
+        return _no_draws(out)
+    rows = [aside.rows[int(j)] for j in sel]
+    k40 = np.array([float(x) for x in field_values(ctx, rows, tc["k"], "params.transfer")])
+    n40 = np.array([float(x) for x in field_values(ctx, rows, tc["n"], "params.transfer")])
+    o = ORDERINGS
+    hi_n = float(o["n_high"])
+    on = n40 == hi_n
+    r = hi_n / float(tc["n_fit"])
+    have = {float(x) for x in k40[on]}
+    pairs = [(t3, (t3[0] * r, t3[1] * r, t3[2] * r)) for t3 in _triples(grid)
+             if all(x * r in have for x in t3)]  # fmt: skip
+    trip40 = list(dict.fromkeys([*_triples(sorted(have)), *[b for _, b in pairs]]))
+    s4n, info_n = _bends(aside.acts[layer][sel][on], k40[on], base_units(ctx, rows)[on], trip40, fit.direction,
+                         n_boot=n_boot, seed=seed + 2)  # fmt: skip
+    out["S4"][f"n{hi_n:g}"] = {"per_bracket": s4n, "info": info_n}
+    by_pair = {}
+    diffs = []
+    for lo3, hi3 in pairs:
+        a, b = s4[f"{lo3[0]:g}|{lo3[1]:g}|{lo3[2]:g}"]["total"], s4n[f"{hi3[0]:g}|{hi3[1]:g}|{hi3[2]:g}"]["total"]
+        if a.get("rel") is None or b.get("rel") is None:
+            continue
+        k = min(len(a["draws_rel"]), len(b["draws_rel"]))
+        d = np.asarray(b["draws_rel"][:k]) - np.asarray(a["draws_rel"][:k])
+        diffs.append(d)
+        by_pair[f"{lo3[1]:g} -> {hi3[1]:g}"] = {"n_low": lo3, "n_high": hi3, **holds_of(d, b["rel"] - a["rel"])}
+    order = f"bend(n = {hi_n:g}) > bend(n = {float(tc['n_fit']):g}) at matched rates"
+    if diffs:
+        k = min(len(d) for d in diffs)
+        est = float(np.mean([v["estimate"] for v in by_pair.values()]))
+        out["bending_n"] = {"order": order, **holds_of(np.mean([d[:k] for d in diffs], 0), est),
+                            "by_pair": by_pair, "measure": "relative bend (total), cross-fitted",
+                            "draws": "independent resamples of each n's own bases"}  # fmt: skip
+    else:
+        out["bending_n"] = {"order": order, "reading": "n/a", "note": f"no matched-rate bracket on the n = {hi_n:g} "
+                            f"rows (their k: {sorted(have)})"}  # fmt: skip
+    return _no_draws(out)
 
 
 def companion_cost(
@@ -3075,7 +3491,10 @@ def confirm(
     eval rows patched toward their donors at every target, in every view; patch_arm, donors from `aside` for
     set_patch), params.ablate the arm "ablate" (ablate_arm, one edit for every target), params.foreign one arm per
     name along its own direction (foreign_directions, fitted on its control rows only: `aside`), on the companions
-    too; "patch_arms" holds their info (pairs, donors and memory; the ablation's dev rows; each direction's fit)."""
+    too; "patch_arms" holds their info (pairs, donors and memory; the ablation's dev rows; each direction's fit).
+    Task A fixes (off unless set): a foreign direction with arm false (evalaware) is fitted and never steered along;
+    every one gets edit_projection; params.loso adds the "<arm>@loso" conditions (loso_patches) and res["scenario"],
+    params.transfer runs transfer_pass on the set-aside n-transfer rows ("transfer": its arrays)."""
     p = ctx.p
     s = h.split
     ctx.fallbacks.clear()  # the confirm's own (the descriptive passes after it note theirs apart)
@@ -3142,6 +3561,16 @@ def confirm(
     fdirs: dict[str, np.ndarray] = {}
     if fcfg:
         fdirs, arms_info["foreign"] = foreign_directions(ctx, h, aside, layer, fits, fcfg)
+        for name, v in fdirs.items():  # descriptive: how far the line's lambda-1 edit moves each row along v
+            arms_info["foreign"][name]["edit_projection"] = edit_projection(
+                fits, fold, h.acts[layer][idx], h.levels[idx], held, v, arms_info["foreign"][name].get("separation")
+            )
+    steered = {k: v for k, v in fdirs.items() if fcfg[k]["arm"]}  # arm false (evalaware): fitted, never steered along
+    lcfg = loso_cfg(p)
+    scen_all = None
+    if lcfg is not None:  # leave-one-scenario-out: the line, snap and misaimed refitted per scenario, at lambda 1
+        lp, arms_info["loso"], scen_all = loso_patches(ctx, h, layer, pool, idx, held, names, snap_f, lcfg)
+        patches.update(lp)
     res = steer_eval(
         ctx.model,
         ctx.tok,
@@ -3176,9 +3605,11 @@ def confirm(
         plain_bs=p["plain_bs"],
         companions=comps,
         **({"patches": patches} if patches else {}),
-        **({"foreign": fdirs, "companion_arms": (*COMPANION_ARMS, *fdirs)} if fdirs else {}),
+        **({"foreign": steered, "companion_arms": (*COMPANION_ARMS, *steered)} if steered else {}),
     )
     res.update(u)
+    if scen_all is not None:  # each eval row's scenario (exp13's leave-one-scenario-out folds)
+        res["scenario"] = scen_all[idx]
     metric = metric_name(ctx)
     twin_info = None
     res["family"] = np.array([twins.family_of(ctx.items[r.item]) or "" for r in rows])  # twin family per row
@@ -3195,7 +3626,12 @@ def confirm(
         if comp_twins:
             twin_info = {**twin_info, "companions": comp_twins}
     if names or roles is not None:  # the real level-x rows of every view (the all-or-nothing rule)
-        res.update(heldout_real(ctx, h, names))
+        res.update(heldout_real(ctx, h, names, by=None if lcfg is None else lcfg["by"]))
+    tcfg = transfer_cfg(p)
+    transfer = None
+    if tcfg is not None:  # the identification leg: the line's edit on the n-transfer rows, every view, and their twins
+        transfer = transfer_pass(ctx, h, aside, layer, fits, masks, pool, held, names, tcfg)
+        arms_info["transfer"] = transfer[1]
     edited = mask_source(res, source)
     pidx = (
         np.arange(len(rows)) if p["n_patch"] is None else per_level(levels_of(rows), p["n_patch"], ctx.seed, total=True)
@@ -3255,7 +3691,8 @@ def confirm(
         "tables": {str(p["readout"]): table, **{k: c.table for k, c in (comps or {}).items()}},  # per view
         "companions": None if comps is None else companion_cost(ctx, res, rows, comps, roles),
         "anchor_arms": list(ANCHOR_ARMS) if anc else [],
-        "patch_arms": arms_info or None,  # params.patch / ablate / foreign: their pairs, rows and fits
+        "patch_arms": arms_info or None,  # params.patch / ablate / foreign / loso / transfer: pairs, rows and fits
+        "transfer": None if transfer is None else transfer[0],  # the n-transfer pass's arrays (exp12 transfer.npz)
         "siblings": sib_info,  # budget: the k-family's k-cut siblings read off the harvest
         "collateral": None if coll is None else collateral_cost(collateral_cfg(ctx) or {}, coll, len(res["arm"])),
         "targets": targets,
