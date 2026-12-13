@@ -751,6 +751,63 @@ def test_sigterm_and_sighup_stop_the_jobs_like_ctrl_c(tmp_path, sig):
     assert not (tmp_path / lanes.LOCK).exists() and signal.getsignal(getattr(signal, sig)) == before
 
 
+ENGINE = """
+import subprocess, sys, time
+ignore = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(120)"
+same = subprocess.Popen([sys.executable, "-c", ignore])  # vLLM's EngineCore: the job's group, ignores SIGTERM
+own = subprocess.Popen([sys.executable, "-c", ignore], start_new_session=True)  # one in its own session
+time.sleep(0.5)  # both have installed SIG_IGN
+open(sys.argv[1], "w").write(f"{same.pid} {own.pid}")
+time.sleep(120)  # the job itself dies on SIGTERM at once
+"""
+
+
+def _alive(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="needs /proc (Linux)")
+def test_stop_kills_children_that_ignore_sigterm_after_the_job_exits(tmp_path):
+    """A plan stop ends what the job started even when the job exits at once and its children ignore SIGTERM (a vLLM
+    EngineCore held 61 GB after the foils plan was stopped, 2026-12-13), in the job's group or in a session of its
+    own."""
+    import contextlib
+    import subprocess
+    import sys
+    import time
+
+    pids_file = tmp_path / "pids"
+    procs: list = []
+
+    def popen(cmd: list[str], **kw: Any) -> Any:
+        proc = subprocess.Popen([sys.executable, "-c", ENGINE, str(pids_file)], **kw)
+        procs.append(proc)
+        return proc
+
+    runner = Lanes(_cpu_plan(tmp_path), tmp_path, log_dir=tmp_path / "log" / "t", popen=popen, out=lambda m: None)
+    runner.step()
+    assert runner.plan.jobs[0].state == "running"
+    for _ in range(200):
+        if pids_file.exists() and pids_file.read_text():
+            break
+        time.sleep(0.05)
+    kids = [int(x) for x in pids_file.read_text().split()]
+    try:
+        assert len(kids) == 2 and all(_alive(q) for q in kids)
+        t0 = time.monotonic()
+        runner.stop(grace_s=2)
+        assert procs[0].poll() is not None and not any(_alive(q) for q in kids)
+        assert time.monotonic() - t0 < 15
+        assert runner.plan.jobs[0].state == "error" and runner.plan.jobs[0].note == "interrupted"
+    finally:
+        for q in kids:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(q, 9)
+
+
 def test_a_second_runner_is_refused_and_a_stale_lock_is_taken_over(tmp_path):
     import subprocess
     import sys

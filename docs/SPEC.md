@@ -489,6 +489,8 @@ src/curveline/
   hooks.py       reads and edits at decoder-block outputs (fp32): the one hook every arm, readout and generation uses
   generate.py    batched generation with edits; next-token probabilities over candidate token sets
   cache.py       prompt cache: one prefill per row, every edit condition as a batched suffix forward
+  prefix_reads.py unsteered readouts of renderings grouped by record: each record's shared prefix once, every
+                 rendering x appended variant as a batched suffix row (exp15's reads; params.prefix_cache)
   memory.py      batch sizes from the memory budget: bytes per row of a forward, a generation, a KV cache;
                  halve-on-OOM chunks ("Memory, batches and retries")
   readouts.py    candidate token sets per task and model family, readouts, target behaviour per level

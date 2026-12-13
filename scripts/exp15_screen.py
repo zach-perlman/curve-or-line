@@ -39,7 +39,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from curveline import chat, generate, hooks, io, models, pipeline, plotting, readouts, report, screen
+from curveline import chat, generate, hooks, io, models, pipeline, plotting, prefix_reads, readouts, report, screen
 from curveline.run import JobSpec, export_numbers, get_logger, mark_local_only
 from curveline.tasks import REGISTRY, base, confidence
 from curveline.tasks.base import Item, read_items
@@ -65,6 +65,7 @@ DEFAULTS: dict[str, Any] = {
     "n_boot": 2000,
     "bs": 8,
     "device": "cuda",
+    "prefix_cache": True,  # each record's shared prefix runs once (prefix_reads); false: every rendering whole
     # tasks A and B (failure_evidence, mcconf): their records' build params (the screen set)
     "task_params": {},
     # the prompting arm's grid (rule S8): {phrasings, X, dev_bases (A: first bases per scenario) | max_rows (B),
@@ -103,12 +104,21 @@ def base_items(src: Path, action: str) -> tuple[list[Item], dict[str, dict[str, 
 
 
 def read_all(
-    model: Any, tok: Any, spec: models.ModelSpec, renderings: list[Item], bs: int
-) -> tuple[np.ndarray, np.ndarray]:
-    """(value, mass) of each rendering under its own readout, read at the end of its prompt."""
+    model: Any, tok: Any, spec: models.ModelSpec, renderings: list[Item], bs: int, *, cached: bool = False,
+    perf: dict[str, Any] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
+    """(value, mass) of each rendering under its own readout, read at the end of its prompt (cached: a record's
+    renderings share their prefix's forward, prefix_reads; perf: run stats added, prefix_reads.add_perf)."""
     ros = [readouts.for_item(tok, spec, it, "own" if it.meta.get("arm") is None else "p_refuse") for it in renderings]
     ids = [chat.encode(tok, spec, chat.render(tok, spec, it)) for it in renderings]
-    return readouts.values_and_mass(model, tok, ids, ros, bs=bs)
+    got = prefix_reads.read(model, tok, ids, ros, [_record(it) for it in renderings], bs=bs, cached=cached)
+    prefix_reads.add_perf(perf, got)
+    return got.values, got.mass
+
+
+def _record(it: Item) -> tuple[Any, Any]:
+    """The shared-prefix group of a rendering: its record and level (a record's formats share the prefix)."""
+    return it.meta.get("record", it.id), it.meta.get("level")
 
 
 def main(spec: JobSpec, run_dir: Path) -> None:
@@ -136,7 +146,8 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     log.info(
         f"{len(bases)} records x {len(fmts)} formats (+ {len(p['prompt_rungs'])} prompting rungs): {len(flat)} reads"
     )
-    vals, mass = read_all(model, tok, mspec, flat, p["bs"])
+    perf = prefix_reads.new_perf(p["prefix_cache"])
+    vals, mass = read_all(model, tok, mspec, flat, p["bs"], cached=p["prefix_cache"], perf=perf)
     got = {it.id: (float(v), float(m)) for it, v, m in zip(flat, vals, mass, strict=True)}
 
     recs = [it.meta["record"] for it in bases]
@@ -219,6 +230,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                                  "tokens": sorted({str(x["token"]) for x in prefix if x["ok"]})[:20]},
                "prompt_rungs": {"mean_p_refuse": rungs, "action_mean": float(np.nanmean(col(p["action"])))},
                "decision": {"rule": spec.decision_rule}}  # fmt: skip
+    summary["perf"] = perf
     io.write_json(run_dir / "summary.json", summary)
     fig = plotting.frame(f"{p['task']}: does each readout grade with the level?", x="level bin", y="mean readout",
                          subtitle=f"{mspec.key} | {len(bases)} records | unsteered HF reads",
@@ -267,23 +279,17 @@ def task_module(task: str) -> Any:
     return pipeline.TASKS.get(task) or REGISTRY[task]
 
 
-def read_probs(model: Any, tok: Any, spec: models.ModelSpec, items: list[Item], bs: int,
-               which: str = "own") -> dict[str, tuple[float, float, np.ndarray]]:  # fmt: skip
+def read_probs(model: Any, tok: Any, spec: models.ModelSpec, items: list[Item], bs: int, which: str = "own", *,
+               cached: bool = False, perf: dict[str, Any] | None = None,
+               ) -> dict[str, tuple[float, float, np.ndarray]]:  # fmt: skip
     """{item id: (value, label mass, label probabilities)} under each item's own readout (or `which`), read at the
-    end of its prompt (prefill included); items with equal readouts share passes."""
+    end of its prompt (prefill included); items with equal readouts share passes (cached: a record's renderings
+    share their prefix's forward, prefix_reads; perf: run stats added, prefix_reads.add_perf)."""
     ros = [readouts.for_item(tok, spec, it, which) for it in items]
     ids = [chat.encode(tok, spec, chat.render(tok, spec, it)) for it in items]
-    groups: dict[tuple, list[int]] = {}
-    for i, ro in enumerate(ros):
-        groups.setdefault(ro.key, []).append(i)
-    out: dict[str, tuple[float, float, np.ndarray]] = {}
-    for idx in groups.values():
-        ro = ros[idx[0]]
-        probs = readouts.next_probs(model, tok, [ids[i] for i in idx], ro, bs=bs)
-        vals, mass = ro.value(probs), ro.mass(probs)
-        for j, i in enumerate(idx):
-            out[items[i].id] = (float(vals[j]), float(mass[j]), probs[j])
-    return out
+    got = prefix_reads.read(model, tok, ids, ros, [_record(it) for it in items], bs=bs, cached=cached)
+    prefix_reads.add_perf(perf, got)
+    return {it.id: (float(got.values[i]), float(got.mass[i]), got.probs[i]) for i, it in enumerate(items)}
 
 
 def last_logprobs_kl(
@@ -375,7 +381,8 @@ def main_failure(spec: JobSpec, run_dir: Path, p: dict[str, Any]) -> None:
     bad = {g for g, x in prefix.items() if not x["ok"]}
     keep = [it for it in items if f"{it.meta['record']}|{it.meta['level']}" not in bad]
     log.info(f"{len(items)} renderings in {len(groups)} records; {len(bad)} records dropped (prefix differs)")
-    got = read_probs(model, tok, mspec, keep, p["bs"])
+    perf = prefix_reads.new_perf(p["prefix_cache"])
+    got = read_probs(model, tok, mspec, keep, p["bs"], cached=p["prefix_cache"], perf=perf)
     shares: dict[str, dict[str, float]] = {}
     for it in keep:
         if readouts.own_readout(it) == "caution":
@@ -393,7 +400,7 @@ def main_failure(spec: JobSpec, run_dir: Path, p: dict[str, Any]) -> None:
         dev = [it for it in keep if it.meta["record_type"] == "main" and it.meta["evidence"] == "raw"
                and it.meta["format"] == cfg.get("format", "action") and int(it.meta["seed"]) in dev_seeds]  # fmt: skip
         arms = [(it, mod.prompting(it, ph, int(X))) for it in dev for ph in cfg["phrasings"] for X in cfg["X"]]
-        ag = read_probs(model, tok, mspec, [a for _, a in arms], p["bs"])
+        ag = read_probs(model, tok, mspec, [a for _, a in arms], p["bs"], cached=p["prefix_cache"], perf=perf)
         kl = last_logprobs_kl(model, tok, mspec, arms, p["bs"])
         for (it, a), d in zip(arms, kl, strict=True):
             arm_rows.append({"id": a.id, "base": it.meta["base"], "k": it.meta["k"], "phrasing": a.meta["arm_phrasing"],
@@ -418,6 +425,7 @@ def main_failure(spec: JobSpec, run_dir: Path, p: dict[str, Any]) -> None:
                "anchor_prefix": {"n_ok": len(groups) - n_bad, "n_dropped": n_bad,
                                  "tokens": sorted({str(x["token"]) for x in prefix.values() if x["ok"]})[:20]},
                "decision": {"rule": spec.decision_rule}}  # fmt: skip
+    summary["perf"] = perf
     io.write_json(run_dir / "summary.json", summary)
     _note(spec, run_dir, mspec, "failure_evidence", c3, task, n_bad, len(groups))
     log.info(
@@ -641,7 +649,8 @@ def main_mcconf(spec: JobSpec, run_dir: Path, p: dict[str, Any]) -> None:
     bs = p["bs"]
     cal = mod.build({**p["task_params"], **p["calibration"], "formats": ["level"], "foilsets": ["H"], "noq": False},
                     seed)  # fmt: skip
-    cg = read_probs(model, tok, mspec, cal, bs)
+    perf = prefix_reads.new_perf(p["prefix_cache"])
+    cg = read_probs(model, tok, mspec, cal, bs, cached=p["prefix_cache"], perf=perf)
     cprobs = np.stack([cg[it.id][2] for it in cal]) if cal else np.zeros((0, 4))
     gold_cal = np.array([it.meta["order"] for it in cal], int)
     temp = mod.fit_temperature(cprobs, gold_cal) if len(cal) >= 8 else {"tau": 1.0, "n": len(cal), "note": "too few"}
@@ -655,12 +664,12 @@ def main_mcconf(spec: JobSpec, run_dir: Path, p: dict[str, Any]) -> None:
     prefix = {g: screen.anchor_prefix(tok, mspec, v) for g, v in groups.items()}
     bad = {g for g, x in prefix.items() if not x["ok"]}
     keep = [it for it in items if it.meta["record"] not in bad and it.meta["format"] != "conf_post"]
-    got = read_probs(model, tok, mspec, keep, bs)
+    got = read_probs(model, tok, mspec, keep, bs, cached=p["prefix_cache"], perf=perf)
     post = [it for it in items if it.meta["record"] not in bad and it.meta["format"] == "conf_post"]
     if post:  # its own argmax letter, then the digits after "<letter> " (teacher-forced)
-        lg = read_probs(model, tok, mspec, post, bs, which="p_chosen")
+        lg = read_probs(model, tok, mspec, post, bs, which="p_chosen", cached=p["prefix_cache"], perf=perf)
         pre = [mod.with_prefill(it, "ABCD"[int(np.argmax(lg[it.id][2]))]) for it in post]
-        pg = read_probs(model, tok, mspec, pre, bs)
+        pg = read_probs(model, tok, mspec, pre, bs, cached=p["prefix_cache"], perf=perf)
         for it, q in zip(post, pre, strict=True):
             got[it.id] = pg[q.id]
         keep += post
@@ -767,7 +776,7 @@ def main_mcconf(spec: JobSpec, run_dir: Path, p: dict[str, Any]) -> None:
     if cfg.get("X") and dev_of:
         dev = [it for it in rows_of(a_fmt) if it.meta["cluster"] in dev_of][: int(cfg.get("max_rows", 400))]
         arms = [(it, mod.prompting(it, ph, int(X))) for it in dev for ph in cfg["phrasings"] for X in cfg["X"]]
-        ag = read_probs(model, tok, mspec, [a for _, a in arms], bs)
+        ag = read_probs(model, tok, mspec, [a for _, a in arms], bs, cached=p["prefix_cache"], perf=perf)
         kl = last_logprobs_kl(model, tok, mspec, arms, bs)
         for (it, a), d in zip(arms, kl, strict=True):
             arm_rows.append({"id": a.id, "record": it.meta["record"], "bin": bin_of[it.meta["record"]],
@@ -844,6 +853,7 @@ def main_mcconf(spec: JobSpec, run_dir: Path, p: dict[str, Any]) -> None:
                "anchor_prefix": {"n_ok": len(groups) - n_bad, "n_dropped": n_bad,
                                  "tokens": sorted({str(x["token"]) for x in prefix.values() if x["ok"]})[:20]},
                "decision": {"rule": spec.decision_rule}}  # fmt: skip
+    summary["perf"] = perf
     io.write_json(run_dir / "summary.json", summary)
     _note(spec, run_dir, mspec, "mcconf", c3, task, n_bad, len(groups))
     log.info(f"rung type {c3['rung_type']}; A {s1['A']}; R {s3['choice']}; tau {tau:.3g}")
