@@ -462,9 +462,9 @@ NANBEIGE_LEADS = {"budget_pilot": ["budget_pilot_nanbeige43_33b"],
 def test_every_repo_plan_loads_and_the_runbook_names_its_plans(monkeypatch):
     plans = _plans_with_templates(monkeypatch)
     files = {p.stem for p in (ROOT / "configs" / "plans").glob("*.yaml")}
-    # the screening plans (foils: task B's distractors; screen2: task A's 2026-12-13 fixes): RUNBOOK rows in the docs
-    # pass
-    pending = {"screen", "foils", "screen2", "controls"}
+    # the screening plans (foils: task B's distractors; screen2: task A's 2026-12-13 fixes; final: task A's FINAL
+    # SCREENING, 2026-12-15): RUNBOOK rows in the docs pass
+    pending = {"screen", "foils", "screen2", "controls", "final"}
     assert {f for v in [*SESSIONS.values(), *NANBEIGE_LEADS.values()] for f in v} | {
         "dryrun"
     } | PARKED | pending == files
