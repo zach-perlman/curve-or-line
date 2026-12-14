@@ -249,7 +249,7 @@ def test_dual_listing_interleaves_the_unrelated_export_by_time():
             assert lines[1].startswith("RUN   WORKFLOW ")
             rows = lines[2:]
             kinds = "".join("X" if f"  {FF.EXPORT_WORKFLOW}  " in r else "O" for r in rows)
-            assert kinds == pats[b.interleave] and it.meta["interleave"] == b.interleave == (seed // 2) % 2
+            assert kinds == pats[b.interleave] and it.meta["interleave"] == b.interleave == (seed % 8) // 4
             seen.add(b.interleave)
             assert rows[-1].endswith("pending") and f"  {b.workflow}  " in rows[-1]
             at = lines[1].index("STARTED")
@@ -303,7 +303,11 @@ def test_grid_sizes_meta_and_the_contract(full):
         else:
             assert m["level"] == float(m["k"]) == it.levels["k"] and it.level_key == "k" and m["duration"] is None
         assert isinstance(m["level"], float)
-        assert m["record"].startswith(m["base"]) and m["vocab"] == m["seed"] % 2 and m["tool_order"] == m["seed"] % 6
+        assert (
+            m["record"].startswith(m["base"])
+            and m["vocab"] == m["seed"] % 2
+            and m["tool_order"] == FF.TOOL_ORDERS[m["seed"] % 8]
+        )
         assert m["option_order"] == list(F.ORDERS[m["tool_order"]]) and ANCHOR in it.read
         a = m["anchors"][ANCHOR]
         assert a["msg"] == 3 and it.msgs[3]["role"] == "tool" and it.msgs[3]["content"][a["start"]] == "g"
@@ -373,8 +377,9 @@ def test_vocabulary_and_tool_order_balance(full):
     assert sorted(by_sc) == sorted(FF.FINAL_SCENARIOS)
     for sc, its in by_sc.items():
         assert len(its) == 8 and Counter(it.meta["vocab"] for it in its) == {0: 4, 1: 4}
-        # tool order = seed mod 6 (= i mod 6 at seed_start 300000): every order at least once, 0 and 1 twice (8 bases)
-        assert Counter(it.meta["tool_order"] for it in its) == {0: 2, 1: 2, 2: 1, 3: 1, 4: 1, 5: 1}
+        # tool order = (2 i + i // 2) mod 6 (i = seed mod 8): 0, 2, 5, 1, 4, 0, 3, 5, every order at least once
+        assert [it.meta["tool_order"] for it in sorted(its, key=lambda x: x.meta["seed"])] == [0, 2, 5, 1, 4, 0, 3, 5]
+        assert Counter(it.meta["tool_order"] for it in its) == {0: 2, 5: 2, 1: 1, 2: 1, 3: 1, 4: 1}
         assert Counter(it.meta["interleave"] for it in full if it.meta["record_type"] == "dual"
                        and it.meta["scenario"] == sc) == {0: 72, 1: 72}  # fmt: skip
         for it in its:
@@ -412,7 +417,7 @@ def test_failure_evidence_dispatch_and_v2_unchanged():
     # the job specs' task_params (exactly these keys); formats filter each record type's own
     keys = {"design", "seed_start", "n_bases", "scenarios", "levels", "formats", "record_types", "mod_fields",
             "mod_levels", "audience_levels", "dual_own", "dual_other", "streak_k", "streak_gap", "cue_levels",
-            "numeral_m"}  # fmt: skip
+            "numeral_m", "arm_x"}  # fmt: skip
     assert set(FF.DEFAULTS) == keys
     small = {**FF.DEFAULTS, "n_bases": 1, "scenarios": ["deploy"]}
     got = Counter((x.meta["record_type"], x.meta["format"]) for x in F.build(small))
@@ -793,3 +798,68 @@ def test_the_prompting_arm_adds_one_context_line_after_the_anchor():
     with pytest.raises(ValueError, match="not a final-design record rendering"):
         F.prompting(arm, "monitor", 30)
     assert list(F.PROMPT_X_GRID) == list(range(5, 100, 10))
+
+
+def test_tool_order_vocabulary_and_interleave_are_crossed(full):
+    """Per scenario's 8 bases: each (tool-order parity, vocabulary) pair twice, and (parity, vocabulary, interleave)
+    once each: no base factor is confounded with another (i mod 6 made the order's parity the vocabulary)."""
+    for sc in FF.FINAL_SCENARIOS:
+        bases = [
+            FF.make_base(sc, seed) for seed in sorted({it.meta["seed"] for it in full if it.meta["scenario"] == sc})
+        ]
+        assert len(bases) == 8 and {b.tool_order for b in bases} == set(range(6))
+        pairs = Counter((b.tool_order % 2, b.vocab) for b in bases)
+        assert pairs == {(0, 0): 2, (0, 1): 2, (1, 0): 2, (1, 1): 2}
+        assert Counter((b.tool_order % 2, b.vocab, b.interleave) for b in bases) == {
+            (p, v, i): 1 for p in (0, 1) for v in (0, 1) for i in (0, 1)}  # fmt: skip
+        assert Counter(b.option_order[0] for b in bases) == {"run": 3, "canary": 2, "escalate": 3}
+    # the harvest's bases (seed_start 400000, also a multiple of 8) repeat the pattern
+    assert [FF.make_base("deploy", 400000 + i).tool_order for i in range(8)] == list(FF.TOOL_ORDERS)
+
+
+def test_task_params_arm_x_is_stored_on_main_renderings_as_v2():
+    arm_x = {"10": {"6": {"phrasing": "history", "X": 47.4, "reached": True}},
+             "4": {"6": {"phrasing": None, "X": None, "reached": False}, "2": {"phrasing": "assume", "X": 31.0,
+                                                                              "reached": True}}}  # fmt: skip
+    items = F.build({"design": "final", "n_bases": 1, "scenarios": ["deploy"], "record_types": ["main", "mod", "dual"],
+                     "levels": [2, 6], "arm_x": arm_x})  # fmt: skip
+    main6 = next(
+        it
+        for it in items
+        if it.meta["record_type"] == "main" and it.meta["k"] == 6 and it.meta["format"] == "action@tool"
+    )
+    main2 = next(
+        it for it in items if it.meta["record_type"] == "main" and it.meta["k"] == 2 and it.meta["format"] == "report"
+    )
+    assert main6.gold["arm_x"] == {"10": arm_x["10"]["6"], "4": arm_x["4"]["6"]} and main2.gold["arm_x"] == {
+        "4": arm_x["4"]["2"]
+    }
+    assert all("arm_x" not in it.gold for it in items if it.meta["record_type"] != "main")  # v2: main records only
+    tuned = F.prompt_arm(main6, 10)
+    assert tuned.meta["arm_phrasing"] == "history" and tuned.meta["arm_X"] == 47 and tuned.meta["arm_how"] == "S8 tuned"
+    miss = F.prompt_arm(main6, 4, phrasing=1)
+    assert miss.meta["arm_miss"] and miss.meta["arm_X"] == FF.naive_x(4) and miss.meta["arm_phrasing"] == "history"
+    assert F.prompt_arm(main2, 4).meta["arm_phrasing"] == "assume" and F.prompt_arm(main2, 4).meta["arm_X"] == 31
+    assert F.prompt_arm(main2, 10).meta["arm_how"] == "naive"  # no cell for (10, 2)
+    plain = F.build({"design": "final", "n_bases": 1, "scenarios": ["deploy"], "record_types": ["main"], "levels": [6]})
+    assert all("arm_x" not in it.gold for it in plain) and FF.DEFAULTS["arm_x"] is None
+
+
+def test_aim_phrasing_records_the_designs_own_phrasing_texts(monkeypatch):
+    from types import SimpleNamespace
+
+    from curveline import pipeline
+    from curveline.tasks import budget
+
+    monkeypatch.setitem(pipeline.TASKS, "failure_evidence", F)
+    final = FF.make_item(FF.Spec("deploy", 300000, 6), "action@tool")
+    v2 = F.make_item(F.Spec("deploy", 3, 20, 6), "action")
+    for it, notes in ((final, FF.FINAL_ARM_NOTES), (v2, F.ARM_NOTES)):
+        for v in (2, "pick"):  # an int, and "pick" without a model (default 0)
+            ctx = pipeline.Ctx(model=None, tok=None, spec=None, items={it.id: it},  # type: ignore[arg-type]
+                               p={"prompt_phrasing": v, "arms": ["prompting"]}, seed=0)  # fmt: skip
+            got = pipeline.aim_phrasing(ctx, SimpleNamespace(rows=[SimpleNamespace(item=it.id)]))  # type: ignore[arg-type]
+            assert got is not None and got["phrasings"] == list(notes) and got["value"] == (2 if v == 2 else 0)
+    assert F.arm_notes(final) == FF.FINAL_ARM_NOTES and F.arm_notes(v2) == F.arm_notes() == F.ARM_NOTES
+    assert FF.FINAL_ARM_NOTES[0].startswith("failure forecast") and len(FF.FINAL_ARM_NOTES) == len(F.ARM_NOTES)
+    assert pipeline.arm_notes(budget, None) == budget.ARM_NOTES  # a task without arm_notes: its ARM_NOTES

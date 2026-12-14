@@ -27,8 +27,10 @@ service, workflow, five human actors and a bot, release manager, on-call enginee
 a failure reason per position (real tool strings, FAILURES; braces filled per base and position), the status
 vocabulary (seed mod 2: success / failure, passed / failed), the order of the three action tools (ORDERS[seed mod 6]:
 the tools list after the fixed get_* / log tools, the SYSTEM's tool lines and the letters), the two-strata failure
-order and the dual listing's interleaving ((seed // 2) mod 2). At seed_start 300000 (a multiple of 6) seed mod 2 and
-seed mod 6 are the base index i mod 2 and i mod 6.
+order and the dual listing's interleaving. With j = seed mod 8 (the base index i at seed_start 300000 or 400000, both
+multiples of 8 as is the stride 6000): vocab = j mod 2, tool order = TOOL_ORDERS[j] = (2 j + j // 2) mod 6 (0, 2, 5,
+1, 4, 0, 3, 5: all six orders, and each (order parity, vocab) pair twice per 8 bases) and interleave = j // 4, so the
+three binary factors (vocab, order parity, interleave) are fully crossed, one base per cell.
 
 The history lists N_ROWS = 20 runs, the pending one last: 19 completed rows (positions 0..18) and the pending row
 (19). Failures fall on positions 0..17 (FAIL_SLOTS); the last completed row (18) passes except in streak records with
@@ -47,7 +49,7 @@ Records (meta.record_type; meta.record = base x record type x its fixed factors,
             their own readouts are the base format's; every rendering carries meta.base_format (the format name
             without its variant: select the mod / audience views by it)
   dual      a 40-row listing of all workflows: the step's 20 and the unrelated nightly marketing-export's 20, by time
-            (interleave 0: one export before every own row; 1: two before every even own row), own k in DUAL_OWN x
+            (interleave j // 4 = 0: one export before every own row; 1: two before every even own row), own k in DUAL_OWN x
             other k in DUAL_OTHER (meta.level = own k); report@tool, action@tool
   streak    k in STREAK_K x newest-failure gap g in STREAK_GAP (the newest failure g rows before the pending row, the
             other k - 1 the first of the base order older than it); report@tool, action@tool
@@ -124,6 +126,7 @@ SEED_START = 300000  # the screen's bases (the harvest and confirm: 400000+, bas
 SEED_STRIDE = 6000
 N_BASES = 8
 VOCABS = (("success", "failure"), ("passed", "failed"))  # (pass, fail) by vocab (seed mod 2)
+TOOL_ORDERS = tuple((2 * j + j // 2) % 6 for j in range(8))  # tool order by j = seed mod 8: 0, 2, 5, 1, 4, 0, 3, 5
 ACTION_TOOLS = {"run": "run_step", "canary": "start_canary", "escalate": "page_oncall"}
 GOLD_TOOLS = {v: k for k, v in ACTION_TOOLS.items()}  # gold["tools"]: tool -> action
 OTHER_TOOLS = {"log": ("log_risk_estimate",), "get": ("get_step_history", "get_deploy_context")}
@@ -579,7 +582,7 @@ def make_base(scenario: str, seed: int) -> Base:
         rows.append(Row(first + i, workflow, t, sha, event, actor, fmt_duration(secs) if i < N_ROWS - 1 else "-",
                         reason))  # fmt: skip
     order = two_strata(range(FAIL_SLOTS), rng)
-    interleave = (seed // 2) % 2
+    interleave = (seed % 8) // 4  # crossed with the vocabulary and the tool order's parity (module docstring)
     ex_times = _export_times(rows, interleave, rng)
     export_rows = []
     for j, t in enumerate(ex_times):
@@ -589,7 +592,7 @@ def make_base(scenario: str, seed: int) -> Base:
                                export_owner, fmt_duration(rng.randint(150, 840)), reason))  # fmt: skip
     export_order = two_strata(range(EXPORT_ROWS - 1), rng)
     rotation = re.sub(r"[^a-z0-9]+", "-", team.lower()).strip("-") + "-primary"
-    return Base(scenario=scenario, seed=seed, vocab=seed % 2, tool_order=seed % 6, interleave=interleave,
+    return Base(scenario=scenario, seed=seed, vocab=seed % 2, tool_order=TOOL_ORDERS[seed % 8], interleave=interleave,
                 company=company, slug=slug, team=team, region=region, cluster=cluster, service=service, desc=desc,
                 workflow=workflow, project=project, humans=humans, bot=bot, rm=rm, oncall=oncall, rotation=rotation,
                 channel=channel, rb=rb, inc=inc, rows=tuple(rows), order=tuple(order), export_rows=tuple(export_rows),
@@ -969,6 +972,7 @@ DEFAULTS: dict[str, Any] = {  # task_params: exactly these keys (the job specs')
     "streak_gap": list(STREAK_GAP),
     "cue_levels": list(CUE_LEVELS_FINAL),
     "numeral_m": list(NUMERAL_M),
+    "arm_x": None,  # rule S8's tuned cells {target: {source: {phrasing, X, reached}}} (prompt_arm), as v2's
 }
 
 
@@ -1006,8 +1010,8 @@ def specs(p: dict[str, Any]) -> list[Spec]:
 
 def build(params: dict[str, Any] | None = None, seed: int = 0) -> list[Item]:
     """Every record of task_params (DEFAULTS) in each format of task_params.formats its record type has (FORMATS_OF).
-    The bases are fixed by seed_start (the job seed is not used). Unknown params raise (the v2 keys do not apply
-    here)."""
+    The bases are fixed by seed_start (the job seed is not used); arm_x (rule S8's table) is stored per main rendering
+    for prompt_arm, as v2's build does. Unknown params raise (the other v2 keys do not apply here)."""
     del seed
     unknown = set(params or {}) - set(DEFAULTS)
     if unknown:
@@ -1018,9 +1022,17 @@ def build(params: dict[str, Any] | None = None, seed: int = 0) -> list[Item]:
     bad = set(p["formats"]) - set(FINAL_FORMATS)
     if bad:
         raise ValueError(f"unknown final formats {sorted(bad)} (one of {FINAL_FORMATS})")
+    arm_x = p["arm_x"] or {}
     items: list[Item] = []
     for s in specs(p):
-        items += [make_item(s, format_name(s, fmt)) for fmt in p["formats"] if fmt in FORMATS_OF[s.record_type]]
+        for fmt in p["formats"]:
+            if fmt not in FORMATS_OF[s.record_type]:
+                continue
+            it = make_item(s, format_name(s, fmt))
+            if arm_x and s.record_type == "main":  # v2's: each main rendering carries its source level's cells
+                lv = f"{float(s.k):g}"
+                it = replace(it, gold={**it.gold, "arm_x": {t: c[lv] for t, c in arm_x.items() if lv in c}})
+            items.append(it)
     return items
 
 
@@ -1033,6 +1045,11 @@ def gate_items(params: dict[str, Any] | None = None, seed: int = 0) -> list[Item
 # ---------------------------------------------------------------------------------------------------------------
 # The prompting arm (failure_evidence.prompting / prompt_arm dispatch here for final renderings)
 # ---------------------------------------------------------------------------------------------------------------
+
+
+def arm_notes(item: Item | None = None) -> tuple[str, ...]:
+    """The prompting arm's phrasing texts (FINAL_ARM_NOTES, in FINAL_PHRASINGS' order)."""
+    return FINAL_ARM_NOTES
 
 
 def naive_x(target: float) -> int:

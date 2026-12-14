@@ -2129,6 +2129,15 @@ def aim_rungs(ctx: Ctx, h: Harvest, cands: Sequence[Any]) -> dict[str, Any] | No
             "lowest dial-metric score on dev rows; ties to the earlier kept rung"}  # fmt: skip
 
 
+def arm_notes(mod: Any, item: Item | None) -> Sequence[str] | None:
+    """A task's prompting-arm phrasing texts: its arm_notes(item) where it has one (failure_evidence: by the item's
+    design, the final design's FINAL_ARM_NOTES), else its ARM_NOTES (budget), else None."""
+    fn = getattr(mod, "arm_notes", None)
+    if fn is not None and item is not None:
+        return fn(item)
+    return getattr(mod, "ARM_NOTES", None)
+
+
 def aim_phrasing(ctx: Ctx, h: Harvest) -> dict[str, Any] | None:
     """The prompting arm's phrasing (params.prompt_phrasing) for a task with pre-registered ones (budget ARM_NOTES).
     "pick": on DEV training-level rows, every phrasing at every held-out target (one forward per (phrasing, target,
@@ -2136,8 +2145,9 @@ def aim_phrasing(ctx: Ctx, h: Harvest) -> dict[str, Any] | None:
     the lower index (0, the original note); an int: that one. Sets ctx.p["prompt_phrasing"] to the int (None: the task
     has no phrasings or no prompting arm); returns the record chosen_layer.json freezes, or None."""
     v = ctx.p["prompt_phrasing"]
-    task = ctx.items[h.rows[0].item].task if h.rows else ""
-    notes = getattr(TASKS.get(task), "ARM_NOTES", None)
+    probe = ctx.items[h.rows[0].item] if h.rows else None
+    task = probe.task if probe is not None else ""
+    notes = arm_notes(TASKS.get(task), probe)
     if notes is None or "prompting" not in ctx.p["arms"]:
         ctx.p["prompt_phrasing"] = None if v == "pick" else v
         return None
