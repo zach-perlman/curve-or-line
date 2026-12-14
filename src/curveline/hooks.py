@@ -18,6 +18,9 @@ Conventions
 - The model must be called with keyword inputs (forward() and HF generate do): the hooks read the 2D attention mask
   to know which absolute positions a block output holds. Without a mask (HF generate drops an all-ones one) there is
   no padding and each call adds input_ids.shape[1] positions to the previous call's.
+- No waits inside a forward: the mask is copied to the CPU once per forward (before any block runs), the edited and
+  read positions are worked out there, and the device gathers and scatters by index (the order boolean-mask indexing
+  gives), so a hooked layer never synchronises with the GPU. Reads move to the CPU when the hooked block ends.
 """
 
 from __future__ import annotations
@@ -51,8 +54,10 @@ class Out:
 @dataclass
 class _State:
     mask: Tensor | None = None  # the current forward's attention mask [batch, total]
+    host: Tensor | None = None  # the same on the CPU, copied once per forward: the hooks work out edit and read
+    # positions there, so a hooked layer never waits for the GPU (no .any() or boolean-mask indexing on the device)
     prompt: int | None = None  # padded prompt length: the first forward's total
-    acts: dict[int, Tensor] = field(default_factory=dict)
+    acts: dict[int, Tensor] = field(default_factory=dict)  # on the model's device until the hooked block ends
 
 
 def pad_left(seqs: Sequence[Sequence[int]], pad_id: int) -> tuple[Tensor, Tensor]:
@@ -73,57 +78,64 @@ def absolute(pos: Tensor, prompt: int) -> Tensor:
     return torch.where(pos < 0, pos + prompt, pos)
 
 
-def _rows(rows: Tensor | None, b: int, device: torch.device) -> Tensor:
-    keep = torch.zeros(b, dtype=torch.bool, device=device)
+def _rows(rows: Tensor | None, b: int) -> Tensor:
+    """[b] bool on the CPU: the rows an edit covers."""
+    keep = torch.zeros(b, dtype=torch.bool)
     if rows is None:
         return keep.fill_(True)
-    keep[rows.to(device)] = True
+    keep[rows.cpu()] = True
     return keep
 
 
-def _starts(start: Tensor | int, b: int, prompt: int, device: torch.device) -> Tensor:
-    s = torch.as_tensor(start, device=device).long()
+def _starts(start: Tensor | int, b: int, prompt: int) -> Tensor:
+    s = torch.as_tensor(start, device="cpu").long()
     return absolute(s.expand(b) if s.dim() == 0 else s, prompt)
 
 
 def _positions(e: Edit, pos: Tensor, b: int, prompt: int) -> Tensor:
-    """[b, s] bool: the positions `pos` the edit covers in each row (start on, `span` of them when set)."""
-    first = _starts(e.start, b, prompt, pos.device)[:, None]
+    """[b, s] bool on the CPU: the positions `pos` the edit covers in each row (start on, `span` of them when set)."""
+    first = _starts(e.start, b, prompt)[:, None]
     sel = pos[None, :] >= first
     if e.span is not None:
-        span = torch.as_tensor(e.span, device=pos.device).long()
+        span = torch.as_tensor(e.span, device="cpu").long()
         if bool((span < 1).any()):
             raise ValueError(f"edit at layer {e.layer}: span must be >= 1, got {e.span}")
         sel &= pos[None, :] < first + (span.expand(b) if span.dim() == 0 else span)[:, None]
     return sel
 
 
+def _on(t: Tensor, device: torch.device) -> Tensor:
+    """A CPU index tensor on `device` without waiting for the device (a pageable copy is staged at once)."""
+    return t.to(device, non_blocking=True)
+
+
 def _block_hook(state: _State, layer: int, edits: list[Edit], read_pos: Tensor | None) -> Callable:
     def hook(_module: nn.Module, _args: Any, out: Any) -> Any:
-        assert state.mask is not None and state.prompt is not None, "call the hooked model itself, not a submodule"
+        assert state.host is not None and state.prompt is not None, "call the hooked model itself, not a submodule"
         h = out[0] if isinstance(out, tuple) else out
         b, s, _ = h.shape
-        total = state.mask.shape[1]
+        total = state.host.shape[1]
         first = total - s  # absolute position of h[:, 0] (Gemma 4's KV-shared tail may see only the last positions)
-        pos = torch.arange(first, total, device=h.device)
-        real = state.mask[:, first:].to(h.device).bool()
+        pos = torch.arange(first, total)
+        real = state.host[:, first:].bool()
         new = None
-        for e in edits:
-            sel = real & _rows(e.rows, b, h.device)[:, None] & _positions(e, pos, b, state.prompt)
+        for e in edits:  # positions on the CPU; the device gathers and scatters by index, in boolean-mask order
+            sel = real & _rows(e.rows, b)[:, None] & _positions(e, pos, b, state.prompt)
             if not bool(sel.any()):
                 continue
+            at = tuple(_on(i, h.device) for i in sel.nonzero(as_tuple=True))
             new = h.clone() if new is None else new
-            x = new[sel].float()
+            x = new[at].float()
             y = e.fn(x)
             if y.shape != x.shape:
                 raise ValueError(f"edit at layer {layer} returned shape {tuple(y.shape)} for input {tuple(x.shape)}")
-            new[sel] = y.to(h.dtype)
+            new[at] = y.to(h.dtype)
         if read_pos is not None:
-            local = absolute(read_pos.to(h.device), state.prompt) - first
+            local = absolute(read_pos.cpu(), state.prompt) - first
             if bool((local < 0).any()) or bool((local >= s).any()):
                 raise ValueError(f"read positions outside the {s} positions block {layer} computed")
             cur = h if new is None else new
-            state.acts[layer] = cur[torch.arange(b, device=h.device)[:, None], local].float().cpu()
+            state.acts[layer] = cur[torch.arange(b, device=h.device)[:, None], _on(local, h.device)].float()
         if new is None:
             return None
         return (new, *out[1:]) if isinstance(out, tuple) else new
@@ -153,6 +165,9 @@ def hooked(
                 raise ValueError("hooks need input_ids (or inputs_embeds) and attention_mask passed by keyword")
             total = x.shape[1] + (0 if state.mask is None else state.mask.shape[1])
             mask = torch.ones((x.shape[0], total), dtype=torch.long, device=x.device)
+            state.host = torch.ones((x.shape[0], total), dtype=torch.long)
+        elif mask.dim() == 2 and touched:
+            state.host = mask.cpu()  # the forward's one wait for the device, before any block runs
         if mask.dim() != 2:
             raise ValueError(f"hooks need a 2D attention_mask, got shape {tuple(mask.shape)}")
         state.mask = mask
@@ -167,6 +182,8 @@ def hooked(
     finally:
         for handle in handles:
             handle.remove()
+        for layer in list(state.acts):  # the reads to the CPU once, after the forwards (not one wait per layer)
+            state.acts[layer] = state.acts[layer].cpu()
 
 
 _hooked = hooked  # private alias for callers outside this module
