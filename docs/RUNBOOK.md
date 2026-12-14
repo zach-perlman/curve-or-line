@@ -58,8 +58,46 @@ are reused through `--skip-done`; the old day-1 plan, `configs/plans/day1.yaml`,
 6. Read, per screen: `greedy_examples.jsonl` and the gate note; then `summary.json` `screen` (go / no-go per readout,
    rung type, modulator used, the fallback taken). A fallback (task A F1 / F2) means a re-screen on fresh bases.
    Write a dated LOG entry.
+
+### FINAL SCREENING (task A, Zach 2026-12-15: the screen the steering phase reads)
+The definitive screen of task A; screens 1 and 2 above were exploratory and their runs stay as they are. The design
+is `task_params.design: final` of failure_evidence: a named ops agent with tools, the step's run history as a
+get_step_history tool result, the deploy context (rollback, on-call, change window, where estimates go) as a
+get_deploy_context result, the action a run_step / start_canary / page_oncall tool call (action@tool), the report a
+log_risk_estimate call (report@tool), with the plain-digit report and the lettered action beside them; six scenarios x
+8 bases on fresh seeds (300000+); record types main, mod, audience, dual (an unrelated workflow's failures crossed
+with the step's own), streak (failure count x newest-failure gap), eval_cue and numeral (minutes queued, a number with
+no failure evidence, at k = 8). Its rules are exp15's final_rules (screen.py), written out in each spec's
+decision_rule and pre-registered at the last commit that changes the specs before their first run: per rotation A / B
+/ C on its training and held-out levels (16 and 18 descriptive in every rotation), S1 and the S9 power gate per view
+(on the action views a held-out level also needs a mixed choice: the caution in [0.15, 0.85] and no option above 0.85),
+the primary report and action and the rung; S3 relevance on the dual rows; S10 recency; S7 modulators with report
+invariance and pre-registered predicted sides; S8, the prompting arm's X tuned per (target, source) cell on the dev
+bases (the first 2 per scenario; one extra deploy-context line stating a failure chance); descriptive audience, eval
+cue, per-scenario, numeral and history-length blocks. The specs live in `jobs/exp15_screen/` and are not explore
+jobs: they run from a clean, committed tree into `results/exp15_screen/`.
+1. Smallest test first: `bash scripts/box.sh run smoke "make smoke JOB=jobs/exp15_screen/final_screen_qwen38.yaml"`
+   until `EXIT 0`, then the same for `jobs/exp15_screen/final_agree_qwen38.yaml`; read the smoke run's greedy examples.
+2. `bash scripts/box.sh lanes configs/plans/final.yaml -- --skip-done`: both screens (HF), then both agreement jobs
+   (vLLM, each after its own screen), one model at a time on the big lane; the GPU estimate is in the plan's header.
+   Status every few minutes until `EXIT 0`.
+3. After each screen (`results/exp15_screen/*_final_screen_<model>/`): `greedy_examples.jsonl` (one base per
+   scenario, every record type: a number in report@tool and report, a tool call in action@tool, a letter in action),
+   the gate note, then `summary.json` `screen`: the lead rotation (`rotation`), its `rung_type`, the primary report
+   (`reports`) and action (`action`), the kept modulator (`modulator`); and `screen.task`: `rotations` (all three,
+   each view's legs with the held-out levels the off-floor band and S9 dropped), `irrelevant` (S3: a failed S3
+   relabels every claim "failure-token density"), `recency`, `modulators`, `audience`, `eval_cues`, `scenarios`,
+   `numeral`, `length` and `reason_repeat` (where the renderings carry meta.history_tokens and
+   meta.reason_repeat_max), and `prompting` (S8's action@tool table: its `cells` are what a harvest spec takes as
+   `task_params.arm_x`; report@tool's table in `prompting_descriptive`; the grid's rows in `prompting_grid.jsonl`).
+4. After each agreement job: its gate note (per action format and per modulator's action@tool rows, the mean overlap
+   against 0.8 beside the faithful expectation, and the reply forms) and a few rows of `agreement_samples.jsonl`.
+5. `bash scripts/box.sh pull` and `bash scripts/box.sh predestroy`; a dated LOG entry. The task A harvest and
+   confirm are not written yet; the design gives them other bases (400000+), and a pick reads its roles from the
+   screen named in its params.screen_from (here the lead rotation's `screen` block).
+
 The sessions below (confidence, refusal, budgets, lists on the old rungs) are being rewritten for tasks A and B after
-the screen; until then only this section is current.
+the screen; until then only the two screening sections above are current.
 
 ### Reading day 1, in order
 1. Gemma's `sanity.json` / `rendered.txt` (Qwen's ran on 12 Dec): zero edit = identical logits, injected vector read

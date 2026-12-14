@@ -1,0 +1,27 @@
+# Task A's FINAL SCREENING (col-notes tasks/FINAL_SCREENING.md, Zach 2026-12-15; RUNBOOK "FINAL SCREENING"): the
+# ops-agent transcript design read on Qwen3.8-27B and Nanbeige4.3-33B, pre-registered rules (exp15 final_rules), then
+# each model's sampled agreement check. No steering. It replaces screens 1 and 2 (configs/plans/screen.yaml,
+# screen2.yaml) as the screen the steering phase reads; their runs stay as they are.
+#   bash scripts/box.sh lanes configs/plans/final.yaml -- --skip-done
+# Smallest test first: `make smoke JOB=jobs/exp15_screen/final_screen_qwen38.yaml`, then the agreement smoke on it
+# (`make smoke JOB=jobs/exp15_screen/final_agree_qwen38.yaml`), before the plan.
+# GPU estimates (not measured; scaled from screen 2's done.json seconds by prompt tokens, specs' headers; the screens
+# include S8's prompting grid on the dev bases, about half their tokens): final_screen_qwen38 ~1.2-2.2 GPU-h,
+# final_screen_nanbeige43_33b ~1.3-2.4, final_agree_qwen38 ~0.25-0.4, final_agree_nanbeige43_33b ~0.3-0.5 (300 rows:
+# the main rows and the modulators'). The plan: about 3-5.5 GPU-h on one H200 (the two sanity runs are done:
+# --skip-done), model loads included.
+# Lanes: everything on the big lane, one model at a time, in this order: both screens (HF), then both agreement jobs
+# (vLLM; each waits for its own screen: params.screen_from names its run). The screens and the agreement jobs are not
+# explore jobs: the tree must be clean and the specs committed. After each screen: greedy_examples.jsonl (a number in
+# report@tool / report, a tool call in action@tool, a letter in action), the gate note, then summary.json `screen`
+# (the lead rotation's rung and primary formats) and `screen.task` (rotations, S3 label, S7 kept modulator); after each
+# agreement job, its gate note and a few rows of agreement_samples.jsonl.
+session: screen
+headroom_gb: 6
+jobs:
+  - jobs/exp00_sanity/qwen38_27b.yaml       # ran 12 Dec (skip-done)
+  - jobs/exp00_sanity/nanbeige43_33b.yaml   # ran 14 Dec (skip-done)
+  - jobs/exp15_screen/final_screen_qwen38.yaml           # HF: the final screen
+  - jobs/exp15_screen/final_screen_nanbeige43_33b.yaml
+  - jobs/exp15_screen/final_agree_qwen38.yaml            # vLLM: the sampled agreement check on its screen's rows
+  - jobs/exp15_screen/final_agree_nanbeige43_33b.yaml
