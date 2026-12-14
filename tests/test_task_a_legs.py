@@ -378,11 +378,11 @@ def test_the_eval_awareness_direction_is_a_difference_of_means_never_steered():
     d, n_main, n_cue = 12, 60, 40
     a, b = np.eye(d)[0], np.eye(d)[1]
     lv = np.repeat([1.0, 2.0, 3.0, 4.0, 5.0], n_main // 5)
-    cue = np.array(["eval", "live"] * (n_cue // 2))
+    cue = np.array(["test", "real"] * (n_cue // 2))
     acts = np.vstack([lv[:, None] * (b + 0.3 * a) + 0.01 * rng.standard_normal((n_main, d)),
-                      (cue == "eval")[:, None] * 2.0 * a + 0.01 * rng.standard_normal((n_cue, d))])  # fmt: skip
+                      (cue == "test")[:, None] * 2.0 * a + 0.01 * rng.standard_normal((n_cue, d))])  # fmt: skip
     items = {**{f"m{i}": _item(f"m{i}", f"m{i}", lv[i], 20) for i in range(n_main)},
-             **{f"c{i}": _item(f"c{i}", f"c{i // 2}", 2.0, 20, record_type="evalcue", cue=cue[i]) for i in range(n_cue)}}  # fmt: skip
+             **{f"c{i}": _item(f"c{i}", f"c{i // 2}", 2.0, 20, record_type="eval_cue", cue=cue[i]) for i in range(n_cue)}}  # fmt: skip
     rows = [Row(i, i, i, "q", float(it.levels["k"]), [1], -1) for i, it in items.items()]
     h = pipeline.Harvest(rows=rows, neutral=[], layers=[3], acts={3: acts}, ref={3: acts[:2]}, values={},
                          split={"train": np.ones(len(rows), bool)})  # fmt: skip
@@ -436,7 +436,7 @@ def _wide(b: int, k: int, fmt: str) -> Item:  # an n = 40 record at k, its harve
 def _cue(c: int, cue: str, fmt: str) -> Item:
     from test_patch_arms import WORDS
 
-    return _render(f"e{c}{cue}", 2, f"Cue {c} reads {cue} for {WORDS[c]} and the run", fmt, record_type="evalcue",
+    return _render(f"e{c}{cue}", 2, f"Cue {c} reads {cue} for {WORDS[c]} and the run", fmt, record_type="eval_cue",
                    cue=cue, scenario=SCEN[c % 3], n=20, k=2.0)  # fmt: skip
 
 
@@ -447,12 +447,12 @@ class TaskA:
     def build(params: dict[str, Any], seed: int) -> list[Item]:
         return ([_main(b, lv, "abstain") for b in range(12) for lv in range(7)]
                 + [_wide(b, k, "abstain") for b in range(6) for k in range(0, 13, 2)]
-                + [_cue(c, cue, "abstain") for c in range(4) for cue in ("eval", "live")])  # fmt: skip
+                + [_cue(c, cue, "abstain") for c in range(4) for cue in ("test", "real")])  # fmt: skip
 
     @staticmethod
     def formats(item: Item, names: list[str]) -> dict[str, Item]:
         m = item.meta
-        if m.get("record_type") == "evalcue":
+        if m.get("record_type") == "eval_cue":
             return {k: _cue(int(m["record"][1]), str(m["cue"]), k) for k in names}
         if m["n"] == 40:
             return {k: _wide(int(m["record"][1:]), int(m["k"]), k) for k in names}

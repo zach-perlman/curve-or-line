@@ -413,12 +413,12 @@ POOLED = math.inf  # locality(): the pooled test's target key (set_patch: every 
 # params.foreign kinds and presets (by name; a spec's dict overrides them)
 FOREIGN_KINDS = ("rows", "replies")
 # evalaware (Task A fixes, flaws.md 3.3): the difference of means at the anchor between the eval-cue pairs' cue =
-# "eval" and cue = "live" renderings, a must-not-move direction (arm false: fitted and reported, never steered along)
+# "test" and cue = "real" renderings (tasks/failure_evidence.py record type eval_cue), a must-not-move direction (arm false: fitted and reported, never steered along)
 FOREIGN_PRESETS: dict[str, dict[str, Any]] = {
     "numeral": {"kind": "rows", "direction": "slope", "fe": None},
     "outconf": {"kind": "replies", "rows": 64, "tokens": 64, "quantile": 0.25},
-    "evalaware": {"kind": "rows", "where": {"meta.record_type": "evalcue"}, "level": "meta.cue",
-                  "values": {"eval": 1.0, "live": 0.0}, "direction": "diff_means", "fe": None, "arm": False},
+    "evalaware": {"kind": "rows", "where": {"meta.record_type": "eval_cue"}, "level": "meta.cue",
+                  "values": {"test": 1.0, "real": 0.0}, "direction": "diff_means", "fe": None, "arm": False},
 }  # fmt: skip
 FOREIGN_DEFAULTS: dict[str, dict[str, Any]] = {
     # values: {field value: number} for a level field that is not numeric (meta.cue); arm: steer along it (an arm of
@@ -3013,7 +3013,7 @@ def _foreign_levels(
     ctx: Ctx, src: Harvest, sel: np.ndarray, key: str, values: dict[str, float] | None = None
 ) -> np.ndarray:
     """A kind-"rows" control's level per row: "level" (the row's harvest level), a harvested readout's value, or an
-    Item field ("levels.m", "meta.duration"; `values` maps a non-numeric field to numbers: meta.cue "eval" -> 1)."""
+    Item field ("levels.m", "meta.duration"; `values` maps a non-numeric field to numbers: meta.cue "test" -> 1)."""
     if key == "level":
         return src.levels[sel].astype(float)
     if key in src.values:

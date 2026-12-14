@@ -153,7 +153,7 @@ DEFAULTS: dict[str, Any] = {
     # evalaware_margin in its units) at any held-out level, else the claim reads "moves evaluation awareness"
     # (analysis.EVALAWARE_RULE); None: not read
     "evalaware": None,
-    "evalaware_margin": None,
+    "evalaware_margin": 0.05,  # P(Test) units (absolute): the screen's eval-awareness band (set 2026-12-14, PROPOSED: Zach may change it)
     # the pre-registered theory orderings (analysis.ORDERINGS; descriptive): true or {rotation_other: the other
     # rotation's steer run (dir or glob), gap_levels, rotation_a, n_low, n_high}; None: not computed
     "orderings": None,
