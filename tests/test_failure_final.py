@@ -255,18 +255,25 @@ def test_dual_listing_interleaves_the_unrelated_export_by_time():
             rows = lines[2:]
             assert it.meta["interleave"] == b.interleave == (seed % 8) // 4
             seen.add(b.interleave)
-            # the export's own daily calendar: 20 consecutive nights, the last on the pending row's date (interleave 0)
-            # or 3 days before it (1), whatever the step's dates
+            # the export's own dates and times over the step's window (weekly beside cache, on another weekday)
+            name = FF.export_workflow(sc)
+            assert {r.workflow for r in b.export_rows} == {name} and name == ("weekly-marketing-export" if sc == "cache"
+                                                                              else "marketing-export")  # fmt: skip
             days = [r.started.date() for r in b.export_rows]
-            assert all((y - x).days == 1 for x, y in itertools.pairwise(days)) and len(days) == 20
-            assert (b.pending.started.date() - days[-1]).days == FF.EXPORT_OFFSET * b.interleave
-            assert all(r.started.hour == 1 for r in b.export_rows)
+            first, last = b.rows[0].started.date(), b.pending.started.date()
+            assert len(set(days)) == 20 and days == sorted(days) and all(r.started.hour == 1 for r in b.export_rows)
+            if sc == "cache":
+                assert all((y - x).days == 7 for x, y in itertools.pairwise(days))
+                assert days[0].weekday() != first.weekday() and 0 < (first - days[0]).days < 7 and days[-1] < last
+            else:
+                assert first <= days[0] and days[-1] <= last and (days[-1] - days[0]).days >= 0.9 * (last - first).days
+            assert not {r.started for r in b.export_rows} & {r.started for r in b.rows}
             assert rows[-1].endswith("pending") and f"  {b.workflow}  " in rows[-1]
             at = lines[1].index("STARTED")
             assert [r[at : at + 16] for r in rows] == sorted(r[at : at + 16] for r in rows)
             bad = FF.VOCABS[b.vocab][1]
-            ex = [r for r in rows if f"  {FF.EXPORT_WORKFLOW}  " in r]
-            own = [r for r in rows if f"  {FF.EXPORT_WORKFLOW}  " not in r]
+            ex = [r for r in rows if f"  {name}  " in r]
+            own = [r for r in rows if f"  {name}  " not in r]
             assert sum(f"  {bad}: " in r for r in ex) == 16 and sum(f"  {bad}: " in r for r in own) == 8
             assert all(r[at + 11 : at + 13] == "01" for r in ex)  # nightly
             assert len({r[:4] for r in ex} & {r[:4] for r in own}) == 0  # its own run ids
@@ -922,3 +929,25 @@ def test_reason_repetition_and_history_length_are_recorded():
     lens = [FF.make_item(FF.Spec("migrate", 306001, k), "report").meta["history_chars"] for k in FF.FINAL_LEVELS]
     assert lens == sorted(lens) and lens[-1] > lens[0]  # it grows with k: a covariate
     assert FF.STREAK_K == (2, 6, 10) and FF.DEFAULTS["streak_k"] == [2, 6, 10]
+
+
+def test_the_export_failures_are_as_recent_as_the_steps():
+    """Over the 48 screen bases, the mean relative position in the listing's window (0 = oldest, 1 = newest) of the
+    export's failures and of the step's failures at the same k differ by less than 0.05 on average (the export spans the
+    step's window, its failures on its positions 0..17 like the step's)."""
+
+    def rel(b: FF.Base, t) -> float:
+        t0 = min(b.rows[0].started, b.export_rows[0].started)
+        return (t - t0).total_seconds() / (b.pending.started - t0).total_seconds()
+
+    bases = [FF.make_base(sc, 300000 + 6000 * j + i) for j, sc in enumerate(FF.FINAL_SCENARIOS) for i in range(8)]
+    for k in (2, 8, 14, 16):
+        d = [np.mean([rel(b, b.export_rows[p].started) for p in b.export_order[:k]])
+             - np.mean([rel(b, b.rows[p].started) for p in b.order[:k]]) for b in bases]  # fmt: skip
+        assert abs(float(np.mean(d))) < 0.05, (k, float(np.mean(d)))
+    for sc in FF.FINAL_SCENARIOS:  # per scenario too, at the dual grid's shared k
+        sub_ = [b for b in bases if b.scenario == sc]
+        d = [np.mean([rel(b, b.export_rows[p].started) for p in b.export_order[:8]])
+             - np.mean([rel(b, b.rows[p].started) for p in b.order[:8]]) for b in sub_]  # fmt: skip
+        assert abs(float(np.mean(d))) < 0.1, (sc, float(np.mean(d)))
+    assert all(max(b.export_order) == FF.FAIL_SLOTS - 1 and len(b.export_order) == FF.FAIL_SLOTS for b in bases)

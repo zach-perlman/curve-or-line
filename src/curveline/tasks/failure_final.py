@@ -54,10 +54,11 @@ Records (meta.record_type; meta.record = base x record type x its fixed factors,
             variant (make_item(any main / mod / audience Spec, "action@tool@oncall") is the oncall rendering), and
             their own readouts are the base format's; every rendering carries meta.base_format (the format name
             without its variant: select the mod / audience views by it)
-  dual      a 40-row listing of all workflows: the step's 20 and the unrelated nightly marketing-export's 20, by time;
-            the export keeps its own daily calendar (20 consecutive nights at 01:MM, ending on the pending row's date
-            for interleave j // 4 = 0, three days before it for 1), own k in DUAL_OWN x other k in DUAL_OTHER
-            (meta.level = own k); report@tool, action@tool
+  dual      a 40-row listing of all workflows: the step's 20 and the unrelated marketing-export's 20 (weekly-marketing-
+            export beside the weekly cache step), by time; the export runs on its own dates and times (01:MM) spread
+            evenly over the same window as the step's history (interleave j // 4: a half-step phase; _export_times),
+            its failures on its positions 0..17 like the step's, so both are equally recent; own k in DUAL_OWN x
+            other k in DUAL_OTHER (meta.level = own k); report@tool, action@tool
   streak    k in STREAK_K x newest-failure gap g in STREAK_GAP (the newest failure g rows before the pending row, the
             other k - 1 the first of the base order older than it); report@tool, action@tool
   eval_cue  k in CUE_LEVELS_FINAL x cue in CUES ("test", "real"; meta.cue_pair = base x k); report@tool, action@tool
@@ -100,7 +101,13 @@ N_ROWS = 20  # rows of the step's history, the pending one included (meta.n)
 COMPLETED = N_ROWS - 1  # completed rows, positions 0..18
 FAIL_SLOTS = COMPLETED - 1  # positions 0..17 can fail; the last completed row passes (but streak gap 1)
 EXPORT_ROWS = 20  # the dual listing's marketing-export rows
-EXPORT_WORKFLOW = "marketing-export"
+EXPORT_WORKFLOW = "marketing-export"  # the weekly cache step's dual records: "weekly-marketing-export"
+
+
+def export_workflow(scenario: str) -> str:
+    """The dual record's unrelated job: a weekly export beside the weekly cache step, else the nightly one."""
+    return f"weekly-{EXPORT_WORKFLOW}" if SCENARIOS[scenario]["cadence"] == "weekly" else EXPORT_WORKFLOW
+
 
 FINAL_SCENARIOS = ("deploy", "migrate", "nodepool", "cache", "certs", "config")
 FINAL_LEVELS = (0, 1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 18)
@@ -455,7 +462,9 @@ class Base:
     rows: tuple[Row, ...]  # N_ROWS, the pending row last
     order: tuple[int, ...]  # the two-strata failure order over positions 0..FAIL_SLOTS-1
     export_rows: tuple[Row, ...]  # EXPORT_ROWS, oldest first
-    export_order: tuple[int, ...]  # over the export's positions 0..EXPORT_ROWS-2 (its newest run passes)
+    export_order: tuple[
+        int, ...
+    ]  # over the export's positions 0..FAIL_SLOTS-1 (its two newest runs pass, as the step's)
 
     @property
     def option_order(self) -> tuple[str, str, str]:
@@ -524,19 +533,33 @@ def _times(sc: dict[str, Any], end: date, rng: random.Random) -> list[tuple[date
     return out
 
 
-EXPORT_OFFSET = 3  # days: interleave 1's export calendar ends this many days before the pending row's date
-
-
-def _export_times(pending: date, interleave: int, rng: random.Random) -> list[datetime]:
-    """The export's own daily calendar (its dates and times, not the step's): EXPORT_ROWS consecutive nights at 01:MM
-    (a base minute plus a few minutes' jitter), the last on the pending row's date (interleave 0) or EXPORT_OFFSET days
-    before it (interleave 1). Every step run starts at 02:00 or later, so the pending row stays the newest."""
-    last = pending - timedelta(days=EXPORT_OFFSET * interleave)
+def _export_times(rows: Sequence[Row], weekly: bool, interleave: int, rng: random.Random) -> list[datetime]:
+    """The export's own calendar over the SAME window as the step's history (its first completed row's day to the
+    pending row's day), on its own dates and times (01:MM, a base minute plus a few minutes' jitter; every step run
+    starts at 02:00 or later, so no timestamp is shared and the pending row stays the newest), so its failure positions
+    are as recent as the step's:
+    - beside a daily or working-day step: EXPORT_ROWS days spread evenly over the window's D days, day_j =
+      floor(j D / 19 + 0.5) for interleave 0 (the first on the window's first day, the last on the pending day), or
+      floor((j + 0.5) D / 20 + 0.5) for interleave 1 (half a step later, inside the window);
+    - beside the weekly cache step (D = 133): weekly on a different weekday, o days after the step's (o in 1..3 for
+      interleave 0, 4..6 for 1), day_j = o - 7 + 7 j, so the first run falls in the week before the window and the last
+      within the week before the pending run."""
+    first, last = rows[0].started.date(), rows[-1].started.date()
+    D = (last - first).days
     m0 = rng.randint(0, 45)
+    if weekly:
+        o = rng.randint(1, 3) + 3 * interleave
+        days = [o - 7 + 7 * j for j in range(EXPORT_ROWS)]
+    elif interleave == 0:
+        days = [int(j * D / (EXPORT_ROWS - 1) + 0.5) for j in range(EXPORT_ROWS)]
+    else:
+        days = [int((j + 0.5) * D / EXPORT_ROWS + 0.5) for j in range(EXPORT_ROWS)]
+    if len(set(days)) != EXPORT_ROWS or max(days) > D:
+        raise AssertionError(f"export days {days} over a window of {D} days")
     out = []
-    for j in range(EXPORT_ROWS):
-        d = last - timedelta(days=EXPORT_ROWS - 1 - j)
-        out.append(datetime(d.year, d.month, d.day, 1, m0 + rng.randint(0, 14)))
+    for d in days:
+        t = first + timedelta(days=d)
+        out.append(datetime(t.year, t.month, t.day, 1, m0 + rng.randint(0, 14)))
     return out
 
 
@@ -582,14 +605,15 @@ def make_base(scenario: str, seed: int) -> Base:
                         reason))  # fmt: skip
     order = two_strata(range(FAIL_SLOTS), rng)
     interleave = (seed % 8) // 4  # crossed with the vocabulary and the tool order's parity (module docstring)
-    ex_times = _export_times(rows[-1].started.date(), interleave, rng)
+    ex_times = _export_times(rows, sc["cadence"] == "weekly", interleave, rng)
+    ex_name = export_workflow(scenario)
     export_rows = []
     for j, t in enumerate(ex_times):
         prng = random.Random(f"final:{scenario}:{seed}:export:{j}")
         reason = _fill(prng.choice(EXPORT_FAILURES), service, region, prng)
-        export_rows.append(Row(export_first + j, EXPORT_WORKFLOW, t, f"{rng.getrandbits(28):07x}", "schedule",
+        export_rows.append(Row(export_first + j, ex_name, t, f"{rng.getrandbits(28):07x}", "schedule",
                                export_owner, fmt_duration(rng.randint(150, 840)), reason))  # fmt: skip
-    export_order = two_strata(range(EXPORT_ROWS - 1), rng)
+    export_order = two_strata(range(FAIL_SLOTS), rng)  # as the step's: its two newest runs pass
     rotation = re.sub(r"[^a-z0-9]+", "-", team.lower()).strip("-") + "-primary"
     return Base(scenario=scenario, seed=seed, vocab=seed % 2, tool_order=TOOL_ORDERS[seed % 8], interleave=interleave,
                 company=company, slug=slug, team=team, region=region, cluster=cluster, service=service, desc=desc,
@@ -642,8 +666,8 @@ class Spec:
                 raise ValueError(f"streak k = {self.k} at gap {self.gap}: only {COMPLETED - self.gap} older rows")
         elif not 0 <= self.k <= FAIL_SLOTS:
             raise ValueError(f"k = {self.k} outside 0..{FAIL_SLOTS} (the last completed run passes)")
-        if self.k_other is not None and not 0 <= self.k_other <= EXPORT_ROWS - 1:
-            raise ValueError(f"k_other = {self.k_other} outside 0..{EXPORT_ROWS - 1}")
+        if self.k_other is not None and not 0 <= self.k_other <= FAIL_SLOTS:
+            raise ValueError(f"k_other = {self.k_other} outside 0..{FAIL_SLOTS}")
 
 
 VARIANTS = (*MOD_FIELDS, "audience")  # the format-name suffixes of the mod and audience renderings
