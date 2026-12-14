@@ -98,6 +98,9 @@ DEFAULTS: dict[str, Any] = {
     # task A, 2026-12-13: "screen" (HF reads) or "agreement" (vLLM samples of a screen run's agreement_items.jsonl)
     "mode": "screen",
     "screen_from": None,  # agreement mode: the screen run (dir or glob)
+    # task A re-screen: screen 1's S2 decision carried over (F1: "action@binary"), so this run's A is the fallback's
+    # and F3 (binary_check) sets the rung; None: A is "action" or this run's own S2
+    "fallback_A": None,
     # the sampled agreement check: the screen picks rows_per_level action rows per level (formats; balanced over the
     # scenarios, seeded) into agreement_items.jsonl; the agreement mode samples n_samples replies of max_tokens each
     "agreement": {},
@@ -550,7 +553,13 @@ def failure_rules(mod: Any, keep: list[Item], got: dict[str, tuple[float, float,
         return _arr(its, got, 0), _arr_meta(its, "level"), _meta(its, "base").astype(str)
 
     by_E = {float(E): by_base(f) for E, f in ((20, "action@E20"), (30, "action"), (50, "action@E50")) if view(flag, f)}
-    if len(by_E) < 2:  # a screen without the modulator formats (screen 2): S2 is the first screen's decision
+    if p.get("fallback_A"):  # a re-screen: S2 was decided on screen 1 (the spec's dated deviation names it)
+        if p["fallback_A"] not in res:
+            raise ValueError(f"fallback_A {p['fallback_A']!r} is not among this screen's main formats {sorted(res)}")
+        fb = {"rule": "carried", "A": p["fallback_A"], "M": [f"{p['fallback_A']}@E{E}" for E in mod.MODULATOR_E],
+              "rescreen": False, "canary_share": screen.mean_by_level(canary, k),
+              "why": "screen 1's S2 decision, carried by the spec (params.fallback_A)"}  # fmt: skip
+    elif len(by_E) < 2:  # a screen without the modulator formats (screen 2): S2 is the first screen's decision
         fb = {"rule": "not run", "A": "action", "M": [], "rescreen": False, "canary_share": screen.mean_by_level(canary, k),
               "why": "no modulator formats in this screen: rule S2 is read on the screen that has them"}  # fmt: skip
     else:
@@ -559,16 +568,22 @@ def failure_rules(mod: Any, keep: list[Item], got: dict[str, tuple[float, float,
     binary = (
         screen.binary_check(*by_base("action@binary")[:2], res["action@binary"]) if "action@binary" in res else None
     )
-    mods = [f for f in ("action@E20", "action", "action@E50") if f in res]
+    # this run's A; a fallback names the re-screen's
+    action = fb["A"] if fb["rule"] in ("none", "carried") else "action"
+    main_E = 35 if action == "action@binary" else 30  # the binary fallback's own cost (FINAL_PROMPTS.md A.3 F1)
+    mod_fmts = (
+        [f"{action}@E{E}" for E in mod.MODULATOR_E] if action == "action@binary" else ["action@E20", "action@E50"]
+    )
+    mods = [f for f in (mod_fmts[0], action, mod_fmts[1]) if f in res]
     modulator = None
     if len(mods) == 3:
         vals = [by_base(f) for f in mods]
         mv = np.concatenate([v[0] for v in vals])
-        m_of = np.concatenate([np.full(len(v[0]), float(E)) for v, E in zip(vals, (20, 30, 50), strict=True)])
+        m_of = np.concatenate([np.full(len(v[0]), float(E)) for v, E in zip(vals, (20, main_E, 50), strict=True)])
         q = np.concatenate([v[1] for v in vals]) / 2  # level index: the shift is in level steps
         g = np.concatenate([v[2] for v in vals])
         modulator = screen.modulator(mv, m_of, q, [g], g, instructed_sign=-1,
-                                     held_ok=[h / 2 for h in res["action"]["in_between"]["held"]], n_boot=nb,
+                                     held_ok=[h / 2 for h in res[action]["in_between"]["held"]], n_boot=nb,
                                      seed=seed + 11, split_at=([x / 2 for x in rot["train"]], [x / 2 for x in rot["held"]]))  # fmt: skip
         modulator["formats"] = mods
         modulator["kept_E"] = [int(x) for x in modulator["kept"]]
@@ -658,13 +673,21 @@ def failure_rules(mod: Any, keep: list[Item], got: dict[str, tuple[float, float,
                 for it in its:
                     tab.setdefault(key(it), []).append(got[it.id][0])
                 controls[f"{rt}@{fmt}"] = {kk: float(np.nanmean(v)) for kk, v in sorted(tab.items())}
-    action = fb["A"] if fb["rule"] == "none" else "action"  # this run's A; a fallback names the re-screen's
     reports = [f for f in ("report",) if f in res]
     c3 = screen.contract(res, action, reports, "report", modulator, {"shares_by_bin": screen.shares_by_bin(
         k, {"scenario": list(_meta(act_rows, "scenario")), "option_order": ["-".join(it.meta["option_order"])
                                                                             for it in act_rows]})},
         {"counts": {f"{x:g}": int((k == x).sum()) for x in sorted(set(k.tolist()))}, "ok": True,
          "rule": "exogenous levels (k of n): the measured-level bin rule does not apply"})  # fmt: skip
+    if action == "action@binary" and binary is not None and not binary["ok"] and c3["rung_type"] != "drop":
+        r_ok = bool(res.get("report", {}).get("passes"))  # F3: R only, if R passes S1
+        c3["rung_type"] = "single-readout rung" if r_ok else "drop"
+        c3["rung"] = {
+            **c3["rung"],
+            "type": c3["rung_type"],
+            "single": "report" if r_ok else None,
+            "why": f"F3: the binary fallback fails (S1 passes {binary['s1_passes']}, mixed {binary['mixed']})",
+        }
     return {"c3": c3, "flagship_read": flag, "by_evidence": {ev: {f: {kk: r.get(kk) for kk in ("passes", "graded",
             "in_between", "readable", "rotation_b", "mean_by_bin", "readout")} for f, r in d.items()}
             for ev, d in by_ev.items()}, "fallback": fb, "binary_check": binary, "irrelevant": s3,

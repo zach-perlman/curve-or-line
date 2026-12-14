@@ -14,7 +14,7 @@ import pytest
 from test_exp_wire_b import fake_models, job, run  # noqa: F401  (fixture)
 from test_sample import fake_runner
 
-from curveline import io, lanes, sample
+from curveline import io, lanes, sample, screen
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -74,3 +74,40 @@ def test_the_screen2_plan_runs_each_agreement_job_after_its_screen():
     assert [j.id for j in plan.jobs if j.id.startswith("failure_")] == [
         "failure_screen2_qwen38", "failure_agree2_qwen38", "failure_screen2_nanbeige43_33b",
         "failure_agree2_nanbeige43_33b"]  # fmt: skip
+
+
+def test_nanbeige_screen2_carries_screen1s_binary_fallback():
+    spec = lanes.load_plan(ROOT / "configs" / "plans" / "screen2.yaml", ROOT)
+    p = {j.id: j for j in spec.jobs}["failure_screen2_nanbeige43_33b"].spec.params
+    assert p["fallback_A"] == "action@binary"
+    assert {"action@binary", "action@binary@E20", "action@binary@E50"} <= set(p["task_params"]["formats"])
+    assert {j.id: j for j in spec.jobs}["failure_screen2_qwen38"].spec.params.get("fallback_A") is None
+
+
+@pytest.mark.slow  # ~2 min on CPU, as the Qwen chain
+@pytest.mark.usefixtures("fake_models")
+def test_the_carried_binary_fallback_sets_the_action_the_modulator_and_f3(tmp_path, monkeypatch):
+    # force the case F3 exists for: the contract calls the rung coherent, the binary fails its mixed-territory test
+    real_contract, real_binary = screen.contract, screen.binary_check
+
+    def coherent(*a, **kw):
+        c = real_contract(*a, **kw)
+        return {**c, "rung_type": "coherent rung", "rung": {**c["rung"], "type": "coherent rung", "why": "forced"}}
+
+    monkeypatch.setattr(screen, "contract", coherent)
+    monkeypatch.setattr(screen, "binary_check", lambda *a, **kw: {**real_binary(*a, **kw), "ok": False})
+    spec = job("explore/failure_screen2_nanbeige43_33b.yaml")  # the tiny models have no Nanbeige family: Qwen's
+    d = run(spec.model_copy(update={"model": "qwen3.8-27b"}), tmp_path / "s2")
+    s = io.read_json(d / "summary.json")
+    json.dumps(s, allow_nan=False)
+    c3, t = s["screen"], s["screen"]["task"]
+    assert t["fallback"]["rule"] == "carried" and t["fallback"]["A"] == "action@binary"
+    assert t["fallback"]["M"] == ["action@binary@E20", "action@binary@E50"] and c3["action"] == "action@binary"
+    b = t["binary_check"]
+    assert set(b["held_p_escalate"]) == {"4", "10"} and isinstance(b["ok"], bool)
+    if c3["modulator"] is not None:
+        assert c3["modulator"]["formats"] == ["action@binary@E20", "action@binary", "action@binary@E50"]
+    assert b["ok"] is False and c3["rung"]["why"].startswith("F3: the binary fallback fails")
+    r_ok = t["by_evidence"]["raw"]["report"]["passes"]
+    assert c3["rung_type"] == ("single-readout rung" if r_ok else "drop")
+    assert c3["rung"]["single"] == ("report" if r_ok else None)
