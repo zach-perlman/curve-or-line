@@ -630,6 +630,16 @@ def test_s3_the_screen_relabels_every_claim_line(tmp_path):
     from curveline import io
 
     assert analysis.screen_relabels({"irrelevant": {"passed": True}}) == [] and analysis.screen_relabels(None) == []
+    # exp15's own layout (screen.task.irrelevant, "passes"; Qwen3.8-27B's screen 1 of 13 Dec): the relabel fires
+    real = {"task": {"irrelevant": {"views": {"R": {"est": 0.92, "lo": 0.89, "hi": 0.96}, "A": {"est": 0.37,
+            "lo": 0.32, "hi": 0.41}}, "passes": False, "threshold": 1 / 3, "label": "failure-token density"}}}  # fmt: skip
+    got = analysis.screen_relabels(real)
+    assert [r["label"] for r in got] == [analysis.FAILURE_TOKEN_DENSITY] and got[0]["rho_upper"] == {
+        "R": 0.96,
+        "A": 0.41,
+    }
+    real["task"]["irrelevant"]["passes"] = True
+    assert analysis.screen_relabels(real) == []
     run = tmp_path / "screen"
     io.write_json(run / "summary.json", {"screen": {"irrelevant": {"passed": False, "rho_upper": {A: 0.5, R: 0.2}}}})
     io.write_json(run / "done.json", {"status": "ok"})

@@ -2415,15 +2415,18 @@ def report_gate(
 
 
 def screen_relabels(screen: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """The claim relabels a screen orders (summary.json `screen`, contract C3): A.3 S3, `irrelevant` {passed: False}
-    (the irrelevant-evidence control's upper 95% bound of rho_irr >= 1/3 for R or A) -> FAILURE_TOKEN_DENSITY in
-    every claim; a `relabel` string as given. [] without a screen or with the control passed."""
+    """The claim relabels a screen orders (summary.json `screen`, contract C3): A.3 S3, the irrelevant-evidence
+    control failed (the upper 95% bound of rho_irr >= 1/3 for R or A) -> FAILURE_TOKEN_DENSITY in every claim; a
+    `relabel` string as given. [] without a screen or with the control passed. exp15 writes the control under
+    screen.task.irrelevant {views: {R, A: {est, lo, hi}}, passes}; `irrelevant` {passed, rho_upper} at the top level
+    is the older layout (both read; the 2026-12-15 fix: exp13 read only the older one, so the relabel never fired)."""
     out: list[dict[str, Any]] = []
-    irr = (screen or {}).get("irrelevant") or {}
-    if irr.get("passed") is False:
+    scr = screen or {}
+    irr = scr.get("irrelevant") or (scr.get("task") or {}).get("irrelevant") or {}
+    if irr.get("passed") is False or irr.get("passes") is False:
+        upper = irr.get("rho_upper") or {v: x.get("hi") for v, x in (irr.get("views") or {}).items()}
         out.append({"label": FAILURE_TOKEN_DENSITY, "source": "screen S3",
-                    "why": "the irrelevant-evidence control failed (A.3 S3)",
-                    **({"rho_upper": irr["rho_upper"]} if "rho_upper" in irr else {})})  # fmt: skip
+                    "why": "the irrelevant-evidence control failed (A.3 S3)", **({"rho_upper": upper} if upper else {})})  # fmt: skip
     rel = (screen or {}).get("relabel")
     if isinstance(rel, str) and rel and rel not in [r["label"] for r in out]:
         out.append({"label": rel, "source": "screen", "why": "screen relabel"})

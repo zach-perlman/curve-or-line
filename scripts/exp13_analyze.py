@@ -328,7 +328,8 @@ def screen_claims(pattern: str | None, *, strict: bool, smoke: bool = False) -> 
             raise
         return [], {"run": str(pattern), "note": f"screen not read: {e}"}
     rel = analysis.screen_relabels(scr)
-    return rel, {"run": str(run), "irrelevant": scr.get("irrelevant"), "relabels": [r["label"] for r in rel]}
+    irr = scr.get("irrelevant") or (scr.get("task") or {}).get("irrelevant")  # exp15: screen.task.irrelevant
+    return rel, {"run": str(run), "irrelevant": irr, "relabels": [r["label"] for r in rel]}
 
 
 def coherent_inputs(
