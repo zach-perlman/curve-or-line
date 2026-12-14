@@ -14,7 +14,10 @@ same rows that way (steer_eval, calibrate, patching and discreteness batch all t
 measure_many with one. KL is then taken against the unedited rows of the same batch, so prefix / suffix kernel
 differences cancel (the `clean` log-probs passed in only say KL is wanted). Unedited passes (clean, harvest, the
 prompting arm's own prompts) run whole prompts through hooks.forward (_measure_direct). CURVELINE_NO_CACHE=1 in the
-environment runs everything that way (the box check compares the two)."""
+environment runs everything that way (the box check compares the two). A second-pass readout's appended variants (the
+0-100 report's tens digits, an opening's prefixes) run as cache forks on the suffix's cache (cache.Job.forks) where
+the suffix has at least cache.FORK_MIN_SUFFIX tokens; CURVELINE_NO_FORK=1 (or fork=False) runs one suffix per
+variant instead, bit for bit the earlier path."""
 
 from __future__ import annotations
 
@@ -175,17 +178,49 @@ def _job_edits(
     layer: int,
     fns: Sequence[EditFn | Scope | None],
     rows: Sequence[Row],
-    apps: Sequence[Sequence[tuple[int, ...]]],
     job_row: Sequence[int],
-    job_var: Sequence[int],
+    job_shift: Sequence[int],
 ) -> Callable[[int], list[hooks.Edit] | None]:
-    """One condition (fns per row) as a cache condition: job index -> that job's edits."""
+    """One condition (fns per row) as a cache condition: job index -> that job's edits (job_shift: the tokens its ids
+    carry after the prompt; 0 for a forked job, whose variants are its cache.Job forks)."""
 
     def edits(j: int) -> list[hooks.Edit] | None:
         i = job_row[j]
-        return _row_edits(layer, fns[i], rows[i], len(apps[i][job_var[j]]))
+        return _row_edits(layer, fns[i], rows[i], job_shift[j])
 
     return edits
+
+
+Plan = tuple[tuple[int, ...], tuple[tuple[int, ...], ...], tuple[tuple[tuple[str, int], ...], ...]]
+
+
+def _fork_plan(ro: Readout, apps: Sequence[tuple[int, ...]]) -> Plan | None:
+    """A forked job's reads for a second-pass readout with appended variants `apps`: (prompt logit positions, the
+    prompt's last token first; per variant, its fork positions; per variant and second read, where that read is:
+    ("p", index into the prompt positions) or ("f", index into the variant's fork positions)). A second read at or
+    after the variant's first appended token is read in its fork (its position counts from the end of prompt +
+    variant, as second_reads gives it), an earlier one in the prompt's suffix forward. None (no fork) when a variant
+    appends nothing or has no read in its fork."""
+    prompt: list[int] = [-1]
+    per_fork: list[tuple[int, ...]] = []
+    where: list[tuple[tuple[str, int], ...]] = []
+    for v, app in enumerate(apps):
+        k, fpos, src = len(app), [], []
+        if not k:
+            return None
+        for q, _ in readouts.second_reads(ro, v):
+            if q >= -k:
+                src.append(("f", len(fpos)))
+                fpos.append(q)
+                continue
+            if q + k not in prompt:
+                prompt.append(q + k)
+            src.append(("p", prompt.index(q + k)))
+        if not fpos:
+            return None
+        per_fork.append(tuple(fpos))
+        where.append(tuple(src))
+    return tuple(prompt), tuple(per_fork), tuple(where)
 
 
 def _variants(tok: Any, ros: Sequence[Readout] | None, n: int) -> list[list[tuple[int, ...]]]:
@@ -213,6 +248,8 @@ def measure_many(
     keep: bool = False,
     probe: Callable[[torch.Tensor, np.ndarray], np.ndarray] | None = None,
     bs: int = 8,
+    fork: bool | None = None,
+    fork_min: int = cache.FORK_MIN_SUFFIX,
 ) -> list[dict[str, Any]]:
     """measure for many conditions (fn_ofs, each row index -> its edit) on the same rows, via the prompt cache: per
     condition value [n] and mass [n] (ros; label_mass), kl [n] (KL(edited || unedited) at the last prompt position,
@@ -221,7 +258,9 @@ def measure_many(
     (probe(log-probs [m, V], row indices [m]) per batch) and lp [n, V] (keep: memory grows with conditions).
     Second-pass readouts (p_check's tool-call path, two-digit answers, the path openings of p_refuse and p_abstain) read
     the prompt's last position and the appended tokens in one suffix forward per appended variant
-    (readouts.second_reads). Conditions whose edits start at the same positions share one prefill per row."""
+    (readouts.second_reads); with several variants and a suffix of at least cache.FORK_MIN_SUFFIX tokens (fork,
+    default cache.FORK), the suffix runs once per member and each variant as a cache fork on a copy of its cache
+    (cache.Job.forks; _fork_plan). Conditions whose edits start at the same positions share one prefill per row."""
     n, C = len(rows), len(fn_ofs)
     if not USE_CACHE:
         return _many_direct(model, tok, rows, fn_ofs, ros=ros, layer=layer, kl=kl, read_layers=read_layers,
@@ -229,8 +268,13 @@ def measure_many(
     outs = [_blank(n, ros, kl) for _ in range(C)]
     if not n or not C:
         return outs
+    fork = cache.FORK if fork is None else fork
     fns = [[f(i) for i in range(n)] for f in fn_ofs]
     apps = _variants(tok, ros, n)
+    plans: dict[int, Plan | None] = {}
+    if fork and ros is not None:
+        for idx in _groups([ro if _second_pass(ro) and len(apps[i]) > 1 else None for i, ro in enumerate(ros)]):
+            plans[id(ros[idx[0]])] = _fork_plan(ros[idx[0]], apps[idx[0]])
     classes: dict[tuple[int, ...], list[int]] = {}
     for c in range(C):
         classes.setdefault(tuple(_need(fns[c][i], rows[i]) for i in range(n)), []).append(c)
@@ -238,8 +282,16 @@ def measure_many(
     seconds: dict[tuple[int, int, int], np.ndarray] = {}
     probes: dict[tuple[int, int], np.ndarray] = {}
     for need, cs in classes.items():
-        jobs, job_row, job_var = [], [], []
+        jobs, job_row, job_var, job_shift = [], [], [], []
         for i, r in enumerate(rows):
+            fp = plans.get(id(ros[i])) if ros is not None and need[i] >= fork_min else None
+            if fp is not None:  # one job: the prompt, its appended variants as forks (job_var -1)
+                jobs.append(cache.Job(list(r.ids), suffix=need[i], logit_pos=fp[0], read_pos=(r.read_at,),
+                                      forks=tuple(apps[i]), fork_pos=fp[1]))  # fmt: skip
+                job_row.append(i)
+                job_var.append(-1)
+                job_shift.append(0)
+                continue
             for v, app in enumerate(apps[i]):
                 k = len(app)
                 pos = (-1 - k, *[q for q, _ in readouts.second_reads(ros[i], v)]) if k and ros is not None else (-1,)
@@ -247,8 +299,9 @@ def measure_many(
                                       read_pos=(r.read_at - k,)))  # fmt: skip
                 job_row.append(i)
                 job_var.append(v)
+                job_shift.append(k)
 
-        conds = [_job_edits(layer, fns[c], rows, apps, job_row, job_var) for c in cs]
+        conds = [_job_edits(layer, fns[c], rows, job_row, job_shift) for c in cs]
         for ch in cache.run(model, jobs, conds, pad_id=_pad_id(tok), read_layers=read_layers, prefill_bs=bs):
             if not len(ch.conds):
                 continue
@@ -262,7 +315,7 @@ def measure_many(
             lp0 = lg0.log_softmax(-1) if (keep or probe is not None) else None
             for r in range(len(ri)):
                 i, v = int(ri[r]), int(vi[r])
-                if v == 0:
+                if v <= 0:  # the first variant's job, or the forked job (its suffix forward reads the prompt)
                     for b, c in enumerate(gc):
                         o = outs[c]
                         o["top1"][i] = top[r, b]
@@ -293,9 +346,26 @@ def measure_many(
                                 outs[c]["value"][ri[r]] = vals[a, b]
                                 outs[c]["mass"][ri[r]] = mass[a, b]
                         continue
+                    f0 = _cand_sums(p0[idx], ro.candidates)
+                    if int(vi[idx[0]]) < 0:  # forked jobs: each variant's second reads, in the prompt or its fork
+                        fp = plans[id(ro)]
+                        assert fp is not None and ch.forks is not None
+                        lg, fk = ch.logits[idx], ch.forks[idx]
+                        for v, where in enumerate(fp[2]):
+                            f1 = np.prod(np.stack([_cand_sums((lg[:, :, at] if src == "p" else fk[:, :, v, at])
+                                                              .softmax(-1), cands)
+                                                   for (src, at), (_, cands) in zip(where, readouts.second_reads(ro, v),
+                                                                                    strict=True)]), 0)  # fmt: skip
+                            for a, r in enumerate(idx):
+                                for b, c in enumerate(gc):
+                                    seconds[(c, int(ri[r]), v)] = f1[a, b]
+                        for a, r in enumerate(idx):
+                            for b, c in enumerate(gc):
+                                firsts[(c, int(ri[r]))] = f0[a, b]
+                        del lg, fk
+                        continue
                     reads = readouts.second_reads(ro, int(vi[idx[0]]))  # logit positions 1..; probabilities multiply
                     assert ch.logits.shape[2] == 1 + len(reads)
-                    f0 = _cand_sums(p0[idx], ro.candidates)
                     f1 = np.prod(np.stack([_cand_sums(ch.logits[idx][:, :, 1 + q].softmax(-1), cands)
                                            for q, (_, cands) in enumerate(reads)]), 0)  # fmt: skip
                     for a, r in enumerate(idx):
@@ -508,8 +578,7 @@ def continuation_kl(
         for i, r in enumerate(rows):
             L = len(conts[i])
             jobs.append(cache.Job(list(r.ids) + list(conts[i]), suffix=need[i] + L, logit_pos=tuple(range(-L - 1, 0))))
-        conds = [_job_edits(layer, fns[c], rows, [[tuple(conts[i])] for i in range(n)], list(range(n)), [0] * n)
-                 for c in cs]  # fmt: skip
+        conds = [_job_edits(layer, fns[c], rows, list(range(n)), [len(conts[i]) for i in range(n)]) for c in cs]
         for ch in cache.run(model, jobs, conds, pad_id=_pad_id(tok), prefill_bs=bs):
             if not len(ch.conds):
                 continue

@@ -20,6 +20,16 @@ fp32 with their softmax), and at most max_rows; rows are sorted by length and a 
 distinct logit columns. A CUDA out-of-memory error halves the rows per forward and retries. Qwen3.8-27B: a row's
 cache copy is ~170-220 MB at 400-1200 prefix tokens (memory.kv_bytes; mostly the fp32 DeltaNet states).
 
+Forks (fork, default cache.FORK; CURVELINE_NO_FORK=1 turns them off): a rendering with several appended variants
+(the 0-100 report's ten tens digits, an opening's prefixes) and a tail of at least fork_min tokens is one tail row
+instead of one row per variant: its tail runs once (its first read, at the prompt's last token, comes from there),
+and each variant's appended tokens then run on their own copy of that row's cache (cache.select), right-padded and
+discarded. Its cache is kept only if no padding follows its last token, so such a row is always the longest of its
+forward (rows of other lengths share it as before, shorter only); it counts 1 + its variants toward max_rows and the
+memory budget, so its forks fit the next forward. Screen 2 on Qwen3.8-27B (exp15, perf): 2.08M suffix tokens beside
+1.11M prefix tokens, mostly each report's tail re-run once per tens digit. The forks' reads come from a short forward
+on the tail's cache rather than from one forward over tail + variant: the same to rounding (tests/test_forks.py).
+
 Falls back to readouts.next_probs (logged) when cached is false or the model's cache cannot be prefilled and copied
 (supported: a cache layer attribute cache.expand does not know, a layer that records past states).
 """
@@ -29,7 +39,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable, Hashable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -57,23 +67,27 @@ class Reads:
     probs: list[np.ndarray]
     cached: bool  # the shared-prefix path ran (False: readouts.next_probs, cached off or a fallback)
     fallback: str | None = None  # why the cached path did not run, if asked for
-    tokens: dict[str, int] = field(default_factory=dict)  # prefix, suffix, uncached (what next_probs would run)
+    tokens: dict[str, int] = field(default_factory=dict)  # prefix, suffix (fork: its part on forks), uncached
     records: int = 0  # distinct group keys
     forwards: int = 0
     seconds: float = 0.0
+    forked: bool = False  # the cached path ran with forks on (module docstring, "Forks")
 
 
 def new_perf(prefix_cache: bool) -> dict[str, Any]:
     """A run's summary.json `perf` block, before any read: prefix_cache as asked; add_perf fills the rest."""
-    return {"prefix_cache": bool(prefix_cache), "cached": None, "fallback": None, "renderings": 0, "records": 0,
-            "seconds": 0.0, "forwards": 0, "tokens": {"prefix": 0, "suffix": 0, "uncached": 0}}  # fmt: skip
+    return {"prefix_cache": bool(prefix_cache), "cached": None, "fork": None, "fallback": None, "renderings": 0,
+            "records": 0, "seconds": 0.0, "forwards": 0,
+            "tokens": {"prefix": 0, "suffix": 0, "fork": 0, "uncached": 0}}  # fmt: skip
 
 
 def add_perf(perf: dict[str, Any] | None, got: Reads) -> None:
     """Adds one read's counts to `perf` (new_perf; None: nothing): renderings, records (prefix groups), seconds (the
-    reads' wall time); forwards and tokens.prefix / suffix run on the cached path (0 on the uncached one);
-    tokens.uncached, what next_probs runs (every rendering whole, once per appended variant); cached: every read
-    took the cached path; fallback: the first reason one did not."""
+    reads' wall time); forwards and tokens.prefix / suffix run on the cached path (0 on the uncached one), tokens.fork
+    the part of suffix appended on forked caches; tokens.uncached, what next_probs runs (every rendering whole, once
+    per appended variant); cached: every read took the cached path; fork: every read took it with forks on (False:
+    one variant per row, CURVELINE_NO_FORK or fork=False, or the uncached path); fallback: the first reason one did
+    not take the cached path."""
     if perf is None:
         return
     perf["renderings"] += len(got.probs)
@@ -83,6 +97,7 @@ def add_perf(perf: dict[str, Any] | None, got: Reads) -> None:
     for k, v in got.tokens.items():
         perf["tokens"][k] = perf["tokens"].get(k, 0) + v
     perf["cached"] = got.cached if perf["cached"] is None else bool(perf["cached"] and got.cached)
+    perf["fork"] = got.forked if perf.get("fork") is None else bool(perf["fork"] and got.forked)
     perf["fallback"] = perf["fallback"] or got.fallback
 
 
@@ -155,10 +170,16 @@ def _uncached(model: Any, tok: Any, seqs: Sequence[Sequence[int]], ros: Sequence
 @dataclass(frozen=True)
 class _Row:
     item: int
-    variant: int
-    group: int  # row of the chunk's prefix cache
-    ids: tuple[int, ...]  # suffix tokens: the rendering's after the prefix, then the appended ones
-    reads: list[Read]
+    group: int  # row of the cache it continues: the chunk's prefix cache; a fork, its tail row's in the tail batch
+    ids: tuple[int, ...]  # tokens after that cache: the rendering's after the prefix (and the appended ones), a fork's
+    reads: tuple[Read, ...]  # (position from the end of ids, candidates)
+    dest: tuple[tuple[tuple[int, int], ...], ...]  # per read, the (variant, read) slots of plan()'s reads it fills
+    forks: tuple[_Row, ...] = ()  # a tail row: its variants, each run on a copy of this row's cache after ids
+
+    @property
+    def units(self) -> int:
+        """Cache copies the row stands for: itself and its forks (max_rows and the memory budget count these)."""
+        return 1 + len(self.forks)
 
 
 def _cols(rows: Sequence[_Row]) -> list[int]:
@@ -169,10 +190,50 @@ def _sets(cands: dict[str, list[int]]) -> tuple[tuple[int, ...], ...]:
     return tuple(tuple(sorted(set(ids))) for ids in cands.values())
 
 
+def _plain(item: int, group: int, tail: tuple[int, ...], pl: list[tuple[tuple[int, ...], list[Read]]]) -> list[_Row]:
+    """The rows of one rendering without forks: per appended variant, its tail + appended tokens and its reads."""
+    return [_Row(item, group, tail + app, tuple(reads), tuple(((v, q),) for q in range(len(reads))))
+            for v, (app, reads) in enumerate(pl)]  # fmt: skip
+
+
+def _forked(item: int, group: int, tail: tuple[int, ...], pl: list[tuple[tuple[int, ...], list[Read]]]) -> _Row | None:
+    """One rendering's tail row with its variants as forks: a read at or after a variant's first appended token is
+    read in that fork, an earlier one (the first read, at the prompt's last token) in the tail, once for every variant
+    that asks for it. None (plain rows instead) when a variant appends nothing or reads before the tail."""
+    reads: list[Read] = []
+    dest: list[list[tuple[int, int]]] = []
+    seen: dict[tuple, int] = {}
+    forks = []
+    for v, (app, rs) in enumerate(pl):
+        k = len(app)
+        if not k:
+            return None
+        f_reads, f_dest = [], []
+        for q, (p, cands) in enumerate(rs):
+            if p >= -k:
+                f_reads.append((p, cands))
+                f_dest.append(((v, q),))
+                continue
+            if p + k < -len(tail):
+                return None
+            key = (p + k, _sets(cands))
+            if key not in seen:
+                seen[key] = len(reads)
+                reads.append((p + k, cands))
+                dest.append([])
+            dest[seen[key]].append((v, q))
+        if f_reads:
+            forks.append(_Row(item, -1, tuple(app), tuple(f_reads), tuple(f_dest)))
+    return _Row(item, group, tail, tuple(reads), tuple(map(tuple, dest)), tuple(forks))
+
+
 @torch.no_grad()
-def _forward(model: Any, base: Any, pmask: Tensor, rows: Sequence[_Row], pad_id: int) -> list[list[np.ndarray]]:
-    """One right-padded suffix forward of `rows` on copies of their groups' prefix cache; per row, per read, the [k]
-    candidate sums (fp64)."""
+def _forward(
+    model: Any, base: Any, pmask: Tensor, rows: Sequence[_Row], pad_id: int, keep_cache: bool = False
+) -> tuple[list[list[np.ndarray]], Any, Tensor]:
+    """One right-padded suffix forward of `rows` on copies of their groups' rows of `base` (pmask: its mask, on the
+    CPU); per row, per read, the [k] candidate sums (fp64). keep_cache: also the forward's cache and full mask (the
+    rows whose forks continue from it must be the longest, so that no padding follows them), else None."""
     device = hooks.device_of(model)
     b, L = len(rows), max(len(r.ids) for r in rows)
     ids = torch.full((b, L), pad_id, dtype=torch.long)
@@ -181,12 +242,14 @@ def _forward(model: Any, base: Any, pmask: Tensor, rows: Sequence[_Row], pad_id:
         ids[j, : len(r.ids)] = torch.tensor(r.ids)
         smask[j, : len(r.ids)] = 1
     which = torch.tensor([r.group for r in rows])
-    mask = torch.cat([pmask[which], smask], 1).to(device)
+    full = torch.cat([pmask[which], smask], 1)
+    mask = full.to(device)
     keep = torch.tensor(_cols(rows), device=device)
     big = cache.select(base, which)
     out = model(input_ids=ids.to(device), attention_mask=mask, position_ids=cache._position_ids(mask)[:, -L:],
                 use_cache=True, logits_to_keep=keep, **{cache._cache_kw(model): big})  # fmt: skip
-    del big
+    if not keep_cache:
+        big = None
     logits = out.logits  # [b, len(keep), V] in the model's dtype; only the read (row, column) pairs go to fp32
     del out
     at = {int(c): k for k, c in enumerate(keep.tolist())}
@@ -202,7 +265,7 @@ def _forward(model: Any, base: Any, pmask: Tensor, rows: Sequence[_Row], pad_id:
         sums = torch.stack([p[:, list(s)].sum(-1) for s in sets], -1).double().cpu().numpy()
         for (j, q), x in zip(where, sums, strict=True):
             got[j][q] = x
-    return got
+    return got, big, full
 
 
 def _row_bytes(model: Any, base: Any, R: int) -> Callable[[int, int, int, int], float]:
@@ -222,16 +285,63 @@ def _row_bytes(model: Any, base: Any, R: int) -> Callable[[int, int, int, int], 
     return size
 
 
+def _run(model: Any, base: Any, pmask: Tensor, rows: Sequence[_Row], pad_id: int, budget: float, max_rows: int,
+         max_cols: int, stats: dict[str, int], got: list[list[list[Any]]]) -> None:  # fmt: skip
+    """Forwards of `rows` (sorted by length) on copies of their rows of `base`, filling got[item][variant][read].
+    Rows per forward: at most max_rows units (_Row.units) within the budget after `base`, at most max_cols distinct
+    logit columns, and a row with forks only as the longest of its forward (no padding after it). After a forward
+    with such rows, their forks run the same way on copies of its cache, within the budget left beside it. A CUDA
+    out-of-memory error halves the units per forward and retries."""
+    room = budget - cache.cache_bytes(base)
+    keys0 = int(pmask.shape[1])
+    size = _row_bytes(model, base, int(pmask.shape[0]))
+    start, cap = 0, max_rows
+    while start < len(rows):
+        end, units = start + 1, rows[start].units
+        while end < len(rows) and units + rows[end].units <= cap:
+            cand = rows[start : end + 1]
+            tails = [len(r.ids) for r in rows[start:end] if r.forks]
+            if tails and len(rows[end].ids) > min(tails):
+                break
+            n_cols, reads = len(_cols(cand)), max(len(r.reads) for r in cand)
+            L = len(cand[-1].ids)
+            if n_cols > max_cols or (units + rows[end].units) * size(L, keys0 + L, n_cols, reads) > room:
+                break
+            units += rows[end].units
+            end += 1
+        batch = rows[start:end]
+        forks = [replace(f, group=j) for j, r in enumerate(batch) for f in r.forks]
+        try:
+            res, tail_cache, tail_mask = _forward(model, base, pmask, batch, pad_id, keep_cache=bool(forks))
+        except torch.cuda.OutOfMemoryError:
+            if len(batch) == 1:
+                raise
+            cap = max(1, sum(r.units for r in batch) // 2)
+            torch.cuda.empty_cache()
+            continue
+        stats["forwards"] += 1
+        for r, x in zip(batch, res, strict=True):
+            for slots, sums in zip(r.dest, x, strict=True):
+                for v, q in slots:
+                    got[r.item][v][q] = sums
+        if forks:
+            forks.sort(key=lambda f: len(f.ids))
+            _run(model, tail_cache, tail_mask, forks, pad_id, budget - cache.cache_bytes(base), max_rows, max_cols,
+                 stats, got)  # fmt: skip
+        del tail_cache
+        start = end
+
+
 def _cached(model: Any, tok: Any, seqs: Sequence[Sequence[int]], ros: Sequence[Readout], groups: Sequence[Hashable],
             bs: int, pad_id: int, max_rows: int, max_cols: int, mem_bytes: int | None,
-            stats: dict[str, int]) -> list[np.ndarray]:  # fmt: skip
+            stats: dict[str, int], fork: bool, fork_min: int) -> list[np.ndarray]:  # fmt: skip
     plans = {ro.key: plan(tok, ro) for ro in ros}
     members: dict[Hashable, list[int]] = {}
     for i, g in enumerate(groups):
         members.setdefault(g, []).append(i)
     keyed = [(shared_prefix([seqs[i] for i in idx]), idx) for idx in members.values()]
     keyed.sort(key=lambda x: x[0])
-    got: list[list[list[np.ndarray]]] = [[[] for _ in plans[ro.key]] for ro in ros]
+    got: list[list[list[Any]]] = [[[None] * len(reads) for _, reads in plans[ro.key]] for ro in ros]
     device = hooks.device_of(model)
     for c in range(0, len(keyed), max(1, bs)):
         chunk = keyed[c : c + max(1, bs)]
@@ -242,37 +352,15 @@ def _cached(model: Any, tok: Any, seqs: Sequence[Sequence[int]], ros: Sequence[R
         rows = []
         for g, (P, idx) in enumerate(chunk):
             for i in idx:
-                tail = tuple(seqs[i][P:])
-                for v, (app, reads) in enumerate(plans[ros[i].key]):
-                    rows.append(_Row(i, v, g, tail + app, reads))
-                    stats["suffix"] += len(tail) + len(app)
+                tail, pl = tuple(seqs[i][P:]), plans[ros[i].key]
+                row = _forked(i, g, tail, pl) if fork and len(pl) > 1 and len(tail) >= fork_min else None
+                rows += _plain(i, g, tail, pl) if row is None else [row]
+                forked = 0 if row is None else sum(len(f.ids) for f in row.forks)
+                stats["suffix"] += sum(len(tail) + len(app) for app, _ in pl) if row is None else len(tail) + forked
+                stats["fork"] += forked
         rows.sort(key=lambda r: len(r.ids))
-        room = (memory.budget(device, mem_bytes) or 1 << 30) - cache.cache_bytes(base)
-        keys0 = int(pmask.shape[1])
-        size = _row_bytes(model, base, len(chunk))
-        start, cap = 0, max_rows
-        while start < len(rows):
-            end = start + 1
-            while end < len(rows) and end - start < cap:
-                cand = rows[start : end + 1]
-                n_cols, reads = len(_cols(cand)), max(len(r.reads) for r in cand)
-                L = len(cand[-1].ids)
-                if n_cols > max_cols or len(cand) * size(L, keys0 + L, n_cols, reads) > room:
-                    break
-                end += 1
-            batch = rows[start:end]
-            try:
-                res = _forward(model, base, pmask, batch, pad_id)
-            except torch.cuda.OutOfMemoryError:
-                if len(batch) == 1:
-                    raise
-                cap = max(1, len(batch) // 2)
-                torch.cuda.empty_cache()
-                continue
-            stats["forwards"] += 1
-            for r, x in zip(batch, res, strict=True):
-                got[r.item][r.variant] = x
-            start = end
+        _run(model, base, pmask, rows, pad_id, memory.budget(device, mem_bytes) or 1 << 30, max_rows, max_cols,
+             stats, got)  # fmt: skip
         del base
     return [_combine(ro, g) for ro, g in zip(ros, got, strict=True)]
 
@@ -289,20 +377,26 @@ def read(
     max_rows: int = 64,
     max_cols: int = 32,
     mem_bytes: int | None = None,
+    fork: bool | None = None,
+    fork_min: int = cache.FORK_MIN_SUFFIX,
 ) -> Reads:
     """Each token sequence's readout (ros[i]) at its end, as readouts.next_probs reads it; renderings with equal
     groups[i] share their common prefix (module docstring). bs: groups per prefill, rows per forward of the uncached
-    fallback."""
+    fallback. fork (default cache.FORK): a rendering with several appended variants and a tail of at least fork_min
+    tokens runs its tail once and each variant on a copy of its cache (module docstring, "Forks")."""
     if not len(seqs) == len(ros) == len(groups):
         raise ValueError(f"{len(seqs)} sequences, {len(ros)} readouts, {len(groups)} group keys")
     t0 = time.monotonic()
+    fork = cache.FORK if fork is None else bool(fork)
     pad_id = tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id
     why = None if not cached or not seqs else supported(model, pad_id)
-    stats = {"prefix": 0, "suffix": 0, "forwards": 0}
+    stats = {"prefix": 0, "suffix": 0, "fork": 0, "forwards": 0}
     if why is not None:
         log.warning(f"prefix_reads: {type(model).__name__} falls back to readouts.next_probs ({why})")
-    if cached and why is None and seqs:
-        probs = _cached(model, tok, seqs, ros, groups, bs, pad_id, max_rows, max_cols, mem_bytes, stats)
+    on = bool(cached and why is None and seqs)
+    if on:
+        probs = _cached(model, tok, seqs, ros, groups, bs, pad_id, max_rows, max_cols, mem_bytes, stats, fork,
+                        fork_min)  # fmt: skip
     else:
         probs = _uncached(model, tok, seqs, ros, bs)
     values, mass = np.full(len(seqs), np.nan), np.full(len(seqs), np.nan)
@@ -316,5 +410,5 @@ def read(
     forwards, tokens = stats.pop("forwards"), stats
     apps = {ro.key: [len(app) for app, _ in plan(tok, ro)] for ro in ros}
     tokens["uncached"] = sum(len(s) + a for s, ro in zip(seqs, ros, strict=True) for a in apps[ro.key])
-    return Reads(values, mass, probs, cached=bool(cached and why is None and seqs), fallback=why, tokens=tokens,
-                 records=len(set(groups)), forwards=forwards, seconds=time.monotonic() - t0)  # fmt: skip
+    return Reads(values, mass, probs, cached=on, fallback=why, tokens=tokens, records=len(set(groups)),
+                 forwards=forwards, seconds=time.monotonic() - t0, forked=on and fork)  # fmt: skip

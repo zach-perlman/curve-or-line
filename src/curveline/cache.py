@@ -39,12 +39,24 @@ Conventions
 - Gemma 4's KV-shared tail reuses keys / values of earlier layers: an edit at an earlier (source) token at a block
   whose next layer is KV-shared never reaches later tokens (the tiny model shows it). Pick source-edit layers below
   the shared tail (models.describe: num_kv_shared_layers).
+- Forks (Job.forks): token tuples appended after ids, each on its own copy of a member's cache after its suffix
+  forward (select), so a readout's appended variants (the 0-100 digit report's ten tens digits, an opening's
+  prefixes) share one suffix forward per member instead of re-running the suffix once per variant. Fork forwards are
+  right-padded (their caches are discarded: padding after a row's last real token cannot reach its earlier
+  positions) and run each member's edits with absolute starts, so an edit with no span keeps covering the appended
+  tokens, as it does when they are part of ids. Chunk.forks / fork_clean hold their logits at fork_pos (padded with
+  each fork's last position). Memory: a fork member is a full cache copy (the DeltaNet states are updated in place),
+  so the conditions per forward are planned for the member and its forks together, and the fork rows run in
+  sub-batches within what is left (an out-of-memory error halves them). Numerics: the variants' logits now come from
+  a short forward on the suffix's cache instead of one forward over suffix + variant, a different kernel and batch
+  layout, so they match the per-variant jobs to rounding (tests/test_forks.py, tiny models on CPU in fp32).
 """
 
 from __future__ import annotations
 
 import copy
 import inspect
+import os
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
@@ -55,11 +67,18 @@ from torch import Tensor, nn
 
 from curveline import hooks, memory
 
-__all__ = ["Chunk", "Cond", "Job", "cache_bytes", "expand", "member_bytes", "prefill", "run", "select", "step"]
+__all__ = ["FORK", "FORK_MIN_SUFFIX", "Chunk", "Cond", "Job", "cache_bytes", "expand", "member_bytes", "prefill",
+           "run", "select", "step"]  # fmt: skip
 
 # bytes per logit entry and member: the step's fp32 logits (4), measure_many's softmax (4) and Chunk.kl's fp64
 # log-softmax, exp, difference and product alive together (4 x 8); the bf16 output is freed when step returns
 KL_LOGIT_BYTES = 40
+# appended variants run as forks (Job.forks) in passes.measure_many and prefix_reads; CURVELINE_NO_FORK=1 runs one
+# whole suffix (or rendering tail) per variant instead, the earlier path
+FORK = os.environ.get("CURVELINE_NO_FORK", "").strip().lower() not in ("1", "true", "yes")
+# shortest suffix (tail) whose variants are forked: forking saves (variants - 1) x suffix tokens but adds a forward,
+# which on the box costs more than a few tokens' compute (an estimate from the screen 2 perf block, not a measurement)
+FORK_MIN_SUFFIX = 4
 
 
 @dataclass(frozen=True)
@@ -68,6 +87,8 @@ class Job:
     suffix: int = 1
     logit_pos: tuple[int, ...] = (-1,)
     read_pos: tuple[int, ...] | None = None  # where read_layers are read (negative, inside the suffix); None: run's
+    forks: tuple[tuple[int, ...], ...] = ()  # token tuples, each appended after ids on its own copy of the cache
+    fork_pos: tuple[tuple[int, ...], ...] = ()  # per fork, logit positions (negative, from the end of ids + fork)
 
 
 Cond = Callable[[int], Sequence[hooks.Edit] | None]  # job index -> its edits (None or (): no edit)
@@ -83,6 +104,8 @@ class Chunk:
     clean: Tensor  # [R, P, V] fp32, no edit, same forward
     acts: dict[int, Tensor]  # read layer -> [R, C, n_read, d] fp32 (CPU)
     clean_acts: dict[int, Tensor]  # read layer -> [R, n_read, d]
+    forks: Tensor | None = None  # [R, C, F, P_fork, V] fp32 at each fork's fork_pos (jobs with forks), model's device
+    fork_clean: Tensor | None = None  # [R, F, P_fork, V]
 
     def kl(self) -> Tensor:
         """[R, C, P] KL(condition || clean) in nats at each logit position, in fp64 (an fp32 sum over the vocabulary
@@ -228,6 +251,11 @@ def _check(job: Job, read_pos: Sequence[int]) -> None:
         raise ValueError(f"suffix {job.suffix} must be >= 1 and within the sequence ({len(job.ids)} ids)")
     if not job.logit_pos or any(not -job.suffix <= p <= -1 for p in (*job.logit_pos, *read_pos)):
         raise ValueError(f"logit / read positions {job.logit_pos} / {tuple(read_pos)} outside the suffix {job.suffix}")
+    if len(job.fork_pos) != len(job.forks) or any(not f for f in job.forks):
+        raise ValueError(f"{len(job.forks)} forks (each >= 1 token) need as many fork_pos, got {len(job.fork_pos)}")
+    for f, ps in zip(job.forks, job.fork_pos, strict=True):
+        if not ps or any(not -len(f) <= p <= -1 for p in ps):
+            raise ValueError(f"fork positions {ps} outside the fork's {len(f)} tokens")
 
 
 def _member_edits(es: Sequence[hooks.Edit] | None, suffix: int) -> list[hooks.Edit]:
@@ -296,11 +324,12 @@ def _vocab(model: Any) -> int:
 
 
 def _groups(jobs: Sequence[Job], prefill_bs: int, solo_tokens: int, read_pos: list[tuple]) -> list[list[int]]:
-    """Job indices per prefill group: same (suffix, logit_pos, read_pos, whether there is a prefix), by prefix
-    length; long prefixes alone."""
+    """Job indices per prefill group: same (suffix, logit_pos, read_pos, whether there is a prefix, forks' lengths
+    and positions), by prefix length; long prefixes alone."""
     keyed: dict[tuple, list[int]] = {}
     for i, j in enumerate(jobs):
-        keyed.setdefault((j.suffix, tuple(j.logit_pos), read_pos[i], len(j.ids) == j.suffix), []).append(i)
+        forks = (tuple(len(f) for f in j.forks), tuple(map(tuple, j.fork_pos)))
+        keyed.setdefault((j.suffix, tuple(j.logit_pos), read_pos[i], len(j.ids) == j.suffix, forks), []).append(i)
     out: list[list[int]] = []
     for idx in keyed.values():
         idx = sorted(idx, key=lambda i: len(jobs[i].ids) - jobs[i].suffix)
@@ -337,6 +366,8 @@ def run(
         s, cols, rp = jobs[group[0]].suffix, list(jobs[group[0]].logit_pos), reads[group[0]]
         ids, mask = hooks.pad_left([list(jobs[i].ids) for i in group], pad_id)
         R = len(group)
+        forks = [jobs[i].forks for i in group]  # the same lengths and positions across the group (_groups)
+        fork_pos = jobs[group[0]].fork_pos
         base = prefill(model, ids[:, :-s], mask[:, :-s]) if ids.shape[1] > s else None
         if base is None:  # no prefix (an edit at the first token): nothing to share, one condition per forward
             k_max = 1
@@ -345,6 +376,12 @@ def run(
             row = cache_bytes(base) / R
             per_member = member_bytes(row, _largest_layer(base) / R, memory.attn_bytes(model.config, s, ids.shape[1]),
                                       s, _kv_per_token(base, R), hidden, len(cols), vocab)  # fmt: skip
+            if fork_pos:  # a member's forks, planned to fit beside it (the fork stage sub-batches what does not)
+                kv, lf = _kv_per_token(base, R), max(len(f) for f in forks[0])
+                per_member += len(fork_pos) * member_bytes(
+                    row + s * kv, _largest_layer(base) / R, memory.attn_bytes(model.config, lf, ids.shape[1] + lf), lf,
+                    kv, hidden, max(map(len, fork_pos)), vocab,
+                )  # fmt: skip
             room = _budget(device, mem_bytes) - R * row
             members = max(2 * R, min(max_batch, int(room // max(per_member, 1))))
             k_max = max(1, members // R - 1)
@@ -367,6 +404,10 @@ def run(
                 k_max = max(1, k_max // 2)  # the estimate was off: half the conditions per forward, same chunk again
                 torch.cuda.empty_cache()
                 continue
+            fl = None
+            if fork_pos:  # big now holds every member's prefix + suffix: its forks run on copies of it
+                fl = _fork_logits(model, base, big, mask.repeat_interleave(k, 0), per, forks, fork_pos, k, pad_id,
+                                  mem_bytes, max_batch).view(R, k, len(fork_pos), -1, vocab)  # fmt: skip
             del big
             c0 += max(len(cs), 1)
             logits = logits.view(R, k, len(cols), -1)
@@ -378,5 +419,74 @@ def run(
                 clean=logits[:, 0],
                 acts={ly: a[:, 1:] for ly, a in shaped.items()},
                 clean_acts={ly: a[:, 0] for ly, a in shaped.items()},
+                forks=None if fl is None else fl[:, 1:],
+                fork_clean=None if fl is None else fl[:, 0],
             )
         del base
+
+
+@torch.no_grad()
+def _fork_logits(
+    model: nn.Module,
+    base: Any,
+    big: Any,
+    mask: Tensor,
+    per: Sequence[Sequence[hooks.Edit]],
+    forks: Sequence[Sequence[tuple[int, ...]]],
+    fork_pos: Sequence[Sequence[int]],
+    k: int,
+    pad_id: int,
+    mem_bytes: int | None,
+    max_batch: int,
+) -> Tensor:
+    """[M, F, P, V] fp32 logits at every member's forks (module docstring, "Forks"): member m (big's row m, job m // k,
+    full mask mask[m], edits per[m]) under fork f (forks[m // k][f]) at fork_pos[f], padded to P positions with its
+    last. Each fork row runs on its own copy of its member's cache (select), right-padded, in sub-batches within the
+    memory left beside the prefix cache and big (an out-of-memory error halves them)."""
+    device = hooks.device_of(model)
+    M, F, total = int(mask.shape[0]), len(fork_pos), int(mask.shape[1])
+    P = max(len(p) for p in fork_pos)
+    pos = [tuple(p) + (p[-1],) * (P - len(p)) for p in fork_pos]
+    lf = max(len(f) for f in forks[0])
+    vocab = _vocab(model)
+    row = member_bytes(cache_bytes(big) / M, _largest_layer(big) / M, memory.attn_bytes(model.config, lf, total + lf),
+                       lf, _kv_per_token(big, M), _hidden(model), P, vocab)  # fmt: skip
+    room = _budget(device, mem_bytes) - cache_bytes(big) - (cache_bytes(base) if base is not None else 0)
+    size = max(1, min(max_batch, int(room // max(row, 1))))
+    # absolute starts: the fork rows' padding comes after their last token, so counting from the end would miss;
+    # an edit whose span ends inside the suffix has nothing to edit here
+    member_edits = [[replace(e, start=total + int(e.start)) for e in es  # type: ignore[arg-type]
+                     if e.span is None or int(e.start) + int(e.span) > 0] for es in per]  # fmt: skip
+    out = torch.empty((M * F, P, vocab), dtype=torch.float32, device=device)
+    a = 0
+    while a < M * F:
+        b = min(M * F, a + size)
+        ms, fs = [r // F for r in range(a, b)], [r % F for r in range(a, b)]
+        toks = [forks[m // k][f] for m, f in zip(ms, fs, strict=True)]
+        width = max(len(t) for t in toks)
+        ids = torch.full((b - a, width), pad_id, dtype=torch.long)
+        fmask = torch.zeros((b - a, width), dtype=mask.dtype)
+        for j, t in enumerate(toks):
+            ids[j, : len(t)] = torch.tensor(t)
+            fmask[j, : len(t)] = 1
+        full = torch.cat([mask[torch.tensor(ms)], fmask], 1).to(device)
+        want = torch.tensor([[len(t) + p for p in pos[f]] for t, f in zip(toks, fs, strict=True)])
+        keep = torch.unique(want)  # sorted columns of the fork forward
+        try:
+            fc = select(big, torch.tensor(ms))
+            with hooks.hooked(model, _batched([member_edits[m] for m in ms])):
+                lg = model(input_ids=ids.to(device), attention_mask=full, position_ids=_position_ids(full)[:, -width:],
+                           use_cache=True, logits_to_keep=keep.to(device), **{_cache_kw(model): fc}).logits  # fmt: skip
+        except torch.cuda.OutOfMemoryError:
+            fc = None
+            if b - a == 1:
+                raise
+            size = max(1, (b - a) // 2)
+            torch.cuda.empty_cache()
+            continue
+        del fc
+        at = torch.searchsorted(keep, want).to(device)
+        out[a:b] = lg[torch.arange(b - a, device=device)[:, None], at].float()
+        del lg
+        a = b
+    return out.view(M, F, P, vocab)
