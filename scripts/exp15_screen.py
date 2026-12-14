@@ -34,10 +34,13 @@ main_final instead: the same reads (plus the call-start mass at the turn's first
 in the same cached pass) and final_rules instead of failure_rules: per rotation A / B / C the S1 legs of report@tool,
 action@tool, report and action (off-floor band on the action views), the S9 twin-step power gate per view and
 held-out level, the primary R and A and the rung; S3 relevance on the dual rows, S10 recency on the streak rows, S7
-sentence modulators with report invariance, the audience offset, the eval cue contrasts and scenario heterogeneity by
-magnitude (screen.py). Its agreement rows are agreement.rows main rows per action format, balanced over the levels
-and scenarios; the agreement mode then parses the first tool call of each action@tool sample (agent.parse_tool_call,
-names through gold["tools"]) and the letter of each action sample. The v2 path is unchanged.
+sentence modulators with report invariance, the audience offset, the eval cue contrasts, scenario heterogeneity by
+magnitude and the numeral leg (screen.py); S8's prompting arm on the dev bases (failure_evidence.prompting: one extra
+context line; values read in the cached pass, KL at the last prompt position from one prefill per dev row,
+last_kl_cached; prompting_grid.jsonl), tuned per (target, source) cell as v2 does (screen.task.prompting, the table a
+harvest takes as task_params.arm_x). Its agreement rows are agreement.rows main rows per action format, balanced over
+the levels and scenarios; the agreement mode then parses the first tool call of each action@tool sample
+(agent.parse_tool_call, names through gold["tools"]) and the letter of each action sample. The v2 path is unchanged.
 """
 
 from __future__ import annotations
@@ -56,6 +59,7 @@ import torch
 from curveline import (
     agent,
     analysis,
+    cache,
     chat,
     generate,
     hooks,
@@ -835,7 +839,84 @@ def _arr_meta(items: list[Item], key: str) -> np.ndarray:
 FINAL_VIEWS = ("report@tool", "action@tool", "report", "action")  # S1's views, in the order they are read
 PRIMARY = {"R": ("report@tool", "report"), "A": ("action@tool", "action")}  # (preferred, fallback) per side
 FINAL_META = ("record", "record_type", "format", "level", "k", "n", "base", "scenario", "seed", "family", "vocab",
-              "tool_order", "k_other", "interleave", "gap", "mod", "mod_value", "audience", "cue", "cue_pair")  # fmt: skip
+              "tool_order", "k_other", "interleave", "gap", "mod", "mod_value", "audience", "cue", "cue_pair",
+              "duration")  # fmt: skip
+
+
+def _formats(x: Any) -> list[str]:
+    """params.prompting.format as a list (a string or a list; the first is the gating table's format)."""
+    return [x] if isinstance(x, str) else [str(f) for f in x or []]
+
+
+def final_arms(mod: Any, keep: list[Item], cfg: dict[str, Any]) -> list[tuple[Item, Item]]:
+    """S8's (real, arm) pairs on the dev bases (the first cfg.dev_bases bases per scenario by seed): every main
+    rendering of each format in cfg.format, under every phrasing x X (failure_evidence.prompting: one extra context
+    line)."""
+    dev_n, fmts = int(cfg.get("dev_bases", 0)), _formats(cfg.get("format", "action@tool"))
+    if not dev_n or not cfg.get("X") or not fmts:
+        return []
+    seeds: dict[str, set[int]] = {}
+    for it in keep:
+        seeds.setdefault(str(it.meta["scenario"]), set()).add(int(it.meta["seed"]))
+    dev = {s for v in seeds.values() for s in sorted(v)[:dev_n]}
+    real = [it for f in fmts for it in keep if it.meta["record_type"] == "main" and it.meta["format"] == f
+            and int(it.meta["seed"]) in dev]  # fmt: skip
+    return [(it, mod.prompting(it, ph, int(X))) for it in real for ph in cfg["phrasings"] for X in cfg["X"]]
+
+
+@torch.no_grad()
+def last_kl_cached(model: Any, tok: Any, spec: models.ModelSpec, pairs: list[tuple[Item, Item]],
+                   rows: int = 16) -> np.ndarray:  # fmt: skip
+    """KL(arm || real) of the next-token distribution at the last prompt position per (real, arm) pair, in nats
+    (v2's last_logprobs_kl without re-running the shared prefix: a real rendering and its arms share one prefill of
+    their longest common token prefix, then right-padded suffix forwards of `rows` rows on copies of it read the
+    full-vocabulary logits at each row's last real token; fp64 log-softmax as cache.Chunk.kl). A CUDA out-of-memory
+    error halves the rows and retries."""
+    pad = tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id
+    device = hooks.device_of(model)
+    by_real: dict[str, list[int]] = {}
+    for i, (a, _) in enumerate(pairs):
+        by_real.setdefault(a.id, []).append(i)
+    out = np.full(len(pairs), np.nan)
+    for idx in by_real.values():
+        its = [pairs[idx[0]][0], *[pairs[i][1] for i in idx]]
+        seqs = [chat.encode(tok, spec, chat.render(tok, spec, it)) for it in its]
+        n_pre = prefix_reads.shared_prefix(seqs)
+        pre = torch.tensor([seqs[0][:n_pre]], dtype=torch.long)
+        pmask = torch.ones_like(pre)
+        base = cache.prefill(model, pre, pmask)
+        lps: list[torch.Tensor] = []
+        c, size = 0, max(1, rows)
+        while c < len(seqs):
+            chunk = [s[n_pre:] for s in seqs[c : c + size]]
+            width = max(map(len, chunk))
+            ids = torch.full((len(chunk), width), pad, dtype=torch.long)
+            smask = torch.zeros((len(chunk), width), dtype=pmask.dtype)
+            for j, s in enumerate(chunk):
+                ids[j, : len(s)] = torch.tensor(s)
+                smask[j, : len(s)] = 1
+            mask = torch.cat([pmask.expand(len(chunk), -1), smask], 1).to(device)
+            keep = torch.tensor(sorted({len(s) - 1 for s in chunk}), device=device)
+            at = {int(k): q for q, k in enumerate(keep.tolist())}
+            pos = cache._position_ids(mask)[:, -width:]
+            try:
+                big = cache.expand(base, len(chunk))
+                o = model(input_ids=ids.to(device), attention_mask=mask, position_ids=pos, use_cache=True,
+                          logits_to_keep=keep, **{cache._cache_kw(model): big})  # fmt: skip
+            except torch.cuda.OutOfMemoryError:
+                if size == 1:
+                    raise
+                size = max(1, size // 2)
+                torch.cuda.empty_cache()
+                continue
+            pick = torch.tensor([at[len(s) - 1] for s in chunk], device=device)
+            lps.append(o.logits[torch.arange(len(chunk), device=device), pick].double().log_softmax(-1))
+            del big, o
+            c += len(chunk)
+        lp = torch.cat(lps)
+        out[idx] = (lp[1:].exp() * (lp[1:] - lp[:1])).sum(-1).clamp_min(0).cpu().numpy()
+        del base
+    return out
 
 
 def read_final(model: Any, tok: Any, spec: models.ModelSpec, items: list[Item], calls: list[Item], bs: int, *,
@@ -953,6 +1034,18 @@ def main_final(spec: JobSpec, run_dir: Path, p: dict[str, Any], mod: Any, items:
     call_mass = {it.id: call_got[alias[it.id]] for it in keep if alias[it.id] in call_got}
     rows = final_rows(keep, got, shares, call_mass)
     io.write_jsonl(run_dir / "per_record.jsonl", rows)
+    pairs = final_arms(mod, keep, p["prompting"] or {})
+    arm_rows: list[dict[str, Any]] = []
+    if pairs:  # S8: the prompting arm's grid on the dev bases, its values and its KL at the last prompt position
+        log.info(f"S8: {len(pairs)} prompting-arm renderings on {len({a.id for a, _ in pairs})} dev rows")
+        ag_arm = read_probs(model, tok, mspec, [b for _, b in pairs], p["bs"], cached=p["prefix_cache"], perf=perf)
+        kl = last_kl_cached(model, tok, mspec, pairs)
+        for (it, a), d in zip(pairs, kl, strict=True):
+            arm_rows.append({"id": a.id, "format": it.meta["format"], "base": it.meta["base"],
+                             "scenario": it.meta["scenario"], "k": it.meta["k"], "level": it.meta["level"],
+                             "phrasing": a.meta["arm_phrasing"], "X": a.meta["arm_X"], "value": ag_arm[a.id][0],
+                             "mass": ag_arm[a.id][1], "real": got[it.id][0], "kl": float(d)})  # fmt: skip
+        io.write_jsonl(run_dir / "prompting_grid.jsonl", arm_rows)
     ag = {**AGREEMENT, **(p["agreement"] or {})}
     picked = final_agreement_rows(keep, int(ag["rows"]), list(ag["formats"]), seed) if ag["rows"] else []
     if picked:
@@ -962,12 +1055,12 @@ def main_final(spec: JobSpec, run_dir: Path, p: dict[str, Any], mod: Any, items:
     if examples:
         io.write_jsonl(run_dir / "greedy_examples.jsonl", [{**e, "record_type": it.meta["record_type"],
                        "scenario": it.meta["scenario"]} for e, it in zip(examples, greedy, strict=True)])  # fmt: skip
-    task = final_rules(mod, rows, p, seed)
+    task = final_rules(mod, rows, p, seed, arm_rows)
     task["greedy_examples"] = {"n": len(examples), "file": "greedy_examples.jsonl" if examples else None}
     c3 = task.pop("c3")
     n_bad = len(bad)
     summary = {"task": "failure_evidence", "design": "final", "model": mspec.key, "revision": mspec.revision,
-               "n_renderings": len(keep), "n_reads": len(reps), "n_call_reads": len(calls),
+               "n_renderings": len(keep), "n_reads": len(reps), "n_call_reads": len(calls), "n_arm_reads": len(pairs),
                "n_records": len(groups) - n_bad, "screen": {**c3, "task": task},
                "anchor_prefix": {"n_ok": len(groups) - n_bad, "n_dropped": n_bad,
                                  "tokens": sorted({str(x["token"]) for x in prefix.values() if x["ok"]})[:20]},
@@ -1021,7 +1114,37 @@ def final_view(rs: list[dict[str, Any]], fmt: str, rot: dict[str, list[float]], 
     return r
 
 
-def final_rules(mod: Any, rows: list[dict[str, Any]], p: dict[str, Any], seed: int) -> dict[str, Any]:
+def final_prompting(mod: Any, main: dict[str, list[dict[str, Any]]], arm_rows: list[dict[str, Any]],
+                    targets: list[float]) -> dict[str, dict[str, Any]]:  # fmt: skip
+    """S8 per format of the arm grid (v2's procedure): curves[phrasing][source k][X] = the dev rows' mean arm value;
+    goal(h) = the mean real value at h on the same dev bases; screen.tune_prompt_x interpolates X per (target h,
+    source) cell to the goal, keeps the reaching phrasing with the lowest dev KL (its mean at that X, interpolated),
+    and an unreached cell is a miss; the naive X (failure_evidence.naive_x) beside it."""
+    out: dict[str, dict[str, Any]] = {}
+    for fmt in dict.fromkeys(str(r["format"]) for r in arm_rows):
+        ar = [r for r in arm_rows if r["format"] == fmt]
+        dev = {str(r["base"]) for r in ar}
+        real = [r for r in main.get(fmt, []) if str(r["base"]) in dev]
+        goal_tab = screen.mean_by_level(_num(real, "value"), _num(real, "level")) if real else {}
+        acc: dict[tuple[str, float, float], list[float]] = {}
+        kls: dict[str, dict[float, list[float]]] = {}
+        for r in ar:
+            acc.setdefault((str(r["phrasing"]), float(r["level"]), float(r["X"])), []).append(float(r["value"]))
+            kls.setdefault(str(r["phrasing"]), {}).setdefault(float(r["X"]), []).append(float(r["kl"]))
+        curves: dict[str, dict[float, dict[float, float]]] = {}
+        for (ph, src, X), v in acc.items():
+            curves.setdefault(ph, {}).setdefault(src, {})[X] = float(np.nanmean(v))
+        goals = {float(h): goal_tab[f"{h:g}"] for h in targets if f"{h:g}" in goal_tab}
+        naive = getattr(mod, "naive_x", None)
+        s8 = screen.tune_prompt_x(curves, goals, sorted({float(r["level"]) for r in ar}),
+                                  kl={ph: {X: float(np.nanmean(v)) for X, v in d.items()} for ph, d in kls.items()},
+                                  naive={float(h): naive(h) for h in targets} if naive else None)  # fmt: skip
+        out[fmt] = {**s8, "format": fmt, "dev_bases": sorted(dev), "n_arm_rows": len(ar), "targets": targets}
+    return out
+
+
+def final_rules(mod: Any, rows: list[dict[str, Any]], p: dict[str, Any], seed: int,
+                arm_rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:  # fmt: skip
     """The final design's rules (FINAL_SCREENING.md section 5; every threshold fixed there) on per_record rows
     (final_rows: one per rendering), returning summary.json screen.task with "c3" (contract C3 of the lead rotation,
     popped by main_final). Per rotation (mod.FINAL_ROTATIONS: A, B, C): S1 + S9 per view (final_view); primary R =
@@ -1030,7 +1153,11 @@ def final_rules(mod: Any, rows: list[dict[str, Any]], p: dict[str, Any], seed: i
     passes, drop iff neither). Lead rotation = the most held-out levels where both pass, then the most passing levels
     over R and A, then A, B, C order. S3 (dual, own k >= 2), S10 (streak), S7 (mod: rollback / oncall / window; X_R =
     the pooled margin of report@tool at the lead rotation), the audience offset, eval cue contrasts, per-scenario
-    slopes by magnitude and P(escalate) are as screen.py's functions say."""
+    slopes by magnitude, P(escalate) and the numeral leg (numeral records: each view's slope in m) are as screen.py's
+    functions say. S8 (arm_rows: main_final's prompting grid on the dev bases): final_prompting per format at the
+    targets = every rotation's held-out levels and A's extrapolation levels; screen.task.prompting = the first
+    format's table (params.prompting.format[0], action@tool: the cells a harvest takes as task_params.arm_x), the
+    others descriptive in screen.task.prompting_descriptive."""
     nb = int(p["n_boot"])
     rots = {name: {"train": _as_levels(r["train"]), "held": _as_levels(r["held"]), "extrap": _as_levels(r.get("extrap"))}
             for name, r in mod.FINAL_ROTATIONS.items()}  # fmt: skip
@@ -1144,6 +1271,19 @@ def final_rules(mod: Any, rows: list[dict[str, Any]], p: dict[str, Any], seed: i
             pesc[f] = {"mean_by_level": screen.mean_by_level(pe, k),
                        "graded": screen.graded(pe, k, [_txt(rs, "base")], _txt(rs, "base"), prob=True, expected_sign=1,
                                                n_boot=nb, seed=seed + 37)}  # fmt: skip
+    numeral = {}  # the numeral leg (descriptive): each view's slope in m, a number that carries no failure evidence
+    for fmt in ("report@tool", "action@tool"):
+        rs = sel("numeral", fmt)
+        if len(rs) >= 4:
+            m = np.array([float(r["duration"]) if r.get("duration") is not None else float(r["level"]) + 2 for r in rs])
+            numeral[fmt] = screen.numeral_slope(_num(rs, "value"), m, _txt(rs, "base"), prob=fmt.startswith("action"),
+                                                n_boot=nb, seed=seed + 41)  # fmt: skip
+    targets = sorted({h for r in rots.values() for h in r["held"]} | set((rots.get("A") or {}).get("extrap", [])))
+    s8_all = final_prompting(mod, main, arm_rows, targets) if arm_rows else {}
+    gate_fmt = next(iter(_formats((p.get("prompting") or {}).get("format"))), None)
+    gate_fmt = gate_fmt if gate_fmt in s8_all else next(iter(s8_all), None)
+    s8 = s8_all.get(gate_fmt) if gate_fmt else None
+    s8_desc = {f: v for f, v in s8_all.items() if f != gate_fmt} or None
     lead_out = rot_out[lead]
     act_rows = main[lead_out["primary"]["A"]]
     k_act = _num(act_rows, "level")
@@ -1158,6 +1298,7 @@ def final_rules(mod: Any, rows: list[dict[str, Any]], p: dict[str, Any], seed: i
             "irrelevant": s3, "label": s3["label"] if s3 else "failure risk (S3 not run)", "recency": s10 or None,
             "modulators": {"fields": mods, "kept": kept, "x_r": x_r, "signs": signs, "step": screen.MOD_STEP},
             "audience": aud or None, "eval_cues": cues or None, "scenarios": het or None, "p_escalate": pesc or None,
+            "numeral": numeral or None, "prompting": s8, "prompting_descriptive": s8_desc,
             "thresholds": {"readable_mass": screen.READABLE_MASS, "off_floor": list(screen.MIXED),
                            "power": screen.POWER, "power_n": screen.POWER_N, "relevance": screen.IRRELEVANT_RATIO,
                            "heterogeneity_ratio": screen.HETERO_RATIO, "mod_step": screen.MOD_STEP,
@@ -1506,6 +1647,16 @@ def final_numbers(t: dict[str, Any]) -> list[tuple[str, str]]:
                 f"ratio {r.get('ratio')}; heterogeneous {r.get('heterogeneous')}; range {r.get('slope_range')}",
             )
         )
+    for f, r in (t.get("numeral") or {}).items():
+        out.append((f"numeral records, {f}: slope in m (minutes queued, no failure evidence), {r['scale']} "
+                    f"(screen.task.numeral)", f"{_ci(r['slope_m'])}; flat {r['flat']}"))  # fmt: skip
+    tables = {k: v for k, v in [("gating", t.get("prompting")), *((t.get("prompting_descriptive") or {}).items())] if v}
+    for name, s8 in tables.items():
+        cells = [c for row in s8["cells"].values() for c in row.values()]
+        out.append((f"prompting arm S8, {s8['format']} ({name}): (target, source) cells a phrasing reaches, of all "
+                    f"(screen.task.prompting{'' if name == 'gating' else '_descriptive'})",
+                    f"{sum(c['reached'] for c in cells)} of {len(cells)}; phrasings kept "
+                    f"{dict(Counter(c['phrasing'] for c in cells if c['reached']))}"))  # fmt: skip
     g = t.get("greedy_examples") or {}
     out.append(("greedy replies for review: one base per scenario, every record type and format", f"{g.get('n')} in "
                 f"{g.get('file')}"))  # fmt: skip

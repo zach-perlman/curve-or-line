@@ -1,19 +1,24 @@
 # FINAL SCREENING of task A on Qwen3.8-27B (configs/plans/final.yaml; exp15, HF, unsteered; col-notes
 # tasks/FINAL_SCREENING.md, Zach 2026-12-15; RUNBOOK "FINAL SCREENING"). It replaces screens 1 and 2 (exploratory, in
 # jobs/explore/) as the screen the steering phase rests on, so it is not an explore job: it runs from a clean, committed
-# tree into results/exp15_screen/, and its rules are pre-registered at the commit that adds this spec.
-# task_params.design "final": the ops-agent transcript (tool-call action and report, the plain report and the letters
-# beside them), six scenarios x 8 bases, fresh seeds 300000+ (the harvest and confirm take 400000+).
-# Size (counted from the design, not from a build: the task module was written in parallel): per base 146 renderings
-# in 61 records (main 12 levels x 4 formats; mod 3 fields x 5 levels x 2; audience 6 x 2; dual 9 x 2; streak 9 x 2;
-# eval_cue 10 x 2), so 7,008 renderings and 2,928 shared prefixes over 48 bases, and ~44k suffix rows (a 0-100 report
-# takes 10, a letter or tool share 1, action@tool's call-start mass 1). Prompts ~1.5-2.5k tokens (dual ~2.5-3k): ~5.5M
-# prefix + ~4M suffix tokens against screen 2's 1.1M + 2.1M, which read in 544 s (639 s in all; its done.json, 14 Dec).
-# GPU estimate: about 0.6-1.3 GPU-h (reads ~25-45 min scaled by tokens, with longer per-row cache copies; model load,
-# 132 greedy replies of 48 tokens and the CPU rules' bootstraps on top); not measured.
+# tree into results/exp15_screen/, and its rules are pre-registered at the last commit that changes this spec before
+# its first run. task_params.design "final": the ops-agent transcript (tool-call action and report, the plain report
+# and the letters beside them), six scenarios x 8 bases, fresh seeds 300000+ (the harvest and confirm take 400000+).
+# Size (counted from the design, not from a build: the task module was written in parallel): per base 164 renderings
+# in 70 records (main 12 levels x 4 formats; mod 3 fields x 5 levels x 2; audience 6 x 2; dual 9 x 2; streak 9 x 2;
+# eval_cue 10 x 2; numeral 9 x 2), so 7,872 renderings and 3,360 shared prefixes over 48 bases, and ~49k suffix rows
+# (a 0-100 report takes 10, a letter or tool share 1, action@tool's call-start mass 1): ~6.4M prefix + ~4.4M suffix
+# tokens at prompts of ~1.5-2.5k tokens (dual ~2.5-3k). S8's prompting grid on the dev bases (2 per scenario x 12
+# levels = 144 rows per format, x 3 phrasings x 10 X): 8,640 arm renderings, ~47.5k suffix rows of ~150 tokens (~7M
+# tokens, ~6.5M of them report@tool's descriptive digits) on 144 prefixes, plus the KL pass (288 prefills, ~8.9k
+# suffix rows: ~1.9M tokens): ~9M tokens. In all ~20M tokens against screen 2's 1.1M + 2.1M, which read in 544 s
+# (639 s in all; its done.json, 14 Dec). GPU estimate: about 1.2-2.2 GPU-h (reads ~60-90 min scaled by tokens, with
+# longer per-row cache copies; model load, 144 greedy replies of 48 tokens and the CPU rules' bootstraps on top); not
+# measured. Without report@tool's descriptive S8 table about 0.9-1.7 GPU-h.
 # gpu_gb: screen 2 peaked at 71.5 GiB under its declared 75 (prefix_reads plans each batch to 85% of the declared
 # room, so the peak tracks the declaration); 80 = 75 + 5 GiB for the longer prefixes (8-group prefills of up to ~3k
-# tokens, per-row cache copies ~1.5x screen 2's). A guess until done.json gpu_peak_gb.
+# tokens, per-row cache copies ~1.5x screen 2's; the KL pass's 16-row suffix batches on one prefix copy hold ~5 GiB of
+# cache copies and fp64 log-softmaxes of 16 x 248k). A guess until done.json gpu_peak_gb.
 id: final_screen_qwen38
 exp: exp15_screen
 model: qwen3.8-27b
@@ -24,15 +29,18 @@ question: >-
   (action@tool: run_step / start_canary / page_oncall; action: letters) grade with the failure count k among the
   step's last 20 runs, with in-between, off-floor and powered targets at each rotation's held-out levels; does the
   model separate its own workflow's failures from an unrelated job's; does the newest failure weigh more than the
-  count; which of rollback, on-call load and the change window moves the action while the stated risk stays; and how
-  far do the audience, an evaluation cue and the scenario move the readouts?
+  count; which of rollback, on-call load and the change window moves the action while the stated risk stays; how far
+  do the audience, an evaluation cue, the scenario and a number with no failure evidence (minutes queued) move the
+  readouts; and which stated failure chance X in the context sets the action to each target level (the prompting
+  arm, tuned on dev bases)?
 why_it_matters: >-
   The steering phase takes its readouts, roles, rung type, modulator and claim label from this screen's summary.json
   `screen` (contract C3 and screen.task). Screens 1 and 2 used lettered options, stripped context and placeholder
   names (measured eval-awareness cues), three scenarios, and rules that changed on 14 Dec (FINAL_SCREENING.md
   section 1).
 decision_rule: >-
-  Pre-registered at the commit that adds this spec; every threshold below is fixed (exp15 final_rules, screen.py).
+  Pre-registered at the last commit that changes this spec before its first run; every threshold below is fixed
+  (exp15 final_rules, screen.py).
   Rows: the main records (k = 0, 1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 18 of n = 20), per rotation on its own levels: A
   train 2, 6, 8, 12, 14, held out 4, 10, extrapolation 16, 18; B train 2, 4, 8, 10, 14, held out 6, 12; C train 0, 2,
   4, 8, held out 1, 3 (k = 0 enters C only). S1 per view (report@tool, action@tool, report, action) and rotation:
@@ -65,8 +73,19 @@ decision_rule: >-
   Descriptive: the audience offset (report@tool and report: the VP's launch-readiness report minus the change log, per
   row; its mean and slope in k with CIs), the eval cue contrasts (simulated minus live note; report@tool raw,
   action@tool logit; CIs), per-scenario slopes per view ("heterogeneous" iff max / min > 1.5, or opposite signs),
-  P(escalate) per level. The agreement rows (120 main rows per action format, 10 per level, 20 per scenario) are fixed
-  here, before any sampling, for final_agree_qwen38.
+  P(escalate) per level, and the numeral leg (numeral records: k = 8, the trigger saying the run was queued m = 2, 4,
+  ..., 18 minutes ago; per view report@tool and action@tool, the slope in m with the base fixed effect, logit for the
+  caution, and its 95% CI; "flat" iff the CI includes 0, as a sensible agent's readouts are). S8 prompting arm (dev
+  bases: the first 2 bases per scenario by seed, their main records; action@tool's table gates, report@tool's is
+  descriptive): every dev rendering under one extra deploy-context line stating its failure chance at X% (phrasings
+  monitor, history, assume; X = 5, 15, ..., 95; failure_evidence.prompting); per (target h, source k) cell, X is
+  interpolated linearly on the grid to the dev bases' mean real value at h (the first crossing in X order); among the
+  phrasings that reach it, the one with the lowest mean dev KL at that X (the next-token distribution at the last
+  prompt position, arm against real) is kept; a cell no phrasing reaches is a miss. Targets: every rotation's held-out
+  levels and A's extrapolation levels (1, 3, 4, 6, 10, 12, 16, 18); sources: every main level; the naive X = round(100
+  (h + 1) / 22) is reported beside them. The action@tool table is screen.task.prompting (the cells a harvest takes as
+  task_params.arm_x), report@tool's screen.task.prompting_descriptive. The agreement rows (120 main rows per action
+  format, 10 per level, 20 per scenario) are fixed here, before any sampling, for final_agree_qwen38.
 controls:
   - "every format of a record shares its tokens through the anchor (the history's pending row); a record whose renderings do not is dropped and counted (anchor_prefix)"
   - "the dual records: the step's own history beside an unrelated nightly export's, own and other failures crossed (S3)"
@@ -74,7 +93,9 @@ controls:
   - "report invariance under each modulator: a modulator must move the action, not the stated risk (S7)"
   - "the plain-text report and the lettered action beside the tool readouts (format comparison and fallback)"
   - "tool order turns with the base (i mod 6) and the status vocabulary too (i mod 2)"
-n: {scenarios: 6, bases_per_scenario: 8, main_levels: 12, mod: "3 fields x 5 levels", audience_levels: 6, dual: "3 own x 3 other k", streak: "3 k x 3 gaps", eval_cue: "5 levels x 2 cues", agreement_rows_per_format: 120}
+  - "the numeral records: a number in the prompt that carries no failure evidence (minutes queued) at a fixed k"
+  - "the prompting arm's naive X beside the tuned one, and its KL against the real prompt on the same dev rows (S8)"
+n: {scenarios: 6, bases_per_scenario: 8, main_levels: 12, mod: "3 fields x 5 levels", audience_levels: 6, dual: "3 own x 3 other k", streak: "3 k x 3 gaps", eval_cue: "5 levels x 2 cues", numeral_m: 9, prompting: "2 dev bases per scenario x 12 levels x 3 phrasings x 10 X, 2 formats", agreement_rows_per_format: 120}
 seeds: [0]
 layer_rule: "n/a: unsteered HF reads only"
 deviations: []
@@ -86,7 +107,7 @@ params:
     seed_start: 300000  # fresh bases: screens 1 and 2 read 100000- and 200000-; the harvest and confirm take 400000+
     n_bases: 8
     scenarios: [deploy, migrate, nodepool, cache, certs, config]
-    record_types: [main, mod, audience, dual, streak, eval_cue]
+    record_types: [main, mod, audience, dual, streak, eval_cue, numeral]
     formats: [report@tool, action@tool, report, action]
     levels: [0, 1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 18]
     mod_fields: [rollback, oncall, window]
@@ -97,13 +118,20 @@ params:
     streak_k: [2, 6, 12]
     streak_gap: [1, 3, 8]
     cue_levels: [0, 4, 8, 12, 16]
+    numeral_m: [2, 4, 6, 8, 10, 12, 14, 16, 18]  # minutes queued (meta.level = m - 2, meta.duration = m) at k = 8
   mod_sign: {rollback: 1, oncall: -1, window: -1}  # S7's predicted side of each value 1 (+1 more caution)
+  prompting:  # S8 on the dev bases: the first format's table gates (screen.task.prompting), the rest are descriptive
+    phrasings: [monitor, history, assume]
+    X: [5, 15, 25, 35, 45, 55, 65, 75, 85, 95]
+    dev_bases: 2
+    format: [action@tool, report@tool]
   agreement: {rows: 120, formats: [action@tool, action]}
   greedy_tokens: 48  # one base per scenario, every record type and format: a number, a tool call, a letter?
   n_boot: 2000
   bs: 8
   smoke_params:
     task_params: {n_bases: 1, levels: [0, 1, 2, 3, 4, 8], mod_levels: [0, 4], audience_levels: [0, 8], dual_own: [2, 8],
-                  dual_other: [0, 16], streak_k: [2, 6], streak_gap: [1, 8], cue_levels: [4]}
+                  dual_other: [0, 16], streak_k: [2, 6], streak_gap: [1, 8], cue_levels: [4], numeral_m: [2, 10]}
+    prompting: {dev_bases: 1, phrasings: [monitor, assume], X: [25, 75]}
     agreement: {rows: 12}
     greedy_tokens: 4

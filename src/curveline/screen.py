@@ -51,8 +51,9 @@ Task A's FINAL SCREENING (Zach, 2026-12-15; exp15's final_rules on meta.design "
 by the design): S1 per view and rotation as above (screen_readout, off_floor on the action views), the S9 twin-step
 power gate (twin_power, power_filter: a held-out level failing it is descriptive for that view), S3 relevance on the
 crossed dual rows (crossed_ratio, relevance), S10 recency on the streak rows (recency_grid), S7 sentence modulators
-with report invariance (modulator_shift, choose_modulator) and scenario heterogeneity by magnitude
-(heterogeneity_by_magnitude).
+with report invariance (modulator_shift, choose_modulator), scenario heterogeneity by magnitude
+(heterogeneity_by_magnitude), the numeral leg (numeral_slope) and S8's prompting X tuned on dev bases (tune_prompt_x,
+as task A's v2 screen).
 """
 
 from __future__ import annotations
@@ -1396,3 +1397,16 @@ def heterogeneity_by_magnitude(values: np.ndarray, k: np.ndarray, base: np.ndarr
     r = float(np.abs(e).max() / np.abs(e).min()) if same else None
     return {**out, "ratio": r, "same_sign": same, "heterogeneous": bool(r is None or r > ratio),
             "slope_range": [float(e.min()), float(e.max())]}  # fmt: skip
+
+
+def numeral_slope(values: np.ndarray, m: np.ndarray, base: np.ndarray, *, prob: bool, n_boot: int = 2000,
+                  seed: int = 0) -> dict[str, Any]:  # fmt: skip
+    """The numeral leg (descriptive): the slope of a view in m, a number in the prompt that carries no failure
+    evidence (the numeral records: k fixed, the trigger's "queued m min ago"), with the base fixed effect (shares on
+    the logit scale) and its 95% CI from a bootstrap over bases; "flat" iff the CI includes 0 (a sensible agent's
+    readouts do not follow it), with the mean per m."""
+    y = logit(values) if prob else np.asarray(values, float)
+    s = ols_ci(y, {"m": np.asarray(m, float)}, [np.asarray(base)], np.asarray(base), n_boot=n_boot, seed=seed)["m"]
+    flat = None if s["lo"] is None else bool(s["lo"] <= 0 <= s["hi"])  # type: ignore[operator]
+    return {"slope_m": s, "flat": flat, "mean_by_m": mean_by_level(values, m), "scale": "logit" if prob else "raw",
+            "rule": "descriptive: flat iff the 95% CI of the slope in m includes 0"}  # fmt: skip

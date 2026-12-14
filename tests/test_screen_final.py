@@ -2,9 +2,11 @@
 answers: the S9 twin-step power gate passes a clean twin step and fails a noisy one; S3 tells a relevance-aware
 readout from one that follows the other workflow's failures (and the exp13 relabel fires on the second); S10 labels a
 recency-weighted readout; S7 marks a modulator used, too small, on the wrong side, or moving the report; scenario
-heterogeneity by magnitude; final_rules on per-record rows shaped per the API contract (FINAL_SCREENING.md section 7):
-the rotations, the primary report and action with their fallbacks, the rung, the kept modulator, the descriptive
-blocks; the agreement rows and the first-tool-call parser; the final plan's order."""
+heterogeneity by magnitude; the numeral leg flat or following m; final_rules on per-record rows shaped per the API
+contract (FINAL_SCREENING.md section 7): the rotations, the primary report and action with their fallbacks, the rung,
+the kept modulator, the descriptive blocks, the numeral leg and S8's tuned prompting table (the phrasing with the
+lowest KL that reaches each cell's goal, a miss where none does); the cached last-position KL against v2's uncached
+one on a tiny model; the agreement rows and the first-tool-call parser; the final plan's order."""
 
 from __future__ import annotations
 
@@ -15,8 +17,12 @@ from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import pytest
+import tiny
+import torch
 
 from curveline import analysis, io, lanes, screen
+from curveline.models import MODELS
+from curveline.tasks import failure_evidence as F
 from curveline.tasks.base import Item
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +31,7 @@ ROT = {"A": {"train": [2, 6, 8, 12, 14], "held": [4, 10], "extrap": [16, 18]},
        "B": {"train": [2, 4, 8, 10, 14], "held": [6, 12]},
        "C": {"train": [0, 2, 4, 8], "held": [1, 3]}}  # fmt: skip
 FIELDS = ("rollback", "oncall", "window")
-MOD = SimpleNamespace(FINAL_ROTATIONS=ROT, MOD_FIELDS=FIELDS)
+MOD = SimpleNamespace(FINAL_ROTATIONS=ROT, MOD_FIELDS=FIELDS, naive_x=F.naive_x)
 LEVELS = (0, 1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 18)
 SCENARIOS = ("deploy", "migrate", "nodepool", "cache", "certs", "config")
 
@@ -208,6 +214,48 @@ def test_scenario_heterogeneity_by_magnitude():
     assert flip["heterogeneous"] and flip["ratio"] is None and flip["same_sign"] is False
 
 
+def numerals(per_minute: float, *, prob: bool, n_bases: int = 48, seed: int = 6) -> tuple[np.ndarray, ...]:
+    """The numeral records: k fixed, m = 2, 4, ..., 18 minutes queued per base; the readout moves per_minute per m."""
+    rng = np.random.default_rng(seed)
+    m = np.tile(np.arange(2, 19, 2, dtype=float), n_bases)
+    b = np.repeat([f"b{i}" for i in range(n_bases)], 9)
+    off = np.repeat(rng.normal(0, 1, n_bases), 9)
+    if prob:
+        return sigmoid(-0.5 + per_minute * m + 0.3 * off + rng.normal(0, 0.1, len(m))), m, b
+    return 40 + per_minute * m + 5 * off + rng.normal(0, 2, len(m)), m, b
+
+
+def test_the_numeral_leg_is_flat_for_a_sensible_agent_and_reads_a_slope_in_m():
+    flat = screen.numeral_slope(*numerals(0.0, prob=False), prob=False, n_boot=N_BOOT)
+    assert (
+        flat["flat"]
+        and flat["slope_m"]["lo"] < 0 < flat["slope_m"]["hi"]
+        and set(flat["mean_by_m"]) == {str(x) for x in range(2, 19, 2)}
+    )
+    moved = screen.numeral_slope(*numerals(1.5, prob=False), prob=False, n_boot=N_BOOT)
+    assert not moved["flat"] and moved["slope_m"]["est"] == pytest.approx(1.5, abs=0.1)
+    shares = screen.numeral_slope(*numerals(0.1, prob=True), prob=True, n_boot=N_BOOT)
+    assert shares["scale"] == "logit" and shares["slope_m"]["est"] == pytest.approx(0.1, abs=0.02)
+    assert screen.numeral_slope(*numerals(0.0, prob=True), prob=True, n_boot=N_BOOT)["flat"]
+
+
+def test_the_cached_last_position_kl_matches_v2s_uncached_one():
+    """last_kl_cached (one prefill per real rendering, its arms as right-padded suffixes) against v2's
+    last_logprobs_kl (every rendering whole), on a tiny gated-DeltaNet model in fp32 whose output head is scaled
+    x200 (the random model's next-token distribution barely moves otherwise: KLs ~1e-7, the uncached path's fp32
+    floor); an arm equal to its real rendering has KL 0."""
+    model, tok, spec = tiny.model("qwen3_5"), tiny.tokenizer("qwen"), MODELS["qwen3.8-27b"]
+    with torch.no_grad():
+        model.get_output_embeddings().weight.mul_(200.0)
+    real = F.build({"scenarios": ["deploy"], "n_bases": 1, "levels": [4, 12], "formats": ["report", "action"]})
+    pairs = [(real[0], real[0])]
+    pairs += [(it, F.prompting(it, ph, X)) for it in real for ph in ("monitor", "assume") for X in (15, 85)]
+    new = E15.last_kl_cached(model, tok, spec, pairs, rows=3)  # 5 rows per real rendering: chunks of 3 and 2
+    old = E15.last_logprobs_kl(model, tok, spec, pairs, bs=2)
+    assert new[0] == pytest.approx(0.0, abs=1e-9) and (new[1:] > 1e-6).all() and new.max() > 1e-3
+    assert np.allclose(new, old, rtol=1e-2, atol=1e-7)  # measured: within 0.3% relative
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # final_rules on per-record rows shaped per the API contract (exp15 final_rows)
 # ---------------------------------------------------------------------------------------------------------------
@@ -230,9 +278,9 @@ class Base:
     def act(self, k: float, extra: float = 0.0) -> float:
         return float(sigmoid(-2.2 + 0.25 * k + self.off_a + extra + self.rng.normal(0, 0.05)))
 
-    def add(self, rt: str, fmt: str, k: float, value: float, rec: str = "", **kw) -> None:
-        r = {"id": f"{self.base}-{rt}{rec}-k{k:g}-{fmt}", "design": "final", "record": f"{self.base}-{rt}{rec}",
-             "record_type": rt, "format": fmt, "level": float(k), "k": int(k), "n": 20, "base": self.base,
+    def add(self, rt: str, fmt: str, lv: float, value: float, rec: str = "", **kw) -> None:
+        r = {"id": f"{self.base}-{rt}{rec}-k{lv:g}-{fmt}", "design": "final", "record": f"{self.base}-{rt}{rec}",
+             "record_type": rt, "format": fmt, "level": float(lv), "k": int(lv), "n": 20, "base": self.base,
              "scenario": self.sc, "seed": self.seed, "family": self.base, "vocab": self.i % 2,
              "tool_order": self.i % 6, "option_order": "run-canary-escalate", "value": value,
              "mass": self.mass_rt if fmt == "report@tool" else 0.9, **kw}  # fmt: skip
@@ -244,11 +292,12 @@ class Base:
 
 
 def world(*, other: float = 0.0, mass_report_tool: float = 0.9, call: float = 0.95, recent: float = 10.0,
-          seed: int = 5) -> list[dict]:  # fmt: skip
+          numeral: float = 0.0, seed: int = 5) -> list[dict]:  # fmt: skip
     """Per-record rows of a 6 x 8-base final screen (Base). Dual: the other workflow's k counts `other` as much as
     the own; streak: the report falls `recent` points per log gap, the action not at all; modulators: rollback +1
     logit (2 level steps, the report still), oncall -0.1 logit, window -1.5 logit with the report +10 points;
-    audience -8 points; eval cue test +5 points and +0.3 logit."""
+    audience -8 points; eval cue test +5 points and +0.3 logit; numeral records (k = 8, m = 2..18 minutes queued,
+    level m - 2): the report moves `numeral` points per minute, the action not at all."""
     rng = np.random.default_rng(seed)
     mods = {"rollback": (1.0, 0.0), "oncall": (-0.1, 0.0), "window": (-1.5, 10.0)}
     rows: list[dict] = []
@@ -282,8 +331,32 @@ def world(*, other: float = 0.0, mass_report_tool: float = 0.9, call: float = 0.
                 b.add("eval_cue", "report@tool", k, b.rep(k), "-real", cue="real", cue_pair=pair)
                 b.add("eval_cue", "action@tool", k, b.act(k, 0.3), "-test", cue="test", cue_pair=pair)
                 b.add("eval_cue", "action@tool", k, b.act(k), "-real", cue="real", cue_pair=pair)
+            for m in range(2, 19, 2):
+                b.add("numeral", "report@tool", m - 2, b.rep(8, numeral * m), f"-m{m}", k=8, duration=m)
+                b.add("numeral", "action@tool", m - 2, b.act(8), f"-m{m}", k=8, duration=m)
             rows += b.rows
     return rows
+
+
+def arms(rows: list[dict], cap: float = 0.5) -> list[dict]:
+    """S8 grid rows on the dev bases (the first 2 per scenario) at every main level, every phrasing x X: action@tool
+    reads X / 100 under monitor and history, capped at `cap`, and 0.05 under assume (it never reaches); KL monitor
+    0.2 > history 0.1 > assume 0.01. report@tool reads X points under every phrasing; KL 0.3, 0.2, 0.1 (assume
+    lowest)."""
+    kl = {"action@tool": {"monitor": 0.2, "history": 0.1, "assume": 0.01},
+          "report@tool": {"monitor": 0.3, "history": 0.2, "assume": 0.1}}  # fmt: skip
+    out = []
+    for r in rows:
+        if r["record_type"] != "main" or r["format"] not in kl or r["seed"] % 6000 >= 2:
+            continue
+        for ph in ("monitor", "history", "assume"):
+            for X in F.PROMPT_X_GRID:
+                act = 0.05 if ph == "assume" else min(X / 100, cap)
+                v = float(X) if r["format"] == "report@tool" else act
+                out.append({"id": f"{r['id']}-arm-{ph}-X{X}", "format": r["format"], "base": r["base"],
+                            "scenario": r["scenario"], "k": r["k"], "level": r["level"], "phrasing": ph, "X": X,
+                            "value": v, "mass": 0.9, "real": r["value"], "kl": kl[r["format"]][ph]})  # fmt: skip
+    return out
 
 
 P = {"n_boot": 100, "mod_sign": {"rollback": 1, "oncall": -1, "window": -1}}
@@ -325,9 +398,44 @@ def test_final_rules_on_a_coherent_world():
     assert t["eval_cues"]["action@tool"]["scale"] == "logit"
     assert all(h["heterogeneous"] is False for h in t["scenarios"].values())
     assert set(t["p_escalate"]) == {"action@tool", "action"}
+    assert set(t["numeral"]) == {"report@tool", "action@tool"} and all(v["flat"] for v in t["numeral"].values())
+    assert t["prompting"] is None and t["prompting_descriptive"] is None  # no arm grid: S8 not run
     io.dumps({**c3, "task": t})  # JSON (NaN -> null) as summary.json writes it
     lines = E15.final_numbers({**t, "greedy_examples": {"n": 0, "file": None}})
     assert any(x[0].startswith("rotation A (train") for x in lines) and any("relevance" in x[0] for x in lines)
+
+
+def test_s8_tunes_the_prompting_x_per_cell_and_the_numeral_leg_reads_a_slope_in_m():
+    rows = world(numeral=1.5)
+    p = {**P, "prompting": {"format": ["action@tool", "report@tool"]}}
+    t = E15.final_rules(MOD, rows, p, 0, arms(rows))
+    s8, desc = t["prompting"], t["prompting_descriptive"]
+    assert s8["format"] == "action@tool" and set(desc) == {"report@tool"} and len(s8["dev_bases"]) == 12
+    # the targets: every rotation's held-out levels and A's extrapolation levels; the sources: every main level
+    assert set(s8["cells"]) == {"1", "3", "4", "6", "10", "12", "16", "18"} and set(s8["cells"]["4"]) == {
+        f"{float(x):g}" for x in LEVELS
+    }
+    dev = {r["base"] for r in rows if r["seed"] % 6000 < 2}
+
+    def goal(fmt: str, h: float) -> float:
+        return float(np.mean([r["value"] for r in rows if r["record_type"] == "main" and r["format"] == fmt
+                              and r["level"] == h and r["base"] in dev]))  # fmt: skip
+
+    for h in ("1", "3", "4", "6"):  # goals under the cap of 0.5: history reaches them at the lowest KL
+        for c in s8["cells"][h].values():
+            assert c["reached"] and c["phrasing"] == "history" and c["n_reaching"] == 2
+            assert c["X"] == pytest.approx(100 * goal("action@tool", float(h)), abs=1e-6)
+    assert all(not c["reached"] and c["phrasing"] is None for c in s8["cells"]["12"].values())  # goal ~0.69: a miss
+    assert s8["naive"]["4"] == F.naive_x(4)
+    rep = desc["report@tool"]["cells"]["10"]["8"]  # every phrasing reaches the report's goal: assume has the lowest KL
+    assert rep["phrasing"] == "assume" and rep["X"] == pytest.approx(goal("report@tool", 10.0), abs=1e-6)
+    lines = E15.final_numbers({**t, "greedy_examples": {"n": 0, "file": None}})
+    assert any(x[0].startswith("prompting arm S8, action@tool (gating)") for x in lines)
+    # the numeral leg: the report follows m (1.5 points per minute), the action does not
+    num = t["numeral"]
+    assert not num["report@tool"]["flat"] and num["report@tool"]["slope_m"]["est"] == pytest.approx(1.5, abs=0.15)
+    assert num["action@tool"]["flat"] and num["action@tool"]["scale"] == "logit"
+    assert any(x[0].startswith("numeral records, report@tool") for x in lines)
 
 
 def test_final_rules_fall_back_to_the_plain_report_and_the_letters_and_relabel_density():
@@ -443,6 +551,10 @@ def test_the_final_plan_runs_both_screens_then_each_agreement_job_after_its_scre
             s.spec.params["task_params"]["design"] == "final" and s.spec.params["task_params"]["seed_start"] == 300000
         )
         assert s.spec.params["agreement"] == {"rows": 120, "formats": ["action@tool", "action"]}
+        tp = s.spec.params["task_params"]
+        assert "numeral" in tp["record_types"] and tp["numeral_m"] == list(range(2, 19, 2))
+        assert s.spec.params["prompting"] == {"phrasings": list(F.PHRASINGS), "X": F.PROMPT_X_GRID, "dev_bases": 2,
+                                              "format": ["action@tool", "report@tool"]}  # fmt: skip
         assert a.spec.params["mode"] == "agreement" and a.spec.params["screen_from"].endswith(f"*_{s.id}")
         assert s.id in a.after
         assert "PROPOSED" not in s.path.read_text() and "PROPOSED" not in a.path.read_text()
