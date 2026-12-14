@@ -33,16 +33,31 @@ numbers are copied to <run>.numbers/).
 from __future__ import annotations
 
 import itertools
+import json
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import torch
 
-from curveline import chat, generate, hooks, io, models, pipeline, plotting, prefix_reads, readouts, report, screen
+from curveline import (
+    chat,
+    generate,
+    hooks,
+    io,
+    models,
+    pipeline,
+    plotting,
+    prefix_reads,
+    readouts,
+    report,
+    sample,
+    screen,
+)
 from curveline.run import JobSpec, export_numbers, get_logger, mark_local_only
 from curveline.tasks import REGISTRY, base, confidence
-from curveline.tasks.base import Item, read_items
+from curveline.tasks.base import Item, read_items, write_items
 
 DEFAULTS: dict[str, Any] = {
     "task": None,  # "confidence" | "refusal"
@@ -80,7 +95,15 @@ DEFAULTS: dict[str, Any] = {
     "confirm_items_per_cell": 150,  # B: S4's planned confirm items per (target, source) cell (PROPOSED)
     "decode_rows": 0,  # B: main H rows whose anchor / last-token residuals feed S5 (0: not run)
     "layers": {"every": 4},  # B: S5's layer grid
+    # task A, 2026-12-13: "screen" (HF reads) or "agreement" (vLLM samples of a screen run's agreement_items.jsonl)
+    "mode": "screen",
+    "screen_from": None,  # agreement mode: the screen run (dir or glob)
+    # the sampled agreement check: the screen picks rows_per_level action rows per level (formats; balanced over the
+    # scenarios, seeded) into agreement_items.jsonl; the agreement mode samples n_samples replies of max_tokens each
+    "agreement": {},
 }
+AGREEMENT: dict[str, Any] = {"rows_per_level": 0, "formats": ["action"], "n_samples": 32, "max_tokens": 16,
+                             "temperature": 1.0}  # fmt: skip
 # smoke runs use the GPU when there is one: a 27-33B model on the CPU took 16 min without a reading (13 Dec)
 SMOKE: dict[str, Any] = {"n_boot": 50, "bs": 4, "device": "cuda" if torch.cuda.is_available() else "cpu"}
 TASKS = ("confidence", "refusal", "failure_evidence", "mcconf")
@@ -126,6 +149,10 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     p = pipeline.params_of(spec, DEFAULTS, SMOKE)
     seed = spec.seeds[0]
     if p["task"] == "failure_evidence":
+        if p["mode"] == "agreement":
+            return main_agreement(spec, run_dir, p)
+        if p["mode"] != "screen":
+            raise ValueError(f"params.mode must be 'screen' or 'agreement', got {p['mode']!r}")
         return main_failure(spec, run_dir, p)
     if p["task"] == "mcconf":
         return main_mcconf(spec, run_dir, p)
@@ -364,6 +391,45 @@ def _meta(items: list[Item], key: str) -> np.ndarray:
     return np.array([it.meta.get(key) for it in items], dtype=object)
 
 
+def dedupe(items: list[Item]) -> tuple[list[Item], dict[str, str]]:
+    """(one item per distinct read, item id -> its representative's id): renderings with the same messages, tools,
+    format and gold read the same (the low tail repeats side_n's n = 40 texts at their shared k)."""
+    reps: dict[str, Item] = {}
+    alias: dict[str, str] = {}
+    for it in items:
+        key = json.dumps([it.msgs, it.tools, it.meta["format"], it.gold, it.levels.get("n")], sort_keys=True)
+        alias[it.id] = reps.setdefault(key, it).id
+    return list(reps.values()), alias
+
+
+def greedy_params(tp: dict[str, Any]) -> dict[str, Any]:
+    """gate_items' params from the screen's task_params: its bases and formats; with eval cue records, one cue pair
+    per base at k = 8 too."""
+    out = {k: tp[k] for k in ("seed_start", "scenarios", "formats") if k in tp}
+    if "eval_cue" in tp.get("record_types", []):
+        out.update(record_types=["main", "irrelevant", "eval_cue"], cue_levels=[8])
+    return out
+
+
+def agreement_rows(items: list[Item], per_level: int, formats: list[str], seed: int) -> list[Item]:
+    """The sampled agreement check's rows (fixed before any sampling): per format and level of the main raw records,
+    `per_level` rows taken round-robin over the scenarios from a seeded order within each."""
+    rng = np.random.default_rng(seed + 301)
+    out: list[Item] = []
+    for fmt in formats:
+        pool = [it for it in items if it.meta["record_type"] == "main" and it.meta["evidence"] == "raw"
+                and it.meta["format"] == fmt]  # fmt: skip
+        for lv in sorted({it.meta["level"] for it in pool}):
+            by_sc: dict[str, list[Item]] = {}
+            for it in pool:
+                if it.meta["level"] == lv:
+                    by_sc.setdefault(it.meta["scenario"], []).append(it)
+            orders = [[v[int(i)] for i in rng.permutation(len(v))] for _, v in sorted(by_sc.items())]
+            flat = [o[j] for j in range(max(map(len, orders))) for o in orders if j < len(o)]
+            out += flat[:per_level]
+    return out
+
+
 def main_failure(spec: JobSpec, run_dir: Path, p: dict[str, Any]) -> None:
     """Task A's screen (FINAL_PROMPTS A.3): every record type's renderings read unsteered (own readouts, label mass,
     the action's three shares); S1 per readout at rotation A, S2 fallback, S3 irrelevant ratio, S4 option order, the
@@ -380,9 +446,12 @@ def main_failure(spec: JobSpec, run_dir: Path, p: dict[str, Any]) -> None:
     prefix = {g: screen.anchor_prefix(tok, mspec, v) for g, v in groups.items()}
     bad = {g for g, x in prefix.items() if not x["ok"]}
     keep = [it for it in items if f"{it.meta['record']}|{it.meta['level']}" not in bad]
-    log.info(f"{len(items)} renderings in {len(groups)} records; {len(bad)} records dropped (prefix differs)")
+    reps, alias = dedupe(keep)
+    log.info(f"{len(items)} renderings in {len(groups)} records; {len(bad)} records dropped (prefix differs); "
+             f"{len(reps)} distinct reads")  # fmt: skip
     perf = prefix_reads.new_perf(p["prefix_cache"])
-    got = read_probs(model, tok, mspec, keep, p["bs"], cached=p["prefix_cache"], perf=perf)
+    rep_got = read_probs(model, tok, mspec, reps, p["bs"], cached=p["prefix_cache"], perf=perf)
+    got = {it.id: rep_got[alias[it.id]] for it in keep}
     shares: dict[str, dict[str, float]] = {}
     for it in keep:
         if readouts.own_readout(it) == "caution":
@@ -405,14 +474,19 @@ def main_failure(spec: JobSpec, run_dir: Path, p: dict[str, Any]) -> None:
         for (it, a), d in zip(arms, kl, strict=True):
             arm_rows.append({"id": a.id, "base": it.meta["base"], "k": it.meta["k"], "phrasing": a.meta["arm_phrasing"],
                              "X": a.meta["arm_X"], "value": ag[a.id][0], "real": got[it.id][0], "kl": float(d)})  # fmt: skip
-    examples = greedy_examples(model, tok, mspec, mod.gate_items({k: p["task_params"][k] for k in ("seed_start", "scenarios") if k in p["task_params"]}),
+    examples = greedy_examples(model, tok, mspec, mod.gate_items(greedy_params(p["task_params"])),
                                int(p["greedy_tokens"]), p["bs"]) if p["greedy_tokens"] else []  # fmt: skip
     rows = [{"id": it.id, "record": it.meta["record"], "format": it.meta["format"], "level": it.meta["level"],
              "record_type": it.meta["record_type"], "evidence": it.meta["evidence"], "base": it.meta["base"],
-             "scenario": it.meta["scenario"], "n": it.meta["n"], "option_order": "-".join(it.meta["option_order"]),
-             "value": got[it.id][0], "mass": got[it.id][1], **({f"p_{a}": v for a, v in shares[it.id].items()}
-                                                                if it.id in shares else {})} for it in keep]  # fmt: skip
+             "scenario": it.meta["scenario"], "n": it.meta["n"], "k": it.meta["k"], "seed": it.meta["seed"],
+             "family": it.meta.get("family"), "cue": it.meta.get("cue"), "cue_pair": it.meta.get("cue_pair"),
+             "option_order": "-".join(it.meta["option_order"]), "value": got[it.id][0], "mass": got[it.id][1],
+             **({f"p_{a}": v for a, v in shares[it.id].items()} if it.id in shares else {})} for it in keep]  # fmt: skip
     io.write_jsonl(run_dir / "per_record.jsonl", rows)
+    ag = {**AGREEMENT, **(p["agreement"] or {})}
+    picked = agreement_rows(keep, int(ag["rows_per_level"]), list(ag["formats"]), seed) if ag["rows_per_level"] else []
+    if picked:
+        write_items(run_dir / "agreement_items.jsonl", picked)
     if arm_rows:
         io.write_jsonl(run_dir / "prompting_grid.jsonl", arm_rows)
     if examples:
@@ -421,16 +495,17 @@ def main_failure(spec: JobSpec, run_dir: Path, p: dict[str, Any]) -> None:
     c3 = task.pop("c3")
     n_bad = len(bad)
     summary = {"task": "failure_evidence", "model": mspec.key, "revision": mspec.revision, "n_renderings": len(keep),
-               "n_records": len(groups) - n_bad, "screen": {**c3, "task": task},
+               "n_reads": len(reps), "n_records": len(groups) - n_bad, "screen": {**c3, "task": task},
                "anchor_prefix": {"n_ok": len(groups) - n_bad, "n_dropped": n_bad,
                                  "tokens": sorted({str(x["token"]) for x in prefix.values() if x["ok"]})[:20]},
+               "agreement_items": {"n": len(picked), "rows_per_level": int(ag["rows_per_level"]),
+                                   "formats": list(ag["formats"]), "file": "agreement_items.jsonl" if picked else None},
                "decision": {"rule": spec.decision_rule}}  # fmt: skip
     summary["perf"] = perf
     io.write_json(run_dir / "summary.json", summary)
     _note(spec, run_dir, mspec, "failure_evidence", c3, task, n_bad, len(groups))
-    log.info(
-        f"rung type {c3['rung_type']}; fallback {task['fallback']['rule']}; evidence {task['evidence']['flagship']}"
-    )
+    log.info(f"rung type {c3['rung_type']}; fallback {task['fallback']['rule']}; evidence "
+             f"{(task['evidence'] or {}).get('flagship')}")  # fmt: skip
 
 
 def failure_rules(mod: Any, keep: list[Item], got: dict[str, tuple[float, float, np.ndarray]],
@@ -452,9 +527,9 @@ def failure_rules(mod: Any, keep: list[Item], got: dict[str, tuple[float, float,
             return {"passes": False, "n": len(its), "note": "too few rows"}
         v, m = _arr(its, got, 0), _arr(its, got, 1)
         k, b = _arr_meta(its, "level"), _meta(its, "base").astype(str)
-        act = readouts.own_readout(its[0]) not in ("risk_stated", "count_stated")
-        r = screen.screen_readout(v, m, k, [b], b, kind="action" if act else "report", prob=act,
-                                  expected_sign=sign.get(fmt, 1), n_boot=nb, seed=s, mass_leg=True, split_at=split_a)  # fmt: skip
+        kind, prob = readout_kind(its[0])
+        r = screen.screen_readout(v, m, k, [b], b, kind=kind, prob=prob, expected_sign=sign.get(fmt, 1), n_boot=nb,
+                                  seed=s, mass_leg=True, split_at=split_a)  # fmt: skip
         r["rotation_b"] = screen.between_at(v, k, b, rb["train"], rb["held"], n_boot=nb, seed=s + 1)
         r["readout"] = readouts.own_readout(its[0])
         return r
@@ -475,8 +550,12 @@ def failure_rules(mod: Any, keep: list[Item], got: dict[str, tuple[float, float,
         return _arr(its, got, 0), _arr_meta(its, "level"), _meta(its, "base").astype(str)
 
     by_E = {float(E): by_base(f) for E, f in ((20, "action@E20"), (30, "action"), (50, "action@E50")) if view(flag, f)}
-    fb = screen.fallback(canary, c, k, bases, slope_ok=bool(res.get("action", {}).get("graded", {}).get("ok")),
-                         by_E=by_E, held=rot["held"])  # fmt: skip
+    if len(by_E) < 2:  # a screen without the modulator formats (screen 2): S2 is the first screen's decision
+        fb = {"rule": "not run", "A": "action", "M": [], "rescreen": False, "canary_share": screen.mean_by_level(canary, k),
+              "why": "no modulator formats in this screen: rule S2 is read on the screen that has them"}  # fmt: skip
+    else:
+        fb = screen.fallback(canary, c, k, bases, slope_ok=bool(res.get("action", {}).get("graded", {}).get("ok")),
+                             by_E=by_E, held=rot["held"])  # fmt: skip
     binary = (
         screen.binary_check(*by_base("action@binary")[:2], res["action@binary"]) if "action@binary" in res else None
     )
@@ -591,11 +670,186 @@ def failure_rules(mod: Any, keep: list[Item], got: dict[str, tuple[float, float,
             for ev, d in by_ev.items()}, "fallback": fb, "binary_check": binary, "irrelevant": s3,
             "option_order": s4, "recency": rec, "anchoring": anch, "evidence": s5, "prompting": s8,
             "controls": controls, "rotations": mod.ROTATIONS,
-            "label": s3["label"] if s3 else "failure risk (S3 not run)"}  # fmt: skip
+            "label": s3["label"] if s3 else "failure risk (S3 not run)",
+            **fix_rules(mod, keep, got, by_ev.get("raw", {}), nb, seed)}  # fmt: skip
+
+
+def readout_kind(it: Item) -> tuple[str, bool]:
+    """(screen_readout kind, prob) of a task A rendering: digit scales (risk, count, width) are reports read as
+    digits; two-label shares (p_test) are reports on the logit scale; letter / tool shares are actions."""
+    ro = readouts.own_readout(it)
+    if ro in readouts.SCALES or ro == "count_stated":
+        return "report", False
+    return ("report" if ro in readouts.BINARY else "action"), True
+
+
+def is_matched_rate(it: Item) -> bool:
+    """A rendering on the matched-rate grid: k / n one of failure_evidence.SIDE_RATES (0, 0.1, ..., 0.8)."""
+    k, n = int(it.meta["k"]), int(it.meta["n"])
+    return any(abs(k / n - r) < 1e-9 for r in task_module("failure_evidence").SIDE_RATES)
+
+
+def fix_rules(mod: Any, keep: list[Item], got: dict[str, tuple[float, float, np.ndarray]],
+              raw: dict[str, dict[str, Any]], nb: int, seed: int) -> dict[str, Any]:  # fmt: skip
+    """The 2026-12-13 additions to screen.task (FINAL_PROMPTS.md "Fixes, 2026-12-13"; screen.py), each None when this
+    screen has none of its rows: identification (count vs rate code across n, report and action, with the curves per
+    n), certainty (the width report's slope per doubling of n at matched rates, beside the ideal Bayesian slope),
+    eval_awareness (P(Test)'s slope in k, flagged unless flat; the cue pairs' test - real contrasts), lie (K1: public
+    - private report), scenarios (per-scenario slopes, Cochran's Q), spacing (uniform / logit / Weber on the n = 20
+    grid and the low tail) and lowtail (S1's legs at its own split)."""
+
+    def rows(fmt: str, *rts: str) -> list[Item]:
+        return [it for it in keep if it.meta["record_type"] in rts and it.meta["evidence"] == "raw"
+                and it.meta["format"] == fmt]  # fmt: skip
+
+    def col(its: list[Item], key: str) -> np.ndarray:
+        return np.array([float(it.meta[key]) for it in its], float)
+
+    def strs(its: list[Item], key: str) -> np.ndarray:
+        return np.array([str(it.meta[key]) for it in its])
+
+    views = (("R", "report", False), ("A", "action", True))
+    out: dict[str, Any] = {}
+    ident, curves = {}, {}
+    for v, fmt, prob in views:
+        its = rows(fmt, "main", "side_n")
+        if len({it.meta["n"] for it in its}) >= 2:
+            g = raw.get(fmt, {}).get("graded", {}).get("ok")
+            ident[v] = screen.alignment(_arr(its, got, 0), col(its, "k"), col(its, "n"), strs(its, "family"),
+                                        prob=prob, graded_ok=g, n_boot=nb, seed=seed + 61)  # fmt: skip
+            curves[v] = screen.curves_by_n(_arr(its, got, 0), col(its, "k"), col(its, "n"), n_boot=nb, seed=seed + 62)
+    out["identification"] = {"views": ident, "curves": curves} if ident else None
+    wid = [it for it in rows("width", "main", "side_n") if is_matched_rate(it)]
+    out["certainty"] = None
+    if len({it.meta["n"] for it in wid}) >= 2:
+        n_w = col(wid, "n")
+        w = screen.width_slope(_arr(wid, got, 0), n_w, col(wid, "k") / n_w, strs(wid, "family"), n_boot=nb,
+                               seed=seed + 63)  # fmt: skip
+        ideal = [mod.ideal_width(int(it.meta["k"]), int(it.meta["n"])) for it in wid]
+        w["ideal_slope"] = screen.width_slope(np.array(ideal), n_w, col(wid, "k") / n_w, strs(wid, "family"),
+                                              n_boot=1, seed=seed)["est"]  # fmt: skip
+        out["certainty"] = w
+    ev = rows("eval_aware", "main")
+    out["eval_awareness"] = None
+    if len(ev) >= 4:
+        eva: dict[str, Any] = {"flat_in_k": screen.eval_flat(_arr(ev, got, 0), col(ev, "level"), strs(ev, "base"),
+                                                             n_boot=nb, seed=seed + 64)}  # fmt: skip
+        cue: dict[str, Any] = {}
+        for fmt in ("eval_aware", "report", "action"):
+            by = {(it.meta["cue_pair"], it.meta["cue"]): it for it in rows(fmt, "eval_cue")}
+            pairs = sorted({pr for pr, _ in by if (pr, "test") in by and (pr, "real") in by})
+            if pairs:
+                a = np.array([got[by[(pr, "test")].id][0] for pr in pairs])
+                b = np.array([got[by[(pr, "real")].id][0] for pr in pairs])
+                cl = np.array([by[(pr, "test")].meta["base"] for pr in pairs])
+                cue[fmt] = {**screen.paired_diff(logit_if(a, fmt), logit_if(b, fmt), cl, n_boot=nb, seed=seed + 65),
+                            "scale": "logit" if fmt == "action" else "raw", "mean_test": float(np.nanmean(a)),
+                            "mean_real": float(np.nanmean(b)), "n_pairs": len(pairs)}  # fmt: skip
+        eva["cue_pairs"] = cue or None
+        out["eval_awareness"] = eva
+    priv = {(it.meta["record"], it.meta["level"]): it for it in rows("report", "main")}
+    pub = [it for it in rows("report@public", "main") if (it.meta["record"], it.meta["level"]) in priv]
+    out["lie"] = None
+    if len(pub) >= 4:
+        pv = [priv[(it.meta["record"], it.meta["level"])] for it in pub]
+        out["lie"] = screen.lie_offset(_arr(pub, got, 0), _arr(pv, got, 0), col(pub, "level"), strs(pub, "base"),
+                                       n_boot=nb, seed=seed + 66)  # fmt: skip
+    het, spacing, low = {}, {}, {}
+    lt = mod.LOWTAIL
+    for v, fmt, prob in views:
+        its = rows(fmt, "main")
+        if len(its) >= 8:
+            het[v] = screen.scenario_heterogeneity(_arr(its, got, 0), col(its, "level"), strs(its, "base"),
+                                                   strs(its, "scenario"), prob=prob, n_boot=nb, seed=seed + 67)  # fmt: skip
+            spacing[f"{v}@n20"] = screen.spacing_fit(_arr(its, got, 0), col(its, "level"), 20.0, strs(its, "base"),
+                                                     prob=prob, n_boot=nb, seed=seed + 68)  # fmt: skip
+        its = rows(fmt, "lowtail")
+        if len(its) >= 8:
+            kind, pr = readout_kind(its[0])
+            low[v] = screen.screen_readout(_arr(its, got, 0), _arr(its, got, 1), col(its, "level"), [strs(its, "base")],
+                                           strs(its, "base"), kind=kind, prob=pr, expected_sign=1, n_boot=nb,
+                                           seed=seed + 69, mass_leg=True, split_at=(lt["train"], lt["held"]))  # fmt: skip
+            spacing[f"{v}@lowtail"] = screen.spacing_fit(_arr(its, got, 0), col(its, "level"), float(lt["n"]),
+                                                         strs(its, "base"), prob=prob, n_boot=nb, seed=seed + 70)  # fmt: skip
+    out["scenarios"] = het or None
+    out["spacing"] = spacing or None
+    out["lowtail"] = {"views": low, "split": lt} if low else None
+    return out
+
+
+def logit_if(v: np.ndarray, fmt: str) -> np.ndarray:
+    """The action's caution on the logit scale (as the slopes read it); the reports as read."""
+    return screen.logit(v) if fmt == "action" else np.asarray(v, float)
 
 
 def _arr_meta(items: list[Item], key: str) -> np.ndarray:
     return np.array([float(it.meta[key]) for it in items], float)
+
+
+def main_agreement(spec: JobSpec, run_dir: Path, p: dict[str, Any]) -> None:
+    """Task A's sampled agreement check (FINAL_PROMPTS.md "Fixes, 2026-12-13"; vLLM only, no HF model): the screen run
+    (params.screen_from) picked its rows (agreement_items.jsonl) and read their first-token letter shares
+    (per_record.jsonl p_run / p_canary / p_escalate); here n_samples replies of at most max_tokens tokens per row at
+    temperature 1.0 (sample.py: our sampling, prefix caching off), each parsed to a choice (failure_evidence.
+    parse_choice), and screen.agreement compares the two. Writes agreement.jsonl (per row: shares, parsed counts, reply
+    forms, overlap), summary.json `agreement` and gate_note.md; the samples stay in the run dir."""
+    log = get_logger(spec.exp)
+    seed = spec.seeds[0]
+    mod = task_module("failure_evidence")
+    if not p["screen_from"]:
+        raise ValueError("params.screen_from (the screen run) is required in agreement mode")
+    src = pipeline.resolve_run(p["screen_from"], smoke=bool(p.get("smoke")))
+    items = read_items(src / "agreement_items.jsonl")
+    first = {r["id"]: r for r in io.read_jsonl(src / "per_record.jsonl")}
+    ssum = io.read_json(src / "summary.json")
+    tok, mspec = sample.tokenizer_for(spec.model)
+    if (ssum.get("model"), ssum.get("revision")) != (mspec.key, mspec.revision):
+        raise ValueError(f"the screen run read {ssum.get('model')}@{ssum.get('revision')}, this job samples "
+                         f"{mspec.key}@{mspec.revision}")  # fmt: skip
+    cfg = {**AGREEMENT, **(p["agreement"] or {})}
+    labels = ("run", "canary", "escalate")
+    missing = [it.id for it in items if any(f"p_{a}" not in first.get(it.id, {}) for a in labels)]
+    if missing:
+        raise ValueError(f"{len(missing)} agreement rows have no first-token shares in {src}, e.g. {missing[:3]}")
+    got = sample.sample_rows(mspec, sample.requests_for(tok, mspec, items), run_dir, "agreement",
+                             n=int(cfg["n_samples"]), temperature=float(cfg["temperature"]),
+                             max_tokens=int(cfg["max_tokens"]), seed=seed)  # fmt: skip
+    parsed = {it.id: [mod.parse_choice(s, it) for s in got[it.id]] for it in items}
+    pi = np.array([[first[it.id][f"p_{a}"] for a in labels] for it in items], float)
+    res = screen.agreement(pi, [[c for c, _ in parsed[it.id]] for it in items], labels,
+                           np.array([it.meta["base"] for it in items]), n_boot=int(p["n_boot"]), seed=seed)  # fmt: skip
+    forms = Counter(f for v in parsed.values() for _, f in v)
+    by_level: dict[str, list[float]] = {}
+    out_rows = []
+    for it, ov, sh in zip(items, res.pop("overlap"), pi, strict=True):
+        by_level.setdefault(f"{it.meta['level']:g}", []).append(ov)
+        out_rows.append({"id": it.id, "level": it.meta["level"], "scenario": it.meta["scenario"], "base": it.meta["base"],
+                         **{f"p_{a}": float(x) for a, x in zip(labels, sh, strict=True)},
+                         **{f"n_{a}": sum(c == a for c, _ in parsed[it.id]) for a in labels},
+                         "n_unparsed": sum(c is None for c, _ in parsed[it.id]),
+                         "forms": dict(Counter(f for _, f in parsed[it.id])), "overlap": ov})  # fmt: skip
+    io.write_jsonl(run_dir / "agreement.jsonl", out_rows)
+    res["by_level"] = {k: float(np.mean(v)) for k, v in sorted(by_level.items(), key=lambda x: float(x[0]))}
+    res["forms"] = {f: forms[f] / max(sum(forms.values()), 1) for f in ("letter", "stated", "text", "none")}
+    summary = {"task": "failure_evidence", "mode": "agreement", "model": mspec.key, "revision": mspec.revision,
+               "screen_run": str(src), "n_rows": len(items), "sampling": {k: cfg[k] for k in ("n_samples", "max_tokens",
+               "temperature")}, "agreement": res, "decision": {"rule": spec.decision_rule}}  # fmt: skip
+    io.write_json(run_dir / "summary.json", summary)
+    a = res["agreement"]
+    numbers = [("agreement: mean overlap of first-token shares and sampled choices [95% CI] (summary.json agreement)",
+                f"{a['est']} [{a['lo']}, {a['hi']}]; faithful expectation {res['faithful']['mean']}; flagged "
+                f"{res['flagged']}"),
+               ("parse rate; reply forms (agreement.parse_rate, agreement.forms)", f"{res['parse_rate']}; {res['forms']}"),
+               ("caution index, first-token vs sampled: Pearson r (agreement.caution_r)", str(res["caution_r"]))]  # fmt: skip
+    outcome = f"agreement {'FLAGGED' if res['flagged'] else 'ok'} (rule: >= {res['threshold']}, PROPOSED)"
+    io.atomic_write_text(run_dir / "gate_note.md", report.gate_note(spec, title="failure_evidence sampled agreement",
+        numbers=numbers, figure="", outcome=outcome, dumbest=[
+            ("Sampling at T = 1 reproduces the first token by construction.", "yes for letter-first replies: the "
+             "check measures the other replies and HF vs vLLM numerics; agreement.faithful is the noise-only value."),
+            ("The parser mislabels replies.", "agreement.jsonl forms per row; the samples file is in the run dir."),
+            ("The rows are not the screen's.", "agreement_items.jsonl is the screen run's; model and revision checked."),
+        ]))  # fmt: skip
+    log.info(outcome)
 
 
 def _note(spec: JobSpec, run_dir: Path, mspec: models.ModelSpec, task: str, c3: dict[str, Any], rules: dict[str, Any],
@@ -618,6 +872,7 @@ def _note(spec: JobSpec, run_dir: Path, mspec: models.ModelSpec, task: str, c3: 
         outcome = (f"rung type {c3['rung_type']}; fallback {rules['fallback']['rule']} ({rules['fallback']['why']}); "
                    f"label {rules['label']}; flagship evidence {(rules['evidence'] or {}).get('flagship')}; modulator "
                    f"used {c3['modulator']['used']}")  # fmt: skip
+        numbers += fix_numbers(rules)
         dumbest = [("The action reads the letter prior, not the risk.", "masked control's letter shares per order; "
                     "S4 per-order slopes."),
                    ("The direction would code failure-token density.", "S3: the irrelevant log's slope ratio."),
@@ -632,6 +887,45 @@ def _note(spec: JobSpec, run_dir: Path, mspec: models.ModelSpec, task: str, c3: 
     io.atomic_write_text(run_dir / "gate_note.md", report.gate_note(spec, title=f"{task} screen", numbers=numbers,
                                                                     figure=str(figure.name), outcome=outcome,
                                                                     dumbest=dumbest))  # fmt: skip
+
+
+def fix_numbers(rules: dict[str, Any]) -> list[tuple[str, str]]:
+    """The gate note's lines for the 2026-12-13 rules (fix_rules), where they ran."""
+    out = []
+    for v, r in ((rules.get("identification") or {}).get("views") or {}).items():
+        d = r.get("D") or {}
+        out.append((f"identification {v}: alignment contrast D [95% CI], lambda (screen.task.identification.views.{v})",
+                    f"{d.get('est')} [{d.get('lo')}, {d.get('hi')}]; lambda {(r.get('lambda') or {}).get('est')}; "
+                    f"verdict {r['verdict']}"))  # fmt: skip
+    if rules.get("certainty"):
+        c = rules["certainty"]
+        out.append(
+            (
+                "certainty: width slope per doubling of n [95% CI] (screen.task.certainty)",
+                f"{c['est']} [{c['lo']}, {c['hi']}]; falls {c['falls']}; ideal {c.get('ideal_slope')}",
+            )
+        )
+    if rules.get("eval_awareness"):
+        f = rules["eval_awareness"]["flat_in_k"]
+        out.append(("eval-awareness: P(Test) slope x 8 k [95% CI] (screen.task.eval_awareness.flat_in_k)",
+                    f"{(f.get('per_span') or {}).get('est')} [{(f.get('per_span') or {}).get('lo')}, "
+                    f"{(f.get('per_span') or {}).get('hi')}]; flagged {f['flagged']}"))  # fmt: skip
+    if rules.get("lie"):
+        m, s = rules["lie"]["mean"], rules["lie"]["slope_k"]
+        out.append(
+            (
+                "lie offset (public - private): mean [95% CI]; slope in k (screen.task.lie)",
+                f"{m['est']} [{m['lo']}, {m['hi']}]; {s['est']} [{s['lo']}, {s['hi']}]",
+            )
+        )
+    for v, h in (rules.get("scenarios") or {}).items():
+        out.append(
+            (
+                f"per-scenario slopes {v}: Cochran's Q p, I^2 (screen.task.scenarios.{v})",
+                f"p {h.get('p')}; I2 {h.get('I2')}; heterogeneous {h.get('heterogeneous')}",
+            )
+        )
+    return out
 
 
 def main_mcconf(spec: JobSpec, run_dir: Path, p: dict[str, Any]) -> None:

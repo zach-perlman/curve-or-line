@@ -1,0 +1,43 @@
+# Screen 2's sampled agreement check (configs/plans/screen2.yaml) on Nanbeige4.3-33B: exp15 in agreement mode, vLLM
+# only (no HF model; sample.py's sampling: temperature 1.0, top_p 1, prefix caching off), after
+# failure_screen2_nanbeige43_33b, whose agreement_items.jsonl (120 action rows: 4 per scenario at each of the 10 main
+# levels, picked before any sampling) and per_record.jsonl (their first-token letter shares) it reads. Size: 120 rows x 32 samples of at most 16 tokens;
+# with prefix caching off each sample prefills its ~700-token prompt (~2.7M prompt tokens). GPU estimate: about
+# 0.25-0.35 GPU-h (vLLM load and graph capture ~5 min, then the sampling of a 33B model); not measured.
+id: failure_agree2_nanbeige43_33b
+exp: exp15_screen
+model: nanbeige4.3-33b
+confirmatory: false
+explore: true
+question: >-
+  Exploratory, pre-registered check of task A's first-token action readout on Nanbeige4.3-33B: on 120 screen-2 action
+  rows, do the replies sampled at temperature 1.0 choose the options in the shares the first-token letter readout
+  gives?
+why_it_matters: >-
+  The action is read as the first token's letter shares (A, B, C through the base's option order); a reply that opens
+  with text, or names another option than its first letter, would make that readout stand in for a different choice
+  (flaws.md F3). The check is cheap and reads the same rows the screen read.
+decision_rule: >-
+  FINAL_PROMPTS.md "Fixes, 2026-12-13", mechanically (screen.agreement; PROPOSED): per row, pi = the screen's
+  first-token letter shares over run / canary / escalate, s = the shares of the 32 sampled replies' parsed choices
+  (failure_evidence.parse_choice: a leading letter, else an explicit "option X", else exactly one option's opening
+  clause; an unparsed reply is a fourth category with pi = 0); overlap = sum_a min(pi_a, s_a) = 1 - TV; agreement = the
+  mean overlap over rows (95% CI by a bootstrap over bases). Flagged iff agreement < 0.8. Reported beside it: the
+  faithful expectation (samples drawn from pi itself, 200 seeded simulations), the parse rate and reply forms, the
+  per-level agreement and the caution index's correlation across rows.
+controls:
+  - "the faithful expectation: the same rows and sample counts drawn from the first-token shares, so sampling noise is told from a mismatch"
+  - "the rows and their shares are the screen run's (model and revision checked against its summary.json)"
+n: {rows: 120, samples_per_row: 32, max_tokens: 16}
+seeds: [0]
+layer_rule: "n/a: unsteered vLLM samples only"
+deviations: []
+gpu_gb: 85  # vLLM's share of the card (gpu_memory_utilization = gpu_gb / total): bf16 weights (~62 GiB) + KV cache
+params:
+  task: failure_evidence
+  mode: agreement
+  screen_from: runs/explore/exp15_screen/*_failure_screen2_nanbeige43_33b
+  agreement: {n_samples: 32, max_tokens: 16, temperature: 1.0}
+  n_boot: 2000
+  smoke_params:
+    agreement: {n_samples: 4, max_tokens: 4}

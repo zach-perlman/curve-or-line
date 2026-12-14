@@ -1,0 +1,23 @@
+# Screen 2 of task A (FINAL_PROMPTS.md "Fixes, 2026-12-13"): the identification leg (n = 10 / 20 / 40: count vs rate
+# code), the n = 40 low tail, k = 18, the certainty (width), eval-awareness (Real / Test) and public-report (K1 lie
+# offset) formats, the eval cue pairs, per-scenario slopes, and the sampled agreement check of the first-token action.
+# No steering. It complements screen 1 (configs/plans/screen.yaml: S2's fallback, the modulator, the summary format and
+# the controls), which runs first.
+#   bash scripts/box.sh lanes configs/plans/screen2.yaml -- --skip-done
+# Smallest test first: `make smoke JOB=jobs/explore/failure_screen2_qwen38.yaml`, then the agreement smoke on it.
+# GPU estimates (not measured; scaled from screen 1's own 1-2 GPU-h guess, specs' headers): failure_screen2_qwen38
+# ~0.7-1.4 GPU-h (HF, 33,264 forward passes of ~750 tokens), failure_agree2_qwen38 ~0.2-0.3 GPU-h (vLLM, 120 rows x
+# 32 samples); Nanbeige ~0.8-1.6 and ~0.25-0.35. The plan: about 2-3.5 GPU-h on one H200, plus model loads.
+# Lanes: everything is on the big lane, one model at a time: Qwen's HF screen, then its vLLM agreement job (it waits for
+# the screen: params.screen_from names its run), then Nanbeige's. After each screen, before any harvest: read its
+# greedy_examples.jsonl (a number for width and report@public, Real / Test for eval_aware, a letter for the action) and
+# the gate note; after each agreement job, its gate note and a few rows of agreement_samples.jsonl.
+session: screen
+headroom_gb: 6
+jobs:
+  - jobs/exp00_sanity/qwen38_27b.yaml       # ran 12 Dec (skip-done)
+  - jobs/explore/failure_screen2_qwen38.yaml                 # HF: screen 2
+  - jobs/explore/failure_agree2_qwen38.yaml                  # vLLM: the sampled agreement check on screen 2's rows
+  - jobs/exp00_sanity/nanbeige43_33b.yaml   # skip-done if screen.yaml ran it
+  - jobs/explore/failure_screen2_nanbeige43_33b.yaml
+  - jobs/explore/failure_agree2_nanbeige43_33b.yaml
