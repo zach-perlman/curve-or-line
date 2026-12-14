@@ -464,7 +464,7 @@ def test_every_repo_plan_loads_and_the_runbook_names_its_plans(monkeypatch):
     files = {p.stem for p in (ROOT / "configs" / "plans").glob("*.yaml")}
     # the screening plans (foils: task B's distractors; screen2: task A's 2026-12-13 fixes): RUNBOOK rows in the docs
     # pass
-    pending = {"screen", "foils", "screen2"}
+    pending = {"screen", "foils", "screen2", "controls"}
     assert {f for v in [*SESSIONS.values(), *NANBEIGE_LEADS.values()] for f in v} | {
         "dryrun"
     } | PARKED | pending == files

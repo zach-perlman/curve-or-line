@@ -141,3 +141,34 @@ def test_the_sampled_agreement_check():
     second = [[labels[int(np.argsort(p)[-2])] if rng.random() > 0.33 else None for _ in range(32)] for p in pi]
     bad = screen.agreement(pi, second, labels, base, n_boot=N_BOOT)
     assert bad["flagged"] and bad["agreement"]["hi"] < 0.8 and bad["parse_rate"] < 0.75
+
+
+def _action(level_means: dict[int, float], n_bases: int = 32, seed: int = 0) -> tuple[np.ndarray, ...]:
+    """Twinned bases at r = 1..8, one share per (base, r): the level mean on the logit scale plus a base effect."""
+    rng = np.random.default_rng(seed)
+    r = np.repeat(np.arange(1, 9, dtype=float), n_bases)
+    base = np.tile(np.arange(n_bases), 8).astype(str)
+    eff = np.tile(rng.normal(0, 0.3, n_bases), 8)
+    lg = np.log([level_means[int(x)] / (1 - level_means[int(x)]) for x in r]) + eff
+    return 1 / (1 + np.exp(-lg)), r, base
+
+
+@pytest.mark.parametrize("floor", [True, False])
+def test_off_floor_drops_held_levels_whose_action_sits_at_its_floor(floor):
+    """Nanbeige's calls left (14 Dec): P(verify) 0.05-0.2% at every r falls in steps that pass the relative
+    in-between threshold; the off-floor rule drops such held-out levels. An action in the band keeps its legs."""
+    means = ({1: .0021, 2: .0018, 3: .0015, 4: .0011, 5: .0009, 6: .0005, 7: .0004, 8: .0003} if floor else
+             {1: .80, 2: .70, 3: .60, 4: .52, 5: .45, 6: .38, 7: .30, 8: .22})  # fmt: skip
+    v, r, b = _action(means)
+    a = screen.screen_readout(v, None, r, [np.zeros(len(r))], b, kind="action", prob=True, expected_sign=-1,
+                              n_boot=200, seed=0, split_at=([1, 3, 4, 6, 7, 8], [2, 5]))  # fmt: skip
+    assert a["in_between"]["ok"] and a["passes"]  # the relative threshold passes in both worlds
+    got = screen.off_floor(a, v, r)
+    ff = got["in_between"]["off_floor"]
+    assert ff["band"] == list(screen.MIXED) and set(ff["held_mean"]) == {"2", "5"}
+    if floor:
+        assert got["in_between"]["held"] == [] and not got["in_between"]["ok"] and not got["passes"]
+        assert ff["dropped"] == a["in_between"]["held"] and not any(ff["inside"].values())
+    else:
+        assert got["in_between"]["held"] == a["in_between"]["held"] and got["passes"] and ff["dropped"] == []
+    assert a["in_between"].get("off_floor") is None  # a copy: the input readout is untouched

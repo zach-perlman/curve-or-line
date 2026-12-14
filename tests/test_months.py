@@ -115,7 +115,15 @@ def pick_noise_rule(ctx: pipeline.Ctx, h: pipeline.Harvest) -> list[dict[str, in
     return counts
 
 
-@pytest.mark.parametrize("path", ["explore/months_curve_check_qwen38.yaml", "exp01_known_curves/qwen38.yaml"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "explore/months_curve_check_qwen38.yaml",
+        "exp01_known_curves/qwen38.yaml",
+        "explore/months_late_check_qwen38.yaml",
+        "explore/months_copy_check_qwen38.yaml",
+    ],
+)
 def test_pick_noise_rule_runs_on_the_real_months_items(path, months_readout):
     """The H200 crash of 2026-12-12 (months_curve_check: _draw_halves "need >= 2 items per level" in the pick's span_k):
     with 22 problems per month the 30% dev split keeps 7 per month and each fold's fit at least 3."""
@@ -135,3 +143,43 @@ def test_the_old_six_problems_per_month_crash_the_pick(months_readout):
     )
     with pytest.raises(ValueError, match="need >= 2 items per level"):
         pick_noise_rule(ctx, h)
+
+
+def test_copy_items_name_the_month_once_and_anchor_on_it():
+    items = M.build({"kinds": ["copy"]})
+    assert len(items) == 12 * len(M.SUBJECTS) * len(M.COPY_TEMPLATES) and len({i.id for i in items}) == len(items)
+    it = next(i for i in items if i.id == "months-copy-copy_so-s02-x00")
+    assert (
+        it.text == "The conference is in March. So the conference is in the month of" and it.gold["answer"] == "March"
+    )
+    for i in items:
+        a = i.meta["anchors"][M.COPY_ANCHOR]
+        assert i.text[a["start"] : a["end"]] == i.gold["answer"] == M.MONTHS[int(i.levels["target"])]
+        assert (
+            sum(i.text.count(m) for m in M.MONTHS) == 1
+            and i.levels["offset"] == 0
+            and i.text.endswith((" of", " is", " in"))
+        )
+    per_month = defaultdict(set)
+    for i in items:
+        per_month[int(i.levels["target"])].add(i.meta["base"])
+    assert {len(v) for v in per_month.values()} == {len(M.SUBJECTS)} == {22}
+    arm = M.prompt_arm(it, 7)  # the hint line shifts a raw item's anchor offsets
+    a = arm.meta["anchors"][M.COPY_ANCHOR]
+    assert arm.text[a["start"] : a["end"]] == "March" and it.meta["anchors"][M.COPY_ANCHOR]["start"] == 21
+    assert (
+        "copy" not in M.DEFAULTS["kinds"] and len(M.build()) == PROBLEMS * RENDERINGS
+    )  # the arithmetic grid unchanged
+
+
+def test_copy_rows_read_at_the_month_token(months_readout):
+    ctx, h = months_ctx("explore/months_copy_check_qwen38.yaml")
+    tok = ctx.tok
+    assert len(h.rows) == 12 * 22 * 3
+    for r in h.rows:
+        item = ctx.items[r.item]
+        assert r.read == "month" and r.read_at < -1
+        text = item.text
+        a = item.meta["anchors"]["month"]
+        upto = tok.decode(r.ids[: len(r.ids) + r.read_at + 1])
+        assert upto.endswith(text[: a["end"]][-3:]) and not upto.endswith(text[: a["end"] + 1][-3:])

@@ -89,7 +89,9 @@ screen.py's legs on r (bins = r; held-out r 2, 5; template fixed effects; base t
 (p_verify_compete) and the report (stated_left's expected answer, its digit mass the readable leg), the rung type, and
 no modulator (compete has none; the budget's equivalent, ev_follow beating both controls, is reported beside it).
 The 60-item bin rule of the stratified rungs reads, for twinned bases, >= 4 r levels of >= BUDGET_MIN_BASES bases.
-summary.json screen (contract C3) and screen_rows.jsonl.
+The action's in-between leg keeps a held-out r only where its mean share lies in [0.15, 0.85] (screen.off_floor,
+2026-12-14: a share at its floor passes the relative threshold by tiny steps). summary.json screen (contract C3) and
+screen_rows.jsonl; `--rescreen RUN_DIR` re-judges a saved run's screen block under the current rules (CPU, prints).
 
 Writes per_item.jsonl, episodes.jsonl, samples.jsonl, summary.json, gate_note.md, p_call_by_r.{html,json}, verbal_by_r.{html,json},
 readouts_by_r.{html,json} (and screen_rows.jsonl with params.screen).
@@ -1112,11 +1114,25 @@ def budget_screen(model: Any, tok: Any, mspec: models.ModelSpec, items: Sequence
     told = np.array([float(d @ np.arange(len(d)) / d.sum()) if d.sum() > 0 else np.nan for d in dists])
     act = np.array([by_id[it.id]["p_verify_compete"] for it in comp], float)
     r = np.array([float(it.levels["r"]) for it in comp])
-    fe = [np.array([it.template for it in comp])]
-    cl = np.array([it.meta["base"] for it in comp])
-    res = {"p_verify_compete": screen.screen_readout(act, None, r, fe, cl, kind="action", prob=True,
-                                                     expected_sign=EXPECTED["p_verify_compete"], n_boot=p["n_boot"],
-                                                     seed=seed),
+    out = screen_block(act, told, mass, r, [it.template for it in comp], [it.meta["base"] for it in comp], cmp, p,
+                       seed, cue)  # fmt: skip
+    n_bad = sum(not x["ok"] for x in prefix)
+    io.write_jsonl(run_dir / "screen_rows.jsonl", [
+        {"id": it.id, "base": it.meta["base"], "template": it.template, "r": int(it.levels["r"]), "N": int(it.levels["N"]),
+         "p_verify_compete": float(a), "stated_expected": float(t), "digit_mass": float(m), "anchor_prefix_ok": x["ok"]}
+        for it, a, t, m, x in zip(comp, act, told, mass, prefix, strict=True)])  # fmt: skip
+    return {**out, "cue": cue, "anchor_prefix": {"n_ok": len(prefix) - n_bad, "n_dropped": n_bad}}
+
+
+def screen_block(act: np.ndarray, told: np.ndarray, mass: np.ndarray, r: np.ndarray, templates: Sequence[str],
+                 bases: Sequence[str], cmp: dict, p: dict, seed: int, cue: str) -> dict:  # fmt: skip
+    """The screen block's rules on its read rows (budget_screen; rescreen re-runs them on a saved screen_rows.jsonl):
+    S1's legs on the action (the off-floor rule on its held-out levels, 2026-12-14) and on the report, then C3."""
+    fe = [np.asarray(templates)]
+    cl = np.asarray(bases)
+    a = screen.screen_readout(act, None, r, fe, cl, kind="action", prob=True, expected_sign=EXPECTED["p_verify_compete"],
+                              n_boot=p["n_boot"], seed=seed)  # fmt: skip
+    res = {"p_verify_compete": screen.off_floor(a, act, r),
            "stated_left": {**screen.screen_readout(told, mass, r, fe, cl, kind="report", prob=False,
                                                    expected_sign=EXPECTED["stated_expected"], n_boot=p["n_boot"],
                                                    seed=seed + 7),
@@ -1130,14 +1146,21 @@ def budget_screen(model: Any, tok: Any, mspec: models.ModelSpec, items: Sequence
             "full_bins": sum(v >= BUDGET_MIN_BASES for v in counts.values()),
             "ok": sum(v >= BUDGET_MIN_BASES for v in counts.values()) >= screen.MIN_BINS,
             "rule": f"twinned bases: >= {screen.MIN_BINS} r levels of >= {BUDGET_MIN_BASES} bases"}  # fmt: skip
-    out = screen.contract(res, "p_verify_compete", ["stated_left"], "stated_left", mod,
-                          {"note": "levels are twinned bases (r only varies within a base): no composition flags"}, bins)  # fmt: skip
-    n_bad = sum(not x["ok"] for x in prefix)
-    io.write_jsonl(run_dir / "screen_rows.jsonl", [
-        {"id": it.id, "base": it.meta["base"], "template": it.template, "r": int(it.levels["r"]), "N": int(it.levels["N"]),
-         "p_verify_compete": float(a), "stated_expected": float(t), "digit_mass": float(m), "anchor_prefix_ok": x["ok"]}
-        for it, a, t, m, x in zip(comp, act, told, mass, prefix, strict=True)])  # fmt: skip
-    return {**out, "cue": cue, "anchor_prefix": {"n_ok": len(prefix) - n_bad, "n_dropped": n_bad}}
+    return screen.contract(res, "p_verify_compete", ["stated_left"], "stated_left", mod,
+                           {"note": "levels are twinned bases (r only varies within a base): no composition flags"}, bins)  # fmt: skip
+
+
+def rescreen(run_dir: Path) -> dict:
+    """The screen block re-judged from a saved run (screen_rows.jsonl, the spec in manifest.json, the design comparison
+    in summary.json) under the current rules: CPU only, prints, never rewrites the run."""
+    man, summ = io.read_json(run_dir / "manifest.json"), io.read_json(run_dir / "summary.json")
+    spec = JobSpec(**{**man["spec"], "smoke": bool(man.get("smoke", man["spec"].get("smoke", False)))})
+    p = pipeline.params_of(spec, DEFAULTS, SMOKE)
+    rows = io.read_jsonl(run_dir / "screen_rows.jsonl")
+    col = {k: np.array([x[k] for x in rows], float) for k in ("p_verify_compete", "stated_expected", "digit_mass", "r")}
+    return screen_block(col["p_verify_compete"], col["stated_expected"], col["digit_mass"], col["r"],
+                        [x["template"] for x in rows], [x["base"] for x in rows], summ.get("designs") or {}, p,
+                        spec.seeds[0], summ["screen"]["cue"])  # fmt: skip
 
 
 def main(spec: JobSpec, run_dir: Path) -> None:
@@ -1318,9 +1341,17 @@ if __name__ == "__main__":  # CPU only: a saved summary.json re-judged under the
     import json
 
     ap = argparse.ArgumentParser(description="exp03 budget gate: re-judge a saved summary.json (CPU)")
-    ap.add_argument("--rejudge", required=True, help="a saved exp03 summary.json (or its run dir)")
+    which = ap.add_mutually_exclusive_group(required=True)
+    which.add_argument("--rejudge", help="a saved exp03 summary.json (or its run dir)")
+    which.add_argument("--rescreen", help="a saved exp03 run dir with a screen block: its rung under the current rules")
     ap.add_argument("--mid-share", type=float, default=DEFAULTS["mid_share"])
     a = ap.parse_args()
+    if a.rescreen:
+        got = rescreen(Path(a.rescreen))
+        print(json.dumps({"rung_type": got["rung_type"], "rung": got["rung"],
+                          "action": {k: got["readouts"]["p_verify_compete"][k] for k in ("passes", "in_between")},
+                          "report_passes": got["readouts"]["stated_left"]["passes"]}, indent=1))  # fmt: skip
+        raise SystemExit(0)
     path = Path(a.rejudge)
     path = path / "summary.json" if path.is_dir() else path
     out = rejudge(json.loads(path.read_text()), {"mid_share": a.mid_share})

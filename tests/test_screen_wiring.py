@@ -17,6 +17,7 @@ from test_exp_wire_b import FIX, answers, fake_models, job, run  # noqa: F401  (
 from test_sample import fake_runner
 
 from curveline import io, sample
+from curveline.run import load_main, load_spec
 from curveline.tasks.base import read_items
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -134,6 +135,16 @@ def test_budget_screen_block(tmp_path):
     rows = io.read_jsonl(d / "screen_rows.jsonl")
     assert rows and {r["r"] for r in rows} == {1, 2, 3} and all(r["anchor_prefix_ok"] for r in rows)
     assert s["anchor_prefix"]["n_dropped"] == 0
+    assert "off_floor" in s["readouts"]["p_verify_compete"]["in_between"]  # the off-floor rule (2026-12-14)
+    # rescreen re-runs the block's rules on the saved rows and reproduces every leg
+    spec = load_spec(ROOT / "jobs" / "explore" / "budget_screen_qwen38.yaml").model_copy(update={"smoke": True})
+    if not (d / "manifest.json").exists():
+        io.write_json(d / "manifest.json", {"smoke": True, "spec": spec.model_dump(mode="json")})
+    exp03 = load_main("exp03_budget_gate", ROOT).__globals__
+    again = exp03["rescreen"](d)
+    assert again["rung_type"] == s["rung_type"]
+    for k in ("p_verify_compete", "stated_left"):
+        assert json.dumps(again["readouts"][k], sort_keys=True) == json.dumps(s["readouts"][k], sort_keys=True)
 
 
 @pytest.mark.parametrize("model", ["qwen38", "nanbeige43_33b", "gemma4_31b_it"])

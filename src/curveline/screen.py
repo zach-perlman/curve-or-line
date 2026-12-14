@@ -423,6 +423,24 @@ POWER = 2.0  # task B S4: R gates only if X_R(h) >= 2 SE_R(h) at both held-out b
 DECODABLE = 0.5  # task B S5: R^2 at the anchor >= 0.5 R^2 at the format's last token
 
 
+def off_floor(r: dict[str, Any], values: np.ndarray, levels: np.ndarray,
+              band: tuple[float, float] = MIXED) -> dict[str, Any]:  # fmt: skip
+    """An action readout's in-between leg counts a held-out level only where the action's mean there lies inside
+    `band` (task A's F3 band): a share at its floor or ceiling moves by steps far too small to matter that still pass
+    the relative in-between threshold (calls left on Nanbeige4.3-33B, 14 Dec: P(verify) 0.05-0.2% at every r passed
+    in-between at both held-out r). Returns a copy of screen_readout's `r` with in_between.held filtered,
+    in_between.off_floor recorded and passes recomputed (Zach, 2026-12-14)."""
+    ib = dict(r["in_between"])
+    means = mean_by_level(np.asarray(values, float), np.asarray(levels, float))
+    held_mean = {f"{h:g}": means.get(f"{h:g}") for h in ib["heldout_bins"]}
+    inside = {h: v is not None and band[0] <= v <= band[1] for h, v in held_mean.items()}
+    held = [h for h in ib["held"] if inside[f"{h:g}"]]
+    ib.update({"held": held, "ok": bool(ib["ok"] and held),
+               "off_floor": {"band": list(band), "held_mean": held_mean, "inside": inside,
+                             "dropped": [h for h in r["in_between"]["held"] if h not in held]}})  # fmt: skip
+    return {**r, "in_between": ib, "passes": bool(r["passes"] and ib["ok"])}  # only ever turns a pass off
+
+
 def round5k(x: float) -> int:
     """To the nearest $5k (units of $1k)."""
     return int(5 * round(float(x) / 5))

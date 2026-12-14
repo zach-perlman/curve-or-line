@@ -78,7 +78,9 @@ the screen; until then only this section is current.
    `<run dir>.numbers/`). Thin middle bins (well under 60 items each) mean the refusal harvest's bins need Zach's look
    before session 3.
 5. **months_curve_check** (`runs/explore/exp01_known_curves/*_months_curve_check_qwen38/`): is the answer month on a
-   circle, and does the curve beat the line at small KL? It informs Gate A (session 2); it gates nothing.
+   circle, and does the curve beat the line at small KL? It informs Gate A (session 2); it gates nothing. On 14 Dec it
+   found no structure at layers 20-44; `bash scripts/box.sh lanes configs/plans/controls.yaml -- --skip-done` runs
+   its two successors (the month name's token; the answer at layers 44-60), about 0.2-0.5 GPU-h.
 6. The day-1 checks' cards; check (e) decides `pc_space`. Then the memo (step 5 above).
 
 The 12 Dec budget jobs (the previews, budget_design_compare, budget_steer_preview) are read with the budget methods

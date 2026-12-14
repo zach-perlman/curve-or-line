@@ -411,7 +411,9 @@ knots. **Curve noise** (`loo_curve.json`, descriptive): how much better the curv
 left-out interior training centroid.
 
 **Positive controls** (exp01 months for confidence and refusal; Gemma-2-9B line position for budgets and lists) are
-descriptive, attached by exp13 when present; a missing or failed exp01 run stops nothing.
+descriptive, attached by exp13 when present; a missing or failed exp01 run stops nothing. Months on Qwen3.8-27B is read
+where the month is (2026-12-14): copy items at the month name's own token (anchor read "month", `months_copy_check`)
+and the arithmetic answer at layers 44-60 (`months_late_check`); the arithmetic answer at layers 20-44 showed none.
 
 **exp14**: Holm across rungs x models x rotations (budgets' rotation B runs keyed `budget/<model>/B`) on p_equiv
 (line enough, < 0.05), p_line_better and p_superior (< 0.025); each p is the larger over the two damage axes, leaving

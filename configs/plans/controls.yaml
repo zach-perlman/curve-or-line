@@ -1,0 +1,11 @@
+# The months positive control, redone (2026-12-14): months_curve_check_qwen38 found no structure (the arithmetic answer
+# month is not at the final token in layers 20-44 on Qwen3.8-27B). Two exploratory checks, descriptive, gating nothing:
+# the copy control at the month name's own token (layers 8-32) and the arithmetic control again at layers 44-60.
+#   bash scripts/box.sh lanes configs/plans/controls.yaml -- --skip-done
+# GPU: about 0.1-0.25 GPU-h each (months_curve_check took 6.5 min on 14 Dec; the copy items are 792 short prompts).
+# Smallest test first: make smoke JOB=jobs/explore/months_copy_check_qwen38.yaml.
+session: screen
+headroom_gb: 6
+jobs:
+  - jobs/explore/months_copy_check_qwen38.yaml   # the month token (anchor read "month")
+  - jobs/explore/months_late_check_qwen38.yaml   # the answer month at the final token, late layers

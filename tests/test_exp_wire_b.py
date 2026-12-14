@@ -366,6 +366,17 @@ def months_readout(monkeypatch):
     monkeypatch.setattr(readouts, "for_item", for_item)
 
 
+def test_exp01_months_copy_control_reads_and_edits_at_the_month_token(tmp_path, fake_models, months_readout):
+    """The copy control (2026-12-14) end to end: harvest, geometry and edits at the month name's anchor, the readout
+    at the end; its rows all read before the last token."""
+    k = run(job("explore/months_copy_check_qwen38.yaml"), tmp_path / "k")
+    s = io.read_json(k / "summary.json")
+    t = s["tasks"]["months"]
+    assert t["geometry"]["verdict"] and t["positive_control"]["comparison"] == "affine_vs_curve"
+    rows = io.read_jsonl(k / "months" / "rows.jsonl")
+    assert rows and all(r["read"] == "month" and r["read_at"] < -1 for r in rows)
+
+
 @pytest.mark.parametrize("disc", ["ok", "error"])
 def test_exp01_gate_a_runs_on_linepos_and_months(tmp_path, fake_models, months_readout, monkeypatch, disc):
     """Gemma-2-9B: the Simplex code check (linepos, not gating, with the spectrum, shares and injection) beside months;

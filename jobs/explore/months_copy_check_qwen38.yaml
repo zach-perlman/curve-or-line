@@ -1,0 +1,55 @@
+# Months copy control (2026-12-14): the known months circle where it lives, the month name's own token. Copy items
+# ("The conference is in March. So the conference is in the month of") name a month once and ask it straight back;
+# the harvest, the geometry and the edits sit at the month name (anchor read "month"), the readout is the copied month
+# at the end. Replaces nothing: months_curve_check_qwen38 (the arithmetic answer at the final token, layers 20-44) found
+# no structure on 14 Dec, and a probe found the answer month only in the last layers (tasks/months.py docstring).
+# Exploratory, descriptive (DECISIONS: positive controls stop nothing). Cost: ~792 raw prompts of ~15 tokens, the
+# arithmetic check's sweep size (n_eval 100); its 6.5 min on 14 Dec is the guide.
+id: months_copy_check_qwen38
+exp: exp01_known_curves
+model: qwen3.8-27b
+explore: true
+confirmatory: false
+gpu_gb: 70
+question: >-
+  On Qwen3.8-27B, is the month at the month name's own token on a circle (PCA, kappa), and does an edit there along the
+  curve arm or the affine arm move the copied month toward held-out months (2 and 7) at small KL, with 3 random
+  directions as the floor?
+why_it_matters: >-
+  A "line" verdict at a safety rung means something only if the same pipeline calls a known curve curved on the same
+  model's real activations. The arithmetic version of the control looked where Qwen3.8 holds no month (layers 20-44 at
+  the final token); the month token is where the circle was published (Engels et al. 2024). Exploratory; no claim.
+decision_rule: Exploratory, no decision. Read the geometry by layer (kappa, verdict), the frontier and the per-level verdicts.
+seeds: [0]
+sesoi: {half_gap: 0.5}
+kl_budgets: [0.05, 0.2, 0.5]
+layer_rule: >-
+  among the band's layers, the earliest within 90% of the max of R^2 x the better arm's efficacy (exploratory)
+deviations: []
+params:
+  layers: [8, 12, 16, 20, 24, 28, 32]
+  workers: 12
+  n_null_sweep: 100
+  n_null: 300
+  n_boot_geometry: 200
+  n_candidates: 7
+  kl_axis: task
+  planted: []
+  lams: [0.02, 0.05, 0.1, 0.2, 0.5, 1.0]
+  random_dirs: 3
+  qa_items: 0
+  n_boot: 2000
+  tasks:
+    months:
+      task_params: {kinds: [copy]}
+      read: month
+      level_key: target
+      readouts: [months]
+      readout: months
+      target: level
+      period: 12
+      n_eval: 100
+      cluster_by: meta.base
+      cluster: meta.base
+      split: {every: 5, offset: 2, extrap: null, dev_frac: 0.3, dev_by: meta.base}  # held-out months 2 and 7
+      arms: [random, affine, curve, oracle]
