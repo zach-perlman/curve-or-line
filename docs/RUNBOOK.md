@@ -87,7 +87,7 @@ jobs: they run from a clean, committed tree into `results/exp15_screen/`.
    (`reports`) and action (`action`), the kept modulator (`modulator`); and `screen.task`: `rotations` (all three,
    each view's legs with the held-out levels the off-floor band and S9 dropped), `irrelevant` (S3: a failed S3
    relabels every claim "failure-token density"), `recency`, `modulators`, `audience`, `eval_cues`, `scenarios`,
-   `numeral`, `length` and `reason_repeat` (where the renderings carry meta.history_tokens and
+   `numeral`, `length` and `reason_repeat` (where the renderings carry meta.history_chars and
    meta.reason_repeat_max), and `prompting` (S8's action@tool table: its `cells` are what a harvest spec takes as
    `task_params.arm_x`; report@tool's table in `prompting_descriptive`; the grid's rows in `prompting_grid.jsonl`).
 4. After each agreement job: its gate note (per action format and per modulator's action@tool rows, the mean overlap

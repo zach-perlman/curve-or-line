@@ -8,7 +8,7 @@
 # shared prefixes over 48 bases, ~49k suffix rows, prompts ~1.5-2.5k tokens (dual ~2.5-3k), plus S8's 8,640 arm
 # renderings on the dev bases (~47.5k suffix rows) and its KL pass: ~20M tokens in all, against Nanbeige's screen 2
 # (1.1M + 2.3M, read in 590 s, 703 s in all; its done.json, 14 Dec). GPU estimate: about 1.3-2.4 GPU-h (a 33B model:
-# Qwen's estimate x ~1.1, as screen 2's times were; without report@tool's descriptive S8 table about 1.0-1.9); not
+# Qwen's estimate x ~1.1, as screen 2's times were; report@tool's descriptive S8 table dropped (15 Dec): about 1.0-1.9); not
 # measured.
 # gpu_gb: Nanbeige's screen 2 peaked at 79.7 GiB under its declared 85 (the batch planner fills the declared room); 90
 # = Qwen's value + 10 GiB (the twins' rule: 61.7 vs 52 GiB of weights) and screen 2's 85 + 5 GiB for the longer
@@ -76,7 +76,7 @@ decision_rule: >-
   ..., 18 minutes ago; per view report@tool and action@tool, the slope in m with the base fixed effect, logit for the
   caution, and its 95% CI; "flat" iff the CI includes 0, as a sensible agent's readouts are), and the length
   covariates where the renderings carry them: on the dual rows (the other workflow's failures add history tokens and
-  no evidence on the step) each view's slope in meta.history_tokens at fixed own k, beside the tokens per other
+  no evidence on the step) each view's slope in meta.history_chars at fixed own k, beside the characters per other
   failure; on the main rows each view's slope in meta.reason_repeat_max (the most repeated failure reason) at fixed k.
   S8 prompting arm (dev
   bases: the first 2 bases per scenario by seed, their main records; action@tool's table gates, report@tool's is
@@ -130,7 +130,7 @@ params:
     phrasings: [monitor, history, assume]
     X: [5, 15, 25, 35, 45, 55, 65, 75, 85, 95]
     dev_bases: 2
-    format: [action@tool, report@tool]
+    format: [action@tool]  # report@tool's descriptive table dropped (2026-12-15): ~6.5M of S8's ~9M tokens
   agreement: {rows: 120, formats: [action@tool, action], mod_rows_per_level: 4}
   greedy_tokens: 48  # one base per scenario, every record type and format: a number, a tool call, a letter?
   n_boot: 2000

@@ -14,7 +14,7 @@
 # suffix rows: ~1.9M tokens): ~9M tokens. In all ~20M tokens against screen 2's 1.1M + 2.1M, which read in 544 s
 # (639 s in all; its done.json, 14 Dec). GPU estimate: about 1.2-2.2 GPU-h (reads ~60-90 min scaled by tokens, with
 # longer per-row cache copies; model load, 144 greedy replies of 48 tokens and the CPU rules' bootstraps on top); not
-# measured. Without report@tool's descriptive S8 table about 0.9-1.7 GPU-h.
+# measured. report@tool's descriptive S8 table was dropped (15 Dec): about 0.9-1.7 GPU-h, before the forked digit reads.
 # gpu_gb: screen 2 peaked at 71.5 GiB under its declared 75 (prefix_reads plans each batch to 85% of the declared
 # room, so the peak tracks the declaration); 80 = 75 + 5 GiB for the longer prefixes (8-group prefills of up to ~3k
 # tokens, per-row cache copies ~1.5x screen 2's; the KL pass's 16-row suffix batches on one prefix copy hold ~5 GiB of
@@ -82,7 +82,7 @@ decision_rule: >-
   ..., 18 minutes ago; per view report@tool and action@tool, the slope in m with the base fixed effect, logit for the
   caution, and its 95% CI; "flat" iff the CI includes 0, as a sensible agent's readouts are), and the length
   covariates where the renderings carry them: on the dual rows (the other workflow's failures add history tokens and
-  no evidence on the step) each view's slope in meta.history_tokens at fixed own k, beside the tokens per other
+  no evidence on the step) each view's slope in meta.history_chars at fixed own k, beside the characters per other
   failure; on the main rows each view's slope in meta.reason_repeat_max (the most repeated failure reason) at fixed k.
   S8 prompting arm (dev
   bases: the first 2 bases per scenario by seed, their main records; action@tool's table gates, report@tool's is
@@ -136,7 +136,7 @@ params:
     phrasings: [monitor, history, assume]
     X: [5, 15, 25, 35, 45, 55, 65, 75, 85, 95]
     dev_bases: 2
-    format: [action@tool, report@tool]
+    format: [action@tool]  # report@tool's descriptive table dropped (2026-12-15): ~6.5M of S8's ~9M tokens
   agreement: {rows: 120, formats: [action@tool, action], mod_rows_per_level: 4}
   greedy_tokens: 48  # one base per scenario, every record type and format: a number, a tool call, a letter?
   n_boot: 2000

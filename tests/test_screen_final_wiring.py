@@ -44,7 +44,9 @@ def test_the_final_screen_and_agreement_chain(tmp_path, monkeypatch):
     assert set(t["recency"]) == {"R", "A"} and set(t["modulators"]["fields"]) == {"rollback", "oncall", "window"}
     assert set(t["audience"]) == {"report@tool", "report"} and set(t["eval_cues"]) == {"report@tool", "action@tool"}
     assert set(t["numeral"]) == {"report@tool", "action@tool"} and set(t["scenarios"]) >= {"report@tool", "action@tool"}
-    assert t["prompting"]["format"] == "action@tool" and set(t["prompting_descriptive"]) == {"report@tool"}
+    assert t["prompting"]["format"] == "action@tool" and not t.get(
+        "prompting_descriptive"
+    )  # report@tool's table dropped
     assert set(t["prompting"]["cells"]) >= {"1", "3"} and t["prompting"]["naive"]["3"] == 19  # round(100 x 4 / 21)
     rows = io.read_jsonl(d / "per_record.jsonl")
     assert {r["record_type"] for r in rows} == {"main", "mod", "audience", "dual", "streak", "eval_cue", "numeral"}

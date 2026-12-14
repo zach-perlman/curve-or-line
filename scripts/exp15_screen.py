@@ -839,7 +839,7 @@ FINAL_VIEWS = ("report@tool", "action@tool", "report", "action")  # S1's views, 
 PRIMARY = {"R": ("report@tool", "report"), "A": ("action@tool", "action")}  # (preferred, fallback) per side
 FINAL_META = ("record", "record_type", "format", "level", "k", "n", "base", "scenario", "seed", "family", "vocab",
               "tool_order", "k_other", "interleave", "gap", "mod", "mod_value", "audience", "cue", "cue_pair",
-              "duration", "history_tokens", "reason_repeat_max")  # fmt: skip
+              "duration", "history_chars", "reason_repeat_max")  # fmt: skip
 
 
 def _formats(x: Any) -> list[str]:
@@ -1320,23 +1320,23 @@ def final_rules(mod: Any, rows: list[dict[str, Any]], p: dict[str, Any], seed: i
             m = np.array([float(r["duration"]) if r.get("duration") is not None else float(r["level"]) + 2 for r in rs])
             numeral[fmt] = screen.numeral_slope(_num(rs, "value"), m, _txt(rs, "base"), prob=fmt.startswith("action"),
                                                 n_boot=nb, seed=seed + 41)  # fmt: skip
-    length = {}  # the history-length control (descriptive; meta.history_tokens): within a base length moves with k,
+    length = {}  # the history-length control (descriptive; meta.history_chars): within a base length moves with k,
     # so on the dual rows, where the other workflow's failures add tokens and no evidence: the view's slope in tokens
     # at fixed own k, beside the tokens each failure adds
     for fmt in ("report@tool", "action@tool"):
-        rs = [r for r in sel("dual", fmt) if r.get("history_tokens") is not None]
+        rs = [r for r in sel("dual", fmt) if r.get("history_chars") is not None]
         if len(rs) >= 8:
-            tk, own, b = _num(rs, "history_tokens"), _num(rs, "level"), _txt(rs, "base")
+            tk, own, b = _num(rs, "history_chars"), _num(rs, "level"), _txt(rs, "base")
             length[fmt] = {"view_per_token": screen.covariate_slope(_num(rs, "value"), tk, b,
                                                                     prob=fmt.startswith("action"), fixed={"own_k": own},
                                                                     fe=[b], n_boot=nb, seed=seed + 43),
                            "tokens_per_other_failure": screen.covariate_slope(tk, _num(rs, "k_other"), b, prob=False,
                                                                               fixed={"own_k": own}, fe=[b], n_boot=nb,
                                                                               seed=seed + 44)}  # fmt: skip
-    m_rows = [r for r in main["report@tool"] if r.get("history_tokens") is not None]
+    m_rows = [r for r in main["report@tool"] if r.get("history_chars") is not None]
     if length and len(m_rows) >= 8:
         b = _txt(m_rows, "base")
-        length["tokens_per_failure"] = screen.covariate_slope(_num(m_rows, "history_tokens"), _num(m_rows, "level"), b,
+        length["chars_per_failure"] = screen.covariate_slope(_num(m_rows, "history_chars"), _num(m_rows, "level"), b,
                                                               prob=False, fe=[b], n_boot=nb, seed=seed + 45)  # fmt: skip
     repeat = {}  # the most repeated failure reason (descriptive; meta.reason_repeat_max): each view's slope at fixed k
     for j, fmt in enumerate(FINAL_VIEWS):
@@ -1719,7 +1719,7 @@ def final_numbers(t: dict[str, Any]) -> list[tuple[str, str]]:
         out.append((f"numeral records, {f}: slope in m (minutes queued, no failure evidence), {r['scale']} "
                     f"(screen.task.numeral)", f"{_ci(r['slope_m'])}; flat {r['flat']}"))  # fmt: skip
     for f, r in (t.get("length") or {}).items():
-        if f == "tokens_per_failure":
+        if f == "chars_per_failure":
             out.append(("history tokens per failure on the main rows (screen.task.length)", _ci(r["slope"])))
             continue
         out.append((f"length control, dual rows, {f}: the view per history token at fixed own k; tokens per other "

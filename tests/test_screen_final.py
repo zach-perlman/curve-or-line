@@ -354,7 +354,7 @@ def world(*, other: float = 0.0, mass_report_tool: float = 0.9, call: float = 0.
         for i in range(8):
             b = Base(si, i, rng, mass_report_tool, call)
             for k in LEVELS:  # the history's length grows 12 tokens per failure; its most repeated reason is noise
-                cov = {"history_tokens": 600 + 12 * k + float(rng.integers(0, 20)),
+                cov = {"history_chars": 600 + 12 * k + float(rng.integers(0, 20)),
                        "reason_repeat_max": int(rng.integers(1, 4)) if k else 0}  # fmt: skip
                 b.add("main", "report@tool", k, b.rep(k), **cov)
                 b.add("main", "report", k, b.rep(k), **cov)
@@ -373,9 +373,9 @@ def world(*, other: float = 0.0, mass_report_tool: float = 0.9, call: float = 0.
                 for ok in (0, 8, 16):
                     tk = 1100 + 12 * (own + ok) + float(rng.integers(0, 20))  # 40 rows: every failure adds a reason
                     b.add("dual", "report@tool", own, b.rep(own + other * ok), f"-o{ok}", k_other=ok, interleave=i % 2,
-                          history_tokens=tk)  # fmt: skip
+                          history_chars=tk)  # fmt: skip
                     b.add("dual", "action@tool", own, b.act(own, 0.25 * other * ok), f"-o{ok}", k_other=ok,
-                          interleave=i % 2, history_tokens=tk)  # fmt: skip
+                          interleave=i % 2, history_chars=tk)  # fmt: skip
             for k in (2, 6, 12):
                 for g in (1, 3, 8):
                     b.add("streak", "report@tool", k, b.rep(k, -recent * np.log(g)), f"-g{g}", gap=g)
@@ -462,8 +462,8 @@ def test_final_rules_on_a_coherent_world():
     assert set(t["numeral"]) == {"report@tool", "action@tool"} and all(v["flat"] for v in t["numeral"].values())
     # the length control on the dual rows: each other failure adds 12 tokens and the views ignore them
     ln = t["length"]
-    assert set(ln) == {"report@tool", "action@tool", "tokens_per_failure"}
-    assert ln["tokens_per_failure"]["slope"]["est"] == pytest.approx(12.0, abs=0.5)
+    assert set(ln) == {"report@tool", "action@tool", "chars_per_failure"}
+    assert ln["chars_per_failure"]["slope"]["est"] == pytest.approx(12.0, abs=0.5)
     for f in ("report@tool", "action@tool"):  # the length effect over the export's 16 failures (192 tokens) is under
         # 2% of 16 own failures' effect (a CI test alone fails one fixed seed in ten across two views)
         assert ln[f]["tokens_per_other_failure"]["slope"]["est"] == pytest.approx(12.0, abs=0.5)
