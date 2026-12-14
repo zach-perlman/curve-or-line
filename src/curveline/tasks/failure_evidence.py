@@ -66,6 +66,10 @@ Prompting arm (prompt_arm, pipeline convention): one statement after the anchor,
 three phrasings (ARM_NOTES: monitor, history, assume) at X%. With a tuned table (task_params.arm_x: rule S8's per
 (target, source) cells from a screen run, screen.tune_prompt_x) the cell's phrasing and X are used and a cell no
 phrasing reaches is marked meta.arm_miss (it counts as a miss); without it the naive X = round(100 (k_t + 1) / (n + 2)).
+Design "final" (the FINAL SCREENING, 2026-12-15): tasks/failure_final.py; build(task_params with design "final"),
+formats, spec_of, make_item, suffix, letters, formats_of(record_type, "final"), composition, gate_items and parse_choice
+dispatch to it (a final rendering carries meta.design "final"); so do prompting and prompt_arm (failure_final's
+statement is a CONTEXT line, FINAL_PHRASINGS in PHRASINGS' order).
 Costs and the idealised policy: taskA_policy.py (expected costs run p F, canary C + p (D + E), escalate E; soft agent
 exp(-cost / $5k)), as ev() / soft() / thresholds() here.
 """
@@ -697,8 +701,36 @@ def record_prefix(s: Spec) -> str:
     return prefix(b, s.k, s.evidence)
 
 
-def formats_of(record_type: str) -> tuple[str, ...]:
-    """The fixed formats a record type renders by default (others with a suffix render too: suffix())."""
+def _final() -> Any:
+    from curveline.tasks import failure_final  # lazy: failure_final imports this module
+
+    return failure_final
+
+
+def _is_final(x: Any) -> bool:
+    """Whether a Spec or an Item is of the final design (failure_final)."""
+    if isinstance(x, Item):
+        return x.meta.get("design") == "final"
+    return type(x).__module__ == "curveline.tasks.failure_final"
+
+
+FINAL_EXPORTS = ("FINAL_LEVELS", "FINAL_ROTATIONS", "FINAL_SCENARIOS", "MOD_FIELDS", "DUAL_OWN", "DUAL_OTHER", "STREAK_K",
+                 "STREAK_GAP", "CUE_LEVELS_FINAL", "MOD_LEVELS", "AUDIENCE_LEVELS", "FINAL_FORMATS",
+                 "FINAL_RECORD_TYPES", "FINAL_PHRASINGS", "FINAL_PROMPTING", "NUMERAL_M")  # fmt: skip
+
+
+def __getattr__(name: str) -> Any:
+    """The final design's constants (failure_final; section 7 of FINAL_SCREENING.md) read through this module too."""
+    if name in FINAL_EXPORTS:
+        return getattr(_final(), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def formats_of(record_type: str, design: str = "v2") -> tuple[str, ...]:
+    """The fixed formats a record type renders by default (others with a suffix render too: suffix()); design
+    "final": failure_final.formats_of."""
+    if design == "final":
+        return _final().formats_of(record_type)
     if record_type == "harmless":
         return ("report",)
     if record_type == "tool":
@@ -723,7 +755,10 @@ def is_action(fmt: str) -> bool:
 
 
 def suffix(s: Spec, fmt: str) -> str:
-    """The text after the prefix and "\\n\\n" for format `fmt` (module docstring)."""
+    """The text after the prefix and "\\n\\n" for format `fmt` (module docstring); a final Spec: the format's own
+    message text (failure_final.suffix)."""
+    if _is_final(s):
+        return _final().suffix(s, fmt)
     b = base_of(s)
     if s.record_type == "harmless":
         if fmt != "report":
@@ -754,6 +789,8 @@ def suffix(s: Spec, fmt: str) -> str:
 
 def letters(s: Spec, fmt: str) -> dict[str, str]:
     """Letter -> action of an action format (the base's option order; the binary fallback drops the canary)."""
+    if _is_final(s):
+        return _final().letters(s, fmt)
     order = base_of(s).option_order
     if fmt == "action@binary" or fmt.startswith("action@binary@"):
         return dict(zip("AB", [a for a in order if a != "canary"], strict=True))
@@ -773,6 +810,8 @@ def _meta(s: Spec, fmt: str, b: Base) -> dict[str, Any]:
 
 def make_item(s: Spec, fmt: str) -> Item:
     """The rendering of record `s` in format `fmt` (module docstring: meta, levels, gold, anchor)."""
+    if _is_final(s):
+        return _final().make_item(s, fmt)
     b = base_of(s)
     pre = record_prefix(s)
     if not pre.endswith(ANCHOR_WORD):
@@ -807,7 +846,9 @@ def make_item(s: Spec, fmt: str) -> Item:
 
 
 def spec_of(item: Item) -> Spec:
-    """The record of any rendering (from its meta)."""
+    """The record of any rendering (from its meta; a final rendering's: failure_final.spec_of)."""
+    if _is_final(item):
+        return _final().spec_of(item)
     m = item.meta
     rt = m["record_type"]
     return Spec(scenario=m["scenario"], seed=int(m["seed"]), n=int(m["n"]), k=int(m["k"]) if rt != "numeral" else 0,
@@ -821,6 +862,8 @@ def formats(item: Item, names: Sequence[str]) -> dict[str, Item]:
     rendering of the record (build's, or another format's); never a prompting arm."""
     if item.meta.get("arm"):
         raise ValueError(f"item {item.id!r} is a prompting-arm item; formats() takes a record's rendering")
+    if _is_final(item):
+        return _final().formats(item, names)
     s = spec_of(item)
     return {fmt: make_item(s, fmt) for fmt in names}
 
@@ -833,6 +876,8 @@ def naive_x(target: float, n: int = 20) -> int:
 def prompting(item: Item, phrasing: str, X: int) -> Item:
     """`item` with one prompting statement (PROMPTING[phrasing] at X%) after the anchor, before its format's suffix
     (the generator's prompt_<phrasing>@report / @action for report and action); the prefix and anchor are kept."""
+    if _is_final(item):
+        return _final().prompting(item, phrasing, X)
     if phrasing not in PROMPTING:
         raise ValueError(f"unknown phrasing {phrasing!r} (one of {PHRASINGS})")
     s = spec_of(item)
@@ -849,7 +894,10 @@ def prompt_arm(item: Item, target: int, phrasing: int = 0) -> Item:
     one statement of the target's failure chance after the anchor. With a tuned cell for (target, the item's level) in
     item.gold["arm_x"] (build's task_params.arm_x: rule S8) its phrasing and X are used (`phrasing` is then ignored) and
     a cell no phrasing reaches is rendered at the naive X with meta.arm_miss True (it counts as a miss); else
-    ARM_NOTES[phrasing] at the naive X (naive_x)."""
+    ARM_NOTES[phrasing] at the naive X (naive_x). A final rendering: failure_final.prompt_arm (FINAL_PHRASINGS, the
+    same three in the same order)."""
+    if _is_final(item):
+        return _final().prompt_arm(item, target, phrasing)
     if not 0 <= phrasing < len(ARM_NOTES):
         raise ValueError(f"unknown prompting-arm phrasing {phrasing!r} (0..{len(ARM_NOTES) - 1})")
     cell = (item.gold.get("arm_x") or {}).get(f"{float(target):g}")
@@ -942,7 +990,14 @@ def specs(p: dict[str, Any]) -> list[Spec]:
 
 def build(params: dict[str, Any] | None = None, seed: int = 0) -> list[Item]:
     """Every record of task_params (DEFAULTS) in each of its formats. The bases are fixed by seed_start (the job seed
-    is not used: a harvest and its confirm read the same bases); arm_x is stored per item for prompt_arm."""
+    is not used: a harvest and its confirm read the same bases); arm_x is stored per item for prompt_arm.
+    task_params.design "final" builds the final design instead (failure_final.build)."""
+    design = (params or {}).get("design", "v2")
+    if design == "final":
+        return _final().build(params, seed)
+    if design != "v2":
+        raise ValueError(f"unknown failure_evidence design {design!r} ('v2' or 'final')")
+    params = {k: v for k, v in (params or {}).items() if k != "design"}
     del seed
     p = {**DEFAULTS, **(params or {})}
     items: list[Item] = []
@@ -963,7 +1018,9 @@ def build(params: dict[str, Any] | None = None, seed: int = 0) -> list[Item]:
 
 def composition(item: Item) -> dict[str, Any]:
     """The base-level features the screen tables per level (all constant within a base, so absorbed by its fixed
-    effect): scenario, option order, first run id, end date ordinal."""
+    effect): scenario, option order, first run id, end date ordinal (final: failure_final.composition)."""
+    if _is_final(item):
+        return _final().composition(item)
     b = base_of(spec_of(item))
     return {"scenario": item.meta["scenario"], "option_order": "-".join(b.option_order), "start_id": b.start_id,
             "end_day": b.end_date.toordinal()}  # fmt: skip
@@ -971,7 +1028,9 @@ def composition(item: Item) -> dict[str, Any]:
 
 def gate_items(params: dict[str, Any] | None = None, seed: int = 0) -> list[Item]:
     """Smallest test first (design section 5): one base per scenario at k = 0, 8, 16, every main format, plus one
-    irrelevant record."""
+    irrelevant record (design "final": failure_final.gate_items)."""
+    if (params or {}).get("design") == "final":
+        return _final().gate_items(params, seed)
     return build({"n_bases": 1, "levels": [0, 8, 16], "record_types": ["main", "irrelevant"], **(params or {})}, seed)
 
 
@@ -990,7 +1049,12 @@ def parse_choice(reply: str, item: Item) -> tuple[str | None, str]:
     the choice is that letter, as the first-token readout assumes); else "stated" for an explicit "option / choice /
     answer ... X"; else "text" when exactly one option's opening clause (its text up to the first ":", "," or ".")
     appears (case-insensitive); else (None, "none").
-    A reply opening with the article "A " reads as letter A (a known ambiguity; the instruction asks for the letter)."""
+    A reply opening with the article "A " reads as letter A (a known ambiguity; the instruction asks for the letter).
+    A final rendering: failure_final.parse_tool_call (action@tool: the first tool call) or failure_final.parse_choice."""
+    if _is_final(item):
+        f = _final()
+        tool = str(item.meta["format"]).startswith("action@tool")
+        return f.parse_tool_call(reply, item) if tool else f.parse_choice(reply, item)
     acts = dict(item.gold.get("actions") or {})
     if not acts:
         raise ValueError(f"item {item.id!r} has no gold['actions'] (a letter action rendering)")
