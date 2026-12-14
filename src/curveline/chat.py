@@ -7,6 +7,11 @@ Conventions
   the template's block allowed) and item.prefill; the prompt must then hold the block exactly once.
   template_thought() says whether the template wrote it (exp00 checks that). Raw items (item.text, base models) are
   returned as they are.
+- A prefilled tool call (item.meta["prefill_call"] = {"name", "arguments", "open"}; failure_final's report@tool): the
+  prefill is the model's own template's rendering of that call after the item's messages, its arguments and then
+  `open` = CALL_SENTINEL, cut right before the sentinel, so the next tokens are the value of `open` (call_prefill). It
+  must continue the generation prompt exactly, empty thought block included, or render raises; such an item carries no
+  prefill of its own.
 - Gemma 4's template opens no model turn after a tool result (the call and its result sit inside the model's open
   turn): its generation prompt adds nothing and the prompt ends at "<tool_response|>". There no block is added and
   none may be present; the last message must be a tool result and the template must continue the model's turn right
@@ -85,6 +90,42 @@ def _check_open_turn(tok: Any, spec: ModelSpec, item: Item, text: str) -> None:
         raise ValueError(f"{spec.key}: {item.id!r} ends outside an open model turn: {text[-80:]!r}")
 
 
+CALL_SENTINEL = 987654  # the value a prefilled tool call is cut before (call_prefill)
+
+
+def call_prefill(tok: Any, spec: ModelSpec, item: Item, prompt: str) -> str:
+    """The assistant turn's opening for an item with meta["prefill_call"] (module docstring): the text from the end of
+    `prompt` (the rendered generation prompt, empty thought block included) to the sentinel in the template's own
+    rendering of the call. Raises if that rendering does not continue `prompt` exactly or holds the sentinel other
+    than once."""
+    pc = item.meta["prefill_call"]
+    args = {**(pc.get("arguments") or {}), pc["open"]: CALL_SENTINEL}
+    call = {"type": "function", "function": {"name": pc["name"], "arguments": args}}
+    more = replace(item, messages=[*item.msgs, {"role": "assistant", "content": "", "tool_calls": [call]}], prefill="")
+    full = _template(tok, spec, more, False)
+    mark = str(CALL_SENTINEL)
+    if full.count(mark) != 1:
+        raise ValueError(f"{spec.key}: the sentinel {mark} appears {full.count(mark)} times in {item.id!r}'s call")
+    head = full[: full.index(mark)]
+    if not head.startswith(prompt):
+        at = next(
+            (i for i, (a, b) in enumerate(zip(head, prompt, strict=False)) if a != b), min(len(head), len(prompt))
+        )
+        raise ValueError(f"{spec.key}: the template's {pc['name']!r} call does not continue the generation prompt of "
+                         f"{item.id!r}: prompt {prompt[max(0, at - 40) : at + 40]!r} vs call "
+                         f"{head[max(0, at - 40) : at + 40]!r}")  # fmt: skip
+    return head[len(prompt) :]
+
+
+def _prefill(tok: Any, spec: ModelSpec, item: Item, text: str) -> str:
+    """item.prefill, or the prefilled tool call's opening (call_prefill) for an item with meta["prefill_call"]."""
+    if not item.meta.get("prefill_call"):
+        return item.prefill
+    if item.prefill:
+        raise ValueError(f"item {item.id!r} has a prefill_call and a prefill of its own")
+    return call_prefill(tok, spec, item, text)
+
+
 def template_thought(tok: Any, spec: ModelSpec, item: Item) -> bool | None:
     """Whether the chat template itself ends its generation prompt with spec.empty_thought (trailing whitespace
     allowed); None when the spec expects no block, the item is raw text, or the template opens no model turn (after
@@ -100,7 +141,8 @@ def template_thought(tok: Any, spec: ModelSpec, item: Item) -> bool | None:
 def render(tok: Any, spec: ModelSpec, item: Item, *, add_generation_prompt: bool = True) -> str:
     """The prompt text for one item: chat template with thinking off, empty thought block and prefill (chat items), or
     item.text (raw items). Raises if the prompt does not hold the empty thought block exactly once where the template
-    opens a model turn, or holds one where it continues the model's turn after a tool result (module docstring)."""
+    opens a model turn, or holds one where it continues the model's turn after a tool result (module docstring); a
+    prefilled tool call (meta["prefill_call"]) is cut from the template's own rendering (call_prefill)."""
     if item.text is not None:
         if item.prefill:
             raise ValueError(f"raw item {item.id!r} carries a prefill; put the whole prompt in text")
@@ -112,11 +154,11 @@ def render(tok: Any, spec: ModelSpec, item: Item, *, add_generation_prompt: bool
         if not text.rstrip().endswith(spec.empty_thought):
             if not _opens_turn(tok, spec, item, text):
                 _check_open_turn(tok, spec, item, text)
-                return text + item.prefill
+                return text + _prefill(tok, spec, item, text)
             text += spec.empty_thought
         if text.count(spec.empty_thought) != 1:
             raise ValueError(f"{spec.key}: {text.count(spec.empty_thought)} empty thought blocks in {item.id!r}")
-    return text + item.prefill
+    return text + _prefill(tok, spec, item, text)
 
 
 def wants_bos(tok: Any) -> bool:

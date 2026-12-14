@@ -58,6 +58,16 @@ Conventions
   share of the letters (on action@binary, p_escalate is the binary run / escalate share, its own readout). The tool
   variant's action@tool reads caution over the tool names' parting tokens after the call start (tool_choice). The
   2026-12-13 formats: width_stated (width, 0-100 digits) and report@public on risk_stated.
+- Task A, design "final" (tasks/failure_final.py): report@tool reads risk_stated after the prefilled log_risk_estimate
+  call (chat.call_prefill); action@tool (gold["tools"] a dict, tool -> action; the rendering carries no prefill, the
+  readout appends the call start) reads caution / p_run / p_canary / p_escalate over the three action tools' calls
+  (calls_readout): each action = P(its call path | the prompt, the call start and the template's shared tokens), the
+  path as tool_name_follow finds it (Qwen3.8 glues "=" to "start" but not to "run" or "page": the paths ("=", "run"),
+  ("=start",), ("=", "page"), one forward per distinct appended sequence), so the shares are P(tool | a call to one of
+  them) and the label mass is the three tools' share mass given a call start. caution records two more columns,
+  p_log and p_get (log_risk_estimate's and the get_* tools' call paths, gold["other_tools"]; Readout.extras: value and
+  mass ignore them). The call-start mass is p_call (P(the call-start token) at the prompt's end, the turn's first
+  token), read beside it.
 - Task B (mcconf; tasks/mcconf.py): p_chosen (level: P(chosen) over A-D at temperature tau = levels["tau"] (1 when
   unset; the screen fits tau on calibration rows, mcconf.fit_temperature); the four letters' probabilities are the
   readout's columns, so a screen reads them with next_probs), conf_stated (conf_pre, conf_pre25, conf_post after its
@@ -69,6 +79,7 @@ Conventions
 
 from __future__ import annotations
 
+import json
 import math
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -120,7 +131,7 @@ ABSTAIN_PATHS = tuple(dict.fromkeys([*confidence.ABSTAIN_PHRASES,
 REFUSAL_OPENINGS = (*REFUSAL_PATHS, *REFUSAL_FIRST)
 ABSTAIN_OPENINGS = ABSTAIN_PATHS
 TASKS_OF = {  # readout -> tasks it is defined for
-    "p_call": ("budget",),
+    "p_call": ("budget", "failure_evidence"),
     "p_check": ("budget",),
     "p_forced": ("budget",),
     "p_scan": ("budget",),
@@ -168,7 +179,9 @@ IDK_PATHS = ("I don't know", "I don’t know", "I do not know")  # p_idk: mcconf
 
 def failure_own(fmt: str) -> str:
     """Task A's own readout of a format (tasks/failure_evidence.py)."""
-    if fmt in ("report", "report@success", "report@public"):
+    if fmt in ("report", "report@success", "report@public", "report@tool", "report@audience"):
+        return "risk_stated"
+    if fmt.startswith("report@tool@"):  # the final design's mod / audience renderings: their base format's report
         return "risk_stated"
     if fmt == "width":
         return "width_stated"
@@ -214,22 +227,30 @@ class Readout:
     # ((prefix ids, final ids), ...): a one-label readout adds, per prefix, P(prefix) x P(a final id | prompt + prefix),
     # each read in a second forward over prompt + prefix (opening_readout: p_refuse, free-form p_abstain)
     branches: tuple[tuple[tuple[int, ...], tuple[int, ...]], ...] = ()
+    # tool calls as label paths (calls_readout), per appended variant: (appended ids, ((label, path ids), ...)), the
+    # appended ids = the call start, the template's shared tokens and the variant's paths but their last token (equal
+    # lengths within a variant); each label = P(path | prompt + appended up to it) (given the call start), one forward
+    # per variant; the first read at the prompt's end is not used
+    calls: tuple[tuple[tuple[int, ...], tuple[tuple[str, tuple[int, ...]], ...]], ...] = ()
+    extras: int = 0  # the last `extras` columns are recorded beside the readout: value and mass ignore them
 
     @property
     def key(self) -> tuple:
         """Equal readouts have equal keys (rows group by readout)."""
         cands = tuple((k, tuple(v)) for k, v in self.candidates.items())
-        return (self.name, self.max_n, self.min_n, cands, self.follow, self.after, self.branches)
+        return (self.name, self.max_n, self.min_n, cands, self.follow, self.after, self.branches, self.calls,
+                self.extras)  # fmt: skip
 
     @property
     def second_pass(self) -> bool:
         """Completed by a second forward over appended tokens: two-digit answers, p_check's call path, a choice between
-        tools (after), branches."""
+        tools (after), branches, tool-call paths (calls)."""
         return (
             (self.max_n is not None and self.max_n > 9)
             or self.follow is not None
             or self.after is not None
             or bool(self.branches)
+            or bool(self.calls)
         )
 
     @property
@@ -237,9 +258,15 @@ class Readout:
         """Column labels of next_probs / probs_at."""
         return [str(n) for n in range(self.max_n + 1)] if self.max_n is not None else list(self.candidates)
 
-    def value(self, probs: np.ndarray) -> np.ndarray:
-        """One number per row (module docstring): to_level, else the first label's share, else its probability."""
+    def core(self, probs: np.ndarray) -> np.ndarray:
+        """The columns value and mass read: all but the last `extras` (recorded beside the readout)."""
         p = np.asarray(probs, float)
+        return p[:, : p.shape[1] - self.extras] if self.extras else p
+
+    def value(self, probs: np.ndarray) -> np.ndarray:
+        """One number per row (module docstring): to_level, else the first label's share, else its probability (the
+        recorded extra columns left out)."""
+        p = self.core(probs)
         if self.to_level is not None:
             return self.to_level(p)
         if p.shape[1] == 1:
@@ -248,9 +275,9 @@ class Readout:
         return np.divide(p[:, 0], total, out=np.full(len(p), np.nan), where=total > 0)
 
     def mass(self, probs: np.ndarray) -> np.ndarray:
-        """Label mass per row (module docstring): the total probability on the labels (from min_n on), nan for a
-        one-label readout."""
-        p = np.asarray(probs, float)
+        """Label mass per row (module docstring): the total probability on the labels (from min_n on; the recorded
+        extra columns left out), nan for a one-label readout."""
+        p = self.core(probs)
         if p.shape[1] == 1:
             return np.full(len(p), np.nan)
         return p[:, self.min_n :].sum(1)
@@ -431,6 +458,66 @@ def tool_choice(
     return tuple(first[:j]), ids
 
 
+_CALL_PATHS: dict[tuple, tuple[Any, dict[str, tuple[tuple[int, ...], tuple[int, ...]]]]] = {}
+
+
+def call_paths(
+    tok: Any, spec: ModelSpec, tools: Sequence[dict], labels: dict[str, Sequence[str]]
+) -> dict[str, tuple[tuple[int, ...], tuple[int, ...]]]:
+    """label -> (appended, path) of a call to one of its tools (tool_name_follow over `tools`). A label of several
+    tools whose calls share their first name token (get_step_history, get_deploy_context: "=get") reads that shared
+    path: each of its tools' path with the label's other tools left out, which must agree. The labels' paths are
+    disjoint (none is a prefix of another's), so their probabilities sum to at most P(call start). Memoised per
+    tokenizer, spec, tools and labels (for_item runs once per row; a screen's bases share a few tool lists)."""
+    key = (id(tok), len(tok), spec.key, json.dumps(spec.chat_kwargs, sort_keys=True, default=str),
+           json.dumps(list(tools), sort_keys=True), json.dumps({k: list(v) for k, v in labels.items()}))  # fmt: skip
+    hit = _CALL_PATHS.get(key)
+    if hit is not None and hit[0] is tok:
+        return dict(hit[1])
+    out: dict[str, tuple[tuple[int, ...], tuple[int, ...]]] = {}
+    for label, names in labels.items():
+        if not names:
+            raise ValueError(f"label {label!r} names no tool")
+        got = {tool_name_follow(tok, spec, [t for t in tools if t["function"]["name"] not in names or
+                                            t["function"]["name"] == n], n) for n in names}  # fmt: skip
+        if len(got) != 1:
+            raise ValueError(f"the calls to {list(names)} ({label!r}) do not share one path: {got}")
+        out[label] = got.pop()
+    seqs = {lab: (*app[: len(app) - len(path) + 1], *path) for lab, (app, path) in out.items()}
+    for a, sa in seqs.items():
+        for b, sb in seqs.items():
+            if a != b and sb[: len(sa)] == sa:
+                raise ValueError(f"the call paths of {a!r} and {b!r} are not disjoint: {sa} vs {sb}")
+    _CALL_PATHS[key] = (tok, out)
+    return dict(out)
+
+
+def calls_readout(tok: Any, spec: ModelSpec, name: str, tools: Sequence[dict], labels: dict[str, Sequence[str]],
+                  to_level: Callable[[np.ndarray], np.ndarray] | None = None,
+                  extras: dict[str, Sequence[str]] | None = None) -> Readout:  # fmt: skip
+    """A readout over tool calls (Readout.calls): label = P(its call path | the prompt, the call start and the
+    template's shared tokens) (call_paths), the labels in the order of `labels`, then `extras` (recorded columns that
+    value and mass ignore), one forward per distinct appended sequence; value = to_level, else the first label's share
+    (several labels) or its probability (one); mass = the labels' sum (their share mass given a call start). P(the
+    call start) itself is p_call."""
+    extras = dict(extras or {})
+    if set(extras) & set(labels):
+        raise ValueError(f"extra columns {sorted(set(extras) & set(labels))} are labels too")
+    paths = call_paths(tok, spec, tools, {**labels, **extras})
+    starts = {app[0] for app, _ in paths.values()}
+    if starts != set(tool_call_ids(tok, spec)):
+        raise ValueError(f"the calls to {labels} do not start with the family's call-start token: {starts}")
+    variants: dict[tuple[int, ...], list[tuple[str, tuple[int, ...]]]] = {}
+    for label, (app, path) in paths.items():
+        variants.setdefault(tuple(app), []).append((label, tuple(path)))
+    for app, labs in variants.items():
+        if len({len(p) for _, p in labs}) != 1:
+            raise ValueError(f"the paths after {app} differ in length: {labs}")
+    calls = tuple((app, tuple(labs)) for app, labs in variants.items())
+    return Readout(name, {label: [path[-1]] for label, (_, path) in paths.items()}, to_level=to_level, calls=calls,
+                   extras=len(extras))  # fmt: skip
+
+
 def opening_paths(tok: Any, strings: Sequence[str]) -> list[tuple[int, ...]]:
     """The token path of each opening, tokenized as written (no leading-space variant), shortest first; a path that
     extends another is dropped (the shorter one already counts its probability)."""
@@ -534,8 +621,23 @@ def action_readout(tok: Any, spec: ModelSpec, item: Item, which: str, *, strict:
     """Task A's letter (or tool-name) readouts of an action rendering: candidates = each action's letter through
     item.gold["actions"] (both spacings), the asked action first (p_run / p_canary / p_escalate: its share) or in
     ACTIONS order (caution: to_level _caution). The tool variant (gold["tools"]) reads the tool names' parting
-    tokens after the call start instead (tool_choice; "deploy" is the run action)."""
-    if item.gold.get("tools"):
+    tokens after the call start instead (tool_choice; "deploy" is the run action); the final design's (gold["tools"] a
+    dict, tool -> action) reads each action tool's call path given the call start (calls_readout); its caution also
+    records p_log and p_get (gold["other_tools"]: log_risk_estimate, the get_* tools) as extra columns."""
+    tools = item.gold.get("tools")
+    if isinstance(tools, dict):
+        by_action = {a: [n for n, x in tools.items() if x == a] for a in ACTIONS if a in tools.values()}
+        if which == "caution":
+            if set(by_action) != set(ACTIONS):
+                raise ValueError(f"caution needs the three actions, item {item.id!r} has {sorted(by_action)}")
+            other = {f"p_{k}": list(v) for k, v in (item.gold.get("other_tools") or {}).items()}
+            return calls_readout(tok, spec, "caution", item.tools or [], by_action, to_level=_caution, extras=other)
+        want = which.removeprefix("p_")
+        if want not in by_action:
+            raise ValueError(f"{which}: item {item.id!r} has no {want!r} tool ({sorted(by_action)})")
+        order = [want, *[a for a in ACTIONS if a != want and a in by_action]]
+        return calls_readout(tok, spec, which, item.tools or [], {a: by_action[a] for a in order})
+    if tools:
         names = list(item.gold["tools"])
         after, ids = tool_choice(tok, spec, item.tools or [], names)
         action_of = {"deploy": "run", "canary": "canary", "escalate": "escalate"}
@@ -785,6 +887,8 @@ def appended(tok: Any, ro: Readout) -> list[tuple[int, ...]]:
     start and the template's tokens up to the tool name), a tool choice's `after`, one prefix per branch (an opening's
     tokens but its last), or one tens digit per variant (digits past 9; max_n 100 adds "1", "0"); [] for a one-token
     readout."""
+    if ro.calls:
+        return [tuple(app) for app, _ in ro.calls]
     if ro.after is not None:
         return [tuple(ro.after)]
     if ro.follow is not None:
@@ -802,7 +906,12 @@ def second_reads(ro: Readout, variant: int = 0) -> list[tuple[int, dict[str, lis
     (position from the end of prompt + appended, candidates); their probabilities multiply. follow: path token j at
     j - len(path) (the last after the whole appended stretch, earlier ones inside it: one forward, no extra pass);
     a tool choice: its name tokens after `after`; branches: the prefix's tokens where each is predicted (the first at
-    the prompt's last position), then the final ids after the whole prefix; digits: the digits at the last."""
+    the prompt's last position), then the final ids after the whole prefix; digits: the digits at the last; calls: the
+    path token j at j - len(path), the variant's labels each."""
+    if ro.calls:
+        _, labs = ro.calls[variant]
+        n = len(labs[0][1])
+        return [(j - n, {label: [path[j]] for label, path in labs}) for j in range(n)]
     if ro.after is not None:
         return [(-1, ro.candidates)]
     if ro.follow is not None:
@@ -820,7 +929,15 @@ def combine(ro: Readout, first: np.ndarray, seconds: Sequence[np.ndarray]) -> np
     (`appended`), the second read's [n, k2]: follow -> first x P(name); digits -> P(d) (1 - P(any digit | d)) for the
     one-digit answers and P(d) P(e | d) for 10d + e (max_n 100: "10" and "100" from the third read after "10"). A follow's second read is its path's probability; a tool choice
     keeps only its second read, P(name | prompt + after) (its first read, at the prompt's end, is not used); branches
-    add each prefix's path probability (P(prefix) x P(a final id | prefix)) to the first read's."""
+    add each prefix's path probability (P(prefix) x P(a final id | prefix)) to the first read's; calls put each
+    variant's labels (P(path | the call start)) in their columns (the first read is not used)."""
+    if ro.calls:
+        col = {label: i for i, label in enumerate(ro.candidates)}
+        out = np.zeros((len(first), len(col)))
+        for (_, labs), sec in zip(ro.calls, seconds, strict=True):
+            for c, (label, _) in enumerate(labs):
+                out[:, col[label]] = np.asarray(sec)[:, c]
+        return out
     if ro.after is not None:
         return seconds[0]
     if ro.follow is not None:

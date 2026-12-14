@@ -96,12 +96,14 @@ def _second_pass(ro: Readout) -> bool:
     return ro.second_pass
 
 
-def label_mass(probs: np.ndarray) -> np.ndarray:
+def label_mass(probs: np.ndarray, extras: int = 0) -> np.ndarray:
     """The label mass of rows of label probabilities [n, k] (next_probs / combine's columns): their total, the share's
     denominator or the probability that the reply is one of the answers (digits: 0..max_n, as exp03's digit_mass); nan
     for a one-label readout (p_refuse, p_abstain's openings: a probability, not a share). A value read off a small mass
     says little (exp10 label_mass, the screen's "readable" leg)."""
     p = np.asarray(probs, float)
+    if extras:  # a readout's recorded extra columns (Readout.extras) are not labels
+        p = p[:, : p.shape[1] - extras]
     return p.sum(1) if p.ndim == 2 and p.shape[1] > 1 else np.full(len(p), math.nan)
 
 
@@ -116,7 +118,7 @@ def _values(logits: torch.Tensor, ros: Sequence[Readout]) -> tuple[np.ndarray, n
             continue
         probs = np.stack([p[idx][:, sorted(set(ids))].sum(-1).double().numpy() for ids in ro.candidates.values()], -1)
         out[idx] = ro.value(probs)
-        mass[idx] = label_mass(probs)
+        mass[idx] = label_mass(probs, ro.extras)
     return out, mass
 
 
@@ -340,7 +342,7 @@ def measure_many(
                     if not _second_pass(ro):
                         sums = _cand_sums(p0[idx], ro.candidates).reshape(-1, len(ro.candidates))
                         vals = np.asarray(ro.value(sums)).reshape(len(idx), len(gc))
-                        mass = label_mass(sums).reshape(len(idx), len(gc))
+                        mass = label_mass(sums, ro.extras).reshape(len(idx), len(gc))
                         for a, r in enumerate(idx):
                             for b, c in enumerate(gc):
                                 outs[c]["value"][ri[r]] = vals[a, b]
@@ -385,7 +387,7 @@ def measure_many(
                 secs = [np.stack([seconds[(c, i, v)] for i in idx]) for v in range(nv)]
                 probs = readouts.combine(ro, first, secs)
                 outs[c]["value"][idx] = ro.value(probs)
-                outs[c]["mass"][idx] = label_mass(probs)
+                outs[c]["mass"][idx] = label_mass(probs, ro.extras)
     if probe is not None:
         for c in range(C):
             width = max(len(probes[(c, i)]) for i in range(n))
@@ -518,7 +520,7 @@ def _measure_direct(
             probs = readouts.next_probs(model, tok, [r.ids for r in sub], ros[idx[0]], edits=chunk_edits, bs=bs)
             value[idx] = ros[idx[0]].value(probs)
             if mass is not None:
-                mass[idx] = label_mass(probs)
+                mass[idx] = label_mass(probs, ros[idx[0]].extras)
     return {"value": value, "mass": mass, "kl": kl, "acts": acts, "lp": lp_all}
 
 
