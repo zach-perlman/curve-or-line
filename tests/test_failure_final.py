@@ -290,6 +290,7 @@ def test_grid_sizes_meta_and_the_contract(full):
         m = it.meta
         assert keys <= set(m) and m["design"] == "final" and m["n"] == 20 and m["family"] == m["base"] == it.template
         base_fmt, variant = FF.split_format(m["format"])
+        assert m["base_format"] == base_fmt
         assert m["scenario"] in FF.FINAL_SCENARIOS and base_fmt in FF.FORMATS_OF[m["record_type"]]
         assert m["format"] == FF.format_name(FF.spec_of(it), base_fmt) and variant == (
             m["mod"] or ("audience" if m["audience"] else None)

@@ -44,7 +44,8 @@ Records (meta.record_type; meta.record = base x record type x its fixed factors,
             changes), so they carry meta.record = the main record's id (same base, same k: companions of that record
             for the steering phase) under their own format names (format_name); a format name alone fixes the
             variant (make_item(any main / mod / audience Spec, "action@tool@oncall") is the oncall rendering), and
-            their own readouts are the base format's
+            their own readouts are the base format's; every rendering carries meta.base_format (the format name
+            without its variant: select the mod / audience views by it)
   dual      a 40-row listing of all workflows: the step's 20 and the unrelated nightly marketing-export's 20, by time
             (interleave 0: one export before every own row; 1: two before every even own row), own k in DUAL_OWN x
             other k in DUAL_OTHER (meta.level = own k); report@tool, action@tool
@@ -893,7 +894,7 @@ def make_item(s: Spec, fmt: str) -> Item:
     if not hist.endswith(ANCHOR_WORD):
         raise AssertionError(f"{record_id(s)}: the history does not end with the anchor word")
     at = len(hist) - 1
-    meta = {**_meta(b, s, fmt), "anchors": {ANCHOR: {"msg": 3, "start": at, "end": at + 1}}}
+    meta = {**_meta(b, s, fmt), "base_format": base_fmt, "anchors": {ANCHOR: {"msg": 3, "start": at, "end": at + 1}}}
     if base_fmt == "report@tool":
         meta["prefill_call"] = {"name": "log_risk_estimate", "arguments": {"run_id": str(b.pending.run)},
                                 "open": "failure_risk_percent"}  # fmt: skip
