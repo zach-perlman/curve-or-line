@@ -868,6 +868,12 @@ def formats(item: Item, names: Sequence[str]) -> dict[str, Item]:
     return {fmt: make_item(s, fmt) for fmt in names}
 
 
+def arm_notes(item: Item | None = None) -> tuple[str, ...]:
+    """The prompting arm's phrasing texts for `item`'s design (pipeline.aim_phrasing records them): ARM_NOTES, or
+    failure_final.FINAL_ARM_NOTES for a final rendering (the same three phrasings in the same order)."""
+    return _final().arm_notes(item) if item is not None and _is_final(item) else ARM_NOTES
+
+
 def naive_x(target: float, n: int = 20) -> int:
     """The naive prompting X: round(100 (k_t + 1) / (n + 2)) (rule S8, reported beside the tuned one)."""
     return round(100 * (float(target) + 1) / (n + 2))
