@@ -46,8 +46,10 @@ Conventions
   positions) and run each member's edits with absolute starts, so an edit with no span keeps covering the appended
   tokens, as it does when they are part of ids. Chunk.forks / fork_clean hold their logits at fork_pos (padded with
   each fork's last position). Memory: a fork member is a full cache copy (the DeltaNet states are updated in place),
-  so the conditions per forward are planned for the member and its forks together, and the fork rows run in
-  sub-batches within what is left (an out-of-memory error halves them). Numerics: the variants' logits now come from
+  so the conditions per forward are planned for the member and its forks together; a group whose jobs cannot each
+  have two members (clean and one condition) with their forks runs job by job (a copy of its prefix row), so that a
+  forward holds as many conditions as fit rather than half its members clean; the fork rows run in sub-batches
+  within what is left (an out-of-memory error halves them). Numerics: the variants' logits now come from
   a short forward on the suffix's cache instead of one forward over suffix + variant, a different kernel and batch
   layout, so they match the per-variant jobs to rounding (tests/test_forks.py, tiny models on CPU in fp32).
 """
@@ -370,7 +372,7 @@ def run(
         fork_pos = jobs[group[0]].fork_pos
         base = prefill(model, ids[:, :-s], mask[:, :-s]) if ids.shape[1] > s else None
         if base is None:  # no prefix (an edit at the first token): nothing to share, one condition per forward
-            k_max = 1
+            k_max, fit = 1, 1
         else:  # per member (member_bytes); the prefix cache itself stays while its copies run; an OOM halves
             # the batch and retries
             row = cache_bytes(base) / R
@@ -383,45 +385,57 @@ def run(
                     kv, hidden, max(map(len, fork_pos)), vocab,
                 )  # fmt: skip
             room = _budget(device, mem_bytes) - R * row
-            members = max(2 * R, min(max_batch, int(room // max(per_member, 1))))
+            fit = int(room // max(per_member, 1))
+            members = max(2 * R, min(max_batch, fit))
             k_max = max(1, members // R - 1)
-        c0 = 0
-        while c0 < max(len(conds), 1):
-            cs = list(range(c0, min(len(conds), c0 + k_max)))
-            k = len(cs) + 1  # members per job: clean first, then the conditions
-            per: list[list[hooks.Edit]] = []
-            for i in group:
-                per.append([])
-                per += [_member_edits(conds[c](i) if conds[c] is not None else None, s) for c in cs]  # type: ignore[misc]
-            try:
-                big = expand(base, k) if base is not None else _empty(model)
-                logits, acts = step(model, big, ids[:, -s:].repeat_interleave(k, 0), mask.repeat_interleave(k, 0),
-                                    edits=_batched(per), cols=cols, read_layers=read_layers, read_pos=rp)  # fmt: skip
-            except torch.cuda.OutOfMemoryError:
-                big = None
-                if k_max == 1:
-                    raise
-                k_max = max(1, k_max // 2)  # the estimate was off: half the conditions per forward, same chunk again
-                torch.cuda.empty_cache()
-                continue
-            fl = None
-            if fork_pos:  # big now holds every member's prefix + suffix: its forks run on copies of it
-                fl = _fork_logits(model, base, big, mask.repeat_interleave(k, 0), per, forks, fork_pos, k, pad_id,
-                                  mem_bytes, max_batch).view(R, k, len(fork_pos), -1, vocab)  # fmt: skip
-            del big
-            c0 += max(len(cs), 1)
-            logits = logits.view(R, k, len(cols), -1)
-            shaped = {ly: a.view(R, k, *a.shape[1:]) for ly, a in acts.items()}
-            yield Chunk(
-                jobs=np.array(group),
-                conds=np.array(cs, dtype=int),
-                logits=logits[:, 1:],
-                clean=logits[:, 0],
-                acts={ly: a[:, 1:] for ly, a in shaped.items()},
-                clean_acts={ly: a[:, 0] for ly, a in shaped.items()},
-                forks=None if fl is None else fl[:, 1:],
-                fork_clean=None if fl is None else fl[:, 0],
+        # forks that do not fit two members per job run job by job (a copy of its prefix row), so that each forward
+        # holds as many conditions as fit beside their forks rather than one condition and a clean member per job
+        split = bool(fork_pos) and base is not None and R > 1 and fit < 2 * R
+        for part in [[j] for j in range(R)] if split else [list(range(R))]:
+            sub, p_ids, p_mask = (
+                (select(base, torch.tensor(part)), ids[part], mask[part]) if split else (base, ids, mask)
             )
+            p_group, p_forks, Rp = [group[j] for j in part], [forks[j] for j in part], len(part)
+            kp = max(1, min(max_batch, fit) - 1) if split else k_max
+            c0 = 0
+            while c0 < max(len(conds), 1):
+                cs = list(range(c0, min(len(conds), c0 + kp)))
+                k = len(cs) + 1  # members per job: clean first, then the conditions
+                per: list[list[hooks.Edit]] = []
+                for i in p_group:
+                    per.append([])
+                    per += [_member_edits(conds[c](i) if conds[c] is not None else None, s) for c in cs]  # type: ignore[misc]
+                try:
+                    big = expand(sub, k) if sub is not None else _empty(model)
+                    logits, acts = step(model, big, p_ids[:, -s:].repeat_interleave(k, 0),
+                                        p_mask.repeat_interleave(k, 0), edits=_batched(per), cols=cols,
+                                        read_layers=read_layers, read_pos=rp)  # fmt: skip
+                except torch.cuda.OutOfMemoryError:
+                    big = None
+                    if kp == 1:
+                        raise
+                    kp = max(1, kp // 2)  # the estimate was off: half the conditions per forward, same chunk again
+                    torch.cuda.empty_cache()
+                    continue
+                fl = None
+                if fork_pos:  # big now holds every member's prefix + suffix: its forks run on copies of it
+                    fl = _fork_logits(model, base, big, p_mask.repeat_interleave(k, 0), per, p_forks, fork_pos, k,
+                                      pad_id, mem_bytes, max_batch).view(Rp, k, len(fork_pos), -1, vocab)  # fmt: skip
+                del big
+                c0 += max(len(cs), 1)
+                logits = logits.view(Rp, k, len(cols), -1)
+                shaped = {ly: a.view(Rp, k, *a.shape[1:]) for ly, a in acts.items()}
+                yield Chunk(
+                    jobs=np.array(p_group),
+                    conds=np.array(cs, dtype=int),
+                    logits=logits[:, 1:],
+                    clean=logits[:, 0],
+                    acts={ly: a[:, 1:] for ly, a in shaped.items()},
+                    clean_acts={ly: a[:, 0] for ly, a in shaped.items()},
+                    forks=None if fl is None else fl[:, 1:],
+                    fork_clean=None if fl is None else fl[:, 0],
+                )
+            del sub
         del base
 
 

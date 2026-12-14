@@ -52,7 +52,7 @@ def _shifted(conds: list, n_forks: int) -> list:
 
 @pytest.mark.parametrize("scenario", ["scope3", "source4"])
 @pytest.mark.parametrize("family", FAMILIES)
-@pytest.mark.parametrize("mem", [None, 3 * 2**20])
+@pytest.mark.parametrize("mem", [None, 3 * 2**20, 10**6])  # 1e6: some groups cannot give each job two members
 def test_fork_logits_match_per_variant_jobs(family, scenario, mem):
     model = tiny.model(family)
     d = model.config.get_text_config().hidden_size
@@ -65,7 +65,9 @@ def test_fork_logits_match_per_variant_jobs(family, scenario, mem):
     new = torch.full((len(seqs), C + 1, F, 2, tiny.VOCAB), float("nan"))
     first = torch.full((len(seqs), C + 1, tiny.VOCAB), float("nan"))
     kw = {"prefill_bs": 2, "solo_tokens": 40, "mem_bytes": mem}
+    per_chunk = []
     for ch in cache.run(model, jobs, conds, pad_id=0, **kw):
+        per_chunk.append((len(ch.jobs), len(ch.conds)))
         assert ch.forks is not None and ch.fork_clean is not None
         J, cs = torch.as_tensor(ch.jobs), torch.as_tensor(ch.conds)
         new[J[:, None], cs[None, :] + 1] = ch.forks.cpu()
@@ -86,6 +88,11 @@ def test_fork_logits_match_per_variant_jobs(family, scenario, mem):
     for f, p in enumerate(FORK_POS):  # padded positions repeat the fork's last
         old[:, :, f, len(p) :] = old[:, :, f, len(p) - 1 : len(p)]
     assert not torch.isnan(new).any() and not torch.isnan(old).any()
+    if family in ("llama", "qwen3_5"):  # the budgets are sized for these models' caches (the Gemmas' differ)
+        if mem == 10**6:  # some groups ran job by job (one job, several conditions per chunk), the others as groups
+            assert any(j == 1 and c >= 2 for j, c in per_chunk) and any(j == 2 for j, _ in per_chunk)
+        else:
+            assert max(j for j, _ in per_chunk) == 2
     assert float((new.log_softmax(-1) - old.log_softmax(-1)).abs().max()) < 1e-4
     assert float((first.log_softmax(-1) - old_first.log_softmax(-1)).abs().max()) < 1e-4
     # against one uncached forward per condition over prompt + fork: the fork path is exact, not just self-consistent
