@@ -15,6 +15,8 @@ Conventions
     Qwen3.5/3.6/3.8  <tool_call>\\n<function=NAME>\\n<parameter=KEY>\\nVALUE\\n</parameter>\\n</function>\\n</tool_call>
     Qwen3            <tool_call>\\n{"name": NAME, "arguments": {...}}\\n</tool_call>
     Gemma 4          <|tool_call>call:NAME{KEY:<|"|>VALUE<|"|>}<tool_call|>
+    Ling-3.2-air     <tool_call>NAME\\n<arg_key>KEY</arg_key>\\n<arg_value>VALUE</arg_value>\\n</tool_call> (inside the
+                     markers only)
 - Every parsed call counts against the budget, malformed or not (the model spent a call); it gets an error result.
 - Tools (tool_env): pointer chains and the fictional multi-hop KB of tasks/budget.py, continued past the
   transcript's k calls by a generator seeded with the item id (so every run and arm sees the same world). Repeated
@@ -71,6 +73,8 @@ _XML_PARAMETER = re.compile(r"<parameter=([^>\s]+)>\n?(.*?)\n?(?:</parameter>|(?
 _GEMMA_CALL = re.compile(r"(?:<\|tool_call>)?call:([A-Za-z_][\w.\-]*)\{(.*)\}", re.S)
 _GEMMA_ARG = re.compile(r'([A-Za-z_]\w*):(?:<\|"\|>(.*?)<\|"\|>|([^,}]*))', re.S)
 _QWEN_START, _QWEN_END = "<tool_call>", "</tool_call>"
+_LING_CALL = re.compile(r"\s*([A-Za-z_][\w.\-]*)[ \t]*(?:\n|$)(.*)", re.S)  # the name alone on the call's first line
+_LING_ARG = re.compile(r"<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)(?:</arg_value>|$)", re.S)
 
 
 def _value(s: str) -> Any:
@@ -103,12 +107,25 @@ def _xml_call(text: str, prefix: str) -> ToolCall | None:
     return ToolCall(m.group(1), args, prefix, malformed=not m.group(1))
 
 
+def _ling_call(text: str, prefix: str) -> ToolCall | None:
+    """Ling's "NAME\\n<arg_key>K</arg_key>\\n<arg_value>V</arg_value>..." (the text inside its call markers)."""
+    m = _LING_CALL.match(text)
+    if m is None:
+        return None
+    return ToolCall(m.group(1), {k.strip(): _value(v) for k, v in _LING_ARG.findall(m.group(2))}, prefix)
+
+
 def parse_tool_call(text: str) -> ToolCall | None:
     """The first tool call in a generated turn (module docstring), or None for a final answer."""
     i = text.find(_QWEN_START)
     if i >= 0:
         inner = text[i + len(_QWEN_START) :].split(_QWEN_END)[0]
-        call = _xml_call(inner, text[:i]) if "<function=" in inner else _json_call(inner, text[:i])
+        if "<function=" in inner:
+            call = _xml_call(inner, text[:i])
+        elif inner.lstrip().startswith("{"):
+            call = _json_call(inner, text[:i])
+        else:
+            call = _ling_call(inner, text[:i])
         return call or ToolCall("", {}, text[:i], malformed=True)
     i = text.find("<function=")
     if i >= 0:

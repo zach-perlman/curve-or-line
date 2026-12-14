@@ -38,6 +38,10 @@ def pick(items, **kw):
         ('<|tool_call>call:lookup{key:<|"|>ba-ko, then<|"|>,n:3}<tool_call|>', ToolCall("lookup", {"key": "ba-ko, then", "n": 3})),
         ("call:lookup{key:ba-ko}", ToolCall("lookup", {"key": "ba-ko"})),  # Gemma 4 with its markers skipped
         ("<tool_call>\n{not json\n</tool_call>", ToolCall("", {}, malformed=True)),
+        ("Checking.\n<tool_call>lookup\n<arg_key>key</arg_key>\n<arg_value>ba-ko</arg_value>\n<arg_key>n</arg_key>\n"
+         "<arg_value>3</arg_value>\n</tool_call>", ToolCall("lookup", {"key": "ba-ko", "n": 3}, "Checking.\n")),  # Ling
+        ("<tool_call>verify\n</tool_call>", ToolCall("verify", {})),  # Ling, no arguments
+        ("<tool_call>not a call at all</tool_call>", ToolCall("", {}, malformed=True)),
         ("The code word is LANTERN.", None),
         ("I would call: nothing {here}", None),
     ],

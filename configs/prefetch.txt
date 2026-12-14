@@ -22,3 +22,6 @@ gemma-4-31b          62.5   62.5  parked
 qwen3.6-27b          55.6   55.6
 # The next model if Qwen3.8-27B fails Gate B (big lane; ~114 GB of weights on the 141 GB card): in no plan yet.
 qwen4-35b-a3b       113.6  113.6  next
+# Ling-3.2-air, a candidate third model (big lane, alone on the card): registered and pinned, in no session. FP8
+# only: the GPU column is its FP8 text decoder as models.load builds it (no vision tower, no MTP layer), not bf16.
+ling-3.2-air        129.3  125.3

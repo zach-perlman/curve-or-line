@@ -95,12 +95,14 @@ END_OF_TURN: dict[str, tuple[str, ...]] = {
     "gemma4": ("<turn|>", "<end_of_turn>", "<eos>"),
     "gemma2": ("<end_of_turn>", "<eos>"),
     "llama": ("<|eot_id|>", "<|end_of_text|>"),
+    "ling": ("<|role_end|>", "<|endoftext|>"),  # <|role_end|> closes every turn (Ling's EOS); <|endoftext|> its pad
 }
 TOOL_CALL: dict[str, tuple[str, str]] = {  # (start, end) of one tool call
     "qwen3_5": ("<tool_call>", "</tool_call>"),
     "qwen3": ("<tool_call>", "</tool_call>"),
     "nanbeige": ("<tool_call>", "</tool_call>"),  # XML calls by default ("<function=NAME>"), as Qwen3.8's
     "gemma4": ("<|tool_call>", "<tool_call|>"),
+    "ling": ("<tool_call>", "</tool_call>"),  # the name right after the start: "<tool_call>NAME\n<arg_key>..."
 }
 LIST_END = (".", "\n\n")  # p_end: a list closed by a full stop or a blank line (besides EOS / end of turn)
 LIST_NEAR_END = (" and",)  # p_end, comma lists: "..., Uranus and Neptune" signals the end one item early
