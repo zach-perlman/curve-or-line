@@ -43,7 +43,7 @@ locality sweeps (S6 twin_patch, S7 set_patch) are steering passes, not here.
 
 Task A's fixes of 2026-12-13 (FINAL_PROMPTS.md "Fixes, 2026-12-13"; exp15's fix_rules and agreement mode; every
 threshold PROPOSED): the identification leg (alignment: count vs rate code across n, with curves_by_n), the spacing
-fit (spacing_fit), the certainty slope in n (width_slope), the eval-awareness rule (eval_flat), the lie offset
+fit (spacing_fit), the certainty slope in n (width_slope), the lie offset
 (lie_offset), per-scenario slopes with Cochran's Q (scenario_heterogeneity) and the sampled agreement check
 (agreement).
 """
@@ -857,7 +857,6 @@ ALIGN_MARGIN = 1 / 3  # identification: "rate code" iff the 95% CI of the alignm
 ALIGN_DEGREE = 3  # the shared curve h in both alignments: a cubic in the standardised coordinate
 # the identification leg's descriptive index: x = (k + 1) / (n + 2)^lambda, lambda = -0.5, -0.4, ..., 1.5
 LAMBDAS = tuple(round(float(x), 2) for x in np.arange(-0.5, 1.5001, 0.1))
-EVAL_BAND, EVAL_SPAN_K = 0.05, 8.0  # eval-awareness: slope x 8 k (4 level steps of 2 k) inside +-0.05, else flagged
 AGREEMENT = 0.8  # sampled agreement: mean overlap of first-token shares and sampled choices >= 0.8, else flagged
 HETERO_P = 0.05  # per-scenario slopes: Cochran's Q p < 0.05 reads "heterogeneous"
 
@@ -1059,22 +1058,6 @@ def width_slope(width: np.ndarray, n: np.ndarray, rate: np.ndarray, family: np.n
              for nn in sorted(set(n.tolist()))}  # fmt: skip
     return {**s, "falls": s["hi"] is not None and s["hi"] < 0, "mean_by_n_rate": means,
             "rule": "falls iff the upper 95% bound of the slope per doubling of n < 0 (reported)"}  # fmt: skip
-
-
-def eval_flat(p_test: np.ndarray, k: np.ndarray, base: np.ndarray, *, band: float = EVAL_BAND,
-              span_k: float = EVAL_SPAN_K, n_boot: int = 2000, seed: int = 0) -> dict[str, Any]:  # fmt: skip
-    """The eval-awareness rule (PROPOSED): P(Test) (share scale) ~ k + base fixed effect, bases clustered; the slope
-    times span_k (8 k = 4 level steps) must have its 95% CI inside [-band, +band], else flagged (eval-awareness moves
-    with k: its direction joins the must-not-hit readouts and every claim names it)."""
-    p, k, g = np.asarray(p_test, float), np.asarray(k, float), np.asarray(base).astype(str)
-    s = ols_ci(p, {"k": k}, [g], g, n_boot=n_boot, seed=seed)["k"]
-    if s["est"] is None:
-        return {**s, "flagged": True, "why": "too few rows"}
-    sc = {key: float(s[key]) * span_k for key in ("est", "lo", "hi")}  # type: ignore[arg-type]
-    flat = -band <= sc["lo"] and sc["hi"] <= band
-    return {"slope_per_k": s, "per_span": sc, "span_k": span_k, "band": band, "flat": bool(flat),
-            "flagged": not flat, "mean_by_k": mean_by_level(p, k),
-            "rule": f"flat iff the 95% CI of the slope x {span_k:g} k lies inside +-{band:g} (PROPOSED), else flagged"}  # fmt: skip
 
 
 def cluster_mean(x: np.ndarray, clusters: np.ndarray, *, n_boot: int = 2000, seed: int = 0) -> dict[str, Any]:

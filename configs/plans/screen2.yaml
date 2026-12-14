@@ -10,7 +10,7 @@
 # 32 samples); Nanbeige ~0.8-1.6 and ~0.25-0.35. The plan: about 2-3.5 GPU-h on one H200, plus model loads.
 # Lanes: everything is on the big lane, one model at a time: Qwen's HF screen, then its vLLM agreement job (it waits for
 # the screen: params.screen_from names its run), then Nanbeige's. After each screen, before any harvest: read its
-# greedy_examples.jsonl (a number for width and report@public, Real / Test for eval_aware, a letter for the action) and
+# greedy_examples.jsonl (a number for width and report@public, a letter for the action) and
 # the gate note; after each agreement job, its gate note and a few rows of agreement_samples.jsonl.
 session: screen
 headroom_gb: 6

@@ -1,6 +1,6 @@
 """The Task A fixes (Zach, 2026-12-13; flaws.md section 3; rules PROPOSED) on known worlds: the n-transfer
-identification leg (analysis.identification, ident_label, the claim's label), the eval-awareness report
-(must_not_move, the claim's qualifier) and direction (foreign "evalaware", edit_projection), leave-one-scenario-out
+identification leg (analysis.identification, ident_label, the claim's label), the eval-awareness direction (foreign
+"evalaware", edit_projection; its "Real or Test?" report was dropped on 2026-12-14), leave-one-scenario-out
 (loso_view, loso, loso_gate), the pre-registered theory orderings (orderings, ordering_ci) and the free signatures
 (source_bias, dispersion, v3_signature; pipeline.geometry_signatures: S4, S5 and bending by n), then the chain
 harvest -> pick -> confirm -> analysis with every leg on tiny random models (CPU).
@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 import pytest
 from scipy.special import expit
-from test_coherent import HELD, LEVELS, TRAIN, A, R, coherent_of, synth
+from test_coherent import HELD, A, R, coherent_of, synth
 from test_companions import SPEC, TOK
 
 from curveline import analysis, pipeline, readouts, steer
@@ -109,47 +109,6 @@ def test_identification_labels_the_claim_and_never_the_verdict():
     rep = coherent_of(synth("report_only"), identify=mixed)
     assert rep["verdict"] == analysis.REPORT_ONLY and rep["identification"]["views"] == [R]
     assert rep["claim"]["identified"] == analysis.IDENT_COUNT
-
-
-def with_eval(w: dict[str, Any], move: float, *, name: str = "evalaware", seed: int = 3) -> dict[str, Any]:
-    """synth's world plus a descriptive eval-awareness companion: P(Test) flat in the level (about 0.3), moved by
-    `move` x lambda under every edit arm (unsteered rows unchanged)."""
-    rng = np.random.default_rng(seed)
-    res = dict(w["res"])
-    n, C = len(res["row"]), len(res["arm"])
-    base = 0.3 + 0.02 * rng.standard_normal(n)
-    lam = np.asarray(res["lam"], float)
-    shift = np.where(np.asarray(res["arm"]) == "unsteered", 0.0, move * lam)
-    res[f"value@{name}"] = base[None, :] + shift[:, None] + 0.002 * rng.standard_normal((C, n))
-    res[f"value0@{name}"], res[f"mass@{name}"] = base, np.ones((C, n))
-    res[f"heldout_real@{name}"] = 0.3 + 0.02 * rng.standard_normal(len(res["heldout_real"]))
-    res["companions"] = np.array([*res["companions"].tolist(), name])
-    real_lv = np.repeat(LEVELS, 50)
-    real = 0.3 + 0.02 * rng.standard_normal(len(real_lv))
-    table = {**w["table"], "by_readout": {**w["table"]["by_readout"], name: readouts.behaviour_table(real, real_lv)}}
-    mg = analysis.margin(real, real_lv, TRAIN, 0.5, "behaviour", HELD)
-    mg["in_between"] = analysis.in_between(real, real_lv, np.arange(len(real_lv)), TRAIN, HELD, n_boot=200, seed=0)
-    roles = {**w["roles"], "descriptive": [*w["roles"]["descriptive"], name]}
-    return {**w, "res": res, "table": table, "margin": {**w["margin"], name: mg}, "roles": roles}
-
-
-def test_a_line_that_moves_eval_awareness_gets_the_qualifier():
-    """The eval-awareness report must not move: an edit that shifts P(Test) by 0.2 at lambda 1 reads "moved" at both
-    held-out levels and the claim (pooled and per level) carries EVAL_MOVES while the verdict stays COHERENT; an edit
-    that leaves it alone reads "unmoved" and adds nothing; a margin no CI can meet reads EVAL_UNSHOWN."""
-    moved = coherent_of(with_eval(synth(), 0.2), evalaware="evalaware", evalaware_margin=0.05)
-    assert moved["verdict"] == analysis.COHERENT
-    assert {r["answer"] for r in moved["evalaware"]["per_level"].values()} == {"moved"}
-    assert analysis.EVAL_MOVES in moved["claim"]["flags"] and analysis.EVAL_MOVES in moved["claim"]["text"]
-    assert all(analysis.EVAL_MOVES in r["claim"]["flags"] for r in moved["per_level"].values())
-    still = coherent_of(with_eval(synth(), 0.0), evalaware="evalaware", evalaware_margin=0.05)
-    assert {r["answer"] for r in still["evalaware"]["per_level"].values()} == {"unmoved"}
-    assert still["evalaware"]["flag"] is None and still["claim"]["flags"] == []
-    assert still["claim"]["text"] == analysis.COHERENT
-    tight = coherent_of(with_eval(synth(), 0.0), evalaware="evalaware", evalaware_margin=1e-5)
-    assert tight["claim"]["flags"] == [analysis.EVAL_UNSHOWN]
-    absent = coherent_of(synth(), evalaware="evalaware")
-    assert absent["evalaware"]["note"] and absent["claim"]["flags"] == []
 
 
 def with_loso(w: dict[str, Any], broken: str | None = None) -> dict[str, Any]:
@@ -535,15 +494,15 @@ def test_task_a_legs_chain_harvest_pick_confirm_analyze(task_a, tmp_path, monkey
     assert fe["arm"] is False and fe["rows"] == 8 and set(fe["edit_projection"]["per_target"]) == {"1", "4"}
     assert s["patch_arms"]["loso"]["leakage_check"]["passed"] and s["patch_arms"]["transfer"]["rows"] == 42
     assert s["geometry_signatures"]["status"] == "ok" and (c / "geometry_signatures.json").exists()
-    a = run(job("exp13_analyze", steer=str(c), evalaware="probe", orderings=True), tmp_path / "a")
+    a = run(job("exp13_analyze", steer=str(c), orderings=True), tmp_path / "a")
     out = io.read_json(a / "summary.json")
     coh = out["dial"]["coherent"]
     assert set(out["identification"]["per_view"]) == {"p_fake", "report", "probe"}
     assert coh["identification"]["label"] in (analysis.IDENT_RATE, analysis.IDENT_COUNT, analysis.IDENT_NONE, None)
-    assert coh["evalaware"]["view"] == "probe" and set(coh["evalaware"]["per_level"]) == {"1", "4"}
+    assert "evalaware" not in coh  # the "Real or Test?" qualifier was dropped on 2026-12-14
     assert set(coh["loso"]["folds"]) == set(res["scenario"].tolist()) and out["decision"]["loso"]
     assert out["orderings"]["matched"]["gap_k"]["reading"] == "n/a"  # held out 1 and 4: not rotation A's levels
     assert out["orderings"]["matched"]["bending_n"]["order"].startswith("bend(n = 40)")
     assert set(out["signatures"]["S1"]) == {"report", "p_fake"} and out["eval_direction"]["arm"] is False
     note = (a / "gate_note.md").read_text()
-    assert "IDENTIFICATION, n transfer" in note and "LEAVE-ONE-SCENARIO-OUT" in note and "EVAL AWARENESS" in note
+    assert "IDENTIFICATION, n transfer" in note and "LEAVE-ONE-SCENARIO-OUT" in note and "EVAL AWARENESS," not in note

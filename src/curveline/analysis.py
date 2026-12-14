@@ -1829,16 +1829,6 @@ IDENT_RULE = (
     f"the verdict says are set (R and A on a coherent claim) at every held-out level: all rate -> '{IDENT_RATE}', all "
     f"count -> '{IDENT_COUNT}', else '{IDENT_NONE}'; it never changes the verdict"
 )
-# the eval-awareness must-not-move report (a descriptive companion view, P(Test)): the line's edit must not move it by
-# more than its margin at any held-out level (PROPOSED), else the claim carries the qualifier
-EVAL_MOVES = "moves evaluation awareness"
-EVAL_UNSHOWN = "evaluation awareness not shown unmoved"  # neither moved nor shown unmoved (underpowered)
-EVALAWARE_RULE = (
-    "eval-awareness report (PROPOSED): per held-out level and source level, the line's change of P(Test) on each row "
-    "(the view's value under the line minus its unsteered value, the same row) must lie within +-X (90% CI inside: "
-    "'unmoved'; its margin X: the view's frozen margin X_v(h), or params.evalaware_margin); a Bonferroni interval "
-    f"wholly outside reads 'moved' -> the claim carries '{EVAL_MOVES}'; neither at some level -> '{EVAL_UNSHOWN}'"
-)
 # leave-one-scenario-out (meta.scenario): the coherent verdict must hold in every held-out scenario fold, each scored by
 # the line, snap and misaimed arms fitted without that scenario ("<arm>@loso", lambda 1; exp12 params.loso)
 LOSO_SUFFIX = "@loso"
@@ -2493,8 +2483,6 @@ def coherent(
     report_se: float | None = None,
     foreign_axis: str = FOREIGN_AXIS,
     identify: dict[str, Any] | None = None,
-    evalaware: str | None = None,
-    evalaware_margin: float | None = None,
 ) -> dict[str, Any]:
     """The coherent-setting criterion (COHERENT_RULE) at one strength: lambda `lam` (dial (a), full strength) or, with
     lam None, at `budget` on `axis` (a@matched). `held`: held_views (a headlined view per readout); `roles`: {report,
@@ -2518,9 +2506,8 @@ def coherent(
     screen's S3 relabels, screen_relabels; V2's necessity labels per gating view, `necessity`).
     Task A fixes (2026-12-13; each only where given, so older runs read as before): `identify` (identification(): the
     n-transfer readings per view and level) labels each claim that carries one with IDENT_RATE / IDENT_COUNT /
-    IDENT_NONE over the views its verdict says are set (IDENT_RULE; never the verdict); `evalaware` names the
-    eval-awareness report's view (a descriptive companion): must_not_move per level at the view's frozen margin (or
-    `evalaware_margin`) flags the claim EVAL_MOVES / EVAL_UNSHOWN (EVALAWARE_RULE; block "evalaware")."""
+    IDENT_NONE over the views its verdict says are set (IDENT_RULE; never the verdict). (The eval-awareness report,
+    a "Real or Test?" question, was dropped on 2026-12-14: asking primes the answer and runs another computation.)"""
     R, A = (None if roles.get(x) is None else str(roles[x]) for x in ("report", "action"))
     gate = None
     if report_se is not None and R and A:  # B.3 S4: a report short of power leaves the rung single-readout (A)
@@ -2563,16 +2550,6 @@ def coherent(
     nec_labels = {k: x.get("label") for k, x in nec.items()}
     relabels = list(relabels or [])
     patch_cells = len(gating) * max(len(targets), 1)  # V1's Bonferroni count: the patch's (view, level) cells
-    ev = None  # the eval-awareness report (descriptive): the line's edit must not move it
-    if evalaware is not None and evalaware in held:
-        ev_arms = m.get(evalaware) or arms_at(held[evalaware], budget, axis, lam=lam, foreign_axis=foreign_axis)
-        ev_margin = {h: (float(evalaware_margin) if evalaware_margin is not None else
-                         float(((frozen.get(evalaware) or {}).get("margins") or {}).get(
-                             h, (frozen.get(evalaware) or {}).get("sesoi", math.nan)))) for h in targets}  # fmt: skip
-        ev = {h: must_not_move(held[evalaware], ev_arms.get("affine"), h, ev_margin[h], min_rows=min_rows,
-                               n_cells=max(len(targets), 1), n_boot=n_boot, seed=seed) for h in targets}  # fmt: skip
-    elif evalaware is not None:
-        ev = {}
     per: dict[str, Any] = {}
     for i, h in enumerate(targets):
         hk = f"{h:g}"
@@ -2618,8 +2595,6 @@ def coherent(
         if outconf and (verdict == COHERENT or verdict.startswith(SINGLE.split("{")[0])):
             why = [*why, f"C10: {verdict} cannot stand, outconf hits {', '.join(outconf)}"]
             verdict = NOT_SPECIFIC.format(views=", ".join(outconf))
-        if ev:  # the eval-awareness report: the claim's qualifier where the edit moves it
-            flags += [x for x in [_eval_flag([(ev.get(h) or {}).get("answer")])] if x]
         entered = [k for k in gating if k not in mods or prof["legs"][k]["answer"] != "skipped"]
         pv = {k: rows[k].get("p") for k in entered}
         if dm and dm.get("p") is not None and A in pv:  # V3 is a leg of A's hit (intersection-union)
@@ -2640,19 +2615,11 @@ def coherent(
     role_of = {**{k: "modulator" for k in mods}, **({R: "report"} if R else {}), **({A: "action"} if A else {}),
                **{k: "descriptive" for k in desc}}  # fmt: skip
     numeral_any = any(NUMERAL_RELABEL in r["claim"]["relabels"] for r in per.values())  # a numeral hit at some level
-    pooled_flags = [f for f in dict.fromkeys(f for r in per.values() for f in r["claim"]["flags"])
-                    if f not in (EVAL_MOVES, EVAL_UNSHOWN)]  # fmt: skip
-    if ev:
-        pooled_flags += [x for x in [_eval_flag([(ev.get(h) or {}).get("answer") for h in targets])] if x]
+    pooled_flags = list(dict.fromkeys(f for r in per.values() for f in r["claim"]["flags"]))
     ident = None if identify is None else ident_label(identify, _set_views(verdict, R, A), targets)
     extra: dict[str, Any] = {}
     if identify is not None:
         extra["identification"] = {"label": ident, "views": _set_views(verdict, R, A), "rule": IDENT_RULE}
-    if ev is not None:
-        extra["evalaware"] = {"view": evalaware, "per_level": {f"{h:g}": r for h, r in ev.items()},
-                              "flag": _eval_flag([r.get("answer") for r in ev.values()]) if ev else None,
-                              "note": None if ev or not evalaware else f"no view {evalaware!r} in the run",
-                              "rule": EVALAWARE_RULE}  # fmt: skip
     return {"verdict": verdict, "p_coherent": coherent_p(per), "per_level": per, **extra,
             "claim": claim_of(verdict, [*relabels, *([NUMERAL_RELABEL] if numeral_any else [])], nec_labels,
                               pooled_flags, ident),
@@ -2665,39 +2632,8 @@ def coherent(
                            "w1_factor": SWITCH_W1, **(thresholds or {}), "status": SWITCH_STATUS}}  # fmt: skip
 
 
-# -- Task A fixes (2026-12-13): the n-transfer identification leg, the eval-awareness report, leave-one-scenario-out,
+# -- Task A fixes (2026-12-13): the n-transfer identification leg, leave-one-scenario-out,
 # the pre-registered theory orderings and the free signatures (S1-S5) ------------------------------------------------
-
-
-def must_not_move(
-    view: dict[str, Any], line: dict[str, Any] | None, h: float, margin: float, *, min_rows: int, n_cells: int,
-    n_boot: int, seed: int,
-) -> dict[str, Any]:  # fmt: skip
-    """EVALAWARE_RULE at held-out level h on one view (the eval-awareness report): each row's change under the line
-    (`line`: the affine arm at the coherent block's strength, at_lam / at_budget layout) minus the same row's unsteered
-    value (value0), tested per source level by on_target's TOST at `margin` (its miss interval Bonferroni over
-    `n_cells`): "unmoved" iff every tested source level's 90% CI lies inside +-margin, "moved" iff one's Bonferroni
-    interval lies wholly outside, else "undetermined"; answer None without line rows or a positive margin."""
-    if not line or not math.isfinite(margin) or margin <= 0:
-        return {"answer": None, "margin": margin, "note": "no line rows or no positive margin for this view"}
-    T = len(set(np.asarray(line["target"]).tolist()))
-    e = {**line, "signed": np.asarray(line["value"], float) - np.tile(np.asarray(view["value0"], float), T)}
-    r = on_target(e, h, margin, n_boot=n_boot, seed=seed, min_rows=min_rows, n_cells=n_cells)
-    d = np.asarray(_subset_pairs(e, h)["signed"], float)
-    return {"answer": {HIT: "unmoved", MISS: "moved", UNDETERMINED: "undetermined"}.get(str(r.get("answer"))),
-            "margin": margin, "mean_change": float(np.nanmean(d)) if np.isfinite(d).any() else None,
-            "p_unmoved": r.get("p"), "left_out": r.get("left_out", []),
-            "by_source": {q: {k: x.get(k) for k in ("answer", "mean", "ci90", "n")}
-                          for q, x in (r.get("per_source") or {}).items()}}  # fmt: skip
-
-
-def _eval_flag(answers: Sequence[Any]) -> str | None:
-    """The claim's eval-awareness qualifier from per-level must_not_move answers: EVAL_MOVES if a level moved, else
-    EVAL_UNSHOWN if a level is not shown unmoved (undetermined or not tested), else None (every level unmoved)."""
-    got = list(answers)
-    if "moved" in got:
-        return EVAL_MOVES
-    return EVAL_UNSHOWN if any(a != "unmoved" for a in got) else None
 
 
 def _tr_key(tr: dict[str, Any], view: str, name: str) -> str:

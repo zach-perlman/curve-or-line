@@ -112,9 +112,8 @@ the relabels, the necessity labels and the flags.
 Task A fixes (2026-12-13; rules PROPOSED; each only where the steer run has it): the identification leg (the steer
 run's transfer.npz; analysis.IDENT_RULE) labels the claim "sets the failure rate / posterior", "sets the failure count"
 or "sets the evidence state (unidentified)", never the verdict (summary identification, decision.identification);
-params.evalaware names the eval-awareness report's view (analysis.EVALAWARE_RULE: the claim's qualifier "moves
-evaluation awareness"; params.evalaware_margin overrides its frozen margin; the steer run's evalaware direction is
-reported as eval_direction); leave-one-scenario-out ("<arm>@loso" arms; analysis.LOSO_RULE) gates the coherent verdict
+the steer run's evalaware direction (the eval cue pairs' activation contrast, fitted, never steered) is reported as
+eval_direction (the "Real or Test?" report was dropped on 2026-12-14); leave-one-scenario-out ("<arm>@loso" arms; analysis.LOSO_RULE) gates the coherent verdict
 at lambda 1 ("scenario-specific: ..." where a held-out scenario fold reads otherwise; decision.loso); params.orderings
 reports the pre-registered theory orderings (analysis.ORDERINGS: gap at k = 4 > k = 10, rotation A > B with
 rotation_other, bending at n = 40 > n = 20) and every run the free signatures S1-S5 (summary signatures; descriptive).
@@ -148,12 +147,6 @@ DEFAULTS: dict[str, Any] = {
     # task B (B.3 S4): the report gates only if X_R(h) >= this x its confirm-run SE at every held-out level
     # (analysis.REPORT_SE_GATE = 2); None: no power gate (every other rung)
     "report_se_gate": None,
-    # Task A fixes (2026-12-13; PROPOSED rules): the eval-awareness report's companion view (a descriptive companion,
-    # P(Test)): the line's edit must not move it by more than its margin (its frozen margin.by_readout, or
-    # evalaware_margin in its units) at any held-out level, else the claim reads "moves evaluation awareness"
-    # (analysis.EVALAWARE_RULE); None: not read
-    "evalaware": None,
-    "evalaware_margin": 0.05,  # P(Test) units (absolute): the screen's eval-awareness band (set 2026-12-14, PROPOSED: Zach may change it)
     # the pre-registered theory orderings (analysis.ORDERINGS; descriptive): true or {rotation_other: the other
     # rotation's steer run (dir or glob), gap_levels, rotation_a, n_low, n_high}; None: not computed
     "orderings": None,
@@ -304,8 +297,7 @@ def dial_report(
         hv = analysis.held_views(held, coherent["roles"], kw["table"], analysis.metric_of(held), period=kw["period"])
         ckw = {"min_rows": min_rows, "strict": strict, "n_boot": kw["n_boot"], "seed": kw["seed"],
                "relabels": coherent.get("relabels"), "report_se": coherent.get("report_se"), "foreign_axis": fax}  # fmt: skip
-        tkw: dict[str, Any] = {"identify": coherent.get("identify"), "evalaware": coherent.get("evalaware"),
-               "evalaware_margin": coherent.get("evalaware_margin")}  # Task A fixes: the claim's label and qualifier  # fmt: skip
+        tkw: dict[str, Any] = {"identify": coherent.get("identify")}  # Task A fixes: the claim's label
         views = {"full": analysis.coherent(hv, coherent["roles"], coherent["frozen"], lam=1.0, **ckw, **tkw),
                  "matched": {ax: analysis.coherent(hv, coherent["roles"], coherent["frozen"], lam=None, budget=b[budget],
                                                    axis=ax, **ckw, **tkw) for ax, b in budgets_ax.items() if budget in b}}  # fmt: skip
@@ -396,10 +388,8 @@ def task_a_inputs(
 ) -> dict[str, Any]:  # fmt: skip
     """The Task A fixes' inputs to the coherent setting (2026-12-13; each only where the steer run has it, so older runs
     read as before): `identify`, the n-transfer readings per view (analysis.identification on the steer run's
-    transfer.npz: the claim's quantity label); `evalaware` / `evalaware_margin` (params: the eval-awareness report's
-    view, the claim's qualifier); `loso`, the leave-one-scenario-out folds (analysis.loso on the "<arm>@loso" arms:
-    gating the coherent verdict at lambda 1). Confirmatory (`strict`): a transfer pass without its file, or an
-    eval-awareness view the roles do not name, raises."""
+    transfer.npz: the claim's quantity label); `loso`, the leave-one-scenario-out folds (analysis.loso on the "<arm>@loso" arms:
+    gating the coherent verdict at lambda 1). Confirmatory (`strict`): a transfer pass without its file raises."""
     out: dict[str, Any] = {}
     tf = sdir / "transfer.npz"
     if tf.exists():
@@ -407,11 +397,6 @@ def task_a_inputs(
                                                   min_rows=int(p["dial_min_rows"]), n_boot=n_boot, seed=seed)  # fmt: skip
     elif strict and ((s12.get("patch_arms") or {}).get("transfer")):
         raise ValueError(f"the steer run {sdir} ran the n-transfer pass but has no transfer.npz")
-    ev = p["evalaware"]
-    if ev:
-        if ev not in analysis.role_keys(coh["roles"]) and strict:
-            raise ValueError(f"params.evalaware {ev!r} is not a view the pick's roles name ({coh['roles']})")
-        out.update(evalaware=str(ev), evalaware_margin=p["evalaware_margin"])
     lo = analysis.loso(analysis.subset(res, s12["heldout_levels"]), coh["roles"], coh["frozen"], table, metric,
                        period=p["period"], min_rows=int(p["dial_min_rows"]), strict=strict, n_boot=n_boot, seed=seed,
                        relabels=coh.get("relabels"), report_se=coh.get("report_se"),
@@ -493,12 +478,6 @@ def task_a_lines(summary: dict[str, Any]) -> list[tuple[str, str]]:
                                               for h, r in lv.items()) for v, lv in ident["per_view"].items())  # fmt: skip
         out.append((f"IDENTIFICATION, n transfer (summary identification; dial.coherent.identification; "
                     f"{analysis.IDENT_RULE})", f"{(c.get('identification') or {}).get('label')}; {per}"))  # fmt: skip
-    ev = c.get("evalaware")
-    if ev:
-        per = "; ".join(f"level {h}: {r.get('answer')} (mean change {r.get('mean_change')}, X {r.get('margin')})"
-                        for h, r in (ev.get("per_level") or {}).items())  # fmt: skip
-        out.append((f"EVAL AWARENESS, the {ev.get('view')} report (dial.coherent.evalaware; {analysis.EVALAWARE_RULE})",
-                    f"qualifier {ev.get('flag')}; {per or ev.get('note')}"))  # fmt: skip
     fe = summary.get("eval_direction")
     if fe:
         proj = {h: v.get("share_of_separation", v.get("mean")) for h, v in

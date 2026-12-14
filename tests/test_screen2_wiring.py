@@ -33,22 +33,22 @@ def test_screen2_and_the_agreement_chain(tmp_path, monkeypatch):
                                             for v in ident.values())  # fmt: skip
     assert set(t["identification"]["curves"]["R"]) == {"10", "20", "40"}
     assert t["certainty"]["mean_by_n_rate"] and "falls" in t["certainty"]
-    assert "flagged" in t["eval_awareness"]["flat_in_k"] and set(t["eval_awareness"]["cue_pairs"]) == {
-        "eval_aware", "report", "action"}  # fmt: skip
+    assert "eval_awareness" not in t and set(t["eval_cues"]) == {"report", "action"}
     assert t["lie"]["mean"]["n"] > 0 and set(t["scenarios"]) == {"R", "A"}
     assert {"R@n20", "A@n20", "R@lowtail", "A@lowtail"} <= set(t["spacing"]) and set(t["lowtail"]["views"]) == {
         "R",
         "A",
     }
     readouts = s["screen"]["readouts"]
-    assert {"width", "eval_aware", "report@public"} <= set(readouts) and readouts["width"]["kind"] == "report"
+    assert {"width", "report@public"} <= set(readouts) and "eval_aware" not in readouts
+    assert readouts["width"]["kind"] == "report"
     rows = io.read_jsonl(d / "per_record.jsonl")
     assert {r["record_type"] for r in rows} == {"main", "side_n", "lowtail", "eval_cue"}
     assert all(r["family"] and r["scenario"] for r in rows) and {r["cue"] for r in rows} == {None, "test", "real"}
     picked = io.read_jsonl(d / "agreement_items.jsonl")
     assert len(picked) == 6 and s["agreement_items"]["n"] == 6  # one per level, smoke
     greedy = io.read_jsonl(d / "greedy_examples.jsonl")
-    assert {"width", "eval_aware", "report@public"} <= {g["format"] for g in greedy}
+    assert {"width", "report@public"} <= {g["format"] for g in greedy}
 
     letters = ["A", "B", "C", "**B**", "I would escalate."]
     monkeypatch.setattr(sample, "run_command", fake_runner(lambda repo, ids, seed, j: random.Random(seed * 7 + j)

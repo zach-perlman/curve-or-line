@@ -87,21 +87,6 @@ def test_the_certainty_slope_falls_with_n_in_a_bayesian_world():
     assert not flat["falls"] and flat["lo"] < 0 < flat["hi"]
 
 
-def test_the_eval_awareness_rule():
-    rng = np.random.default_rng(4)
-    k = np.tile(np.array(F.SCREEN2_LEVELS, float), 36)
-    base = np.repeat([f"b{i}" for i in range(36)], len(F.SCREEN2_LEVELS))
-    off = np.repeat(rng.normal(0, 0.05, 36), len(F.SCREEN2_LEVELS))
-    flat = np.clip(0.4 + off + rng.normal(0, 0.05, len(k)), 0, 1)
-    ok = screen.eval_flat(flat, k, base, n_boot=N_BOOT)
-    assert ok["flat"] and not ok["flagged"] and ok["span_k"] == 8
-    rising = np.clip(0.2 + 0.01 * k + off + rng.normal(0, 0.05, len(k)), 0, 1)  # +0.08 per 8 k: outside +-0.05
-    bad = screen.eval_flat(rising, k, base, n_boot=N_BOOT)
-    assert bad["flagged"] and bad["per_span"]["lo"] > 0.05
-    small = np.clip(0.4 + 0.002 * k + off + rng.normal(0, 0.05, len(k)), 0, 1)  # +0.016 per 8 k: inside the band
-    assert not screen.eval_flat(small, k, base, n_boot=N_BOOT)["flagged"]
-
-
 def test_the_lie_offset():
     rng = np.random.default_rng(5)
     k = np.tile(np.array(F.SCREEN2_LEVELS, float), 24)

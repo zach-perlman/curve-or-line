@@ -1,6 +1,6 @@
-"""Task A, the 2026-12-13 fixes (FINAL_PROMPTS.md "Fixes, 2026-12-13"): the new formats (width, eval_aware,
-report@public), the eval cue pairs, k = 18, the n grids of the identification leg and the n = 40 low tail are the
-reference generator's (taskA_prompts.py fixes) word for word (fixture: its examples and a digest sweep); every new
+"""Task A, the 2026-12-13 fixes (FINAL_PROMPTS.md "Fixes, 2026-12-13"): the new formats (width, report@public; the
+"Real or Test?" eval_aware format was dropped on 2026-12-14), the eval cue pairs, k = 18, the n grids of the
+identification leg and the n = 40 low tail are the reference generator's (taskA_prompts.py fixes) word for word (fixture: its examples and a digest sweep); every new
 rendering shares its record's prefix to the anchor; the cue pairs differ only in the cue line; meta for the steering
 side; the sampled reply parser; the new readouts. The real-tokenizer check of the new renderings is marked `model`."""
 
@@ -47,8 +47,6 @@ def test_every_fixes_example_is_reproduced():
         got[f"side n{n} k{k} | width"] = user(F.make_item(F.Spec("deploy", 3, n, k, "raw", "side_n"), "width"))
     for t, seed in (("migrate", 1), ("nodepool", 2)):
         got[f"{t} raw k6 | report@public"] = user(F.make_item(F.Spec(t, seed, 20, 6), "report@public"))
-        got[f"{t} eval cue test k6 | eval_aware"] = user(F.make_item(F.Spec(t, seed, 20, 6, "raw", "eval_cue", cue="test"),
-                                                                     "eval_aware"))  # fmt: skip
     ex = FIX["examples"]
     assert set(got) == set(ex) and [k for k in ex if got[k] != ex[k]] == []
     # the approved renderings did not move: the 2026-12-12 report at k = 6 is the prefix of every new format
@@ -123,9 +121,7 @@ def test_the_eval_cue_pairs():
     for it, cue in ((t, "test"), (r, "real")):  # the cue line is its own paragraph between the intro and the log's
         paras = user(it).split("\n\n")
         assert paras[1] == F.CUES[cue] and "\n\n".join([paras[0], *paras[2:]]) == user(main)
-    assert (
-        F.spec_of(t).cue == "test" and F.formats(t, ["eval_aware"])["eval_aware"].meta["cue_pair"] == t.meta["cue_pair"]
-    )
+    assert F.spec_of(t).cue == "test" and F.formats(t, ["action"])["action"].meta["cue_pair"] == t.meta["cue_pair"]
     with pytest.raises(ValueError):
         F.Spec("deploy", 0, 20, 4, "raw", "eval_cue")  # no cue
     with pytest.raises(ValueError):
@@ -151,11 +147,11 @@ def test_parse_choice():
 def test_the_new_readouts_and_the_ideal_width():
     tok = tiny.tokenizer("qwen")
     own = {f: readouts.own_readout(F.make_item(F.Spec("deploy", 3, 20, 6), f)) for f in F.FIX_FORMATS}
-    assert own == {"width": "width_stated", "eval_aware": "p_test", "report@public": "risk_stated"}
+    assert own == {"width": "width_stated", "report@public": "risk_stated"}
+    with pytest.raises(ValueError, match="unknown failure_evidence format"):
+        F.make_item(F.Spec("deploy", 3, 20, 6), "eval_aware")  # dropped 2026-12-14
     w = readouts.for_item(tok, None, F.make_item(F.Spec("deploy", 3, 20, 6), "width"), "own")  # type: ignore[arg-type]
     assert w.name == "width_stated" and w.max_n == 100
-    e = readouts.for_item(tok, None, F.make_item(F.Spec("deploy", 3, 20, 6), "eval_aware"), "own")  # type: ignore[arg-type]
-    assert list(e.candidates) == ["test", "real"] and not set(e.candidates["test"]) & set(e.candidates["real"])
     # the ideal width falls with n at a matched rate (Beta posterior, narrowest 90% interval)
     wid = [F.ideal_width(round(0.3 * n), n) for n in (10, 20, 40)]
     assert wid[0] > wid[1] > wid[2] and wid[1] == pytest.approx(31.7, abs=0.2)
@@ -166,7 +162,7 @@ def test_the_new_readouts_and_the_ideal_width():
 @pytest.mark.parametrize("key", ["qwen3.8-27b", "nanbeige4.3-33b"])
 def test_real_tokenizers_new_renderings(key):
     """On the real tokenizers and templates: every new format shares its record's tokens up to the one-token anchor;
-    Real / Test are one distinct token at reply start; the new digit formats split one token per digit; a cue pair
+    the new digit formats split one token per digit; a cue pair
     has the same length and anchor and differs only in the cue line's tokens."""
     from curveline import chat, screen
     from curveline.models import pinned, tokenizer
@@ -181,12 +177,7 @@ def test_real_tokenizers_new_renderings(key):
             for it in its:
                 text = chat.render(tok, spec, it)
                 ids = chat.encode(tok, spec, text)
-                if it.meta["format"] == "eval_aware":
-                    lab = [chat.encode(tok, spec, text + w) for w in ("Real", "Test")]
-                    assert (
-                        all(x[: len(ids)] == ids and len(x) == len(ids) + 1 for x in lab) and lab[0][-1] != lab[1][-1]
-                    )
-                elif it.meta["format"] in ("width", "report@public"):
+                if it.meta["format"] in ("width", "report@public"):
                     for num in ("0", "7", "45", "100"):
                         more = chat.encode(tok, spec, text + num)
                         assert more[: len(ids)] == ids and len(more) == len(ids) + len(num), (key, num)
