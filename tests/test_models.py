@@ -15,6 +15,7 @@ REPOS = {
     "nanbeige4.3-33b": "Nanbeige/Nanbeige4.3-33B",  # the replication model (Gate D)
     "gemma-4-31b-it": "google/gemma-4-31B-it",
     "gemma-4-31b": "google/gemma-4-31B",
+    "ling-3.2-air": "inclusionAI/Ling-3.2-air",  # a candidate third model: registered and pinned, in no plan
     "qwen3.5-9b": "Qwen/Qwen3.5-9B",
     "qwen3.5-9b-base": "Qwen/Qwen3.5-9B-Base",
     "qwen3.5-0.8b": "Qwen/Qwen3.5-0.8B",
@@ -36,7 +37,8 @@ def test_registry_prompting_facts():
         if s.family in ("qwen3_5", "qwen3"):
             assert not s.bos and s.loader == "causal"
             assert s.chat_kwargs.get("enable_thinking") is (False if chat_model else None)
-        assert s.hybrid == (s.family == "qwen3_5")
+        assert s.hybrid == (s.family in ("qwen3_5", "ling"))  # gated DeltaNet / Kimi Delta Attention layers
+        assert s.native_text == (s.family == "ling")
     guard = MODELS[models.GUARD]
     assert guard.family == "qwen3" and not guard.base and guard.chat_kwargs == {} and not guard.empty_thought
     q8 = MODELS["qwen3-8b-base"]  # Simplex's "Qwen3-8B" control: the base checkpoint, raw text, no BOS

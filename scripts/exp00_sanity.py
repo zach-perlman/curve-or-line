@@ -73,12 +73,15 @@ def sample_items() -> dict[str, Item]:
 
 def thinking_marker(tok: Any, spec: models.ModelSpec, item: Item) -> bool | None:
     """Whether the chat TEMPLATE itself wrote the thinking-off marker (Qwen's empty think block, Gemma 4's empty
-    thought). chat.render appends Gemma 4's block when the template does not, so the rendered prompt cannot fail this
-    check; the template's own output can."""
+    thought, Ling's "detailed thinking off" and empty block). chat.render appends Gemma 4's block when the template
+    does not, so the rendered prompt cannot fail this check; the template's own output can."""
     if spec.base or item.messages is None or spec.chat_kwargs.get("enable_thinking") is not False:
         return None
     if spec.empty_thought:
         return chat.template_thought(tok, spec, item)
+    if spec.family == "ling":  # the switch: the system turn's instruction and the generation prompt's empty block
+        text = chat.render(tok, spec, item)
+        return "detailed thinking off<|role_end|>" in text and text.endswith(models.LING_THINKING_OFF + item.prefill)
     return "<think>\n\n</think>" in chat.render(tok, spec, item)
 
 

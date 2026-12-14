@@ -235,16 +235,36 @@ def gemma2() -> Any:
     return Gemma2ForCausalLM(cfg)
 
 
+# Ling's text_config keys, tiny (tests/test_ling.py also writes them into a checkpoint's config.json)
+BAILING = dict(
+    vocab_size=VOCAB, hidden_size=32, intermediate_size=64, moe_intermediate_size=16, num_hidden_layers=6,
+    num_attention_heads=2, num_key_value_heads=2, head_dim=16, kv_lora_rank=16, qk_rope_head_dim=8, qk_nope_head_dim=16,
+    v_head_dim=16, num_experts=8, num_experts_per_tok=2, n_group=2, topk_group=1, first_k_dense_replace=1,
+    layer_group_size=3, expert_swiglu_limit_list=[0, 0, 0, 0, 4, 4], share_expert_swiglu_limit_list=[0, 0, 0, 0, 5, 5],
+    num_nextn_predict_layers=0, max_position_embeddings=256, pad_token_id=0, eos_token_id=1,
+)  # fmt: skip
+
+
+def bailing() -> Any:
+    """Ling's decoder as models.load builds it (transformers' native bailing_hybrid): Kimi Delta Attention layers with
+    a gated MLA layer every third (Ling: every sixth), a dense first layer, then routed experts (8, 2 active, group
+    routing) and a shared one, SwiGLU limits on the last two layers (Ling: the last seven)."""
+    from transformers import BailingHybridConfig, BailingHybridForCausalLM
+
+    return BailingHybridForCausalLM(BailingHybridConfig(**BAILING))
+
+
 BUILDERS: dict[str, Callable[[], Any]] = {"qwen3_5": qwen35, "gemma4": gemma4, "llama": llama, "gemma2": gemma2}
 
 
 @cache
 def model(name: str, dtype: torch.dtype = torch.float32) -> Any:
-    """A tiny model by family (BUILDERS, plus "gemma4_mm", "qwen3_5_mm", "gemma4_w16"), seeded, eval mode, cached per
-    session."""
+    """A tiny model by family (BUILDERS, plus "gemma4_mm", "qwen3_5_mm", "gemma4_w16", "bailing_hybrid"), seeded, eval
+    mode, cached per session."""
     _quiet()
     torch.manual_seed(0)
-    builders = {**BUILDERS, "gemma4_mm": gemma4_mm, "qwen3_5_mm": qwen35_mm, "gemma4_w16": gemma4_w16}
+    builders = {**BUILDERS, "gemma4_mm": gemma4_mm, "qwen3_5_mm": qwen35_mm, "gemma4_w16": gemma4_w16,
+                "bailing_hybrid": bailing}  # fmt: skip
     return builders[name]().to(dtype).eval()
 
 

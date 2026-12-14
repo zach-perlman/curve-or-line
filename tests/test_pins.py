@@ -42,7 +42,7 @@ def test_no_model_is_loaded_around_models_from_pretrained():
             if ".from_pretrained(" in line:
                 calls.append((path.relative_to(ROOT).as_posix(), line.strip()))
     assert calls == [
-        ("src/curveline/models.py", "tok = AutoTokenizer.from_pretrained(spec.repo, revision=spec.revision)"),
+        ("src/curveline/models.py", "tok = AutoTokenizer.from_pretrained(spec.repo, **kw)"),
         ("src/curveline/models.py", "return cls.from_pretrained(spec.repo, **kwargs)"),
     ], calls
 

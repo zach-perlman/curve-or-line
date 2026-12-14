@@ -15,7 +15,12 @@ Conventions
   the fp32 softmax and its bf16 cast).
 - Activations: ACT_PER_HIDDEN bytes per token per hidden unit for one block's MLP and residual transients (the gated
   MLP's up / gate / product at ~3.4x hidden in bf16, the residual and norms), as cache.py has always counted them.
-- Gated-DeltaNet recurrent states are counted in fp32 (they are accumulated in fp32), conv states in the model dtype.
+- Gated-DeltaNet recurrent states are counted in fp32 (they are accumulated in fp32), conv states in the model dtype;
+  Ling's Kimi Delta Attention layers the same (its config names one head count and head size for keys and values).
+- Multi-head latent attention (Ling's full-attention layers: config kv_lora_rank) caches the latent, kv_lora_rank +
+  qk_rope_head_dim values per token, and every forward expands it to all heads' keys and values over every key
+  (transformers' BailingHybridAttention.expand_kv: the kv_b_proj output and the concatenated keys, one layer at a
+  time), counted as that layer's attention transient.
 - The budget (budget()): mem_bytes if given; on the GPU 85% of the job's room under its declared gpu_gb (gpu.room_gb),
   else of the card's free memory plus torch's unused reserve; None on the CPU (no cap: CPU passes keep their bs).
 """
@@ -80,6 +85,24 @@ def _stored(t: Any) -> list[tuple[str, int, int]]:
     return layers[: len(layers) - int(getattr(t, "num_kv_shared_layers", None) or 0)]
 
 
+def _linear(t: Any) -> tuple[int, int, int, int]:
+    """(key heads, value heads, key head size, value head size) of a linear-attention layer: Qwen's gated DeltaNet
+    names each; Ling's Kimi Delta Attention one count and one size for both (linear_num_heads, linear_head_dim)."""
+
+    def get(name: str, common: str) -> int:
+        return int(getattr(t, name, None) or getattr(t, common))
+
+    return (get("linear_num_key_heads", "linear_num_heads"), get("linear_num_value_heads", "linear_num_heads"),
+            get("linear_key_head_dim", "linear_head_dim"), get("linear_value_head_dim", "linear_head_dim"))  # fmt: skip
+
+
+def _token_kv(t: Any, kv: int, hd: int, dtype_bytes: int) -> int:
+    """Cache bytes per token of one attention layer: keys and values, or MLA's latent (module docstring)."""
+    if getattr(t, "kv_lora_rank", None):
+        return int((t.kv_lora_rank + t.qk_rope_head_dim) * dtype_bytes)
+    return 2 * kv * hd * dtype_bytes
+
+
 def _layer_kv(cfg: Any, tokens: int, dtype_bytes: int = 2) -> list[float]:
     """One row's cache bytes per stored layer after `tokens` tokens (kv_bytes' rules)."""
     t = text_config(cfg)
@@ -88,13 +111,12 @@ def _layer_kv(cfg: Any, tokens: int, dtype_bytes: int = 2) -> list[float]:
     out = []
     for kind, kv, hd in _stored(t):
         if kind == "linear_attention":
-            nv, dk, dv = t.linear_num_value_heads, t.linear_key_head_dim, t.linear_value_head_dim
-            conv = 2 * t.linear_num_key_heads * dk + nv * dv
+            nk, nv, dk, dv = _linear(t)
+            conv = nk * dk + nk * dk + nv * dv  # the short convolution runs over the queries, keys and values
             out.append(float(nv * dk * dv * 4 + conv * t.linear_conv_kernel_dim * dtype_bytes))
         else:
-            out.append(
-                float(2 * kv * hd * dtype_bytes * (min(tokens, window) if kind == "sliding_attention" else tokens))
-            )
+            stored = min(tokens, window) if kind == "sliding_attention" else tokens
+            out.append(float(_token_kv(t, kv, hd, dtype_bytes) * stored))
     return out
 
 
@@ -121,7 +143,8 @@ def suffix_member_bytes(cfg: Any, prefix: int, suffix: int, n_logits: int = 1, d
 
     t = text_config(cfg)
     per = _layer_kv(cfg, prefix, dtype_bytes)
-    kv_token = float(sum(2 * kv * hd * dtype_bytes for kind, kv, hd in _stored(t) if kind != "linear_attention"))
+    attention = [(kv, hd) for kind, kv, hd in _stored(t) if kind != "linear_attention"]
+    kv_token = float(sum(_token_kv(t, kv, hd, dtype_bytes) for kv, hd in attention))
     attn = attn_bytes(cfg, suffix, prefix + suffix)
     return cache.member_bytes(sum(per), max(per, default=0.0), attn, suffix, kv_token, int(t.hidden_size), n_logits,
                               int(t.vocab_size))  # fmt: skip
@@ -130,16 +153,20 @@ def suffix_member_bytes(cfg: Any, prefix: int, suffix: int, n_logits: int = 1, d
 def attn_bytes(cfg: Any, queries: int, keys: int, dtype_bytes: int = 2) -> float:
     """The largest one-layer attention transient of one row: keys and values repeated to every query head (more than
     one query position) plus the math kernel's scores (head_dim > SDPA_FLASH_MAX; every layer under eager attention,
-    EAGER_ATTN_BYTES each), on the worst attention layer. Sliding layers are counted over every key (the math kernel
-    masks a full score matrix)."""
+    EAGER_ATTN_BYTES each), on the worst attention layer; for MLA (kv_lora_rank), the latent's expansion to every
+    head's keys and values over every key instead of a repeat. Sliding layers are counted over every key (the math
+    kernel masks a full score matrix)."""
     t = text_config(cfg)
     heads = int(t.num_attention_heads)
     eager = "eager" in (getattr(cfg, "_attn_implementation", None), getattr(t, "_attn_implementation", None))
+    mla = 0.0
+    if getattr(t, "kv_lora_rank", None):  # kv_b_proj's keys-and-values output plus the concatenated keys
+        mla = heads * (2 * t.qk_nope_head_dim + t.v_head_dim + t.qk_rope_head_dim) * keys * dtype_bytes
     worst = 0.0
     for kind, kv, hd in set(_layers(t)):
         if kind == "linear_attention":
             continue
-        rep = 2 * heads * hd * keys * dtype_bytes if queries > 1 and heads > kv else 0.0
+        rep = mla or (2 * heads * hd * keys * dtype_bytes if queries > 1 and heads > kv else 0.0)
         score = EAGER_ATTN_BYTES if eager else MATH_ATTN_BYTES if hd > SDPA_FLASH_MAX else 0.0
         math = heads * queries * keys * score
         worst = max(worst, rep + math)
