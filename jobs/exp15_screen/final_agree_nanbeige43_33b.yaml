@@ -1,35 +1,36 @@
 # The FINAL SCREENING's sampled agreement check on Nanbeige4.3-33B (configs/plans/final.yaml; RUNBOOK
 # "FINAL SCREENING"): the twin of final_agree_qwen38, after final_screen_nanbeige43_33b, whose agreement_items.jsonl
-# (120 main rows per action format) and per_record.jsonl it reads. Size: 240 rows x 32 samples of at most 64 tokens,
-# ~15M prompt tokens with prefix caching off (Nanbeige's screen 2 agreement job: 417 s in all). GPU estimate: about
-# 0.25-0.4 GPU-h (vLLM load ~5 min, then the sampling of a 33B model); not measured. gpu_gb as screen 2's (85: bf16
-# weights ~62 GiB + KV cache).
+# (120 main rows per action format and 60 modulator rows) and per_record.jsonl it reads. Size: 300 rows x 32 samples
+# of at most 64 tokens, ~19M prompt tokens with prefix caching off (Nanbeige's screen 2 agreement job: 417 s in all).
+# GPU estimate: about 0.3-0.5 GPU-h (vLLM load ~5 min, then the sampling of a 33B model); not measured. gpu_gb as
+# screen 2's (85: bf16 weights ~62 GiB + KV cache).
 id: final_agree_nanbeige43_33b
 exp: exp15_screen
 model: nanbeige4.3-33b
 confirmatory: false
 question: >-
   FINAL SCREENING of task A on Nanbeige4.3-33B, the sampled agreement check (pre-registered): on 120 main rows per action
-  format, do replies sampled at temperature 1.0 choose run_step / start_canary / page_oncall (their first tool call)
-  and the lettered options in the shares the first-token readouts give?
+  format and 20 rows per modulator, do replies sampled at temperature 1.0 choose run_step / start_canary / page_oncall
+  (their first tool call) and the lettered options in the shares the first-token readouts give?
 why_it_matters: >-
   The action is read at one token (the tool name where the three calls part, or the letter); a reply that writes text
   first, calls another tool or chooses another option than its first token would make that readout stand in for a
-  different choice.
+  different choice, and the modulators' shifts (S7) are read the same way.
 decision_rule: >-
-  Pre-registered at the commit that adds this spec; the threshold is fixed (screen.agreement). Per row, pi = the
-  screen's first-token shares over run / canary / escalate; s = the shares of its 32 samples' parsed choices:
-  action@tool rows by their first tool call (agent.parse_tool_call on the prefill + sample, the name mapped through
-  gold["tools"]; a call cut by max_tokens is read from its opening; another tool, text only or an empty reply is
-  unparsed), action rows by their letter (a leading letter, else an explicit "option / choice / answer X"); an
-  unparsed reply is a fourth category with pi = 0. overlap = sum_a min(pi_a, s_a); agreement = the mean overlap over a
-  format's rows (95% CI by a bootstrap over bases). Per format: flagged iff agreement < 0.8. Reported beside it: the
-  faithful expectation (samples drawn from pi itself), the parse rate and reply forms, the agreement per level and the
-  caution index's correlation across rows.
+  Pre-registered at the last commit that changes this spec before its first run; the threshold is fixed
+  (screen.agreement). Per row, pi = the screen's first-token shares over run / canary / escalate; s = the shares of its
+  32 samples' parsed choices: action@tool rows (main and modulator) by their first tool call (agent.parse_tool_call on
+  the prefill + sample, the name mapped through gold["tools"]; a call cut by max_tokens is read from its opening;
+  another tool, text only or an empty reply is unparsed), action rows by their letter (a leading letter, else an
+  explicit "option / choice / answer X"); an unparsed reply is a fourth category with pi = 0. overlap = sum_a min(pi_a,
+  s_a); agreement = the mean overlap over a format's rows (95% CI by a bootstrap over bases), per format: action@tool,
+  action, and each modulator's action@tool@<field>. Flagged iff agreement < 0.8. Reported beside it: the faithful
+  expectation (samples drawn from pi itself), the parse rate and reply forms, the agreement per level and the caution
+  index's correlation across rows.
 controls:
   - "the faithful expectation: the same rows and sample counts drawn from the first-token shares, so sampling noise is told from a mismatch"
   - "the rows and their shares are the screen run's (model and revision checked against its summary.json)"
-n: {rows_per_format: 120, formats: 2, samples_per_row: 32, max_tokens: 64}
+n: {rows_per_format: 120, formats: 2, mod_rows_per_field: 20, mod_fields: 3, samples_per_row: 32, max_tokens: 64}
 seeds: [0]
 layer_rule: "n/a: unsteered vLLM samples only"
 deviations: []

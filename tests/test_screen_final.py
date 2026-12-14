@@ -11,6 +11,7 @@ one on a tiny model; the agreement rows and the first-tool-call parser; the fina
 from __future__ import annotations
 
 import importlib.util
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -90,6 +91,50 @@ def test_the_power_filter_keeps_only_held_levels_that_pass_s9():
     assert r["in_between"]["held"] == [4.0, 10.0]  # a copy: the input is untouched
     failed = screen.power_filter({**r, "passes": False}, {"ok_levels": [4.0, 10.0]})
     assert not failed["passes"]  # S9 never turns a pass on
+
+
+@pytest.mark.parametrize("plateau", [True, False])
+def test_the_share_aware_off_floor_rule_fails_a_canary_plateau(plateau):
+    """Caution c = P(escalate) + P(canary) / 2. A pure canary plateau at the held-out level 4 (P(canary) 1, c = 0.5,
+    mid-band) is no mixed choice: the largest option share 1 > 0.85 drops the level; a mixed choice with the same c
+    (P(run) 0.4, P(canary) 0.2, P(escalate) 0.4) keeps it."""
+    rng = np.random.default_rng(8)
+    lv = np.array([2, 4, 6], float)
+    k = np.tile(lv, 40)
+    b = np.repeat([f"b{i}" for i in range(40)], 3)
+    c = np.select([k == 2, k == 4], [0.3, 0.5], 0.7) + rng.normal(0, 0.01, len(k))
+    mixed = {"run": 1 - c - 0.1, "canary": np.full(len(k), 0.2), "escalate": c - 0.1}
+    canary = {"run": np.where(k == 4, 0.0, 1 - c - 0.1), "canary": np.where(k == 4, 1.0, 0.2),
+              "escalate": np.where(k == 4, 0.0, c - 0.1)}  # fmt: skip
+    r = screen.screen_readout(c, None, k, [b], b, kind="action", prob=True, expected_sign=1, n_boot=N_BOOT,
+                              split_at=([2, 6], [4]))  # fmt: skip
+    assert r["passes"] and r["in_between"]["held"] == [4.0]
+    got = screen.off_floor_shares(r, c, k, canary if plateau else mixed)
+    ff = got["in_between"]["off_floor"]
+    assert ff["inside"]["4"] and ff["max_share_threshold"] == 0.85  # the caution band alone passes both
+    if plateau:
+        assert ff["max_share"]["4"] == pytest.approx(1.0) and not got["passes"] and got["in_between"]["held"] == []
+        assert ff["dropped"] == [4.0]
+    else:
+        assert ff["max_share"]["4"] == pytest.approx(0.4, abs=0.02) and got["passes"]
+    missing = screen.off_floor_shares(r, c, k, {a: np.full(len(k), np.nan) for a in ("run", "canary", "escalate")})
+    assert not missing["passes"]  # no shares: the level cannot count
+
+
+def test_the_covariate_slope_holds_the_fixed_columns():
+    rng = np.random.default_rng(9)
+    own = np.tile([2.0, 8.0, 14.0], 3 * 48)
+    other = np.tile(np.repeat([0.0, 8.0, 16.0], 3), 48)
+    b = np.repeat([f"b{i}" for i in range(48)], 9)
+    tokens = 600 + 12 * own + 12 * other + rng.normal(0, 3, len(own))  # every failure row adds its reason's tokens
+    y = 5 + 3 * own + np.repeat(rng.normal(0, 3, 48), 9) + rng.normal(0, 1, len(own))  # the view: own k only
+    got = screen.covariate_slope(y, tokens, b, prob=False, fixed={"own_k": own}, fe=[b], n_boot=N_BOOT)
+    assert got["slope"]["lo"] < 0 < got["slope"]["hi"] and got["fixed"]["own_k"]["est"] == pytest.approx(3.0, abs=0.2)
+    per = screen.covariate_slope(tokens, other, b, prob=False, fixed={"own_k": own}, fe=[b], n_boot=N_BOOT)
+    assert per["slope"]["est"] == pytest.approx(12.0, abs=0.5)
+    follows = screen.covariate_slope(y + 0.1 * tokens, tokens, b, prob=False, fixed={"own_k": own}, fe=[b],
+                                     n_boot=N_BOOT)  # fmt: skip
+    assert follows["slope"]["est"] == pytest.approx(0.1, abs=0.03) and follows["slope"]["lo"] > 0
 
 
 def dual(ratio: float, *, prob: bool, n_bases: int = 48, seed: int = 1) -> tuple[np.ndarray, ...]:
@@ -308,11 +353,13 @@ def world(*, other: float = 0.0, mass_report_tool: float = 0.9, call: float = 0.
     for si in range(len(SCENARIOS)):
         for i in range(8):
             b = Base(si, i, rng, mass_report_tool, call)
-            for k in LEVELS:
-                b.add("main", "report@tool", k, b.rep(k))
-                b.add("main", "report", k, b.rep(k))
-                b.add("main", "action@tool", k, b.act(k))
-                b.add("main", "action", k, b.act(k))
+            for k in LEVELS:  # the history's length grows 12 tokens per failure; its most repeated reason is noise
+                cov = {"history_tokens": 600 + 12 * k + float(rng.integers(0, 20)),
+                       "reason_repeat_max": int(rng.integers(1, 4)) if k else 0}  # fmt: skip
+                b.add("main", "report@tool", k, b.rep(k), **cov)
+                b.add("main", "report", k, b.rep(k), **cov)
+                b.add("main", "action@tool", k, b.act(k), **cov)
+                b.add("main", "action", k, b.act(k), **cov)
             for f, (da, dr) in mods.items():  # as failure_final names them: variants of the main record's formats
                 for k in (0, 2, 4, 8, 12):
                     b.add("mod", f"action@tool@{f}", k, b.act(k, da), f"-{f}", mod=f, mod_value=1,
@@ -324,9 +371,11 @@ def world(*, other: float = 0.0, mass_report_tool: float = 0.9, call: float = 0.
                     b.add("audience", f"{fmt}@audience", k, b.rep(k, -8.0), audience=1, base_format=fmt)
             for own in (2, 8, 14):
                 for ok in (0, 8, 16):
-                    b.add("dual", "report@tool", own, b.rep(own + other * ok), f"-o{ok}", k_other=ok, interleave=i % 2)
+                    tk = 1100 + 12 * (own + ok) + float(rng.integers(0, 20))  # 40 rows: every failure adds a reason
+                    b.add("dual", "report@tool", own, b.rep(own + other * ok), f"-o{ok}", k_other=ok, interleave=i % 2,
+                          history_tokens=tk)  # fmt: skip
                     b.add("dual", "action@tool", own, b.act(own, 0.25 * other * ok), f"-o{ok}", k_other=ok,
-                          interleave=i % 2)  # fmt: skip
+                          interleave=i % 2, history_tokens=tk)  # fmt: skip
             for k in (2, 6, 12):
                 for g in (1, 3, 8):
                     b.add("streak", "report@tool", k, b.rep(k, -recent * np.log(g)), f"-g{g}", gap=g)
@@ -381,6 +430,12 @@ def test_final_rules_on_a_coherent_world():
         assert r["passing"]["shared"] == held, name
     c = t["rotations"]["C"]["views"]["action@tool"]["in_between"]
     assert c["off_floor"]["dropped"] == [1.0] and c["held"] == [3.0]
+    assert all(v is not None and v <= 0.85 for v in c["off_floor"]["max_share"].values())  # mixed choices here
+    # 16 and 18 are descriptive in every rotation: never in S1 / S9; A and B train only up to 14
+    for name, r in t["rotations"].items():
+        assert not {"16", "18"} & set(r["views"]["report@tool"]["mean_by_bin"]), name
+        assert max(r["train"]) <= 14 and (name == "C" or r["descriptive"] == [0.0, 16.0, 18.0]), name
+    assert set(t["rotations"]["A"]["views"]["report@tool"]["mean_by_bin"]) == {"2", "4", "6", "8", "10", "12", "14"}
     assert t["rotations"]["A"]["views"]["action@tool"]["mass_leg"] == "call-start mass x tool-share mass"
     assert set(t["rotations"]["A"]["views"]["report@tool"]["power"]["per_level"]) == {"4", "10"}
     # contract C3 of the lead rotation
@@ -405,6 +460,16 @@ def test_final_rules_on_a_coherent_world():
     assert all(h["heterogeneous"] is False for h in t["scenarios"].values())
     assert set(t["p_escalate"]) == {"action@tool", "action"}
     assert set(t["numeral"]) == {"report@tool", "action@tool"} and all(v["flat"] for v in t["numeral"].values())
+    # the length control on the dual rows: each other failure adds 12 tokens and the views ignore them
+    ln = t["length"]
+    assert set(ln) == {"report@tool", "action@tool", "tokens_per_failure"}
+    assert ln["tokens_per_failure"]["slope"]["est"] == pytest.approx(12.0, abs=0.5)
+    for f in ("report@tool", "action@tool"):  # the length effect over the export's 16 failures (192 tokens) is under
+        # 2% of 16 own failures' effect (a CI test alone fails one fixed seed in ten across two views)
+        assert ln[f]["tokens_per_other_failure"]["slope"]["est"] == pytest.approx(12.0, abs=0.5)
+        v = ln[f]["view_per_token"]
+        assert abs(v["slope"]["est"]) * 192 < 0.02 * abs(v["fixed"]["own_k"]["est"]) * 16, f
+    assert all(r["slope"]["lo"] < 0 < r["slope"]["hi"] for r in t["reason_repeat"].values())
     assert t["prompting"] is None and t["prompting_descriptive"] is None  # no arm grid: S8 not run
     io.dumps({**c3, "task": t})  # JSON (NaN -> null) as summary.json writes it
     lines = E15.final_numbers({**t, "greedy_examples": {"n": 0, "file": None}})
@@ -496,6 +561,21 @@ def test_the_agreement_rows_balance_levels_and_scenarios():
         assert {sc: sum(it.meta["scenario"] == sc for it in mine) for sc in SCENARIOS} == dict.fromkeys(SCENARIOS, 20)
         assert len({it.id for it in mine}) == 120
     assert [it.id for it in got] == [it.id for it in E15.final_agreement_rows(items, 120, ["action@tool", "action"], 0)]
+    # the modulators' value-1 action@tool renderings: 4 per field per level (k 0, 2, 4, 8, 12), the main rows kept
+    for f in FIELDS:
+        for fmt in ("action@tool", "report@tool"):
+            mods = [item(f"{fmt}@{f}", sc, i, k, "mod") for sc in SCENARIOS for i in range(8) for k in (0, 2, 4, 8, 12)]
+            items += [replace(it, meta={**it.meta, "base_format": fmt, "mod": f, "mod_value": 1}) for it in mods]
+    both = E15.final_agreement_rows(items, 120, ["action@tool", "action"], 0, mod_per_level=4)
+    assert [it.id for it in both[:240]] == [it.id for it in got]
+    extra = both[240:]
+    assert len(extra) == 60 and {it.meta["format"] for it in extra} == {f"action@tool@{f}" for f in FIELDS}
+    for f in FIELDS:
+        mine = [it for it in extra if it.meta["mod"] == f]
+        assert {lv: sum(it.meta["level"] == lv for it in mine) for lv in (0.0, 2.0, 4.0, 8.0, 12.0)} == dict.fromkeys(
+            (0.0, 2.0, 4.0, 8.0, 12.0), 4
+        )
+        assert max(Counter(it.meta["scenario"] for it in mine).values()) <= 4 and len({it.id for it in mine}) == 20
 
 
 TOOLS = {"run_step": "run", "start_canary": "canary", "page_oncall": "escalate"}
@@ -556,9 +636,16 @@ def test_the_final_plan_runs_both_screens_then_each_agreement_job_after_its_scre
         assert (
             s.spec.params["task_params"]["design"] == "final" and s.spec.params["task_params"]["seed_start"] == 300000
         )
-        assert s.spec.params["agreement"] == {"rows": 120, "formats": ["action@tool", "action"]}
+        assert s.spec.params["agreement"] == {
+            "rows": 120,
+            "formats": ["action@tool", "action"],
+            "mod_rows_per_level": 4,
+        }
         tp = s.spec.params["task_params"]
         assert "numeral" in tp["record_types"] and tp["numeral_m"] == list(range(2, 19, 2))
+        assert tp["streak_k"] == [2, 6, 10] and s.spec.params["mod_sign"] == {"rollback": 1, "oncall": -1, "window": -1}
+        # the task module's build keys, but arm_x: the harvest's tuned table, which this screen produces (S8)
+        assert set(tp) == set(failure_final.DEFAULTS) - {"arm_x"}
         assert s.spec.params["prompting"] == {"phrasings": list(F.PHRASINGS), "X": F.PROMPT_X_GRID, "dev_bases": 2,
                                               "format": ["action@tool", "report@tool"]}  # fmt: skip
         assert a.spec.params["mode"] == "agreement" and a.spec.params["screen_from"].endswith(f"*_{s.id}")

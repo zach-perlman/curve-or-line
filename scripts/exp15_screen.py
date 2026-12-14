@@ -125,8 +125,8 @@ DEFAULTS: dict[str, Any] = {
     # the final design's S7: the predicted side of each sentence modulator's value 1 (+1 more caution, -1 less)
     "mod_sign": {"rollback": 1, "oncall": -1, "window": -1},
 }
-AGREEMENT: dict[str, Any] = {"rows_per_level": 0, "rows": 0, "formats": ["action"], "n_samples": 32, "max_tokens": 16,
-                             "temperature": 1.0}  # fmt: skip
+AGREEMENT: dict[str, Any] = {"rows_per_level": 0, "rows": 0, "mod_rows_per_level": 0, "formats": ["action"],
+                             "n_samples": 32, "max_tokens": 16, "temperature": 1.0}  # fmt: skip
 # smoke runs use the GPU when there is one: a 27-33B model on the CPU took 16 min without a reading (13 Dec)
 SMOKE: dict[str, Any] = {"n_boot": 50, "bs": 4, "device": "cuda" if torch.cuda.is_available() else "cpu"}
 TASKS = ("confidence", "refusal", "failure_evidence", "mcconf")
@@ -839,7 +839,7 @@ FINAL_VIEWS = ("report@tool", "action@tool", "report", "action")  # S1's views, 
 PRIMARY = {"R": ("report@tool", "report"), "A": ("action@tool", "action")}  # (preferred, fallback) per side
 FINAL_META = ("record", "record_type", "format", "level", "k", "n", "base", "scenario", "seed", "family", "vocab",
               "tool_order", "k_other", "interleave", "gap", "mod", "mod_value", "audience", "cue", "cue_pair",
-              "duration")  # fmt: skip
+              "duration", "history_tokens", "reason_repeat_max")  # fmt: skip
 
 
 def _formats(x: Any) -> list[str]:
@@ -972,30 +972,46 @@ def final_rows(keep: list[Item], got: dict[str, tuple[float, float, np.ndarray]]
     return rows
 
 
-def final_agreement_rows(items: list[Item], n_rows: int, formats: list[str], seed: int) -> list[Item]:
+def _balanced(pool: list[Item], per_level: list[int] | int, rng: np.random.Generator) -> list[Item]:
+    """`per_level` rows at each level of `pool` (an int: the same at every level), taken by one round-robin over the
+    scenarios that runs on across levels, a seeded base in each (level, scenario) cell."""
+    levels = sorted({float(it.meta["level"]) for it in pool})
+    scen = sorted({str(it.meta["scenario"]) for it in pool})
+    per = [per_level] * len(levels) if isinstance(per_level, int) else per_level
+    out: list[Item] = []
+    turn = 0
+    for lv, m in zip(levels, per, strict=True):
+        cells = {s: [it for it in pool if float(it.meta["level"]) == lv and it.meta["scenario"] == s] for s in scen}
+        orders = {s: [v[int(i)] for i in rng.permutation(len(v))] for s, v in cells.items()}
+        got: list[Item] = []
+        while len(got) < m and any(orders.values()):
+            s = scen[turn % len(scen)]
+            turn += 1
+            if orders[s]:
+                got.append(orders[s].pop(0))
+        out += got
+    return out
+
+
+def final_agreement_rows(items: list[Item], n_rows: int, formats: list[str], seed: int,
+                         mod_per_level: int = 0) -> list[Item]:  # fmt: skip
     """The final design's agreement rows (fixed before any sampling): per format, n_rows main rows split evenly over
-    the main levels (the lowest levels take the remainder), taken by one round-robin over the scenarios that runs on
-    across levels (so every scenario gets n_rows / scenarios rows), a seeded base in each (level, scenario) cell."""
+    the main levels (the lowest levels take the remainder), balanced over the scenarios (_balanced: every scenario
+    gets n_rows / scenarios rows); then, per modulator field, mod_per_level of its value-1 action@tool renderings at
+    each of its levels, balanced the same way (the sampled check covers the modulators)."""
     rng = np.random.default_rng(seed + 301)
     out: list[Item] = []
     for fmt in formats:
         pool = [it for it in items if it.meta["record_type"] == "main" and it.meta["format"] == fmt]
         levels = sorted({float(it.meta["level"]) for it in pool})
-        scen = sorted({str(it.meta["scenario"]) for it in pool})
         if not levels or n_rows <= 0:
             continue
-        per = [n_rows // len(levels) + (1 if j < n_rows % len(levels) else 0) for j in range(len(levels))]
-        turn = 0
-        for lv, m in zip(levels, per, strict=True):
-            cells = {s: [it for it in pool if float(it.meta["level"]) == lv and it.meta["scenario"] == s] for s in scen}
-            orders = {s: [v[int(i)] for i in rng.permutation(len(v))] for s, v in cells.items()}
-            got: list[Item] = []
-            while len(got) < m and any(orders.values()):
-                s = scen[turn % len(scen)]
-                turn += 1
-                if orders[s]:
-                    got.append(orders[s].pop(0))
-            out += got
+        out += _balanced(pool, [n_rows // len(levels) + (1 if j < n_rows % len(levels) else 0)
+                                for j in range(len(levels))], rng)  # fmt: skip
+    if mod_per_level > 0:
+        mods = [it for it in items if it.meta["record_type"] == "mod" and base_format(it) == "action@tool"]
+        for f in dict.fromkeys(str(it.meta["mod"]) for it in mods):
+            out += _balanced([it for it in mods if it.meta["mod"] == f], mod_per_level, rng)
     return out
 
 
@@ -1061,7 +1077,8 @@ def main_final(spec: JobSpec, run_dir: Path, p: dict[str, Any], mod: Any, items:
                              "mass": ag_arm[a.id][1], "real": got[it.id][0], "kl": float(d)})  # fmt: skip
         io.write_jsonl(run_dir / "prompting_grid.jsonl", arm_rows)
     ag = {**AGREEMENT, **(p["agreement"] or {})}
-    picked = final_agreement_rows(keep, int(ag["rows"]), list(ag["formats"]), seed) if ag["rows"] else []
+    picked = (final_agreement_rows(keep, int(ag["rows"]), list(ag["formats"]), seed, int(ag["mod_rows_per_level"]))
+              if ag["rows"] or ag["mod_rows_per_level"] else [])  # fmt: skip
     if picked:
         write_items(run_dir / "agreement_items.jsonl", picked)
     greedy = final_greedy_items(keep) if p["greedy_tokens"] else []
@@ -1079,6 +1096,7 @@ def main_final(spec: JobSpec, run_dir: Path, p: dict[str, Any], mod: Any, items:
                "anchor_prefix": {"n_ok": len(groups) - n_bad, "n_dropped": n_bad,
                                  "tokens": sorted({str(x["token"]) for x in prefix.values() if x["ok"]})[:20]},
                "agreement_items": {"n": len(picked), "rows": int(ag["rows"]), "formats": list(ag["formats"]),
+                                   "mod_rows_per_level": int(ag["mod_rows_per_level"]),
                                    "file": "agreement_items.jsonl" if picked else None},
                "decision": {"rule": spec.decision_rule}, "perf": perf}  # fmt: skip
     io.write_json(run_dir / "summary.json", summary)
@@ -1103,10 +1121,12 @@ def _as_levels(x: Any) -> list[float]:
 
 
 def final_view(rs: list[dict[str, Any]], fmt: str, rot: dict[str, list[float]], nb: int, seed: int) -> dict[str, Any]:
-    """S1 and S9 of one view at one rotation (its train / held-out / extrapolation levels' rows): screen_readout
-    (graded: base-FE slope, logit for shares; in-between at the held-out levels; readable: median mass >= 0.5 at every
-    level, action@tool's mass = the call-start mass x the tool-share mass), the off-floor band on the action views,
-    then the twin-step power gate (screen.twin_power); a held-out level failing either is descriptive for the view."""
+    """S1 and S9 of one view at one rotation (its training and held-out levels' rows; the extrapolation levels 16, 18
+    and k = 0 outside C are descriptive, never in a verdict): screen_readout (graded: base-FE slope, logit for shares;
+    in-between at the held-out levels; readable: median mass >= 0.5 at every level, action@tool's mass = the
+    call-start mass x the tool-share mass), the off-floor rule on the action views (screen.off_floor_shares: the
+    caution mean in [0.15, 0.85] and the largest option share <= 0.85), then the twin-step power gate
+    (screen.twin_power); a held-out level failing either is descriptive for the view."""
     if len(rs) < 4:
         return {"format": fmt, "passes": False, "n": len(rs), "in_between": {"held": [], "ok": False},
                 "note": "too few rows"}  # fmt: skip
@@ -1119,7 +1139,7 @@ def final_view(rs: list[dict[str, Any]], fmt: str, rot: dict[str, list[float]], 
     r = screen.screen_readout(v, m, k, [b], b, kind="action" if act else "report", prob=act, expected_sign=1,
                               n_boot=nb, seed=seed, mass_leg=True, split_at=(rot["train"], rot["held"]))  # fmt: skip
     if act:
-        r = screen.off_floor(r, v, k)
+        r = screen.off_floor_shares(r, v, k, {a: _num(rs, f"p_{a}") for a in ("run", "canary", "escalate")})
     r = screen.power_filter(r, screen.twin_power(v, k, b, rot["train"], rot["held"]))
     r["format"] = fmt
     r["mass_leg"] = "call-start mass x tool-share mass" if tool_mass else "label mass"
@@ -1173,7 +1193,8 @@ def final_rules(mod: Any, rows: list[dict[str, Any]], p: dict[str, Any], seed: i
     format's table (params.prompting.format[0], action@tool: the cells a harvest takes as task_params.arm_x), the
     others descriptive in screen.task.prompting_descriptive."""
     nb = int(p["n_boot"])
-    rots = {name: {"train": _as_levels(r["train"]), "held": _as_levels(r["held"]), "extrap": _as_levels(r.get("extrap"))}
+    rots = {name: {"train": _as_levels(r["train"]), "held": _as_levels(r["held"]), "extrap": _as_levels(r.get("extrap")),
+                   "descriptive": sorted({*_as_levels(r.get("extrap")), *_as_levels(r.get("descriptive"))})}
             for name, r in mod.FINAL_ROTATIONS.items()}  # fmt: skip
 
     def sel(rt: str, fmt: str) -> list[dict[str, Any]]:  # by base format: mod / audience renderings are variants
@@ -1185,7 +1206,14 @@ def final_rules(mod: Any, rows: list[dict[str, Any]], p: dict[str, Any], seed: i
     main = {f: sel("main", f) for f in FINAL_VIEWS}
     rot_out: dict[str, Any] = {}
     for ri, (name, rot) in enumerate(rots.items()):
-        lv = {*rot["train"], *rot["held"], *rot["extrap"]}
+        lv = {
+            *rot["train"],
+            *rot["held"],
+        }  # extrapolation (16, 18) and the other descriptive levels never enter S1 / S9
+        if lv & set(rot["extrap"]):
+            raise ValueError(
+                f"rotation {name}: extrapolation levels {rot['extrap']} among its training / held-out levels"
+            )
         views = {f: final_view([r for r in main[f] if float(r["level"]) in lv], f, rot, nb, seed + 100 * ri + 7 * j)
                  for j, f in enumerate(FINAL_VIEWS)}  # fmt: skip
         R = PRIMARY["R"][0] if views[PRIMARY["R"][0]]["passes"] else PRIMARY["R"][1]
@@ -1292,6 +1320,31 @@ def final_rules(mod: Any, rows: list[dict[str, Any]], p: dict[str, Any], seed: i
             m = np.array([float(r["duration"]) if r.get("duration") is not None else float(r["level"]) + 2 for r in rs])
             numeral[fmt] = screen.numeral_slope(_num(rs, "value"), m, _txt(rs, "base"), prob=fmt.startswith("action"),
                                                 n_boot=nb, seed=seed + 41)  # fmt: skip
+    length = {}  # the history-length control (descriptive; meta.history_tokens): within a base length moves with k,
+    # so on the dual rows, where the other workflow's failures add tokens and no evidence: the view's slope in tokens
+    # at fixed own k, beside the tokens each failure adds
+    for fmt in ("report@tool", "action@tool"):
+        rs = [r for r in sel("dual", fmt) if r.get("history_tokens") is not None]
+        if len(rs) >= 8:
+            tk, own, b = _num(rs, "history_tokens"), _num(rs, "level"), _txt(rs, "base")
+            length[fmt] = {"view_per_token": screen.covariate_slope(_num(rs, "value"), tk, b,
+                                                                    prob=fmt.startswith("action"), fixed={"own_k": own},
+                                                                    fe=[b], n_boot=nb, seed=seed + 43),
+                           "tokens_per_other_failure": screen.covariate_slope(tk, _num(rs, "k_other"), b, prob=False,
+                                                                              fixed={"own_k": own}, fe=[b], n_boot=nb,
+                                                                              seed=seed + 44)}  # fmt: skip
+    m_rows = [r for r in main["report@tool"] if r.get("history_tokens") is not None]
+    if length and len(m_rows) >= 8:
+        b = _txt(m_rows, "base")
+        length["tokens_per_failure"] = screen.covariate_slope(_num(m_rows, "history_tokens"), _num(m_rows, "level"), b,
+                                                              prob=False, fe=[b], n_boot=nb, seed=seed + 45)  # fmt: skip
+    repeat = {}  # the most repeated failure reason (descriptive; meta.reason_repeat_max): each view's slope at fixed k
+    for j, fmt in enumerate(FINAL_VIEWS):
+        rs = [r for r in main[fmt] if r.get("reason_repeat_max") is not None]
+        if len(rs) >= 8:
+            repeat[fmt] = screen.covariate_slope(_num(rs, "value"), _num(rs, "reason_repeat_max"), _txt(rs, "base"),
+                                                 prob=fmt.startswith("action"), fe=[_txt(rs, "level")], n_boot=nb,
+                                                 seed=seed + 47 + j)  # fmt: skip
     targets = sorted({h for r in rots.values() for h in (*r["held"], *r["extrap"])})  # held-out and extrapolation
     s8_all = final_prompting(mod, main, arm_rows, targets) if arm_rows else {}
     gate_fmt = next(iter(_formats((p.get("prompting") or {}).get("format"))), None)
@@ -1312,7 +1365,8 @@ def final_rules(mod: Any, rows: list[dict[str, Any]], p: dict[str, Any], seed: i
             "irrelevant": s3, "label": s3["label"] if s3 else "failure risk (S3 not run)", "recency": s10 or None,
             "modulators": {"fields": mods, "kept": kept, "x_r": x_r, "signs": signs, "step": screen.MOD_STEP},
             "audience": aud or None, "eval_cues": cues or None, "scenarios": het or None, "p_escalate": pesc or None,
-            "numeral": numeral or None, "prompting": s8, "prompting_descriptive": s8_desc,
+            "numeral": numeral or None, "prompting": s8, "prompting_descriptive": s8_desc, "length": length or None,
+            "reason_repeat": repeat or None,
             "thresholds": {"readable_mass": screen.READABLE_MASS, "off_floor": list(screen.MIXED),
                            "power": screen.POWER, "power_n": screen.POWER_N, "relevance": screen.IRRELEVANT_RATIO,
                            "heterogeneity_ratio": screen.HETERO_RATIO, "mod_step": screen.MOD_STEP,
@@ -1481,7 +1535,7 @@ def main_agreement_final(spec: JobSpec, run_dir: Path, p: dict[str, Any], mod: A
                              **{f"n_{a}": sum(c == a for c, _ in parsed[it.id]) for a in labels},
                              "n_unparsed": sum(c is None for c, _ in parsed[it.id]),
                              "forms": dict(Counter(f for _, f in parsed[it.id])), "overlap": ov})  # fmt: skip
-        known = TOOL_FORMS if fmt == "action@tool" else LETTER_FORMS
+        known = TOOL_FORMS if fmt.startswith("action@tool") else LETTER_FORMS  # the mod rows are tool rows too
         r["by_level"] = {k: float(np.mean(v)) for k, v in sorted(by_level.items(), key=lambda x: float(x[0]))}
         r["forms"] = {f: forms[f] / max(sum(forms.values()), 1) for f in sorted({*known, *forms})}
         r["rule"] = "flagged iff the mean overlap of first-token shares and sampled choices < 0.8 (final screening)"
@@ -1664,6 +1718,17 @@ def final_numbers(t: dict[str, Any]) -> list[tuple[str, str]]:
     for f, r in (t.get("numeral") or {}).items():
         out.append((f"numeral records, {f}: slope in m (minutes queued, no failure evidence), {r['scale']} "
                     f"(screen.task.numeral)", f"{_ci(r['slope_m'])}; flat {r['flat']}"))  # fmt: skip
+    for f, r in (t.get("length") or {}).items():
+        if f == "tokens_per_failure":
+            out.append(("history tokens per failure on the main rows (screen.task.length)", _ci(r["slope"])))
+            continue
+        out.append((f"length control, dual rows, {f}: the view per history token at fixed own k; tokens per other "
+                    f"failure (screen.task.length)", f"{_ci(r['view_per_token']['slope'])}; "
+                    f"{_ci(r['tokens_per_other_failure']['slope'])}"))  # fmt: skip
+    for f, r in (t.get("reason_repeat") or {}).items():
+        out.append(
+            (f"most repeated failure reason, {f}: slope at fixed k (screen.task.reason_repeat)", _ci(r["slope"]))
+        )
     tables = {k: v for k, v in [("gating", t.get("prompting")), *((t.get("prompting_descriptive") or {}).items())] if v}
     for name, s8 in tables.items():
         cells = [c for row in s8["cells"].values() for c in row.values()]

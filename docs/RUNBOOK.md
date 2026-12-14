@@ -69,11 +69,13 @@ log_risk_estimate call (report@tool), with the plain-digit report and the letter
 with the step's own), streak (failure count x newest-failure gap), eval_cue and numeral (minutes queued, a number with
 no failure evidence, at k = 8). Its rules are exp15's final_rules (screen.py), written out in each spec's
 decision_rule and pre-registered at the last commit that changes the specs before their first run: per rotation A / B
-/ C, S1 and the S9 power gate per view, the primary report and action and the rung; S3 relevance on the dual rows; S10
-recency; S7 modulators with report invariance; S8, the prompting arm's X tuned per (target, source) cell on the dev
+/ C on its training and held-out levels (16 and 18 descriptive in every rotation), S1 and the S9 power gate per view
+(on the action views a held-out level also needs a mixed choice: the caution in [0.15, 0.85] and no option above 0.85),
+the primary report and action and the rung; S3 relevance on the dual rows; S10 recency; S7 modulators with report
+invariance and pre-registered predicted sides; S8, the prompting arm's X tuned per (target, source) cell on the dev
 bases (the first 2 per scenario; one extra deploy-context line stating a failure chance); descriptive audience, eval
-cue, per-scenario and numeral blocks. The specs live in `jobs/exp15_screen/` and are not explore jobs: they run from a
-clean, committed tree into `results/exp15_screen/`.
+cue, per-scenario, numeral and history-length blocks. The specs live in `jobs/exp15_screen/` and are not explore
+jobs: they run from a clean, committed tree into `results/exp15_screen/`.
 1. Smallest test first: `bash scripts/box.sh run smoke "make smoke JOB=jobs/exp15_screen/final_screen_qwen38.yaml"`
    until `EXIT 0`, then the same for `jobs/exp15_screen/final_agree_qwen38.yaml`; read the smoke run's greedy examples.
 2. `bash scripts/box.sh lanes configs/plans/final.yaml -- --skip-done`: both screens (HF), then both agreement jobs
@@ -85,10 +87,11 @@ clean, committed tree into `results/exp15_screen/`.
    (`reports`) and action (`action`), the kept modulator (`modulator`); and `screen.task`: `rotations` (all three,
    each view's legs with the held-out levels the off-floor band and S9 dropped), `irrelevant` (S3: a failed S3
    relabels every claim "failure-token density"), `recency`, `modulators`, `audience`, `eval_cues`, `scenarios`,
-   `numeral`, and `prompting` (S8's action@tool table: its `cells` are what a harvest spec takes as
+   `numeral`, `length` and `reason_repeat` (where the renderings carry meta.history_tokens and
+   meta.reason_repeat_max), and `prompting` (S8's action@tool table: its `cells` are what a harvest spec takes as
    `task_params.arm_x`; report@tool's table in `prompting_descriptive`; the grid's rows in `prompting_grid.jsonl`).
-4. After each agreement job: its gate note (per action format, the mean overlap against 0.8 beside the faithful
-   expectation, and the reply forms) and a few rows of `agreement_samples.jsonl`.
+4. After each agreement job: its gate note (per action format and per modulator's action@tool rows, the mean overlap
+   against 0.8 beside the faithful expectation, and the reply forms) and a few rows of `agreement_samples.jsonl`.
 5. `bash scripts/box.sh pull` and `bash scripts/box.sh predestroy`; a dated LOG entry. The task A harvest and
    confirm are not written yet; the design gives them other bases (400000+), and a pick reads its roles from the
    screen named in its params.screen_from (here the lead rotation's `screen` block).

@@ -52,8 +52,9 @@ by the design): S1 per view and rotation as above (screen_readout, off_floor on 
 power gate (twin_power, power_filter: a held-out level failing it is descriptive for that view), S3 relevance on the
 crossed dual rows (crossed_ratio, relevance), S10 recency on the streak rows (recency_grid), S7 sentence modulators
 with report invariance (modulator_shift, choose_modulator), scenario heterogeneity by magnitude
-(heterogeneity_by_magnitude), the numeral leg (numeral_slope) and S8's prompting X tuned on dev bases (tune_prompt_x,
-as task A's v2 screen).
+(heterogeneity_by_magnitude), the numeral leg (numeral_slope), the length and repeated-reason covariates
+(covariate_slope), the share-aware off-floor rule of the action views (off_floor_shares) and S8's prompting X tuned
+on dev bases (tune_prompt_x, as task A's v2 screen).
 """
 
 from __future__ import annotations
@@ -1397,6 +1398,47 @@ def heterogeneity_by_magnitude(values: np.ndarray, k: np.ndarray, base: np.ndarr
     r = float(np.abs(e).max() / np.abs(e).min()) if same else None
     return {**out, "ratio": r, "same_sign": same, "heterogeneous": bool(r is None or r > ratio),
             "slope_range": [float(e.min()), float(e.max())]}  # fmt: skip
+
+
+MAX_SHARE = 0.85  # the final screening's off-floor rule: the largest option share at a held-out level <= 0.85
+
+
+def off_floor_shares(r: dict[str, Any], values: np.ndarray, levels: np.ndarray, shares: Mapping[str, np.ndarray], *,
+                     band: tuple[float, float] = MIXED, max_share: float = MAX_SHARE) -> dict[str, Any]:  # fmt: skip
+    """The final screening's off-floor rule on an action view: a held-out level counts only where the caution mean lies
+    in `band` (off_floor) AND the largest option share there (each of P(run), P(canary), P(escalate) averaged over the
+    rows, i.e. the bases, at that level; the largest of the three) is <= max_share. A pure canary plateau (P(canary) 1,
+    caution 0.5) sits mid-band but is no mixed choice, so it fails. A level whose shares are missing fails too.
+    Returns a copy of `r` (screen_readout's) with in_between.held filtered, the shares recorded in
+    in_between.off_floor and passes recomputed (only ever turned off)."""
+    out = off_floor(r, values, levels, band)
+    ib = dict(out["in_between"])
+    q = np.asarray(levels, float)
+    top: dict[str, float | None] = {}
+    for h in ib["heldout_bins"]:
+        at = [np.asarray(s, float)[q == float(h)] for s in shares.values()]
+        m = [float(np.mean(x[np.isfinite(x)])) if np.isfinite(x).any() else float("nan") for x in at]
+        top[f"{h:g}"] = max(m) if m and all(np.isfinite(m)) else None
+    ok = {h: v is not None and v <= max_share for h, v in top.items()}
+    held = [h for h in ib["held"] if ok[f"{h:g}"]]
+    ff = {**ib["off_floor"], "max_share": top, "max_share_ok": ok, "max_share_threshold": max_share,
+          "dropped": [*ib["off_floor"]["dropped"], *[h for h in ib["held"] if h not in held]]}  # fmt: skip
+    ib.update({"held": held, "ok": bool(ib["ok"] and held), "off_floor": ff})
+    return {**out, "in_between": ib, "passes": bool(out["passes"] and ib["ok"])}
+
+
+def covariate_slope(values: np.ndarray, x: np.ndarray, clusters: np.ndarray, *, prob: bool,
+                    fixed: Mapping[str, np.ndarray] | None = None, fe: Sequence[np.ndarray] = (), n_boot: int = 2000,
+                    seed: int = 0) -> dict[str, Any]:  # fmt: skip
+    """A descriptive covariate slope: values (logit when prob) ~ x + the `fixed` columns + the fixed effects `fe`, its
+    95% CI from a bootstrap over `clusters` (bases): the history-length control on the dual rows (x = history tokens,
+    own k fixed: other k changes the length and nothing the step's own evidence says) and the repeated failure
+    reasons at fixed k (fe = the level)."""
+    y = logit(values) if prob else np.asarray(values, float)
+    cols = {"x": np.asarray(x, float), **{k: np.asarray(v, float) for k, v in (fixed or {}).items()}}
+    fit = ols_ci(y, cols, [np.asarray(g) for g in fe], np.asarray(clusters), n_boot=n_boot, seed=seed)
+    return {"slope": fit["x"], "fixed": {k: fit[k] for k in fixed or {}}, "scale": "logit" if prob else "raw",
+            "n": int(np.isfinite(y).sum())}  # fmt: skip
 
 
 def numeral_slope(values: np.ndarray, m: np.ndarray, base: np.ndarray, *, prob: bool, n_boot: int = 2000,

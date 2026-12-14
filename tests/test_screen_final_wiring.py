@@ -59,7 +59,9 @@ def test_the_final_screen_and_agreement_chain(tmp_path, monkeypatch):
     greedy = io.read_jsonl(d / "greedy_examples.jsonl")
     assert {g["record_type"] for g in greedy} == {r["record_type"] for r in rows}
     picked = io.read_jsonl(d / "agreement_items.jsonl")
-    assert len(picked) == 24 and s["agreement_items"]["n"] == 24  # smoke: 12 rows per action format
+    # smoke: 12 main rows per action format, 1 per modulator field at each of its 2 levels
+    assert len(picked) == 30 and s["agreement_items"]["n"] == 30 and s["agreement_items"]["mod_rows_per_level"] == 1
+    assert sum(p["meta"]["record_type"] == "mod" for p in picked) == 6
     assert "rotation A" in (d / "gate_note.md").read_text()
 
     replies = ["<tool_call>\n<function=start_canary>\n<parameter=run_id>\n1", "<tool_call>\n<function=page_oncall>",
@@ -70,12 +72,15 @@ def test_the_final_screen_and_agreement_chain(tmp_path, monkeypatch):
     a = run(job("exp15_screen/final_agree_qwen38.yaml", screen_from=str(d)), tmp_path / "ag")
     sa = io.read_json(a / "summary.json")
     json.dumps(sa, allow_nan=False)
-    assert sa["mode"] == "agreement" and sa["design"] == "final" and sa["n_rows"] == 24
+    assert sa["mode"] == "agreement" and sa["design"] == "final" and sa["n_rows"] == 30
     ag = sa["agreement"]
-    assert set(ag) == {"action@tool", "action"} and set(sa["flagged"]) == set(ag)
+    mods = {f"action@tool@{f}" for f in ("rollback", "oncall", "window")}
+    assert set(ag) == {"action@tool", "action", *mods} and set(sa["flagged"]) == set(ag)
     for f, r in ag.items():
-        assert 0 <= r["agreement"]["est"] <= 1 and r["n_rows"] == 12 and r["n_samples"] == 48, f
+        n = 2 if f in mods else 12
+        assert 0 <= r["agreement"]["est"] <= 1 and r["n_rows"] == n and r["n_samples"] == 4 * n, f
     tf = ag["action@tool"]["forms"]
     assert tf["tool"] > 0 and tf["tool_truncated"] > 0 and tf["other_tool"] > 0 and tf["text"] > 0
-    assert ag["action"]["forms"]["letter"] > 0 and len(io.read_jsonl(a / "agreement.jsonl")) == 24
+    assert all("tool_truncated" in ag[f]["forms"] for f in mods)  # the modulator rows are parsed as tool rows
+    assert ag["action"]["forms"]["letter"] > 0 and len(io.read_jsonl(a / "agreement.jsonl")) == 30
     assert (a / "agreement_samples.jsonl").exists()
