@@ -107,7 +107,7 @@ def synth(kind: str = "coherent", *, n_per_source: int = 100, seed: int = 0, twi
         frozen[k] = mg
     roles = {**ROLES, "modulator": [] if kind == "ignorer" else list(MODS),
              "descriptive": list(MODS) if kind == "ignorer" else []}  # fmt: skip
-    return {"res": res, "table": table, "margin": frozen, "roles": roles}
+    return {"res": res, "table": table, "margin": frozen, "roles": roles, "off": off, "src": src}
 
 
 def coherent_of(w: dict[str, Any], metric: str = "bias", *, lam: float | None = 1.0, n_boot: int = 400,
@@ -235,7 +235,8 @@ def test_population_switch_rule_on_known_samples():
     ok = analysis.population_switch(graded, real, 0.08, n_boot=300, seed=0)
     assert ok["switch"] is False and not ok["band"]["fires"] and not ok["w1"]["fires"]
     bad = analysis.population_switch(switch, real, 0.08, n_boot=300, seed=0)
-    assert bad["switch"] and bad["band"]["fires"] and bad["w1"]["fires"] and bad["thresholds"]["status"] == "PROPOSED"
+    assert bad["switch"] and bad["band"]["fires"] and bad["w1"]["fires"]
+    assert bad["thresholds"]["status"] == analysis.SWITCH_STATUS and bad["thresholds"]["share"] == 0.20  # adopted
     tw = analysis.population_switch(switch, real, 0.08, paired=True, n_boot=300, seed=0)  # each row vs its own twin
     assert tw["paired"] and tw["w1"]["estimate"] == pytest.approx(np.mean(np.abs(switch - real)))
     lvl = analysis.population_switch(10 * graded, 10 * real, 0.8, probability=False, n_boot=300, seed=0)
@@ -407,3 +408,243 @@ def test_a_split_that_vanishes_under_the_anchor_only_edit_is_flagged():
         {"hits_target": {}}, {"task": {}}, views={"full": full, "matched": {}, "anchor": anchor}
     )
     assert split["coherent"]["verdict"] == analysis.ACTION_ONLY and split["coherent"]["anchor"]["flag"]
+
+
+# --- tasks A and B's verdict legs (FINAL_PROMPTS A.3 / B.3; analysis.TASK_LEGS_RULE), in readout space ---
+KEYS = (A, R, *MODS)
+
+
+def _cond_values(res: dict[str, Any], arm: str, h: float, lam: float) -> dict[str, np.ndarray]:
+    """Every readout's values [n] at one condition (arm, target h, lam)."""
+    c = int(np.flatnonzero((res["arm"] == arm) & (res["target"] == h) & np.isclose(res["lam"], lam))[0])
+    return {k: (res["value"] if k == A else res[f"value@{k}"])[c] for k in KEYS}
+
+
+def _add(w: dict[str, Any], arm: str, h: float, vals: dict[str, np.ndarray], lam: float = 1.0,
+         kl: np.ndarray | None = None, goals: dict[str, np.ndarray] | None = None) -> None:  # fmt: skip
+    """One more condition in w's res, in the shape the confirm writes the new arms (C2; NOTES-arms): `arm` at target
+    h and `lam`, every readout's values from `vals`, mass 1, KL `kl` (default small) on every axis; a patch arm's
+    patch_goal / patch_goal@k from `goals` (the donor's own readout per view); any other per-condition array nan."""
+    res = w["res"]
+    C, n = len(res["arm"]), len(res["row"])
+    if goals is not None and "patch_goal" not in res:
+        for k in KEYS:
+            res["patch_goal" if k == A else f"patch_goal@{k}"] = np.full((C, n), np.nan)
+    for k, v in list(res.items()):
+        if not analysis.per_condition(k, v, C):
+            continue
+        name, view = [*k.split("@", 1), A][:2]
+        row = (np.array([arm]) if k == "arm" else np.array([float(lam)]) if k == "lam" else np.array([float(h)])
+               if k == "target" else vals[view][None] if name == "value" else np.ones((1, n)) if name == "mass"
+               else (np.full(n, 1e-3) if kl is None else kl)[None] if k.startswith("kl_")
+               else (goals or {}).get(view, np.full(n, np.nan))[None] if name == "patch_goal"
+               else np.full((1, *np.shape(v)[1:]), np.nan))  # fmt: skip
+        res[k] = np.concatenate([v, row])
+
+
+def _patch(w: dict[str, Any], arm: str, *, reach_r: bool, seed: int = 5) -> None:
+    """A patch arm (twin_patch / set_patch) at both held-out levels: every row read at the target (its donor's level)
+    with its own offset, except R where the patch does not reach it (reach_r False: R moves only 15%, as the line in
+    the output_knob world); goals (patch_goal@k) are the donors' own unsteered readouts, read afresh."""
+    rng, off, src = np.random.default_rng(seed), w["off"], w["src"]
+    for h in HELD:
+        e = np.full(len(src), h)
+        vals = {k: _read(k, e if k != R or reach_r else src + 0.15 * (e - src), off, rng) for k in KEYS}
+        _add(w, arm, h, vals, goals={k: _read(k, e, off, rng) for k in KEYS})
+
+
+@pytest.mark.parametrize("arm", list(analysis.PATCH_ARMS))
+def test_v1_a_split_stands_only_where_the_patch_hits_both_views(arm):
+    """A.3 / B.3 V1: the output-knob world reads "two quantities: sets the action, not the report"; with a patch that
+    reaches the action but not the report (the edit is too local for R: R reads what sits before the anchor), the
+    level reads "edit too local for p_commit", never two quantities; with a patch that hits both, the split stands.
+    twin_patch is tested per source level, set_patch pooled over them (the pick's locality gate, PATCH_PER_SOURCE)."""
+    local = synth("output_knob")
+    _patch(local, arm, reach_r=False)
+    out = coherent_of(local)
+    assert out["verdict"] == analysis.EDIT_TOO_LOCAL.format(views=R), out["per_level"]
+    assert analysis.ACTION_ONLY not in levels_of(out) and analysis.REPORT_ONLY not in levels_of(out)
+    loc = out["per_level"]["5"]["locality"]
+    assert loc["arm"] == arm and loc["missed"] == [R] and loc["per_view"][A]["answer"] == analysis.HIT
+    assert len(loc["per_view"][A]["by_source"]) == (len(TRAIN) if arm == "twin_patch" else 1)
+    assert "V1" in out["per_level"]["5"]["why"][-1]
+    hits = synth("output_knob")
+    _patch(hits, arm, reach_r=True)
+    both = coherent_of(hits)
+    assert both["verdict"] == analysis.ACTION_ONLY and both["per_level"]["2"]["locality"]["missed"] == []
+    coh = synth("coherent")  # a coherent reading never needs the patch (V1 reads splits only)
+    _patch(coh, arm, reach_r=False)
+    assert coherent_of(coh)["verdict"] == analysis.COHERENT
+
+
+def test_v1_set_patch_pools_the_bins_below_60_pairs_and_old_runs_skip_v1():
+    w = synth("output_knob", n_per_source=10)  # 50 rows: fewer than 60 pairs per donor bin
+    _patch(w, "set_patch", reach_r=True)
+    loc = coherent_of(w)["per_level"]["2"]["locality"]
+    assert "pooled over the held-out bins" in loc["per_view"][A]["flag"] and loc["per_view"][A]["n"] == 100
+    nogoal = synth("output_knob")  # a patch arm without its goals cannot back the split: locality undetermined
+    _patch(nogoal, "twin_patch", reach_r=True)
+    for k in [x for x in nogoal["res"] if x.startswith("patch_goal")]:
+        del nogoal["res"][k]
+    assert all(r["verdict"].startswith("undetermined: locality") for r in coherent_of(nogoal)["per_level"].values())
+    plain = coherent_of(synth("output_knob"))  # no patch arm: V1 not applied, the split reads as before
+    assert plain["verdict"] == analysis.ACTION_ONLY and plain["per_level"]["2"]["locality"]["arm"] is None
+    assert plain["claim"]["text"] == analysis.ACTION_ONLY and plain["necessity"] == {} and plain["report_gate"] is None
+
+
+def _pi(p: np.ndarray) -> np.ndarray:
+    """Three-way option shares (run, canary, escalate) whose caution index (canary / 2 + escalate) is p."""
+    return np.stack([(1 - p) ** 2, 2 * p * (1 - p), p**2], -1)
+
+
+def _with_shares(w: dict[str, Any], *, split: bool, J: int = 3, seed: int = 6) -> None:
+    """Task A's three-way action: shares [C, n, J] from each condition's action value, twin_shares at every level
+    (each row's own twin, its offset). split: the line's rows (lambda > 0) put the same caution index on run and
+    escalate only ("50% run / 50% escalate at the right mean"), so A's value, mean and spread are unchanged."""
+    res, rng = w["res"], np.random.default_rng(seed)
+    p = np.asarray(res["value"], float)
+    sh = _pi(p)
+    if split:
+        line = (res["arm"] == "affine") & (res["lam"] > 0)
+        sh[line] = np.stack([1 - p[line], np.zeros_like(p[line]), p[line]], -1)
+    tw = np.stack([_pi(_read(A, np.full(len(w["src"]), t), w["off"], rng)) for t in LEVELS])
+    res["shares"], res["twin_shares"], res["twin_shares_target"] = sh[..., :J], tw[..., :J], LEVELS.copy()
+
+
+def test_v3_the_action_matching_the_mean_but_not_the_per_row_shares_fails():
+    """A.3 V3: an action whose caution index is right row by row while its option shares sit on run and escalate only
+    hits A's TOST and the switch tests, and reads "distribution miss" (never coherent); the same rows with their twins'
+    shares read coherent; a binary action skips the leg."""
+    split = synth()
+    _with_shares(split, split=True)
+    out = coherent_of(split)
+    assert out["verdict"] == analysis.DISTRIBUTION_MISS, out["per_level"]
+    row = out["per_level"]["5"]
+    assert row["answers"][A] == analysis.HITS and row["effective_answers"][A] == analysis.V3_MISS
+    assert row["distribution_match"]["answer"] == analysis.MISS and row["population_switch"] is False
+    graded = synth()
+    _with_shares(graded, split=False)
+    ok = coherent_of(graded)
+    assert ok["verdict"] == analysis.COHERENT and {
+        r["distribution_match"]["answer"] for r in ok["per_level"].values()
+    } == {analysis.HIT}
+    d = ok["per_level"]["2"]["distribution_match"]
+    assert d["ci90"][1] <= d["t_adj"] and d["neighbours"] == [1.0, 3.0] and ok["per_level"]["2"]["p"] >= d["p"]
+    binary = synth()
+    _with_shares(binary, split=True, J=2)
+    b = coherent_of(binary)
+    assert b["verdict"] == analysis.COHERENT and b["per_level"]["2"]["distribution_match"]["applies"] is False
+
+
+def _copy_as(w: dict[str, Any], src: str, arm: str, override: dict[str, str] | None = None, scale: float = 1.0) -> None:
+    """A foreign arm on its own lambda grid (the line's lambdas x `scale`, each lambda's KL the line's at the same
+    lambda: the grid brackets the line's lambda-1 KL), its readouts those of arm `src` at the line's lambda (unsteered:
+    its one condition); override {readout: other source arm} likewise."""
+    res = w["res"]
+    for h in HELD:
+        for lam in LAMS:
+            kl = res["kl_task"][
+                np.flatnonzero((res["arm"] == "affine") & (res["target"] == h) & (res["lam"] == lam))[0]
+            ]
+            got = {
+                a: _cond_values(res, a, h, 0.0 if a == "unsteered" else lam) for a in {src, *(override or {}).values()}
+            }
+            vals = {**got[src], **{k: got[other][k] for k, other in (override or {}).items()}}
+            _add(w, arm, h, vals, lam=lam * scale, kl=kl)
+
+
+def test_foreign_known_bad_arms_must_not_hit():
+    """A.3 S5: a numeral arm that moves R and A like the line (a numeral-only knob) relabels the claim "number in
+    context" (the verdict itself stands); one that leaves them where they are relabels nothing. B.3 V3 / C10: an
+    output-confidence arm that hits A makes A's hit not specific and the level cannot read coherent. The foreign arms
+    are read at the line's lambda-1 KL per target (their grid brackets it; here at lambda 2.5 of their own)."""
+    num = synth()
+    _copy_as(num, "affine", "numeral", scale=2.5)  # lambda 1 of the numeral grid is the line's lambda 0.4
+    out = coherent_of(num)
+    assert out["verdict"] == analysis.COHERENT and out["claim"]["quantity"] == analysis.NUMBER_IN_CONTEXT
+    assert out["per_level"]["5"]["foreign"][A]["numeral"] == analysis.HIT
+    assert analysis.NUMBER_IN_CONTEXT in out["claim"]["text"] and "numeral arm" in out["claim"]["text"]
+    got_lam = analysis.arms_at(analysis.headline(num["res"], "bias", num["table"]), None, lam=1.0)["numeral"]["lam"]
+    assert got_lam == {h: pytest.approx(2.5) for h in HELD}  # read at the line's KL, not at its own lambda 1
+    off = synth()
+    _copy_as(off, "unsteered", "numeral")
+    clean = coherent_of(off)
+    assert clean["claim"]["quantity"] == "L" and clean["per_level"]["2"]["foreign"][A]["numeral"] == analysis.MISS
+    oc = synth()
+    _copy_as(oc, "affine", "outconf", override={k: "unsteered" for k in KEYS if k != A})
+    got = coherent_of(oc)
+    assert got["verdict"] == analysis.NOT_SPECIFIC.format(views=A) and analysis.COHERENT not in levels_of(got)
+    assert any("not specific to confidence" in f for f in got["claim"]["flags"])
+
+
+def test_v2_necessity_labels_ride_on_every_claim_and_never_flip_a_verdict():
+    """A.3 / B.3 V2: u mean-ablated with no effect (each row keeps its real value: rho ~ 1) reads "re-reads the
+    evidence past the anchor"; ablated to one level for every row (rho ~ 0) reads "necessary"; the coherent verdict
+    is unchanged and its claim carries every gating view's label. With base fixed effects the ratio is the
+    within-base slopes'."""
+    for how, label in (("none", analysis.REREADS), ("full", analysis.NECESSARY)):
+        w = synth()
+        rng = np.random.default_rng(7)
+        for h in HELD:
+            vals = {k: (w["res"]["value0"] if k == A else w["res"][f"value0@{k}"]) for k in KEYS} if how == "none" \
+                else {k: _read(k, np.full(len(w["src"]), CENTRE), w["off"], rng) for k in KEYS}  # fmt: skip
+            _add(w, "ablate", h, vals)
+        out = coherent_of(w)
+        assert out["verdict"] == analysis.COHERENT
+        assert {v["label"] for v in out["necessity"].values()} == {label.format(view=k) for k in out["gating"]}
+        assert label.format(view=R) in out["claim"]["text"] and out["necessity"][A]["base_fe"] is False
+    rng = np.random.default_rng(1)
+    base = np.repeat(np.arange(40), 5)
+    lv = np.tile(TRAIN, 40)
+    fx = 3.0 * rng.standard_normal(40)[base]  # large base effects: a pooled slope would be noise
+    view = {"arm": np.array(["ablate"]), "value": (fx + 0.05 * lv)[None], "value0": fx + 0.1 * lv, "level": lv,
+            "cluster": base.astype(str)}  # fmt: skip
+    nec = analysis.necessity(view, "v", n_boot=300, seed=0)
+    assert (
+        nec is not None
+        and nec["base_fe"]
+        and nec["rho"] == pytest.approx(0.5)
+        and nec["label"] == analysis.PARTLY.format(view="v")
+    )
+
+
+def test_s4_a_report_short_of_power_leaves_the_rung_single_readout_on_the_action():
+    """B.3 S4: X_R(h) >= 2 x the confirm-run SE at every held-out level -> R gates (coherent); at a factor no margin
+    meets, R turns descriptive and the rung reads single-readout on the action."""
+    w = synth()
+    ok = coherent_of(w, report_se=analysis.REPORT_SE_GATE)
+    assert ok["report_gate"]["gates"] and ok["verdict"] == analysis.COHERENT
+    assert all(r["se"] > 0 and r["margin"] >= 2 * r["se"] for r in ok["report_gate"]["per_level"].values())
+    weak = coherent_of(w, report_se=1e4)
+    assert (
+        weak["report_gate"]["gates"] is False and weak["roles"]["report"] is None and R in weak["roles"]["descriptive"]
+    )
+    assert weak["verdict"] == analysis.SINGLE.format(role="action") and weak["gating"] == [A, *MODS]
+
+
+def test_s3_the_screen_relabels_every_claim_line(tmp_path):
+    """A.3 S3: a screen whose irrelevant-evidence control failed (summary.json screen.irrelevant.passed False, read
+    from the roles' screen run or params.screen_from) relabels the quantity "failure-token density" in every claim
+    (pooled and per level, and the gate note's lead); a passed control or no screen relabels nothing; a named screen
+    run that is missing raises in a confirmatory run."""
+    from curveline import io
+
+    assert analysis.screen_relabels({"irrelevant": {"passed": True}}) == [] and analysis.screen_relabels(None) == []
+    run = tmp_path / "screen"
+    io.write_json(run / "summary.json", {"screen": {"irrelevant": {"passed": False, "rho_upper": {A: 0.5, R: 0.2}}}})
+    io.write_json(run / "done.json", {"status": "ok"})
+    w = synth()
+    by = {k: v for k, v in w["margin"].items() if k != A}
+    s12 = {"margin": {**w["margin"][A], "by_readout": by}, "roles": {**w["roles"], "screen": {"run": str(run)}}}
+    coh = E13.coherent_inputs(s12, w["res"], w["table"], float(w["margin"][A]["value"]), strict=True)
+    assert coh is not None and [r["label"] for r in coh["relabels"]] == [analysis.FAILURE_TOKEN_DENSITY]
+    assert coh["screen"]["run"] == str(run)
+    out = coherent_of(w, relabels=coh["relabels"])
+    assert out["verdict"] == analysis.COHERENT and out["claim"]["quantity"] == analysis.FAILURE_TOKEN_DENSITY
+    assert all(analysis.FAILURE_TOKEN_DENSITY in r["claim"]["text"] for r in out["per_level"].values())
+    lines = E13.coherent_lines({"coherent": out})
+    assert analysis.FAILURE_TOKEN_DENSITY in lines[0][1] and any(x[0].startswith("CLAIM RELABELS") for x in lines)
+    gone = {**s12, "roles": {**s12["roles"], "screen": {"run": str(tmp_path / "nope")}}}
+    with pytest.raises(FileNotFoundError):
+        E13.coherent_inputs(gone, w["res"], w["table"], 0.05, strict=True)
+    assert E13.coherent_inputs(gone, w["res"], w["table"], 0.05, strict=False)["relabels"] == []

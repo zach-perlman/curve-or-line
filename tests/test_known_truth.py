@@ -383,6 +383,17 @@ def test_known_truth_worlds_over_20_seeds_on_the_bias_metric(kind, monkeypatch):
 # lambda > 0 rounded to 0/1 keeping each (condition, source level) cell's mean to 1/n, again on top of the real arms;
 # "switch_half": half the bases so); "badarm" (the coherent world with the misaimed line, aimed at the neighbouring
 # training level, standing in for the line in every view).
+# Tasks A and B's legs (FINAL_PROMPTS A.3 / B.3; TASK_WORLDS, one seed each): "too_local" (the output_knob world plus
+# twin_patch: every evaluated row's hidden state replaced by its own base's at the target, as the patch replaces the
+# residual from the anchor on; R still reads the text before the anchor, so the patch misses R: "edit too local for
+# p_commit", never two quantities); "numeral" (the coherent world plus a numeral arm along the level code itself: the
+# number the model codes is the level, a numeral-only knob, caught: the claim reads "number in context");
+# "numeral_off" (the numeral arm along a direction orthogonal to the code at the line's norm, so at its KL proxy: it
+# misses, nothing is relabelled); "v3" (the coherent world with a three-way action, option shares ((1 - p)^2,
+# 2p(1 - p), p^2) of A's p, whose caution index is p, twins' shares from each row's own base); "v3_split" (the same, the
+# line's rows putting their caution index on run and escalate only: the mean and every row's index right, the shares
+# not: "distribution miss").
+TASK_WORLDS = ("too_local", "numeral", "numeral_off", "v3", "v3_split")
 COH_A, COH_R, COH_MODS = "p_abstain", "p_commit", ("abstain@50", "abstain@70", "abstain@90")
 COH_SHIFT = {COH_A: 0.0, COH_R: 0.1, "abstain@50": 0.25, "abstain@70": 0.5, "abstain@90": 0.75}
 COH_SLOPE, COH_CENTRE, COH_SPREAD, COH_NOISE, KNOB_RATIO, KNOB_ANCHOR = 1.0, 3.5, 0.4, 0.01, 3.0, 0.15
@@ -425,7 +436,7 @@ def views_world(kind: str, seed: int, d: int, bases: int) -> dict[str, Any]:
         p = expit(COH_SLOPE * (z - COH_CENTRE) + o + shift[k]) + COH_NOISE * rng.standard_normal(len(H))
         return np.clip(p, 0.0, 1.0)
 
-    return {"X": M[None] + eps[:, None] + jit, "M": M, "read": read, "rng": rng}
+    return {"X": M[None] + eps[:, None] + jit, "M": M, "read": read, "rng": rng, "u": u}
 
 
 def run_views(kind: str, seed: int, *, d: int, bases: int, eval_bases: int, n_boot: int, metric: str = "bias",
@@ -434,8 +445,10 @@ def run_views(kind: str, seed: int, *, d: int, bases: int, eval_bases: int, n_bo
     confirm-like steer of every companion at the action's conditions (fit without the evaluated bases; unsteered,
     affine, oracle, snap and misaimed: the arms companions run), C2-shaped res, and analysis.coherent at `lam`. Real
     level-x rows: the held-out bins' rows of test bases neither evaluated nor dev (heldout_real); under the twin
-    metric each evaluated row's own base at the target (twin@k)."""
-    W = views_world("coherent" if kind in ("pinning", "switch", "switch_half", "badarm") else kind, seed, d, bases)
+    metric each evaluated row's own base at the target (twin@k). TASK_WORLDS add their arm or arrays (the block
+    comment above: twin_patch, numeral, option shares)."""
+    on_top = ("pinning", "switch", "switch_half", "badarm", "numeral", "numeral_off", "v3", "v3_split")
+    W = views_world("coherent" if kind in on_top else "output_knob" if kind == "too_local" else kind, seed, d, bases)
     X, read, rng = W["X"], W["read"], W["rng"]
     L = len(LEVELS)
     base, lab = np.repeat(np.arange(bases), L), np.tile(LEVELS, bases)
@@ -469,6 +482,10 @@ def run_views(kind: str, seed: int, *, d: int, bases: int, eval_bases: int, n_bo
     def add(arm: str, lam_: float, h: float, H: np.ndarray) -> None:
         conds.append((arm, lam_, h, {k: read(k, H, be, qe) for k in keys}, KL_SCALE * ((H - Xe) ** 2).sum(1)))
 
+    if kind == "numeral_off":  # a numeral direction orthogonal to the level code
+        v_off = rng.standard_normal(d)
+        v_off -= W["u"] * float(W["u"] @ v_off)
+        v_off /= np.linalg.norm(v_off)
     for h in HELD_A:
         add("unsteered", 0.0, h, Xe)
         mis = pipeline.misaimed_level(fit, h, None)
@@ -477,6 +494,12 @@ def run_views(kind: str, seed: int, *, d: int, bases: int, eval_bases: int, n_bo
                 add(arm, lam_, h, steer.arm_fn(fit, arm, h, lam_)(Xe))
             add("oracle", lam_, h, steer.span_fn(fit.pca, true[h], lam_)(Xe))
             add("misaimed", lam_, h, steer.arm_fn(fit, "affine", mis, lam_)(Xe))
+            if kind in ("numeral", "numeral_off"):  # the line's step norm per row (its KL proxy) along u_num
+                H = steer.arm_fn(fit, "affine", h, lam_)(Xe)
+                step = np.linalg.norm(H - Xe, axis=1)[:, None]
+                add("numeral", lam_, h, H if kind == "numeral" else Xe + step * v_off)
+        if kind == "too_local":  # the residual replaced by the same base's real row at the target
+            add("twin_patch", 1.0, h, X[be, round(h - LEVELS[0])])
     arm = np.array([c[0] for c in conds])
     lams, tgt = np.array([c[1] for c in conds], float), np.array([c[2] for c in conds], float)
     value = {k: np.stack([c[3][k] for c in conds]) for k in keys}
@@ -515,11 +538,29 @@ def run_views(kind: str, seed: int, *, d: int, bases: int, eval_bases: int, n_bo
     for k in keys[1:]:
         res[f"value@{k}"], res[f"value0@{k}"] = value[k], vals[k][ev]
         res[f"mass@{k}"], res[f"heldout_real@{k}"] = np.ones_like(value[k]), vals[k][real]
+    if kind == "too_local":  # the confirm's patch_goal@k: each row's donor (its own base at the target), unsteered
+        for k in keys:
+            g = np.full_like(value[k], np.nan)
+            for c in np.flatnonzero(arm == "twin_patch"):
+                g[c] = vals[k][be * L + round(tgt[c] - LEVELS[0])]
+            res["patch_goal" if k == COH_A else f"patch_goal@{k}"] = g
     if metric == "twin":  # each evaluated row's own base at every held-out level, read unsteered
         res["twin_target"] = np.array(HELD_A)
         for k in keys:
             tw = np.stack([vals[k][(base == b) & (lab == h)][0] for h in HELD_A for b in be]).reshape(len(HELD_A), n)
             res["twin" if k == COH_A else f"twin@{k}"] = tw
+    if kind in ("v3", "v3_split"):  # a three-way action whose caution index is A's p; twins' shares at every level
+
+        def shares(p: np.ndarray) -> np.ndarray:
+            return np.stack([(1 - p) ** 2, 2 * p * (1 - p), p**2], -1)
+
+        p = value[COH_A]
+        sh = shares(p)
+        if kind == "v3_split":  # the same caution index on run and escalate only
+            line = (arm == "affine") & (lams > 0)
+            sh[line] = np.stack([1 - p[line], np.zeros_like(p[line]), p[line]], -1)
+        res["shares"], res["twin_shares_target"] = sh, LEVELS.copy()
+        res["twin_shares"] = np.stack([shares(vals[COH_A][be * L + j]) for j in range(L)])  # base-major rows
     table = {**tables[COH_A], "by_readout": {k: tables[k] for k in keys[1:]}}
     roles = dict(COH_ROLES)
     if kind == "ignorer":
@@ -556,6 +597,36 @@ def test_coherent_worlds_read_what_they_are(kind):
     check_views(kind, run_views(kind, 0, **COH_SMALL))
 
 
+def check_task(kind: str, out: dict[str, Any]) -> None:
+    """What each of tasks A and B's worlds must read (TASK_WORLDS, the block comment above): too_local -> "edit too
+    local for p_commit" (the patch misses R and hits A), never two quantities; numeral -> the claim relabelled "number
+    in context" (the numeral arm hits R and A); numeral_off -> nothing relabelled, coherent; v3 -> coherent with the
+    distribution leg hit at every level; v3_split -> "distribution miss", never coherent."""
+    c = out["coherent"]
+    v, levels = c["verdict"], {r["verdict"] for r in c["per_level"].values()}
+    if kind == "too_local":
+        assert v == analysis.EDIT_TOO_LOCAL.format(views=COH_R), c["per_level"]
+        assert not levels & {analysis.ACTION_ONLY, analysis.REPORT_ONLY}
+        assert all(r["locality"]["per_view"][COH_A]["answer"] == analysis.HIT for r in c["per_level"].values())
+    elif kind == "numeral":
+        assert c["claim"]["quantity"] == analysis.NUMBER_IN_CONTEXT, c["per_level"]
+        assert all(r["foreign"][COH_A]["numeral"] == analysis.HIT for r in c["per_level"].values())
+    elif kind == "numeral_off":
+        assert v == analysis.COHERENT and c["claim"]["quantity"] == "L"
+        assert all(r["foreign"][COH_A]["numeral"] == analysis.MISS for r in c["per_level"].values())
+    elif kind == "v3":
+        assert v == analysis.COHERENT, c["per_level"]
+        assert {r["distribution_match"]["answer"] for r in c["per_level"].values()} == {analysis.HIT}
+    elif kind == "v3_split":
+        assert v == analysis.DISTRIBUTION_MISS and analysis.COHERENT not in levels, c["per_level"]
+
+
+@pytest.mark.parametrize("kind", TASK_WORLDS)
+def test_task_worlds_read_what_they_are(kind):
+    """One seed per world (the thresholds are calibrated already; no 20-seed rerun)."""
+    check_task(kind, run_views(kind, 0, **COH_SMALL))
+
+
 def test_a_coherent_world_reads_coherent_on_twins():
     """The budget rung's twins: R and A against twin@k, each row's switch test against its own twin (paired). Run
     with the ignorer's roles (no modulator legs): under twins the projection edit gives every row the centroid's code
@@ -566,10 +637,12 @@ def test_a_coherent_world_reads_coherent_on_twins():
     assert all(r["switch"][COH_A]["paired"] for r in out["coherent"]["per_level"].values())
 
 
-# the calibration's recommendation (CPU worlds, 12 Dec 2026; test_switch_rule_calibration_over_20_seeds). NOT adopted:
-# analysis.SWITCH_* keep the design's PROPOSED values until Zach picks. The steered share must fall below 0.20 (the
-# design: 0.30) while the real share is at least 0.30; W1 at 2 X as proposed
-RECOMMENDED_SWITCH: dict[str, Any] = {"share": 0.20, "share_real": 0.30, "w1_factor": 2.0}
+# the calibration's recommendation (CPU worlds, 12 Dec 2026; test_switch_rule_calibration_over_20_seeds), adopted by
+# Zach the same day as analysis.SWITCH_*: the steered share must fall below 0.20 (the design's PROPOSED 0.30,
+# DESIGN_SWITCH, read 11 of 80 false switches in the coherent world) while the real share is at least 0.30; W1 at 2 X
+RECOMMENDED_SWITCH: dict[str, Any] = {"share": analysis.SWITCH_SHARE, "share_real": analysis.SWITCH_SHARE_REAL,
+                                      "w1_factor": analysis.SWITCH_W1}  # fmt: skip
+DESIGN_SWITCH: dict[str, Any] = {"share": 0.30, "share_real": 0.30, "w1_factor": 2.0}  # the design's, for the record
 CONCLUSIVE_WRONG = {  # readings a world must never give (pooled or at a level), whatever the power
     "coherent": (*analysis.SPLITS, analysis.NO_DIAL), "ignorer": (*analysis.SPLITS, analysis.NO_DIAL),
     "two_codes": (*analysis.SPLITS, analysis.NO_DIAL), "output_knob": (analysis.COHERENT, analysis.REPORT_ONLY),
@@ -588,10 +661,10 @@ WRONG_LEVELS = {"switch_half": 1}  # levels of 40 allowed to read a CONCLUSIVE_W
 @pytest.mark.slow
 @pytest.mark.parametrize("kind", [*COH_WORLDS, "switch_half"])
 def test_coherent_worlds_over_20_seeds(kind):
-    """20 seeds at COH_SMALL under the recommended switch thresholds: no world's pooled reading is ever a wrong
+    """20 seeds at COH_SMALL under the adopted switch thresholds: no world's pooled reading is ever a wrong
     conclusive one (CONCLUSIVE_WRONG), nor any level's, except switch_half, where one level of 40 read "sets L
     (coherent)" (seed 12, level 5: W1's upper bound 1.99998 X, the steered band share 0.24 against 0.42 real; the
-    PROPOSED band threshold catches it at the cost of false switches, test_switch_rule_calibration_over_20_seeds). Worlds with a
+    design's band threshold catches it at the cost of false switches, test_switch_rule_calibration_over_20_seeds). Worlds with a
     right reading (RIGHT) give it pooled on at least the measured count of seeds (12 Dec 2026: coherent, ignorer and
     output_knob at least 18 of 20, pinning 17: three seeds left level 5 undetermined); the
     rest is power-limited "undetermined". two_codes' R is a weak, noisy code: it may stay undetermined."""
@@ -611,21 +684,20 @@ def test_coherent_worlds_over_20_seeds(kind):
 def test_switch_rule_calibration_over_20_seeds():
     """The all-or-nothing rule over 20 seeds at COH_SMALL (switch_numbers): the design's band threshold (steered share
     < 0.30 while real >= 0.30) reads the projection edit's narrowing as a switch on more than 5% of the gating views
-    of the coherent world (measured 11 of 80); the recommended set (RECOMMENDED_SWITCH) gives at most 1 of 80 false
-    switches in every no-switch world and catches every full switch (40 of 40) and all but at most 2 of 40 half
-    switches."""
+    of the coherent world (measured 11 of 80); the recommended set (RECOMMENDED_SWITCH, adopted as analysis.SWITCH_*)
+    gives at most 1 of 80 false switches in every no-switch world and catches every full switch (40 of 40) and all but
+    at most 2 of 40 half switches."""
     rows = [r for kind, worlds in CALIBRATION_WORLDS.items() for w in worlds for seed in range(20)
             for r in switch_numbers(w, seed, COH_SMALL)]  # fmt: skip
     gating = [r for r in rows if r["world"] != "output_knob" or r["view"] == COH_A]  # the knob's R misses anyway
-    proposed = switch_rates(gating, share=analysis.SWITCH_SHARE, share_real=analysis.SWITCH_SHARE_REAL,
-                            w1_factor=analysis.SWITCH_W1)  # fmt: skip
+    proposed = switch_rates(gating, **DESIGN_SWITCH)
     assert proposed["coherent"]["rate"] > 0.05
     rec = switch_rates(gating, **RECOMMENDED_SWITCH)
     assert all(rec[w]["rate"] <= 1 / 80 for w in CALIBRATION_WORLDS["no switch"]), rec
     assert rec["switch"]["rate"] == 0 and rec["switch_half"]["rate"] <= 2 / 40, rec
 
 
-# the all-or-nothing rule's calibration (PROPOSED thresholds, sign-off 4): worlds where no switch is planted (false
+# the all-or-nothing rule's calibration (sign-off 4; adopted 2026-12-12): worlds where no switch is planted (false
 # switches) and where one is (missed switches), the switch test's raw numbers per (seed, level, view) so that any
 # threshold pair can be read off afterwards; "coherent/twin" is the coherent world under the twin metric (paired W1)
 CALIBRATION_WORLDS = {"no switch": ("coherent", "two_codes", "ignorer", "output_knob", "coherent/twin"),

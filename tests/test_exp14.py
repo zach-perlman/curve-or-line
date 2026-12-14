@@ -234,3 +234,37 @@ def test_holm_on_p_coherent_across_rungs_models_and_rotations_and_gate_d_on_the_
     proxy = {"coherent_family": {"verdict": E14.COHERENT_HOLM}, "dial_proxy": True}
     assert E14.gate_d_rule(proxy, {"coherent_family": {"verdict": E14.COHERENT_HOLM}})["result"] == "inconclusive"
     assert set(E14.GATE_D_RESULTS) >= {v["result"] for v in d.values()}
+
+
+def test_gate_d_reads_no_dial_replicated_under_its_own_label_and_edit_too_local_as_inconclusive(tmp_path):
+    """Gate D (2026-12-12): "no dial" in both models reads "no dial replicated", never "same split replicated"; the
+    same split (also tasks A / B's distribution miss and not-specific readings) reads "same split replicated"; "no
+    dial" against a split is "not replicated"; "edit too local for <view>" says the test could not reach a view, so it
+    is never conclusive. Splits stay out of Holm (only coherent enters it) and the claim line (S3 / S5 relabels) rides
+    beside the reading in note.md."""
+
+    def run(verdict: str) -> dict[str, Any]:
+        return {"coherent": verdict}
+
+    nd, local = analysis.NO_DIAL, analysis.EDIT_TOO_LOCAL.format(views="p_commit")
+    spec = analysis.NOT_SPECIFIC.format(views="p_answer")
+    assert E14.gate_d_rule(run(nd), run(nd))["result"] == E14.NO_DIAL_REPLICATED
+    assert E14.gate_d_rule(run(analysis.REPORT_ONLY), run(analysis.REPORT_ONLY))["result"] == E14.SAME_SPLIT
+    assert E14.gate_d_rule(run(analysis.DISTRIBUTION_MISS), run(analysis.DISTRIBUTION_MISS))["result"] == E14.SAME_SPLIT
+    assert E14.gate_d_rule(run(spec), run(spec))["result"] == E14.SAME_SPLIT
+    assert E14.gate_d_rule(run(nd), run(analysis.ACTION_ONLY))["result"] == "not replicated"
+    assert E14.gate_d_rule(run(local), run(local))["result"] == "inconclusive"
+    assert E14.gate_d_rule(run(local), run(nd))["result"] == "inconclusive"
+    q, g = "qwen3.8-27b", "nanbeige4.3-33b"
+    runs = {}
+    for model, p in ((q, 0.9), (g, 0.95)):
+        s = _summary(_cmp("line enough", 0.001), dial={"2": analysis.MISSES})
+        s["dial"].update(_coherent(nd, p))
+        s["dial"]["coherent"]["claim"] = {"text": f"{nd} [L read as {analysis.FAILURE_TOKEN_DENSITY}: screen S3]"}
+        runs[f"failure/{model}"] = _write(tmp_path / model, s)
+    out = _main(tmp_path, runs, {"reference": q, "replica": g})
+    summ = out["summary"]
+    assert summ["gate_D"]["failure"]["result"] == E14.NO_DIAL_REPLICATED
+    assert {r["verdict"] for r in summ["holm_coherent"].values()} == {nd}  # a non-coherent reading stays as it is
+    assert f"| failure/{q} | {nd} [L read as {analysis.FAILURE_TOKEN_DENSITY}: screen S3] |" in out["note"]
+    assert E14.NO_DIAL_REPLICATED in summ["gate_D_rule"] and "edit too local" in summ["gate_D_rule"]
