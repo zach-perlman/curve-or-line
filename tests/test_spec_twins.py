@@ -63,6 +63,9 @@ TWIN_MODELS: dict[str, dict[str, Any]] = {
             ("*", "question", "the model described in words (dense softmax vs hybrid gated-DeltaNet, 'thinking off')"),
             ("exp01_known_curves/*", "n.layers", "layer count in prose: 32 of 52 (Nanbeige) vs 32 of 64 (Qwen)"),
             ("exp10_harvest/budget_digitfree_*", "layer_rule", "names the model's own budget harvest"),
+            ("explore/failure_screen2_*", "params.fallback_A", "screen 1's S2 fired F1 on Nanbeige only (binary A)"),
+            ("explore/failure_screen2_*", "params.task_params.formats", "the binary fallback's re-screen formats"),
+            ("explore/failure_screen2_*", "deviations", "the 2026-12-14 F1 carry-over is Nanbeige's own"),
         ),
         "min_twins": 31,  # sanity, the two bins checks, confidence, refusal, months and the budget chain
     },
