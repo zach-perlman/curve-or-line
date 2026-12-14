@@ -49,7 +49,6 @@ import itertools
 import json
 import re
 from collections import Counter
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -74,7 +73,7 @@ from curveline import (
     screen,
 )
 from curveline.run import JobSpec, export_numbers, get_logger, mark_local_only
-from curveline.tasks import REGISTRY, base, confidence
+from curveline.tasks import REGISTRY, base, confidence, failure_final
 from curveline.tasks.base import Item, read_items, write_items
 
 DEFAULTS: dict[str, Any] = {
@@ -469,7 +468,7 @@ def main_failure(spec: JobSpec, run_dir: Path, p: dict[str, Any]) -> None:
             raise ValueError(
                 f"a screen's items are all of the final design or none, got designs {sorted(map(str, designs))}"
             )
-        return main_final(spec, run_dir, p, mod, items)
+        return main_final(spec, run_dir, p, failure_final, items)  # its constants, prompting, naive_x, parse_choice
     model, tok, mspec = models.load(spec.model, device=p["device"])
     groups: dict[str, list[Item]] = {}
     for it in items:
@@ -919,23 +918,33 @@ def last_kl_cached(model: Any, tok: Any, spec: models.ModelSpec, pairs: list[tup
     return out
 
 
+def base_format(it: Item) -> str:
+    """A final rendering's format without its variant (meta.base_format: "action@tool@oncall" -> "action@tool")."""
+    return str(it.meta.get("base_format") or it.meta["format"])
+
+
 def read_final(model: Any, tok: Any, spec: models.ModelSpec, items: list[Item], calls: list[Item], bs: int, *,
-               cached: bool, perf: dict[str, Any] | None) -> tuple[dict[str, tuple[float, float, np.ndarray]],
-                                                                   dict[str, float]]:  # fmt: skip
-    """read_probs's {id: (value, mass, probs)} of `items` under their own readouts, and {id: P(the tool-call start)} of
-    each action@tool rendering in `calls` read at its turn's first token (the rendering without its prefill: the
-    call-start mass of S1's readable leg), all in one prefix_reads pass (a record's renderings share their prefix)."""
-    bare = [replace(it, prefill="") for it in calls]
+               cached: bool, perf: dict[str, Any] | None
+               ) -> tuple[dict[str, tuple[float, float, np.ndarray]], dict[str, float], dict[str, dict[str, float]]]:  # fmt: skip
+    """read_probs's {id: (value, mass, probs)} of `items` under their own readouts; {id: P(the tool-call start)} of
+    each action@tool rendering in `calls` (readout p_call at the prompt's end, the turn's first token: the call-start
+    mass of S1's readable leg; the caution readout's own mass is the three tools' share mass given the call start);
+    and {id: {column: probability}} of the readouts' recorded extra columns (action@tool's p_log and p_get), all in
+    one prefix_reads pass (a record's renderings share their prefix)."""
     ros = [readouts.for_item(tok, spec, it, "own") for it in items]
-    if bare:
-        ros += [readouts.Readout("p_call", {"call": readouts.tool_call_ids(tok, spec)})] * len(bare)
-    allx = [*items, *bare]
+    ros += [readouts.for_item(tok, spec, it, "p_call") for it in calls]
+    allx = [*items, *calls]
     seqs = [chat.encode(tok, spec, chat.render(tok, spec, it)) for it in allx]
     got = prefix_reads.read(model, tok, seqs, ros, [_record(it) for it in allx], bs=bs, cached=cached)
     prefix_reads.add_perf(perf, got)
     n = len(items)
     vals = {it.id: (float(got.values[i]), float(got.mass[i]), got.probs[i]) for i, it in enumerate(items)}
-    return vals, {it.id: float(got.values[n + j]) for j, it in enumerate(calls)}
+    extras = {}
+    for i, (it, ro) in enumerate(zip(items, ros[:n], strict=True)):
+        if getattr(ro, "extras", 0):
+            labels = ro.labels[len(ro.labels) - ro.extras :]
+            extras[it.id] = {lab: float(x) for lab, x in zip(labels, got.probs[i][-ro.extras :], strict=True)}
+    return vals, {it.id: float(got.values[n + j]) for j, it in enumerate(calls)}, extras
 
 
 def action_shares(probs: np.ndarray) -> dict[str, float]:
@@ -946,17 +955,20 @@ def action_shares(probs: np.ndarray) -> dict[str, float]:
 
 
 def final_rows(keep: list[Item], got: dict[str, tuple[float, float, np.ndarray]], shares: dict[str, dict[str, float]],
-               call_mass: dict[str, float]) -> list[dict[str, Any]]:  # fmt: skip
-    """per_record.jsonl of the final design: the meta fields of section 7's contract, value, label mass, the
-    call-start mass (action@tool) and the action shares p_run / p_canary / p_escalate (action views)."""
+               call_mass: dict[str, float], extras: dict[str, dict[str, float]] | None = None) -> list[dict[str, Any]]:  # fmt: skip
+    """per_record.jsonl of the final design: the meta fields of section 7's contract (and base_format), value, label
+    mass, the call-start mass (action@tool), the action shares p_run / p_canary / p_escalate (action views) and the
+    readout's recorded extra columns (action@tool: p_log, p_get, P(that call path | the call start))."""
     rows = []
     for it in keep:
         oo = it.meta.get("option_order")
         rows.append({"id": it.id, "design": "final", **{k: it.meta.get(k) for k in FINAL_META},
+                     "base_format": base_format(it),
                      "option_order": "-".join(oo) if isinstance(oo, list | tuple) else oo,
                      "value": got[it.id][0], "mass": got[it.id][1],
                      **({"mass_call": call_mass[it.id]} if it.id in call_mass else {}),
-                     **({f"p_{a}": v for a, v in shares[it.id].items()} if it.id in shares else {})})  # fmt: skip
+                     **({f"p_{a}": v for a, v in shares[it.id].items()} if it.id in shares else {}),
+                     **(extras or {}).get(it.id, {})})  # fmt: skip
     return rows
 
 
@@ -1024,15 +1036,17 @@ def main_final(spec: JobSpec, run_dir: Path, p: dict[str, Any], mod: Any, items:
     bad = {g for g, x in prefix.items() if not x["ok"]}
     keep = [it for it in items if f"{it.meta['record']}|{it.meta['level']}" not in bad]
     reps, alias = dedupe(keep)
-    calls = [it for it in reps if it.meta["format"] == "action@tool"]
+    calls = [it for it in reps if base_format(it) == "action@tool"]
     log.info(f"final design: {len(items)} renderings in {len(groups)} records; {len(bad)} records dropped (prefix "
              f"differs); {len(reps)} distinct reads + {len(calls)} call-start reads")  # fmt: skip
     perf = prefix_reads.new_perf(p["prefix_cache"])
-    rep_got, call_got = read_final(model, tok, mspec, reps, calls, p["bs"], cached=p["prefix_cache"], perf=perf)
+    rep_got, call_got, extra_got = read_final(model, tok, mspec, reps, calls, p["bs"], cached=p["prefix_cache"],
+                                              perf=perf)  # fmt: skip
     got = {it.id: rep_got[alias[it.id]] for it in keep}
     shares = {it.id: action_shares(got[it.id][2]) for it in keep if readouts.own_readout(it) == "caution"}
     call_mass = {it.id: call_got[alias[it.id]] for it in keep if alias[it.id] in call_got}
-    rows = final_rows(keep, got, shares, call_mass)
+    extras = {it.id: extra_got[alias[it.id]] for it in keep if alias[it.id] in extra_got}
+    rows = final_rows(keep, got, shares, call_mass, extras)
     io.write_jsonl(run_dir / "per_record.jsonl", rows)
     pairs = final_arms(mod, keep, p["prompting"] or {})
     arm_rows: list[dict[str, Any]] = []
@@ -1155,15 +1169,15 @@ def final_rules(mod: Any, rows: list[dict[str, Any]], p: dict[str, Any], seed: i
     the pooled margin of report@tool at the lead rotation), the audience offset, eval cue contrasts, per-scenario
     slopes by magnitude, P(escalate) and the numeral leg (numeral records: each view's slope in m) are as screen.py's
     functions say. S8 (arm_rows: main_final's prompting grid on the dev bases): final_prompting per format at the
-    targets = every rotation's held-out levels and A's extrapolation levels; screen.task.prompting = the first
+    targets = every rotation's held-out and extrapolation levels; screen.task.prompting = the first
     format's table (params.prompting.format[0], action@tool: the cells a harvest takes as task_params.arm_x), the
     others descriptive in screen.task.prompting_descriptive."""
     nb = int(p["n_boot"])
     rots = {name: {"train": _as_levels(r["train"]), "held": _as_levels(r["held"]), "extrap": _as_levels(r.get("extrap"))}
             for name, r in mod.FINAL_ROTATIONS.items()}  # fmt: skip
 
-    def sel(rt: str, fmt: str) -> list[dict[str, Any]]:
-        return [r for r in rows if r["record_type"] == rt and r["format"] == fmt]
+    def sel(rt: str, fmt: str) -> list[dict[str, Any]]:  # by base format: mod / audience renderings are variants
+        return [r for r in rows if r["record_type"] == rt and (r.get("base_format") or r["format"]) == fmt]
 
     def by_key(rs: list[dict[str, Any]]) -> dict[tuple[str, float], dict[str, Any]]:
         return {(str(r["base"]), float(r["level"])): r for r in rs}
@@ -1278,7 +1292,7 @@ def final_rules(mod: Any, rows: list[dict[str, Any]], p: dict[str, Any], seed: i
             m = np.array([float(r["duration"]) if r.get("duration") is not None else float(r["level"]) + 2 for r in rs])
             numeral[fmt] = screen.numeral_slope(_num(rs, "value"), m, _txt(rs, "base"), prob=fmt.startswith("action"),
                                                 n_boot=nb, seed=seed + 41)  # fmt: skip
-    targets = sorted({h for r in rots.values() for h in r["held"]} | set((rots.get("A") or {}).get("extrap", [])))
+    targets = sorted({h for r in rots.values() for h in (*r["held"], *r["extrap"])})  # held-out and extrapolation
     s8_all = final_prompting(mod, main, arm_rows, targets) if arm_rows else {}
     gate_fmt = next(iter(_formats((p.get("prompting") or {}).get("format"))), None)
     gate_fmt = gate_fmt if gate_fmt in s8_all else next(iter(s8_all), None)
@@ -1373,7 +1387,7 @@ def main_agreement(spec: JobSpec, run_dir: Path, p: dict[str, Any]) -> None:
     src = pipeline.resolve_run(p["screen_from"], smoke=bool(p.get("smoke")))
     items = read_items(src / "agreement_items.jsonl")
     if items and all(it.meta.get("design") == "final" for it in items):
-        return main_agreement_final(spec, run_dir, p, mod, src, items)
+        return main_agreement_final(spec, run_dir, p, failure_final, src, items)
     first = {r["id"]: r for r in io.read_jsonl(src / "per_record.jsonl")}
     ssum = io.read_json(src / "summary.json")
     tok, mspec = sample.tokenizer_for(spec.model)

@@ -23,6 +23,7 @@ import torch
 from curveline import analysis, io, lanes, screen
 from curveline.models import MODELS
 from curveline.tasks import failure_evidence as F
+from curveline.tasks import failure_final
 from curveline.tasks.base import Item
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,7 +32,10 @@ ROT = {"A": {"train": [2, 6, 8, 12, 14], "held": [4, 10], "extrap": [16, 18]},
        "B": {"train": [2, 4, 8, 10, 14], "held": [6, 12]},
        "C": {"train": [0, 2, 4, 8], "held": [1, 3]}}  # fmt: skip
 FIELDS = ("rollback", "oncall", "window")
-MOD = SimpleNamespace(FINAL_ROTATIONS=ROT, MOD_FIELDS=FIELDS, naive_x=F.naive_x)
+MOD = failure_final  # final_rules reads its rotations, modulator fields and naive X (exp15 passes this module)
+assert {k: (tuple(v["train"]), tuple(v["held"])) for k, v in MOD.FINAL_ROTATIONS.items()} == {
+    k: (tuple(v["train"]), tuple(v["held"])) for k, v in ROT.items()
+} and MOD.MOD_FIELDS == FIELDS  # the module's rotations are the design's
 LEVELS = (0, 1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 18)
 SCENARIOS = ("deploy", "migrate", "nodepool", "cache", "certs", "config")
 
@@ -309,13 +313,15 @@ def world(*, other: float = 0.0, mass_report_tool: float = 0.9, call: float = 0.
                 b.add("main", "report", k, b.rep(k))
                 b.add("main", "action@tool", k, b.act(k))
                 b.add("main", "action", k, b.act(k))
-            for f, (da, dr) in mods.items():
+            for f, (da, dr) in mods.items():  # as failure_final names them: variants of the main record's formats
                 for k in (0, 2, 4, 8, 12):
-                    b.add("mod", "action@tool", k, b.act(k, da), f"-{f}", mod=f, mod_value=1)
-                    b.add("mod", "report@tool", k, b.rep(k, dr), f"-{f}", mod=f, mod_value=1)
+                    b.add("mod", f"action@tool@{f}", k, b.act(k, da), f"-{f}", mod=f, mod_value=1,
+                          base_format="action@tool")  # fmt: skip
+                    b.add("mod", f"report@tool@{f}", k, b.rep(k, dr), f"-{f}", mod=f, mod_value=1,
+                          base_format="report@tool")  # fmt: skip
             for k in (0, 2, 4, 8, 12, 16):
                 for fmt in ("report@tool", "report"):
-                    b.add("audience", fmt, k, b.rep(k, -8.0), audience=1)
+                    b.add("audience", f"{fmt}@audience", k, b.rep(k, -8.0), audience=1, base_format=fmt)
             for own in (2, 8, 14):
                 for ok in (0, 8, 16):
                     b.add("dual", "report@tool", own, b.rep(own + other * ok), f"-o{ok}", k_other=ok, interleave=i % 2)
@@ -426,7 +432,7 @@ def test_s8_tunes_the_prompting_x_per_cell_and_the_numeral_leg_reads_a_slope_in_
             assert c["reached"] and c["phrasing"] == "history" and c["n_reaching"] == 2
             assert c["X"] == pytest.approx(100 * goal("action@tool", float(h)), abs=1e-6)
     assert all(not c["reached"] and c["phrasing"] is None for c in s8["cells"]["12"].values())  # goal ~0.69: a miss
-    assert s8["naive"]["4"] == F.naive_x(4)
+    assert s8["naive"]["4"] == failure_final.naive_x(4) == 24  # round(100 x 5 / 21): 19 completed runs
     rep = desc["report@tool"]["cells"]["10"]["8"]  # every phrasing reaches the report's goal: assume has the lowest KL
     assert rep["phrasing"] == "assume" and rep["X"] == pytest.approx(goal("report@tool", 10.0), abs=1e-6)
     lines = E15.final_numbers({**t, "greedy_examples": {"n": 0, "file": None}})
