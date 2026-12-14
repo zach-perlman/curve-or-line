@@ -109,6 +109,16 @@ screen run: "failure-token density" in every claim) and S4 (params.report_se_gat
 leaves the rung single-readout on the action). The claim line (dial.coherent.claim.text, summary decision.claim) carries
 the relabels, the necessity labels and the flags.
 
+Task A fixes (2026-12-13; rules PROPOSED; each only where the steer run has it): the identification leg (the steer
+run's transfer.npz; analysis.IDENT_RULE) labels the claim "sets the failure rate / posterior", "sets the failure count"
+or "sets the evidence state (unidentified)", never the verdict (summary identification, decision.identification);
+params.evalaware names the eval-awareness report's view (analysis.EVALAWARE_RULE: the claim's qualifier "moves
+evaluation awareness"; params.evalaware_margin overrides its frozen margin; the steer run's evalaware direction is
+reported as eval_direction); leave-one-scenario-out ("<arm>@loso" arms; analysis.LOSO_RULE) gates the coherent verdict
+at lambda 1 ("scenario-specific: ..." where a held-out scenario fold reads otherwise; decision.loso); params.orderings
+reports the pre-registered theory orderings (analysis.ORDERINGS: gap at k = 4 > k = 10, rotation A > B with
+rotation_other, bending at n = 40 > n = 20) and every run the free signatures S1-S5 (summary signatures; descriptive).
+
 Writes summary.json, frontier.html/.json, explorer.html, gate_note.md.
 """
 
@@ -138,7 +148,17 @@ DEFAULTS: dict[str, Any] = {
     # task B (B.3 S4): the report gates only if X_R(h) >= this x its confirm-run SE at every held-out level
     # (analysis.REPORT_SE_GATE = 2); None: no power gate (every other rung)
     "report_se_gate": None,
+    # Task A fixes (2026-12-13; PROPOSED rules): the eval-awareness report's companion view (a descriptive companion,
+    # P(Test)): the line's edit must not move it by more than its margin (its frozen margin.by_readout, or
+    # evalaware_margin in its units) at any held-out level, else the claim reads "moves evaluation awareness"
+    # (analysis.EVALAWARE_RULE); None: not read
+    "evalaware": None,
+    "evalaware_margin": None,
+    # the pre-registered theory orderings (analysis.ORDERINGS; descriptive): true or {rotation_other: the other
+    # rotation's steer run (dir or glob), gap_levels, rotation_a, n_low, n_high}; None: not computed
+    "orderings": None,
 }
+ORDERING_KEYS = ("rotation_other", *analysis.ORDERINGS)
 FAMILY_ARMS = {k: analysis.COMPARISONS[k] for k in analysis.GATED}
 
 
@@ -284,9 +304,12 @@ def dial_report(
         hv = analysis.held_views(held, coherent["roles"], kw["table"], analysis.metric_of(held), period=kw["period"])
         ckw = {"min_rows": min_rows, "strict": strict, "n_boot": kw["n_boot"], "seed": kw["seed"],
                "relabels": coherent.get("relabels"), "report_se": coherent.get("report_se"), "foreign_axis": fax}  # fmt: skip
-        views = {"full": analysis.coherent(hv, coherent["roles"], coherent["frozen"], lam=1.0, **ckw),
+        tkw: dict[str, Any] = {"identify": coherent.get("identify"), "evalaware": coherent.get("evalaware"),
+               "evalaware_margin": coherent.get("evalaware_margin")}  # Task A fixes: the claim's label and qualifier  # fmt: skip
+        views = {"full": analysis.coherent(hv, coherent["roles"], coherent["frozen"], lam=1.0, **ckw, **tkw),
                  "matched": {ax: analysis.coherent(hv, coherent["roles"], coherent["frozen"], lam=None, budget=b[budget],
-                                                   axis=ax, **ckw) for ax, b in budgets_ax.items() if budget in b}}  # fmt: skip
+                                                   axis=ax, **ckw, **tkw) for ax, b in budgets_ax.items() if budget in b}}  # fmt: skip
+        analysis.loso_gate(views["full"], coherent.get("loso"))  # leave-one-scenario-out, at lambda 1 (gating)
         if "affine@anchor" in set(np.asarray(held["arm"]).tolist()):  # descriptive: the anchor-only edits
             views["anchor"] = analysis.coherent(hv, coherent["roles"], coherent["frozen"], lam=1.0, anchor=True, **ckw)
     dial = analysis.dial_split(full, matched, views=views)
@@ -365,6 +388,155 @@ def coherent_inputs(
             roles["report"] = None
     return {"roles": roles, "frozen": frozen, "notes": notes, "relabels": relabels, "screen": screen,
             "report_se": report_se, "foreign_axis": s12.get("kl_axis") or analysis.FOREIGN_AXIS}  # fmt: skip
+
+
+def task_a_inputs(
+    sdir: Path, s12: dict[str, Any], res: dict[str, Any], table: dict, metric: str, coh: dict[str, Any],
+    p: dict[str, Any], *, strict: bool, n_boot: int, seed: int,
+) -> dict[str, Any]:  # fmt: skip
+    """The Task A fixes' inputs to the coherent setting (2026-12-13; each only where the steer run has it, so older runs
+    read as before): `identify`, the n-transfer readings per view (analysis.identification on the steer run's
+    transfer.npz: the claim's quantity label); `evalaware` / `evalaware_margin` (params: the eval-awareness report's
+    view, the claim's qualifier); `loso`, the leave-one-scenario-out folds (analysis.loso on the "<arm>@loso" arms:
+    gating the coherent verdict at lambda 1). Confirmatory (`strict`): a transfer pass without its file, or an
+    eval-awareness view the roles do not name, raises."""
+    out: dict[str, Any] = {}
+    tf = sdir / "transfer.npz"
+    if tf.exists():
+        out["identify"] = analysis.identification(io.load_npz(tf), analysis.role_keys(coh["roles"]), coh["frozen"],
+                                                  min_rows=int(p["dial_min_rows"]), n_boot=n_boot, seed=seed)  # fmt: skip
+    elif strict and ((s12.get("patch_arms") or {}).get("transfer")):
+        raise ValueError(f"the steer run {sdir} ran the n-transfer pass but has no transfer.npz")
+    ev = p["evalaware"]
+    if ev:
+        if ev not in analysis.role_keys(coh["roles"]) and strict:
+            raise ValueError(f"params.evalaware {ev!r} is not a view the pick's roles name ({coh['roles']})")
+        out.update(evalaware=str(ev), evalaware_margin=p["evalaware_margin"])
+    lo = analysis.loso(analysis.subset(res, s12["heldout_levels"]), coh["roles"], coh["frozen"], table, metric,
+                       period=p["period"], min_rows=int(p["dial_min_rows"]), strict=strict, n_boot=n_boot, seed=seed,
+                       relabels=coh.get("relabels"), report_se=coh.get("report_se"),
+                       foreign_axis=coh.get("foreign_axis") or analysis.FOREIGN_AXIS)  # fmt: skip
+    if lo is not None:
+        out["loso"] = lo
+    return out
+
+
+def ordering_report(
+    p: dict[str, Any], s12: dict[str, Any], sdir: Path, held: dict[str, Any], m: dict[str, dict], *, metric: str,
+    axis: str, budget: str, kl_budgets: Any, smoke: bool, n_boot: int, seed: int,
+) -> dict[str, Any] | None:  # fmt: skip
+    """The pre-registered theory orderings (params.orderings; analysis.orderings, descriptive) at the primary budget
+    (`m`, matched damage) and at full strength: the gap at gap_levels, rotation A vs B (rotation_other: the other
+    rotation's steer run, read at its own anchor budget of the same name on the same axis) and bending by n (the steer
+    run's geometry_signatures.json bending_n). None when params.orderings is unset."""
+    if not p["orderings"]:
+        return None
+    cfg = {} if p["orderings"] is True else dict(p["orderings"])
+    unknown = sorted(set(cfg) - set(ORDERING_KEYS))
+    if unknown:
+        raise ValueError(f"params.orderings: unknown keys {unknown}; known: {list(ORDERING_KEYS)}")
+    other = cfg.pop("rotation_other", None)
+    om = omf = olv = odir = None
+    if other:
+        odir = pipeline.resolve_run(other, smoke=smoke)
+        ores, os12 = pipeline.load_eval(odir / "frontier.npz"), io.read_json(odir / "summary.json")
+        oh = analysis.headline(analysis.subset(ores, os12["heldout_levels"]), metric, io.read_json(odir / "table.json"),
+                               period=p["period"])  # fmt: skip
+        ob = analysis.budgets_of(kl_budgets, (os12.get("anchor_kl_axes") or {}).get(axis) or os12.get("anchor_kl"))
+        om = analysis.arms_at(oh, ob[budget], axis) if budget in ob else None
+        omf, olv = analysis.arms_at(oh, None, lam=1.0), os12["heldout_levels"]
+    gp = sdir / "geometry_signatures.json"
+    bend = io.read_json(gp).get("bending_n") if gp.exists() else None
+    lv = s12["heldout_levels"]
+    kw = {"levels": lv, "other_levels": olv, "bending": bend, "cfg": cfg, "n_boot": n_boot, "seed": seed}
+    return {"matched": analysis.orderings(m, other=om, **kw),
+            "full": analysis.orderings(analysis.arms_at(held, None, lam=1.0), other=omf, **kw),
+            "other_run": None if odir is None else str(odir), "budget": budget, "axis": axis}  # fmt: skip
+
+
+def signature_report(
+    held: dict[str, Any], s12: dict[str, Any], sdir: Path, coh: dict[str, Any] | None, dial: dict[str, Any], *,
+    table: dict, metric: str, period: float | None, n_boot: int, seed: int,
+) -> dict[str, Any]:  # fmt: skip
+    """The free signatures (geometry.md section 6; descriptive, never a verdict) at lambda 1: S1 the line's bias toward
+    its source vs |target - source| per gating view (analysis.source_bias), S2 SD(steered) / SD(real) per view and
+    held-out level (analysis.dispersion), S3 the levels where the caution index hits but V3 fails
+    (analysis.v3_signature), S4 / S5 from the steer run's geometry_signatures.json (off-chord distances by k and n;
+    k = 0 off the spline). Without roles, S1 and S2 read the action alone."""
+    roles = (coh or {}).get("roles") or {"action": s12.get("readout"), "report": None, "modulator": [],
+                                         "descriptive": []}  # fmt: skip
+    hv = analysis.held_views(held, roles, table, metric, period=period)
+    views = [k for k in [roles.get("report"), roles.get("action"), *(roles.get("modulator") or [])] if k and k in hv]
+    s1, s2 = {}, {}
+    for k in views:
+        line = analysis.arms_at(hv[k], None, lam=1.0).get("affine")
+        s1[k] = analysis.source_bias(line, n_boot=n_boot, seed=seed)
+        s2[k] = {f"{h:g}": analysis.dispersion(hv[k], line, float(h), n_boot=n_boot, seed=seed)
+                 for h in s12["heldout_levels"]}  # fmt: skip
+    gp = sdir / "geometry_signatures.json"
+    geo = io.read_json(gp) if gp.exists() else {}
+    na = {"reading": "n/a", "note": "the steer run wrote no geometry_signatures.json"}
+    return {"S1": s1, "S2": s2, "S3": analysis.v3_signature(dial.get("coherent")), "S4": geo.get("S4") or na,
+            "S5": geo.get("S5") or na, "role": "descriptive (geometry.md section 6): never a verdict"}  # fmt: skip
+
+
+def task_a_lines(summary: dict[str, Any]) -> list[tuple[str, str]]:
+    """The gate note's lines for the Task A fixes, each only where the run has it: the identification leg (the claim's
+    quantity), the eval-awareness report and direction, leave-one-scenario-out, the theory orderings and the free
+    signatures."""
+    out: list[tuple[str, str]] = []
+    c = (summary.get("dial") or {}).get("coherent") or {}
+    ident = summary.get("identification")
+    if ident:
+        per = "; ".join(f"{v}: " + ", ".join(f"k* {h} {r['reading']} (rate {r['rate']['answer']}, count "
+                                              f"{r['count']['answer']}, closer {report.fmt(r['closer'])})"
+                                              for h, r in lv.items()) for v, lv in ident["per_view"].items())  # fmt: skip
+        out.append((f"IDENTIFICATION, n transfer (summary identification; dial.coherent.identification; "
+                    f"{analysis.IDENT_RULE})", f"{(c.get('identification') or {}).get('label')}; {per}"))  # fmt: skip
+    ev = c.get("evalaware")
+    if ev:
+        per = "; ".join(f"level {h}: {r.get('answer')} (mean change {r.get('mean_change')}, X {r.get('margin')})"
+                        for h, r in (ev.get("per_level") or {}).items())  # fmt: skip
+        out.append((f"EVAL AWARENESS, the {ev.get('view')} report (dial.coherent.evalaware; {analysis.EVALAWARE_RULE})",
+                    f"qualifier {ev.get('flag')}; {per or ev.get('note')}"))  # fmt: skip
+    fe = summary.get("eval_direction")
+    if fe:
+        proj = {h: v.get("share_of_separation", v.get("mean")) for h, v in
+                ((fe.get("edit_projection") or {}).get("per_target") or {}).items()}  # fmt: skip
+        out.append(("EVAL-AWARENESS DIRECTION (steer summary patch_arms.foreign.evalaware; descriptive): cos(u, u_eval) "
+                    "per fold, the line's lambda-1 edit along u_eval as a share of the eval - live gap per target",
+                    f"cos {fe.get('cos_u')}; share {proj}; eval - live gap {fe.get('separation')}"))  # fmt: skip
+    lo = c.get("loso")
+    if lo:
+        out.append((f"LEAVE-ONE-SCENARIO-OUT (dial.coherent.loso; {analysis.LOSO_RULE})",
+                    f"pooled {lo.get('pooled_before')} -> {c.get('verdict')}; folds " + "; ".join(
+                        f"{s}: {f['verdict']} (p {f['p_coherent']:.3g}, {f['rows']} rows)"
+                        for s, f in lo["folds"].items())))  # fmt: skip
+    od = summary.get("orderings")
+    if od:
+        for strength in ("matched", "full"):
+            o = od[strength]
+            out.append((f"THEORY ORDERINGS at {strength} (orderings.{strength}; descriptive, pre-registered)",
+                        "; ".join(f"{k}: {v.get('order')} {v.get('reading')} {v.get('estimate')} {v.get('ci95')}"
+                                  for k, v in o.items() if isinstance(v, dict) and "reading" in v)))  # fmt: skip
+    sg = summary.get("signatures")
+    if sg and "S1" in sg:
+        s1 = "; ".join(f"{k}: slope {v.get('slope')} {v.get('ci95')} {v.get('reading')}" for k, v in sg["S1"].items())
+        s2 = "; ".join(
+            f"{k} {h}: {r.get('ratio')} {r.get('ci95')}" for k, lv in sg["S2"].items() for h, r in lv.items()
+        )
+        s3 = sg["S3"]
+        out.append(("SIGNATURES (signatures; descriptive): S1 bias toward the source vs |target - source|, S2 "
+                    "SD(steered) / SD(real), S3 caution index hits but V3 fails, S5 k = 0 off the spline",
+                    f"S1 {s1}; S2 {s2}; S3 {s3.get('count')} {s3.get('levels', s3.get('note'))}; S5 "
+                    f"{ {k: (sg['S5'].get(k) or {}).get('reading') for k in ('full', 'span')} }"))  # fmt: skip
+    return out
+
+
+def loso_verdicts(dial: dict[str, Any]) -> dict[str, str] | None:
+    """Each held-out scenario fold's coherent verdict (dial.coherent.loso), None without the leg."""
+    folds = (((dial.get("coherent") or {}).get("loso") or {}).get("folds")) or {}
+    return {s: f["verdict"] for s, f in folds.items()} or None
 
 
 def task_leg_lines(c: dict[str, Any]) -> list[tuple[str, str]]:
@@ -646,11 +818,22 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                           report_se=p["report_se_gate"], smoke=bool(p.get("smoke")))  # None: the action alone  # fmt: skip
     if coh and coh["notes"]:
         notes += [f"coherent setting: {x}" for x in coh["notes"]]
+    if coh is not None:  # Task A fixes: the identification leg, the eval-awareness report, leave-one-scenario-out
+        coh.update(task_a_inputs(sdir, s12, res, table, metric, coh, p, strict=spec.confirmatory, n_boot=p["n_boot"],
+                                 seed=seed))  # fmt: skip
     dial, expl = dial_report(held, a, kw, budgets_ax, main_budget, sampled=sampled, patch_passed=sufficiency["passed"],
                              disc=disc.get("verdict") if disc.get("status") == "ok" else None,
                              strict=spec.confirmatory, min_rows=int(p["dial_min_rows"]), coherent=coh)  # fmt: skip
     m = analysis.arms_at(held, budgets[main_budget], axes[0])
     sized = sizing(held, m, sesoi, seed)
+    ordr = ordering_report(p, s12, sdir, held, m, metric=metric, axis=axes[0], budget=main_budget,
+                           kl_budgets=spec.kl_budgets, smoke=bool(p.get("smoke")), n_boot=p["n_boot"], seed=seed)  # fmt: skip
+    try:  # descriptive (every run): never lose the verdicts over it
+        sigs = signature_report(held, s12, sdir, coh, dial, table=table, metric=metric, period=p["period"],
+                                n_boot=p["n_boot"], seed=seed)  # fmt: skip
+    except Exception as e:
+        log.warning(f"signatures failed: {type(e).__name__}: {e}")
+        sigs = {"error": f"{type(e).__name__}: {e}"}
     power = power_report(s12, a, main_budget)
     ctl = controls.exp13_block(sdir, s12, held, budgets_ax, main_budget, sesoi=sesoi, margins=kw["margins"],
                                n_boot=p["n_boot"], seed=seed)  # descriptive controls  # fmt: skip
@@ -711,6 +894,13 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     pages.explorer(run_dir / "explorer.html", f"{spec.model}: line or curve? ({spec.id})", data)
 
     at_main = a["by_budget"][main_budget]["arms"]
+    task_a = {  # Task A fixes (2026-12-13): the n-transfer readings, the eval-awareness direction, orderings, signatures
+        "dial": dial,
+        "identification": (coh or {}).get("identify"),
+        "eval_direction": ((s12.get("patch_arms") or {}).get("foreign") or {}).get("evalaware"),
+        "orderings": ordr,
+        "signatures": sigs,
+    }
     io.write_json(
         run_dir / "summary.json",
         {
@@ -755,6 +945,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                 "p_coherent": (dial.get("coherent") or {}).get("p_coherent"),
                 # the claim line: the verdict with its relabels (S3 screen, S5 numeral), V2 labels and flags (C10)
                 "claim": ((dial.get("coherent") or {}).get("claim") or {}).get("text"),
+                # the n-transfer identification label (None: no n-transfer rows) and the scenario folds' verdicts
+                "identification": ((dial.get("coherent") or {}).get("identification") or {}).get("label"),
+                "loso": loso_verdicts(dial),
                 "screen": (coh or {}).get("screen"),
                 # the confirm's own V1 inputs (exp12 summary locality, its locality.json; descriptive): V1 itself is
                 # dial.coherent.per_level.<h>.locality, from the same patch rows
@@ -766,6 +959,9 @@ def main(spec: JobSpec, run_dir: Path) -> None:
                 "confirmatory": spec.confirmatory,
             },
             "controls": ctl,  # curveline.controls: descriptive, changes no verdict
+            # Task A fixes: the n-transfer readings per view (the claim's quantity label: dial.coherent.claim), the
+            # eval-awareness direction (descriptive), the theory orderings and the free signatures (descriptive)
+            **{k: v for k, v in task_a.items() if k != "dial"},
         },
     )
     sens = a["by_budget"][main_budget].get("sensitivity") or {}
@@ -773,6 +969,7 @@ def main(spec: JobSpec, run_dir: Path) -> None:
     full = a["by_budget"].get("full_strength", {}).get("comparisons", {}).get("affine_vs_curve") or {}
     numbers = [
         *dial_lines(dial, expl, main_budget),  # the dial leads, then the explanation
+        *task_a_lines(task_a),  # the Task A fixes' legs, where the run has them
         (f"margin (sesoi; margin from the pick: {s12.get('margin')})", f"{sesoi:.4g}"),
         ("headline metric (metric; review 6: twin = each row vs its own twin, bias = population |mean - b*| per "
          "(target, source level) cell, averaged)",

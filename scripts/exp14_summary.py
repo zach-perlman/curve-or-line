@@ -77,12 +77,16 @@ SINGLES = tuple(analysis.SINGLE.format(role=r) for r in ("action", "report"))
 # by its prefix. "no dial" is conclusive but replicates under its own label; "edit too local" is not conclusive
 SPLIT_READINGS = (*analysis.SPLITS, *SINGLES, analysis.DISTRIBUTION_MISS)
 NOT_SPECIFIC_PREFIX = analysis.NOT_SPECIFIC.split("{")[0]
+# leave-one-scenario-out (Task A fixes, 2026-12-13): coherent pooled but a held-out scenario fold reads otherwise, a
+# conclusive split reading matched by its prefix (it names the scenarios); LOSO_UNDETERMINED is undetermined
+SCENARIO_SPECIFIC_PREFIX = analysis.SCENARIO_SPECIFIC.split("{")[0]
 COHERENT_REPLICATED, NO_DIAL_REPLICATED = "coherent replicated", "no dial replicated"
 SAME_SPLIT = "same split replicated"
 GATE_D_RULE = (f"per rung (and rotation), on each model's pooled coherent verdict after Holm: '{COHERENT_REPLICATED}' "
                f"iff both read '{COHERENT_HOLM}'; '{NO_DIAL_REPLICATED}' iff both read '{analysis.NO_DIAL}'; "
                f"'{SAME_SPLIT}' iff both read the same split ({', '.join(SPLIT_READINGS)}, "
-               f"'{analysis.NOT_SPECIFIC.format(views='<view>')}'); 'not replicated' iff both are conclusive (coherent, "
+               f"'{analysis.NOT_SPECIFIC.format(views='<view>')}', "
+               f"'{analysis.SCENARIO_SPECIFIC.format(scenarios='<s>')}'); 'not replicated' iff both are conclusive (coherent, "
                "no dial or a split) and differ; 'inconclusive' otherwise (undetermined, 'edit too local for <view>', a "
                "run excluded or missing, or a dial read on a first-token proxy the sampled check did not calibrate). "
                "Only coherent enters Holm; splits are descriptive, uncorrected across rungs. Line vs curve replication is "
@@ -264,8 +268,9 @@ def gate_d_rule(ref: dict[str, Any], rep: dict[str, Any], note: str | None = Non
 
 
 def is_split(reading: str) -> bool:
-    """A conclusive split reading (SPLIT_READINGS, or not specific to confidence whatever views it names)."""
-    return reading in SPLIT_READINGS or reading.startswith(NOT_SPECIFIC_PREFIX)
+    """A conclusive split reading (SPLIT_READINGS, or not specific to confidence whatever views it names, or
+    scenario-specific whatever scenarios it names)."""
+    return reading in SPLIT_READINGS or reading.startswith((NOT_SPECIFIC_PREFIX, SCENARIO_SPECIFIC_PREFIX))
 
 
 def conclusive(reading: str) -> bool:
