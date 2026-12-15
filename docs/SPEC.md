@@ -491,7 +491,7 @@ src/curveline/
   hooks.py       reads and edits at decoder-block outputs (fp32): the one hook every arm, readout and generation uses
   generate.py    batched generation with edits; next-token probabilities over candidate token sets
   cache.py       prompt cache: one prefill per row, every edit condition as a batched suffix forward, a
-                 readout's appended variants as forks on copies of the suffix's cache (CURVELINE_NO_FORK=1: off)
+                 readout's appended variants as forks on copies of the suffix's cache (only with CURVELINE_FORK=1; off by default since 2026-12-15)
   prefix_reads.py unsteered readouts of renderings grouped by record: each record's shared prefix once, each
                  rendering's tail once, its appended variants as forks (exp15's reads; params.prefix_cache)
   memory.py      batch sizes from the memory budget: bytes per row of a forward, a generation, a KV cache;

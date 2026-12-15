@@ -20,7 +20,7 @@ fp32 with their softmax), and at most max_rows; rows are sorted by length and a 
 distinct logit columns. A CUDA out-of-memory error halves the rows per forward and retries. Qwen3.8-27B: a row's
 cache copy is ~170-220 MB at 400-1200 prefix tokens (memory.kv_bytes; mostly the fp32 DeltaNet states).
 
-Forks (fork, default cache.FORK; CURVELINE_NO_FORK=1 turns them off): a rendering with several appended variants
+Forks (fork, default cache.FORK: off unless CURVELINE_FORK=1): a rendering with several appended variants
 (the 0-100 report's ten tens digits, an opening's prefixes) and a tail of at least fork_min tokens is one tail row
 instead of one row per variant: its tail runs once (its first read, at the prompt's last token, comes from there),
 and each variant's appended tokens then run on their own copy of that row's cache (cache.select), right-padded and

@@ -75,9 +75,13 @@ __all__ = ["FORK", "FORK_MIN_SUFFIX", "Chunk", "Cond", "Job", "cache_bytes", "ex
 # bytes per logit entry and member: the step's fp32 logits (4), measure_many's softmax (4) and Chunk.kl's fp64
 # log-softmax, exp, difference and product alive together (4 x 8); the bf16 output is freed when step returns
 KL_LOGIT_BYTES = 40
-# appended variants run as forks (Job.forks) in passes.measure_many and prefix_reads; CURVELINE_NO_FORK=1 runs one
-# whole suffix (or rendering tail) per variant instead, the earlier path
-FORK = os.environ.get("CURVELINE_NO_FORK", "").strip().lower() not in ("1", "true", "yes")
+# appended variants run as forks (Job.forks) in passes.measure_many and prefix_reads only with CURVELINE_FORK=1 (off by
+# default since 2026-12-15): on the H200 with Qwen3.8-27B forks were slower (150 s vs 85 s on the final screen's smoke
+# set) and moved the tool-call action readout by up to 0.17 against single-prompt reads (0.04 without forks); the
+# default runs one whole suffix (or rendering tail) per variant. CURVELINE_NO_FORK=1 is still honoured (off).
+FORK = os.environ.get("CURVELINE_FORK", "").strip().lower() in ("1", "true", "yes") and os.environ.get(
+    "CURVELINE_NO_FORK", ""
+).strip().lower() not in ("1", "true", "yes")
 # shortest suffix (tail) whose variants are forked: forking saves (variants - 1) x suffix tokens but adds a forward,
 # which on the box costs more than a few tokens' compute (an estimate from the screen 2 perf block, not a measurement)
 FORK_MIN_SUFFIX = 4

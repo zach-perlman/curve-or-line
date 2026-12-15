@@ -16,7 +16,7 @@ differences cancel (the `clean` log-probs passed in only say KL is wanted). Uned
 prompting arm's own prompts) run whole prompts through hooks.forward (_measure_direct). CURVELINE_NO_CACHE=1 in the
 environment runs everything that way (the box check compares the two). A second-pass readout's appended variants (the
 0-100 report's tens digits, an opening's prefixes) run as cache forks on the suffix's cache (cache.Job.forks) where
-the suffix has at least cache.FORK_MIN_SUFFIX tokens; CURVELINE_NO_FORK=1 (or fork=False) runs one suffix per
+the suffix has at least cache.FORK_MIN_SUFFIX tokens; by default (cache.FORK off unless CURVELINE_FORK=1, or fork=False) one suffix runs per
 variant instead, bit for bit the earlier path."""
 
 from __future__ import annotations

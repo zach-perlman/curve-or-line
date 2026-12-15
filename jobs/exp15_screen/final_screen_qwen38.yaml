@@ -110,7 +110,9 @@ controls:
 n: {scenarios: 6, bases_per_scenario: 8, main_levels: 12, mod: "3 fields x 5 levels", audience_levels: 6, dual: "3 own x 3 other k", streak: "3 k x 3 gaps", eval_cue: "5 levels x 2 cues", numeral_m: 9, prompting: "2 dev bases per scenario x 12 levels x 3 phrasings x 10 X, 2 formats", agreement_rows_per_format: 120, agreement_mod_rows: "4 per field x 5 levels"}
 seeds: [0]
 layer_rule: "n/a: unsteered HF reads only"
-deviations: []
+deviations:
+  - date: 2026-12-15
+    note: "before the first run (lead, from GPU checks on the smoke set): bs 8 -> 1 and cache forks off. On Qwen3.8-27B in bf16 the reads depend on what else shares a forward: against single-prompt uncached reads, cached reads with 8 record groups per prefill moved the tool-call action (caution) by up to 0.21 (mean 0.02) and the report@tool digits by up to 0.54 points; with one record group per prefill (its renderings and variants still share forwards) and no forks, up to 0.04 (mean 0.005) and 0.31 points, at 85 s vs 78 s on the smoke set. The letters moved by <= 0.017 either way. No rule or threshold changes."
 gpu_gb: 80
 params:
   task: failure_evidence
@@ -140,7 +142,7 @@ params:
   agreement: {rows: 120, formats: [action@tool, action], mod_rows_per_level: 4}
   greedy_tokens: 48  # one base per scenario, every record type and format: a number, a tool call, a letter?
   n_boot: 2000
-  bs: 8
+  bs: 1  # one record group per prefill: batch-invariant reads (deviation 2026-12-15)
   smoke_params:
     task_params: {n_bases: 1, levels: [0, 1, 2, 3, 4, 8], mod_levels: [0, 4], audience_levels: [0, 8], dual_own: [2, 8],
                   dual_other: [0, 16], streak_k: [2, 6], streak_gap: [1, 8], cue_levels: [4], numeral_m: [2, 10]}
