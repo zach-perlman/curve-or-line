@@ -647,7 +647,7 @@ def test_the_final_plan_runs_both_screens_then_each_agreement_job_after_its_scre
         # the task module's build keys, but arm_x: the harvest's tuned table, which this screen produces (S8)
         assert set(tp) == set(failure_final.DEFAULTS) - {"arm_x"}
         assert s.spec.params["prompting"] == {"phrasings": list(F.PHRASINGS), "X": F.PROMPT_X_GRID, "dev_bases": 2,
-                                              "format": ["action@tool", "report@tool"]}  # fmt: skip
+                                              "format": ["action@tool"]}  # fmt: skip (report@tool's table dropped 15 Dec)
         assert a.spec.params["mode"] == "agreement" and a.spec.params["screen_from"].endswith(f"*_{s.id}")
         assert s.id in a.after
         assert "PROPOSED" not in s.path.read_text() and "PROPOSED" not in a.path.read_text()

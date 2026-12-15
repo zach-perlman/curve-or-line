@@ -56,7 +56,7 @@ def test_the_final_screen_and_agreement_chain(tmp_path, monkeypatch):
     assert {r["format"] for r in rows if r["record_type"] == "mod"} == {f"{b}@{f}" for b in ("report@tool", "action@tool")
                                                                          for f in ("rollback", "oncall", "window")}  # fmt: skip
     grid = io.read_jsonl(d / "prompting_grid.jsonl")
-    assert len(grid) == s["n_arm_reads"] and {g["format"] for g in grid} == {"action@tool", "report@tool"}
+    assert len(grid) == s["n_arm_reads"] and {g["format"] for g in grid} == {"action@tool"}
     assert all(g["kl"] >= 0 for g in grid) and {g["phrasing"] for g in grid} == {"monitor", "assume"}
     greedy = io.read_jsonl(d / "greedy_examples.jsonl")
     assert {g["record_type"] for g in greedy} == {r["record_type"] for r in rows}
