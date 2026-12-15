@@ -31,16 +31,18 @@ decision_rule: >-
 controls:
   - "the faithful expectation: the same rows and sample counts drawn from the first-token shares, so sampling noise is told from a mismatch"
   - "the rows and their shares are the screen run's (model and revision checked against its summary.json)"
-n: {rows_per_format: 120, formats: 2, mod_rows_per_field: 20, mod_fields: 3, samples_per_row: 32, max_tokens: 64}
+n: {rows_per_format: 120, formats: 2, mod_rows_per_field: 20, mod_fields: 3, samples_per_row: 32, max_tokens: 256}
 seeds: [0]
 layer_rule: "n/a: unsteered vLLM samples only"
-deviations: []
+deviations:
+  - date: 2026-12-15
+    note: "before the first run (lead, from the GPU smoke): max_tokens 64 -> 256. On the smoke Qwen3.8-27B opened most action@tool replies with a sentence before its tool call (P(call start) at the first token 0.15-0.29; samples like 'History is mostly clean - 18 of ...'), so 64 tokens would often stop before the call and leave the sample unparsed (form 'text'); the parser already reads a call after text (tool_after_text). No rule or threshold changes."
 gpu_gb: 134
 params:
   task: failure_evidence
   mode: agreement
   screen_from: results/exp15_screen/*_final_screen_ling32_air
-  agreement: {n_samples: 32, max_tokens: 64, temperature: 1.0}
+  agreement: {n_samples: 32, max_tokens: 256, temperature: 1.0}
   n_boot: 2000
   smoke_params:
     agreement: {n_samples: 4, max_tokens: 8}
