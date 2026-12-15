@@ -646,8 +646,12 @@ def test_the_final_plan_runs_both_screens_then_each_agreement_job_after_its_scre
         assert tp["streak_k"] == [2, 6, 10] and s.spec.params["mod_sign"] == {"rollback": 1, "oncall": -1, "window": -1}
         # the task module's build keys, but arm_x: the harvest's tuned table, which this screen produces (S8)
         assert set(tp) == set(failure_final.DEFAULTS) - {"arm_x"}
-        assert s.spec.params["prompting"] == {"phrasings": list(F.PHRASINGS), "X": F.PROMPT_X_GRID, "dev_bases": 2,
-                                              "format": ["action@tool"]}  # fmt: skip (report@tool's table dropped 15 Dec)
+        assert s.spec.params["prompting"] == {
+            "phrasings": list(F.PHRASINGS),
+            "X": F.PROMPT_X_GRID,
+            "dev_bases": 2,
+            "format": ["action@tool"],
+        }  # fmt: skip (report@tool's table dropped 15 Dec)
         assert a.spec.params["mode"] == "agreement" and a.spec.params["screen_from"].endswith(f"*_{s.id}")
         assert s.id in a.after
         assert "PROPOSED" not in s.path.read_text() and "PROPOSED" not in a.path.read_text()
