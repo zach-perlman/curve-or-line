@@ -5,12 +5,10 @@
 #   bash scripts/box.sh lanes configs/plans/final.yaml -- --skip-done
 # Smallest test first: `make smoke JOB=jobs/exp15_screen/final_screen_qwen38.yaml`, then the agreement smoke on it
 # (`make smoke JOB=jobs/exp15_screen/final_agree_qwen38.yaml`), before the plan.
-# GPU estimates (not measured; scaled from screen 2's done.json seconds by prompt tokens, specs' headers; the screens
-# include S8's prompting grid on the dev bases, action@tool only since 15 Dec): final_screen_qwen38 ~0.9-1.7 GPU-h,
-# final_screen_nanbeige43_33b ~1.0-1.9, final_agree_qwen38 ~0.25-0.4, final_agree_nanbeige43_33b ~0.3-0.5 (300 rows:
-# the main rows and the modulators'). The plan: about 2.5-4.5 GPU-h on one H200 before the forked digit reads (cache
-# forks: an estimated 1.7-2.1x on the reads, so about 1.5-3 GPU-h; the two sanity runs are done: --skip-done), model
-# loads included.
+# GPU estimates (measured on the 15 Dec GPU smoke and the first 14 min of a stopped launch, scaled; not a full
+# run): final_screen_qwen38 ~35-45 min (one record group per prefill, no cache forks, S8 not run),
+# final_screen_nanbeige43_33b ~40-50 min, each agreement job ~15-25 min (vLLM, 300 rows x 32 samples of up to 256
+# tokens). The plan: about 2-2.5 GPU-h on one H200 (the two sanity runs are done: --skip-done), model loads included.
 # Lanes: everything on the big lane, one model at a time, in this order: both screens (HF), then both agreement jobs
 # (vLLM; each waits for its own screen: params.screen_from names its run). The screens and the agreement jobs are not
 # explore jobs: the tree must be clean and the specs committed. After each screen: greedy_examples.jsonl (a number in

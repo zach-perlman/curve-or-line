@@ -28,7 +28,10 @@ def test_the_final_screen_and_agreement_chain(tmp_path, monkeypatch):
     # the tiny template writes the empty think block in the generation prompt but not in an assistant turn, so the
     # report@tool prefill (chat.call_prefill) needs Qwen's spec without enable_thinking, as test_failure_final's TINY
     monkeypatch.setitem(MODELS, "qwen3.8-27b", replace(MODELS["qwen3.8-27b"], chat_kwargs={}))
-    d = run(job("exp15_screen/final_screen_qwen38.yaml"), tmp_path / "s")
+    # S8 is not run in the committed screens (deviation 2026-12-15): the chain passes the grid to keep its path tested
+    s8 = {"phrasings": ["monitor", "history", "assume"], "X": [5, 15, 25, 35, 45, 55, 65, 75, 85, 95], "dev_bases": 2,
+          "format": ["action@tool"]}  # fmt: skip
+    d = run(job("exp15_screen/final_screen_qwen38.yaml", prompting=s8), tmp_path / "s")
     s = io.read_json(d / "summary.json")
     json.dumps(s, allow_nan=False)
     assert s["design"] == "final" and s["anchor_prefix"]["n_dropped"] == 0 and s["n_arm_reads"] > 0

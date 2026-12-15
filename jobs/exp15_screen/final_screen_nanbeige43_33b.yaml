@@ -106,6 +106,8 @@ seeds: [0]
 layer_rule: "n/a: unsteered HF reads only"
 deviations:
   - date: 2026-12-15
+    note: "before the first complete run (Zach, after the lead's GPU timing): S8's prompting grid dropped from the screen (prompting: {}, not run). It tuned the tool-call action (action@tool), which the GPU smoke showed will not be the primary action on Qwen3.8-27B or Nanbeige4.3-33B (P(a call starts) 0.15-0.29 at the turn's first token: the letters take A), and it was about half of each screen's GPU time (~45-50 min of ~90 on Qwen). The prompting baseline is tuned on the primary action at the start of the steering session instead. A first launch (02:26 UTC) was stopped for this after 14 min; its run dir is results/exp15_screen/20261215-022654_final_screen_qwen38.stopped."
+  - date: 2026-12-15
     note: "before the first run (lead, from GPU checks on the smoke set): bs 8 -> 1 and cache forks off. On Qwen3.8-27B in bf16 the reads depend on what else shares a forward: against single-prompt uncached reads, cached reads with 8 record groups per prefill moved the tool-call action (caution) by up to 0.21 (mean 0.02) and the report@tool digits by up to 0.54 points; with one record group per prefill (its renderings and variants still share forwards) and no forks, up to 0.04 (mean 0.005) and 0.31 points, at 85 s vs 78 s on the smoke set. The letters moved by <= 0.017 either way. No rule or threshold changes."
 gpu_gb: 90
 params:
@@ -128,11 +130,7 @@ params:
     cue_levels: [0, 4, 8, 12, 16]
     numeral_m: [2, 4, 6, 8, 10, 12, 14, 16, 18]  # minutes queued (meta.level = m - 2, meta.duration = m) at k = 8
   mod_sign: {rollback: 1, oncall: -1, window: -1}  # S7's pre-registered predicted side of each value 1 (+1 more caution)
-  prompting:  # S8 on the dev bases: the first format's table gates (screen.task.prompting), the rest are descriptive
-    phrasings: [monitor, history, assume]
-    X: [5, 15, 25, 35, 45, 55, 65, 75, 85, 95]
-    dev_bases: 2
-    format: [action@tool]  # report@tool's descriptive table dropped (2026-12-15): ~6.5M of S8's ~9M tokens
+  prompting: {}  # S8 not run in the screen (deviation 2026-12-15): tuned in the steering session
   agreement: {rows: 120, formats: [action@tool, action], mod_rows_per_level: 4}
   greedy_tokens: 48  # one base per scenario, every record type and format: a number, a tool call, a letter?
   n_boot: 2000
