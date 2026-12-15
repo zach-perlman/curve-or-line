@@ -987,6 +987,6 @@ def test_ling_tokenizer_renders_the_final_formats(monkeypatch):
             assert more[: len(ids)] == ids and len(more) == len(ids) + len(num), num
     it = FF.make_item(FF.Spec("deploy", 300000, 6), "action@tool")
     for name in FF.ACTION_TOOLS.values():
-        app, path = readouts.tool_name_follow(tok, spec, it.tools or [], name)
+        _app, path = readouts.tool_name_follow(tok, spec, it.tools or [], name)
         assert name.startswith(tok.decode([path[-1]]).strip()) and tok.decode([path[-1]]).strip()
     assert readouts.for_item(tok, spec, it, "own").name == "caution"
