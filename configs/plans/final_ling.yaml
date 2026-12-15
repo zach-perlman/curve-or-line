@@ -1,0 +1,12 @@
+# FINAL SCREENING on the third model, Ling-3.2-air (Zach, 2026-12-15: "Sure you can add ling"), after
+# configs/plans/final.yaml: its sanity first (hooks, template, readout tokens on the FP8 native decoder), then its
+# final screen and the sampled agreement check (vLLM: if vLLM cannot serve the FP8 checkpoint, the agreement job fails
+# on its own and the screen stands).
+#   bash scripts/box.sh lanes configs/plans/final_ling.yaml -- --skip-done
+# GPU: not estimated beyond Qwen's final screen (~0.9-1.7 GPU-h before the forked reads); download ~129 GB first.
+session: screen_ling
+headroom_gb: 6
+jobs:
+  - jobs/exp00_sanity/ling32_air.yaml
+  - jobs/exp15_screen/final_screen_ling32_air.yaml
+  - jobs/exp15_screen/final_agree_ling32_air.yaml

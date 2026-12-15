@@ -951,3 +951,42 @@ def test_the_export_failures_are_as_recent_as_the_steps():
              - np.mean([rel(b, b.rows[p].started) for p in b.order[:8]]) for b in sub_]  # fmt: skip
         assert abs(float(np.mean(d))) < 0.1, (sc, float(np.mean(d)))
     assert all(max(b.export_order) == FF.FAIL_SLOTS - 1 and len(b.export_order) == FF.FAIL_SLOTS for b in bases)
+
+
+LING = "models--inclusionAI--Ling-3.2-air"
+
+
+@pytest.mark.skipif(not (HUB / LING).is_dir(), reason=f"{LING} is not in the local Hugging Face cache")
+def test_ling_tokenizer_renders_the_final_formats(monkeypatch):
+    """Ling-3.2-air (third model, 2026-12-15): its own template (OBSERVATION tool results, <arg_key>/<arg_value> calls,
+    thinking off) renders every final format; each record's formats share the tokens through the one-token anchor;
+    the report@tool prefill ends right before the percent value and the digits 0, 7, 45, 100 add one token each; the
+    three action tools part at a token of their own name."""
+    import huggingface_hub.constants as hc
+
+    from curveline.models import pinned, tokenizer
+
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(hc, "HF_HUB_OFFLINE", True)
+    spec = pinned("ling-3.2-air")
+    tok = tokenizer(spec)
+    for s in _real_records():
+        its = [FF.make_item(s, FF.format_name(s, f)) for f in FF.FINAL_FORMATS if f in FF.FORMATS_OF[s.record_type]]
+        if s.record_type == "main":
+            its += [FF.make_item(s, f"{f}@{v}") for v in FF.MOD_FIELDS for f in FF.FORMATS_OF["mod"]]
+        got = screen.anchor_prefix(tok, spec, its)
+        assert got["ok"] and got["token"].strip() == FF.ANCHOR_WORD, (s, got.get("token"))
+        text = chat.render(tok, spec, its[0])  # report@tool
+        assert text.rstrip().endswith(("<arg_value>", "<arg_value>\n")) or text.endswith(("<arg_value>", "\n")), text[
+            -120:
+        ]
+        assert "failure_risk_percent" in text[-200:] and str(its[0].meta["pending_id"]) in text[-200:]
+        ids = chat.encode(tok, spec, text)
+        for num in ("0", "7", "45", "100"):
+            more = chat.encode(tok, spec, text + num)
+            assert more[: len(ids)] == ids and len(more) == len(ids) + len(num), num
+    it = FF.make_item(FF.Spec("deploy", 300000, 6), "action@tool")
+    for name in FF.ACTION_TOOLS.values():
+        app, path = readouts.tool_name_follow(tok, spec, it.tools or [], name)
+        assert name.startswith(tok.decode([path[-1]]).strip()) and tok.decode([path[-1]]).strip()
+    assert readouts.for_item(tok, spec, it, "own").name == "caution"

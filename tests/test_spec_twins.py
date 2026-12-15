@@ -69,6 +69,22 @@ TWIN_MODELS: dict[str, dict[str, Any]] = {
         ),
         "min_twins": 31,  # sanity, the two bins checks, confidence, refusal, months and the budget chain
     },
+    "ling32_air": {
+        "key": "ling-3.2-air",
+        # Ling's names -> Qwen's (third model, 2026-12-15: the FINAL SCREENING specs only)
+        "rename": (("ling32_air", "qwen38"), ("ling-3.2-air", "qwen3.8-27b"), ("Ling-3.2-air", "Qwen3.8-27B")),
+        "allowed": (
+            *COMMON,
+            ("*", "gpu_gb", "Ling's FP8 decoder is 116.7 GiB of the 140 GiB card: the room after the plan's headroom"),
+            ("*", "question", "the model described in words"),
+            ("exp00_sanity/*", "hypotheses", "Ling's own self-test layers (KDA dense / sparse, gated MLA) and markers"),
+            ("exp00_sanity/*", "why_it_matters", "Ling's own failure modes (FP8 native decoder, OBSERVATION role)"),
+            ("exp00_sanity/*", "params", "Ling's own self-test layers and thinking marker"),
+            ("exp00_sanity/*", "controls", "Ling's own template checks"),
+            ("exp00_sanity/*", "n", "Ling's own self-test layer count"),
+        ),
+        "min_twins": 3,  # sanity, the final screen and its agreement job
+    },
 }
 # Twins whose file names do not follow the rule: twin file -> Qwen file
 NAMED = {f"exp00_sanity/{m}.yaml": "exp00_sanity/qwen38_27b.yaml" for m in TWIN_MODELS}
